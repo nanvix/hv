@@ -1,6 +1,7 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod build;
+mod lint;
 mod process;
 mod workspace;
 
@@ -23,6 +24,10 @@ struct Cli {
 enum Command {
     /// Build the bare-metal images: hv (an ELF) and hvloader.efi
     Build(build::Args),
+    /// Run the host unit tests (every package except the bare-metal ones)
+    Test,
+    /// Check formatting, and run clippy with -D warnings on every package for its target
+    Lint,
 }
 
 fn main() -> ExitCode {
@@ -39,5 +44,7 @@ fn run(command: Command) -> Result<()> {
     let workspace = Workspace::load()?;
     match command {
         Command::Build(args) => build::run(&workspace, &args),
+        Command::Test => process::run(&mut workspace.cargo_host("test")),
+        Command::Lint => lint::run(&workspace),
     }
 }
