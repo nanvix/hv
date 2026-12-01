@@ -43,6 +43,16 @@ impl Workspace {
         command
     }
 
+    /// `cargo <subcommand>` for every package except the bare-metal ones.
+    pub fn cargo_host(&self, subcommand: &str) -> Command {
+        let mut command = self.cargo();
+        command.args([subcommand, "--workspace"]);
+        for (package, _) in self.bare_metal() {
+            command.args(["--exclude", &package.name]);
+        }
+        command
+    }
+
     /// The bare-metal packages, each with its target.
     pub fn bare_metal(&self) -> impl Iterator<Item = (&Package, &str)> {
         self.packages
