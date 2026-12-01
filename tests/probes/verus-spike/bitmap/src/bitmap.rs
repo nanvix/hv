@@ -60,6 +60,85 @@ impl FrameBitmap {
         }
         (self.words[frame / 64] >> (frame % 64) as u64) & 1 == 1
     }
+
+    /// Allocates a free frame, or returns `None` if every frame is allocated.
+    pub fn alloc(&mut self) -> (frame: Option<usize>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            match frame {
+                Some(f) => {
+                    &&& f < old(self)@.len()
+                    &&& !old(self)@[f as int]
+                    &&& final(self)@ == old(self)@.update(f as int, true)
+                },
+                None => {
+                    &&& forall|i: int| 0 <= i < old(self)@.len() ==> old(self)@[i]
+                    &&& final(self)@ == old(self)@
+                },
+            },
+    {
+        let w = self.free_word()?;
+        let word = self.words[w];
+        let bit = word.trailing_ones() as u64;
+        proof {
+            proofs::lemma_lowest_free_bit(*self, w as int);
+        }
+        self.words[w] = word | (1u64 << bit);
+        proof {
+            proofs::lemma_alloc(*old(self), *self, w as int, bit);
+        }
+        Some(w * 64 + bit as usize)
+    }
+
+    /// Frees `frame`, which must be allocated.
+    pub fn free(&mut self, frame: usize)
+        requires
+            old(self).wf(),
+            frame < old(self)@.len(),
+            old(self)@[frame as int],
+        ensures
+            final(self).wf(),
+            final(self)@ == old(self)@.update(frame as int, false),
+    {
+        proof {
+            proofs::lemma_frame_word(*self, frame as int);
+        }
+        self.words[frame / 64] &= !(1u64 << (frame % 64) as u64);
+        proof {
+            proofs::lemma_free(*old(self), *self, frame as int);
+        }
+    }
+
+    /// The index of a word with a free frame, if any.
+    fn free_word(&self) -> (w: Option<usize>)
+        requires
+            self.wf(),
+        ensures
+            match w {
+                Some(w) => w < self.words@.len() && self.words@[w as int] != u64::MAX,
+                None => forall|i: int| 0 <= i < self@.len() ==> self@[i],
+            },
+    {
+        let mut w = 0;
+        while w < self.words.len()
+            invariant
+                self.wf(),
+                w <= self.words@.len(),
+                forall|j: int| 0 <= j < w ==> self.words@[j] == u64::MAX,
+            decreases self.words@.len() - w,
+        {
+            if self.words[w] != u64::MAX {
+                return Some(w);
+            }
+            w += 1;
+        }
+        proof {
+            proofs::lemma_full(*self);
+        }
+        None
+    }
 }
 
 } // verus!
