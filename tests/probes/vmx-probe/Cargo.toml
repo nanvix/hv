@@ -1,0 +1,20 @@
+# Throwaway nested-VMX probe (docs/PLAN.md section 7.5). Standalone: not a member of the hv workspace.
+[package]
+name = "vmx-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+uefi = { version = "0.41.0", features = ["alloc", "global_allocator"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = false
+
+[workspace]
