@@ -1,22 +1,105 @@
-//! hvloader, the UEFI application that loads hv and the root partition's kernel.
+//! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
+//! the machine over to hv. The boot protocol is in `hv_abi::boot`.
 
 #![no_std]
 #![no_main]
 
-use core::ffi::c_void;
-use core::panic::PanicInfo;
+extern crate alloc;
 
-const EFI_SUCCESS: usize = 0;
+mod error;
+mod memory;
+mod volume;
 
-/// UEFI image entry point. A stub until `uefi-loader` implements the loader.
-#[unsafe(export_name = "efi_main")]
-pub extern "efiapi" fn efi_main(_image: *mut c_void, _system_table: *mut c_void) -> usize {
-    EFI_SUCCESS
+use core::str;
+
+use hv_abi::boot::{HvMemory, PAGE_SIZE, PhysRange, RootPayloads};
+use hvloader_core::config::{self, Config};
+use hvloader_core::elf::Image;
+use uefi::{Status, entry, println};
+
+use crate::error::{Error, Result};
+use crate::memory::Pages;
+use crate::volume::Volume;
+
+/// hvloader's configuration, on the boot volume.
+const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
+
+/// The highest address that the AP trampoline page may include.
+const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
+
+#[entry]
+fn main() -> Status {
+    match run() {
+        Ok(()) => Status::SUCCESS,
+        Err(error) => {
+            println!("hvloader: {error}");
+            Status::LOAD_ERROR
+        }
+    }
 }
 
-#[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+fn run() -> Result<()> {
+    let mut volume = Volume::open()?;
+    let config = read_config(&mut volume)?;
+    let mut file = volume.read(&config.hv.image)?;
+    let image = Image::parse(file.bytes())
+        .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
+    let mut memory = Pages::allocate(image.size())?;
+    image.load(memory.as_mut_slice());
+    let entry_point = image.entry();
+    let image = PhysRange {
+        base: memory.keep(),
+        size: image.size(),
+    };
+    drop(file);
+    println!(
+        "hvloader: {}: {:#x}, entry {entry_point:#x}",
+        config.hv.image, image.base
+    );
+    let root = RootPayloads {
+        kernel: load(&mut volume, &config.root.kernel)?,
+        initrd: match &config.root.initrd {
+            Some(path) => load(&mut volume, path)?,
+            None => PhysRange::default(),
+        },
+        cmdline: cmdline(&config.root.cmdline)?,
+    };
+    drop(volume);
+    let hv = HvMemory {
+        image,
+        pool: memory::reserve(u64::from(config.hv.reserve_mib) << 20, None)?,
+        ap_trampoline: memory::reserve(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?,
+    };
+    println!(
+        "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
+        config.hv.reserve_mib, hv.pool.base, hv.ap_trampoline.base, root.cmdline.base
+    );
+    Ok(())
+}
+
+fn read_config(volume: &mut Volume) -> Result<Config> {
+    let mut file = volume.read(CONFIG_PATH)?;
+    let text = str::from_utf8(file.bytes())
+        .map_err(|_| Error::new(format_args!("{CONFIG_PATH}: not UTF-8")))?;
+    config::parse(text).map_err(|error| Error::new(format_args!("{CONFIG_PATH}: {error}")))
+}
+
+/// Reads one of the root's payloads, and keeps it for hv.
+fn load(volume: &mut Volume, path: &str) -> Result<PhysRange> {
+    let payload = volume.read(path)?.keep();
+    println!(
+        "hvloader: {path}: {:#x}, {} bytes",
+        payload.base, payload.size
+    );
+    Ok(payload)
+}
+
+/// Copies the root's command line into pages of its own, followed by a NUL.
+fn cmdline(cmdline: &str) -> Result<PhysRange> {
+    let mut pages = Pages::allocate(cmdline.len() as u64 + 1)?;
+    pages.as_mut_slice()[..cmdline.len()].copy_from_slice(cmdline.as_bytes());
+    Ok(PhysRange {
+        base: pages.keep(),
+        size: cmdline.len() as u64,
+    })
 }
