@@ -346,3 +346,78 @@ codes, and the input and output layouts.
 
 hv-side VP state that has no register name stays internal (VMCS-only fields, the XSAVE area, the
 run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or `ProtectGpaPages`.
+
+## 7. The run page
+
+Each VP has a run page: two root pages that hvdrv pins and registers with `CreateVp`, and that the
+VMM maps from the VP's file descriptor. hv accesses them through its mapping of root memory. The
+run page is untrusted input: when a dispatch starts, hv copies every field it uses into its own
+memory exactly once and validates it there, and it writes its outputs when the dispatch ends.
+
+**Page 0, control:**
+
+| Field | Written by | Read by | Meaning |
+|---|---|---|---|
+| Exit message (256 bytes) | hv, when it exits to the VMM | VMM | The TLFS `HV_MESSAGE` layout: a 16-byte header and a 240-byte payload (§8) |
+| Injection (8 bytes) | VMM; hv clears the valid bit once it has injected | hv | An external interrupt or an NMI, encoded as the VMX VM-entry interruption-information field (vector, type, valid) (§5) |
+| `immediate_exit` (1 byte) | VMM, at any time (the kick signal handler) | hvdrv | Return `-EINTR` instead of dispatching (§4) |
+| Interrupt-window request (1 byte) | VMM | hv | Exit with an interruption-deliverable message once the VP can take an external interrupt |
+| NMI-window request (1 byte) | VMM | hv | The same for NMIs |
+
+The rest of the page is reserved and must be zero. Exceptions that the instruction emulator
+raises (`#GP`, `#UD`, `#PF` with its address) go through `SetVpRegisters` with the pending-event
+registers, as in `virt_mshv`, so the injection field only carries interrupts and NMIs.
+
+**Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (`HvX64RegisterPage` in
+`vm/hv1/hvdef/src/lib.rs`), which `virt_mshv` already consumes.
+
+| Fields | hv writes on every exit | The VMM may change |
+|---|---|---|
+| Version, valid flag | yes | no |
+| RAX–R15 in architectural order | yes | yes, with the general-purpose dirty bit |
+| RIP | yes | yes, with the instruction-pointer dirty bit |
+| RFLAGS | yes | yes, with the flags dirty bit |
+| XMM0–XMM5 | yes | yes, with the XMM dirty bit |
+| ES, CS, SS, DS, FS, GS | yes | yes, with the segments dirty bit |
+| CR0, CR3, CR4, CR8, EFER, DR7 | yes | no: use `SetVpRegisters` |
+| Pending interruption, interrupt state, emulation hints | yes | no |
+
+- At the next dispatch, hv applies the fields whose dirty bits are set, validates them as
+  `SetVpRegisters` would, and clears the dirty bits. It does the same before any VP state call.
+- The page holds everything the VMM needs to complete an exit without a hypercall: the
+  instruction emulator's registers and segments, the paging state for its GVA walks (§10), the
+  injection readiness inputs (§5), and the registers of the hypercall ABI, including XMM0–XMM5 for
+  fast hypercalls.
+- Only the VP's thread touches the run page, and only between dispatches, except for
+  `immediate_exit`.
+
+## 8. Exit messages
+
+**Handled in hv** (PLAN §4.6), never forwarded: CPUID (from the VP's CPUID policy), XSETBV, CR
+accesses, the MSRs that hv owns, external interrupts, the preemption timer, the interrupt windows
+that hv opens for its own (re-)injections, and VMX instructions (hv injects `#UD`).
+
+**Forwarded to the VMM** as TLFS messages. Every intercept message starts with the TLFS intercept
+header: the VP index, the instruction length, the access type, the execution state (CPL,
+`CR0.PE`, `EFER.LMA`, a pending interruption, the interrupt shadow), CS, RIP, and RFLAGS.
+
+| Exit | Message type | Payload | VMM action | Completion through the register page |
+|---|---|---|---|---|
+| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`; RIP past the instruction |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), GVA and whether it is valid, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
+| MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`; RIP past the instruction |
+| VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the result and outputs; RIP past `VMCALL` |
+| HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
+| Interrupt or NMI window | `X64InterruptionDeliverable` (`8001_0008h`) | whether an interrupt or an NMI can be delivered | §5 | none |
+| Triple fault | `UnrecoverableException` (`8000_0021h`) | none | `VpHaltReason::TripleFault`: OpenVMM resets or stops the VM | none |
+| Invalid VP state | `InvalidVpRegisterValue` (`8000_0020h`) | none | a fatal error | none |
+
+- For I/O, MSR, and VMCALL intercepts, RIP and the instruction length identify the instruction,
+  and the VMM moves RIP past it.
+- For memory intercepts, hv fetches the instruction bytes with its verified guest page-table
+  walker. When the VMX exit qualification says the guest-linear address is valid, the message
+  carries the GVA and GPA, and the emulator skips its own walk.
+- An intercept caused by event delivery (the interruption-pending execution-state bit) can't be
+  emulated; OpenVMM treats it as a fatal error.
+- Debug exits for OpenVMM's debugger (`Processor::set_debug_state`) aren't in v0: `virt_hv`
+  reports the debugger as unsupported.
