@@ -10,11 +10,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
-use self::scenario::Scenario;
+use self::scenario::{Scenario, Serial};
 use crate::workspace::Workspace;
 use crate::{build, esp, tools};
+
+/// The serial logs: COM1 carries hv's console, and COM2 the root's.
+const LOGS: [&str; 2] = ["hv.log", "root.log"];
+/// How many lines of each serial log a failed run prints.
+const TAIL_LINES: usize = 20;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -71,13 +76,78 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     command.args(["-display", "none", "-monitor", "none", "-no-reboot"]);
     command.args(&scenario.qemu_args);
+    for log in LOGS {
+        // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
+        fs::remove_file(dir.join(log)).ok();
+    }
     let child = command.spawn().context("failed to start QEMU")?;
-    let Some(status) = wait(child, Duration::from_secs(scenario.timeout_secs))? else {
-        bail!("{name} timed out after {}s", scenario.timeout_secs);
+    let timeout = scenario.timeout_secs;
+    let outcome = match wait(child, Duration::from_secs(timeout))? {
+        Some(status) => check_exit(status.code(), scenario.debug_exit),
+        None => Err(anyhow!("timed out after {timeout}s")),
     };
-    check_exit(status.code(), scenario.debug_exit).with_context(|| format!("{name} failed"))?;
+    let logs = LOGS.map(|log| {
+        String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
+    });
+    let outcome = outcome.and_then(|()| check_markers(&logs, &scenario.serial));
+    if outcome.is_err() {
+        print_tails(&dir, &logs);
+    }
+    outcome.with_context(|| format!("{name} failed"))?;
     println!("{name} passed");
     Ok(())
+}
+
+/// Checks that each serial log holds its port's markers, in order.
+fn check_markers(logs: &[String; 2], serial: &Serial) -> Result<()> {
+    for ((log, text), markers) in LOGS.iter().zip(logs).zip([&serial.com1, &serial.com2]) {
+        if let Some(marker) = first_missing(text, markers) {
+            bail!("{log} lacks {marker:?}, or has it before an earlier marker");
+        }
+    }
+    Ok(())
+}
+
+/// The first of `markers` that `log` doesn't contain after the ones before it.
+fn first_missing<'a>(log: &str, markers: &'a [String]) -> Option<&'a str> {
+    let mut rest = log;
+    for marker in markers {
+        match rest.find(marker.as_str()) {
+            Some(at) => rest = &rest[at + marker.len()..],
+            None => return Some(marker),
+        }
+    }
+    None
+}
+
+/// Prints the end of each serial log in a readable form.
+fn print_tails(dir: &Path, logs: &[String; 2]) {
+    for (log, text) in LOGS.iter().zip(logs) {
+        let lines: Vec<_> = text.lines().collect();
+        eprintln!("--- the end of {}", dir.join(log).display());
+        for line in &lines[lines.len().saturating_sub(TAIL_LINES)..] {
+            eprintln!("{}", printable(line));
+        }
+    }
+}
+
+/// `line` without ANSI escape sequences (from the firmware's console) and control characters.
+fn printable(line: &str) -> String {
+    let mut text = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.next() == Some('[') {
+            // A control sequence ends with a character in '@'..='~'.
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if !c.is_control() {
+            text.push(c);
+        }
+    }
+    text
 }
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
