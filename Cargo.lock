@@ -125,6 +125,9 @@ version = "0.1.0"
 [[package]]
 name = "hvloader-core"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "is_terminal_polyfill"
