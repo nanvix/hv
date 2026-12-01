@@ -1,6 +1,8 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod build;
+mod esp;
+mod image;
 mod lint;
 mod process;
 mod tools;
@@ -32,6 +34,8 @@ enum Command {
     Lint,
     /// Verify the Verus crates with cargo verus
     Verify(verify::Args),
+    /// Build the bare-metal test machine's ESP image (target/images/esp.img)
+    Image(build::Args),
 }
 
 fn main() -> ExitCode {
@@ -51,5 +55,6 @@ fn run(command: Command) -> Result<()> {
         Command::Test => process::run(&mut workspace.cargo_host("test")),
         Command::Lint => lint::run(&workspace),
         Command::Verify(args) => verify::run(&workspace, &args),
+        Command::Image(args) => image::run(&workspace, &args),
     }
 }
