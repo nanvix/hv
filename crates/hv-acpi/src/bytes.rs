@@ -24,4 +24,29 @@ pub(crate) fn read_u32(b: &[u8], off: usize) -> (r: u32)
     (read_u16(b, off) as u32) | ((read_u16(b, off + 2) as u32) << 16)
 }
 
+/// Whether `b[off..]` starts with `expected`.
+pub(crate) fn starts_with(b: &[u8], off: usize, expected: &[u8]) -> (r: bool)
+    requires
+        off + expected.len() <= b.len(),
+    ensures
+        r == (b@.subrange(off as int, off + expected@.len()) == expected@),
+{
+    let mut i = 0;
+    while i < expected.len()
+        invariant
+            off + expected.len() <= b.len(),
+            i <= expected.len(),
+            forall|j: int| 0 <= j < i ==> b@[off + j] == expected@[j],
+        decreases expected.len() - i,
+    {
+        if b[off + i] != expected[i] {
+            assert(b@.subrange(off as int, off + expected@.len())[i as int] != expected@[i as int]);
+            return false;
+        }
+        i += 1;
+    }
+    assert(b@.subrange(off as int, off + expected@.len()) =~= expected@);
+    true
+}
+
 } // verus!

@@ -1,11 +1,13 @@
-//! The System Description Table header (ACPI 6.5 §5.2.6).
+//! The System Description Table header and checksum (ACPI 6.5 §5.2.6).
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
 use crate::Error;
-use crate::bytes::read_u32;
+use crate::bytes::{read_u32, starts_with};
 use vstd::prelude::*;
 
 verus! {
@@ -59,6 +61,60 @@ pub(crate) fn header(b: &[u8]) -> (r: SdtHeader)
         creator_id: [b[28], b[29], b[30], b[31]],
         creator_revision: read_u32(b, 32),
     }
+}
+
+/// The sum of `bytes` modulo 256. A valid table sums to zero.
+pub fn checksum(bytes: &[u8]) -> (r: u8)
+    ensures
+        r == spec::spec_checksum(bytes@),
+{
+    let mut sum: u8 = 0;
+    let mut i = 0;
+    while i < bytes.len()
+        invariant
+            i <= bytes.len(),
+            sum == spec::spec_checksum(bytes@.subrange(0, i as int)),
+        decreases bytes.len() - i,
+    {
+        proof { proofs::lemma_checksum_step(bytes@, i as int) }
+        sum = sum.wrapping_add(bytes[i]);
+        i += 1;
+    }
+    proof { proofs::lemma_checksum_all(bytes@) }
+    sum
+}
+
+/// Checks the table at the start of `bytes`: its length lies within `bytes`, its signature is
+/// `sig`, it's at least `min_len` bytes long, and it sums to zero. Returns its bytes.
+pub fn validate(bytes: &[u8], sig: [u8; 4], min_len: usize) -> (r: Result<&[u8], Error>)
+    requires
+        HEADER_LEN <= min_len,
+    ensures
+        r is Ok <==> spec::has_table(bytes@, sig@, min_len as int),
+        r matches Ok(t) ==> spec::table_at(bytes@) == Some(t@),
+{
+    if bytes.len() < HEADER_LEN {
+        return Err(Error::Truncated);
+    }
+    let length = read_u32(bytes, 4) as usize;
+    if length < HEADER_LEN {
+        return Err(Error::Length);
+    }
+    if length > bytes.len() {
+        return Err(Error::Truncated);
+    }
+    let table = &bytes[..length];
+    proof { proofs::lemma_table_prefix(bytes@, table@) }
+    if !starts_with(table, 0, &sig) {
+        return Err(Error::Signature);
+    }
+    if length < min_len {
+        return Err(Error::Length);
+    }
+    if checksum(table) != 0 {
+        return Err(Error::Checksum);
+    }
+    Ok(table)
 }
 
 } // verus!
