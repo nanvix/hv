@@ -115,6 +115,10 @@ name = "hv"
 version = "0.1.0"
 
 [[package]]
+name = "hv-abi"
+version = "0.1.0"
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
 

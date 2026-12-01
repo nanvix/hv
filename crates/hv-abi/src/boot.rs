@@ -1,0 +1,262 @@
+//! The boot protocol: how hvloader hands the machine over to hv.
+//!
+//! hvloader loads hv and the root partition's payloads, collects the platform information below,
+//! exits UEFI boot services, and enters hv on the bootstrap processor with a [`BootInfo`] record.
+//!
+//! # Entry state
+//! - 64-bit mode at CPL 0, with `RFLAGS.IF = 0` and `RFLAGS.DF = 0`, at the entry point of hv's
+//!   ELF image.
+//! - `RDI` holds the physical address of the [`BootInfo`]. `RSP` is the top of
+//!   [`EntryState::stack`] minus 8 and points at a zero return address, as if hv's entry point had
+//!   been called. The other general-purpose registers are undefined.
+//! - `CR3` points at the initial page tables ([`EntryState::page_tables`]), with 4-level paging:
+//!   - `[0, EntryState::identity_end)` is identity-mapped with 2 MiB pages, read-write and
+//!     executable;
+//!   - hv's image is mapped at its link addresses with 4 KiB pages, writable only where its ELF
+//!     segment is;
+//!   - every mapping is supervisor-only and uses PAT entry 0 (write-back unless the firmware
+//!     changed it), so the MTRRs decide memory types.
+//! - The rest of `CR0`, `CR4`, and `EFER`, and `GDTR`, `IDTR`, and the segment registers, are as the
+//!   firmware left them. The firmware's GDT and IDT live in boot-services memory, so hv installs its
+//!   own before it reuses that memory or takes an exception.
+//!
+//! # Layout
+//! - Every structure is `repr(C)`, with explicit padding (reserved fields that are zero) and a size
+//!   that is checked at compile time.
+//! - Addresses are physical, and a [`PhysRange`] with a size of zero is absent.
+//! - [`BOOT_INFO_VERSION`] changes whenever a layout or a meaning changes. hv rejects a record whose
+//!   magic or version it doesn't know.
+
+/// [`BootInfo::magic`]: `"hvbootin"` in little-endian byte order.
+pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
+
+/// [`BootInfo::version`] of the layout in this module.
+pub const BOOT_INFO_VERSION: u32 = 1;
+
+/// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
+pub const PAGE_SIZE: u64 = 4096;
+
+/// The record that hvloader hands to hv.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInfo {
+    /// [`BOOT_INFO_MAGIC`].
+    pub magic: u64,
+    /// [`BOOT_INFO_VERSION`].
+    pub version: u32,
+    /// `size_of::<BootInfo>()`.
+    pub size: u32,
+    /// hv's console settings.
+    pub console: Console,
+    /// The firmware's memory map at ExitBootServices.
+    pub memory_map: MemoryMap,
+    /// Firmware tables from the UEFI configuration table.
+    pub firmware: FirmwareTables,
+    /// The GOP framebuffer.
+    pub framebuffer: Framebuffer,
+    /// Memory that hvloader reserved for hv.
+    pub hv: HvMemory,
+    /// The address space and stack at hv's entry.
+    pub entry: EntryState,
+    /// The root partition's payloads.
+    pub root: RootPayloads,
+}
+
+/// A physical memory range, `[base, base + size)`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhysRange {
+    pub base: u64,
+    pub size: u64,
+}
+
+/// hv's console settings, from `hv.toml`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Console {
+    /// The I/O port base of the 16550-compatible UART that hv logs to, or 0 for none.
+    pub serial_port: u16,
+    /// Zero.
+    pub reserved: u16,
+    /// The most verbose level that hv logs.
+    pub log_level: LogLevel,
+}
+
+/// A log level, numbered like the `log` crate's levels.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LogLevel(pub u32);
+
+impl LogLevel {
+    pub const ERROR: Self = Self(1);
+    pub const WARN: Self = Self(2);
+    pub const INFO: Self = Self(3);
+    pub const DEBUG: Self = Self(4);
+    pub const TRACE: Self = Self(5);
+}
+
+/// The UEFI memory map, in the firmware's format: `size / descriptor_size` descriptors, each
+/// `descriptor_size` bytes long and starting with a [`MemoryDescriptor`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryMap {
+    /// The first descriptor, 8-byte aligned.
+    pub base: u64,
+    /// The size of the map in bytes.
+    pub size: u64,
+    /// The distance between descriptors: at least `size_of::<MemoryDescriptor>()`.
+    pub descriptor_size: u32,
+    /// The descriptor format: [`MemoryDescriptor::VERSION`].
+    pub descriptor_version: u32,
+}
+
+/// UEFI's `EFI_MEMORY_DESCRIPTOR`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryDescriptor {
+    /// What the range holds.
+    pub memory_type: MemoryType,
+    /// Padding.
+    pub reserved: u32,
+    /// The first byte of the range, page aligned.
+    pub physical_start: u64,
+    /// Unused: nobody calls `SetVirtualAddressMap`.
+    pub virtual_start: u64,
+    /// The size of the range, in pages of [`PAGE_SIZE`] bytes.
+    pub number_of_pages: u64,
+    /// `EFI_MEMORY_*` capability and attribute bits.
+    pub attribute: u64,
+}
+
+impl MemoryDescriptor {
+    /// The descriptor format of this layout, `EFI_MEMORY_DESCRIPTOR_VERSION`.
+    pub const VERSION: u32 = 1;
+}
+
+/// UEFI's `EFI_MEMORY_TYPE`; the names follow the specification's.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryType(pub u32);
+
+impl MemoryType {
+    pub const RESERVED: Self = Self(0);
+    pub const LOADER_CODE: Self = Self(1);
+    pub const LOADER_DATA: Self = Self(2);
+    pub const BOOT_SERVICES_CODE: Self = Self(3);
+    pub const BOOT_SERVICES_DATA: Self = Self(4);
+    pub const RUNTIME_SERVICES_CODE: Self = Self(5);
+    pub const RUNTIME_SERVICES_DATA: Self = Self(6);
+    pub const CONVENTIONAL: Self = Self(7);
+    pub const UNUSABLE: Self = Self(8);
+    pub const ACPI_RECLAIM: Self = Self(9);
+    pub const ACPI_NVS: Self = Self(10);
+    pub const MMIO: Self = Self(11);
+    pub const MMIO_PORT_SPACE: Self = Self(12);
+    pub const PAL_CODE: Self = Self(13);
+    pub const PERSISTENT: Self = Self(14);
+    pub const UNACCEPTED: Self = Self(15);
+}
+
+/// Firmware tables from the UEFI configuration table; each address is 0 if the firmware has no
+/// such table.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirmwareTables {
+    /// The ACPI RSDP, revision 2 or later (`EFI_ACPI_20_TABLE_GUID`).
+    pub acpi_rsdp: u64,
+    /// The SMBIOS 2.x entry point, `_SM_` (`SMBIOS_TABLE_GUID`).
+    pub smbios: u64,
+    /// The SMBIOS 3.x entry point, `_SM3_` (`SMBIOS3_TABLE_GUID`).
+    pub smbios3: u64,
+}
+
+/// The GOP framebuffer, in the mode that the firmware left active.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Framebuffer {
+    /// The linear framebuffer; absent without a GOP or in a mode without one.
+    pub memory: PhysRange,
+    /// The visible width, in pixels.
+    pub width: u32,
+    /// The visible height, in pixels.
+    pub height: u32,
+    /// The distance between scan lines, in pixels.
+    pub stride: u32,
+    /// The layout of the 32-bit pixels.
+    pub format: PixelFormat,
+    /// With [`PixelFormat::BITMASK`]: the pixel bits of each color and of the reserved part.
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+    pub reserved_mask: u32,
+}
+
+/// UEFI's `EFI_GRAPHICS_PIXEL_FORMAT` for a framebuffer of 32-bit pixels.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PixelFormat(pub u32);
+
+impl PixelFormat {
+    /// Bytes red, green, blue, reserved.
+    pub const RGB: Self = Self(0);
+    /// Bytes blue, green, red, reserved.
+    pub const BGR: Self = Self(1);
+    /// As [`Framebuffer`]'s masks say.
+    pub const BITMASK: Self = Self(2);
+}
+
+/// Memory that hvloader reserved for hv: hv keeps it for good, and the root never gets it. Every
+/// range is page aligned.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HvMemory {
+    /// hv's image: its ELF segments, physically contiguous and at the same offsets from each other
+    /// as in the virtual address space.
+    pub image: PhysRange,
+    /// The boot-time memory pool (`reserve_mib` in `hv.toml`).
+    pub pool: PhysRange,
+    /// A page below 1 MiB for the AP startup trampoline; its SIPI vector is `base >> 12`.
+    pub ap_trampoline: PhysRange,
+}
+
+/// The address space and stack at hv's entry. Their frames stay in use until hv runs on its own
+/// page tables and stacks; every range is page aligned.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryState {
+    /// The initial page tables; `CR3` points at the first page, the PML4.
+    pub page_tables: PhysRange,
+    /// The end of the identity map, a multiple of 2 MiB.
+    pub identity_end: u64,
+    /// The virtual address that [`HvMemory::image`] starts at: hv's lowest link address.
+    pub image_virt: u64,
+    /// The boot stack, at least 64 KiB.
+    pub stack: PhysRange,
+}
+
+/// The root partition's payloads, as read from the boot volume. Each range starts on a page
+/// boundary, and its size is the exact length of the data.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RootPayloads {
+    /// The kernel: a bzImage.
+    pub kernel: PhysRange,
+    /// The initramfs; absent if `hv.toml` names none.
+    pub initrd: PhysRange,
+    /// The kernel command line, followed by a NUL byte that the size excludes.
+    pub cmdline: PhysRange,
+}
+
+const _: () = {
+    assert!(size_of::<PhysRange>() == 16);
+    assert!(size_of::<Console>() == 8);
+    assert!(size_of::<MemoryMap>() == 24);
+    assert!(size_of::<MemoryDescriptor>() == 40);
+    assert!(size_of::<FirmwareTables>() == 24);
+    assert!(size_of::<Framebuffer>() == 48);
+    assert!(size_of::<HvMemory>() == 48);
+    assert!(size_of::<EntryState>() == 48);
+    assert!(size_of::<RootPayloads>() == 48);
+    assert!(size_of::<BootInfo>() == 264);
+    assert!(align_of::<BootInfo>() == 8);
+};
