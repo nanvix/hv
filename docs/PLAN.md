@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Plan approved 2026-12-01. No code written yet; all 41 todos are `pending`. |
-| **Repository** | The `hv` repository. At handoff it held only this file (`docs/PLAN.md`); `git init` and the scaffolding happen in the first todo, `repo-scaffold` |
+| **Status** | Plan approved 2026-12-01. M0 started 2026-12-01; see §9.1 for per-todo status. |
+| **Repository** | GitHub [`nanvix/hv`](https://github.com/nanvix/hv) (public). Work lands through small PRs (`CONTRIBUTING.md`) |
 | **This document** | Self-contained: a new agent session can start from it without the original conversation. Commit it as `docs/PLAN.md` and keep it current. |
 | **Version pins** | Verified online on 2026-12-01 (§7.2) |
 
@@ -25,13 +25,15 @@ Open the repository root as the new session's workspace; this file is already th
 ### 0.2 One-time steps for the user
 1. Enable the **Windows Hypervisor Platform** feature from an elevated prompt, then reboot:
    `DISM /online /Enable-Feature /FeatureName:HypervisorPlatform /All`.
-   `WinHvPlatform.dll` is already present, so it may already be on. Check with an elevated
-   `Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform`.
+   *Status 2026-12-01: functional.* `WHvGetCapability` reports the hypervisor present and
+   `NestedVirtSupport=1`, even though `Win32_OptionalFeature` reports `HypervisorPlatform` as disabled
+   (InstallState 2). Probe the API rather than the feature state.
 2. Keep Docker Desktop on the Linux engine and allow privileged containers (the Azure Linux Image Customizer
    needs them).
-3. Choose the GitHub owner, repository name, and visibility (default: private `<gh-user>/hv`).
-4. Before any bare-metal step: confirm that booting a custom hypervisor on the target machine is allowed
-   (§3.3), and have any disk-encryption recovery key at hand.
+3. ~~Choose the GitHub owner, repository name, and visibility.~~ Done: public `nanvix/hv`.
+4. Bare metal: no hv boots on the development laptop (decision 2026-12-01). Bare-metal work targets a dedicated
+   test machine, which still needs to be provided. Before any bare-metal step there, confirm that booting a
+   custom hypervisor is allowed (§3.3), and have any disk-encryption recovery key at hand.
 
 ### 0.3 Session setup for the agent
 1. Use the repository root as the session workspace. It already holds this file as `docs/PLAN.md`; run
@@ -55,7 +57,8 @@ Open the repository root as the new session's workspace; this file is already th
 - Never commit disk images, ISOs, or other large binaries. They live under `target\` or a cache directory.
 - **Bare metal:** ask the user before every firmware change, boot-order change, or boot of hv on the laptop.
   Never mount the laptop's internal NVMe read-write from the hv root.
-- The self-hosted CI runner serves the private repository only and never runs pull requests from forks.
+- There is no self-hosted CI runner (decision 2026-12-01). QEMU/WHPX scenarios run locally through
+  `cargo xtask qemu`.
 
 ### 0.5 Definition of done (every todo)
 - Builds for all affected targets; `clippy`, `rustfmt`, and `verusfmt --check` are clean.
@@ -109,9 +112,13 @@ What the requirements mean here:
 | Windows guests | Windows Server 2025 first; Windows 11 (vTPM + Secure Boot) later |
 | Dev host | **Windows 11 native** on the laptop: Rust, Verus, and QEMU for Windows, with the **WHPX accelerator exposing nested VT-x**. No WSL2 |
 | Linux-side builds | `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build in a **pinned Docker image based on Azure Linux 4** (`mcr.microsoft.com/azurelinux/core:4-<date>`), driven by `cargo xtask`. CI uses the same image |
-| Bare metal | This laptop first (no serial port, so logs go to the GOP framebuffer plus memory and persistent logs); an Intel server with serial / IPMI SOL later |
-| CI | GitHub Actions hosted runners (build, Verus, unit tests, Linux artifacts) + a **self-hosted Windows runner** on the laptop for QEMU/WHPX scenarios |
-| Repo / license | The `hv` repository; **MIT**. `hvdrv` (the Linux kernel module) is "Dual MIT/GPL" so it can use GPL-only kernel symbols |
+| Bare metal | A **dedicated Intel test machine**, not the development laptop (decided 2026-12-01); later an Intel server with serial / IPMI SOL. Diagnostics still cover machines without a serial port: GOP framebuffer, memory log ring, persistent logs |
+| CI | GitHub Actions hosted runners. Every PR: build, lint, Verus, unit tests, and the trust-report gate. Linux artifacts are built when `docker/`, `packaging/`, or `images/` change, and nightly. No self-hosted runner: QEMU/WHPX scenarios run locally through `cargo xtask qemu` |
+| Repo / license | GitHub `nanvix/hv` (public); **MIT**. `hvdrv` (the Linux kernel module) is "Dual MIT/GPL" so it can use GPL-only kernel symbols |
+| Workflow | Small PRs (about 200 changed lines) that the owner reviews and merges with merge commits; stacked PRs for dependent work. Conventions are in `CONTRIBUTING.md` |
+| Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
+| Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
+| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
 
 ### 2.2 Decision log: alternatives considered
 
@@ -131,6 +138,14 @@ What the requirements mean here:
 | Repo location | A native Windows checkout | `~/src/hv` inside WSL2 | |
 | CI | Hosted + self-hosted | Hosted only; local only | |
 | License | MIT | MIT OR Apache-2.0; Apache-2.0 | |
+| Bare metal (2026-12-01) | A dedicated test machine | The development laptop first | Owner decision at kickoff (§3.3) |
+| Repository (2026-12-01) | Public `nanvix/hv` | A private personal repository | Owner decision; public repos also get free hosted CI minutes |
+| CI runners (2026-12-01) | Hosted only; Linux artifacts when their inputs change, and nightly | A self-hosted Windows runner on the laptop; Linux artifacts on every PR | QEMU/WHPX scenarios run locally |
+| PR workflow (2026-12-01) | PRs of about 200 lines; the owner merges them with merge commits | An `approved` label with the orchestrator merging; squash or rebase merges; a bot account for formal approvals; 400- or 600-line PRs | GitHub doesn't let an author approve their own PR, and the agents open PRs under the owner's account |
+| Verus bumps (2026-12-01) | Weekly, through a dedicated PR | Monthly; quarterly; on demand | The pin stays at the release `0.2026.11.29.f823b28`, not the rolling pre-release |
+| OpenVMM fork (2026-12-01) | The existing `nanvix/openvmm`, with `hv/...` branches | A private mirror; a separate public mirror | |
+| Proof/test layout (2026-12-01) | Per module (`foo/spec.rs`, `foo/proofs.rs`, `foo/tests.rs`) | Crate-level mirror trees | Child modules can see their parent's private items |
+| Architecture docs (2026-12-01) | The `docs/architecture/` directory | A single `docs/architecture.md` | Owner request |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -168,10 +183,10 @@ What the requirements mean here:
 
 | Tool | State |
 |---|---|
-| rustup / cargo | Installed. Default `stable` is 1.98.0. Also installed: 1.89, 1.93, 1.95.0, 1.97.1, 1.98.1, 1.99.1, **1.100.0** (the Verus pin), nightly-2026-07-09, nightly-2026-09-26. Targets on `stable`: x86_64-unknown-none, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-*. **Missing:** `x86_64-unknown-uefi`; the targets on 1.100.0 weren't checked |
-| Verus, Z3, verusfmt | Not installed |
-| QEMU | Not installed |
-| Windows Hypervisor Platform | `WinHvPlatform.dll` is present, so the feature is probably enabled. Confirm with an elevated `Get-WindowsOptionalFeature` |
+| rustup / cargo | Installed. Default `stable` is 1.98.0. Also installed: 1.89, 1.93, 1.95.0, 1.97.1, 1.98.1, 1.99.1, **1.100.0** (the Verus pin), nightly-2026-07-09, nightly-2026-09-26. Targets on `stable`: x86_64-unknown-none, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-*. **Missing:** `x86_64-unknown-uefi`; the targets on 1.100.0 weren't checked. *2026-12-01: `x86_64-unknown-none` and `x86_64-unknown-uefi` installed on 1.100.0* |
+| Verus, Z3, verusfmt | *2026-12-01:* Verus `0.2026.11.29.f823b28` with Z3 4.16.0, and verusfmt 0.7.4, under `%LOCALAPPDATA%\hv\tools\` (`docs/dev-setup.md`) |
+| QEMU | *2026-12-01:* 11.1.0 under `%LOCALAPPDATA%\hv\tools\qemu\`; an 11.2 build is preferred once its installer is published |
+| Windows Hypervisor Platform | *2026-12-01: functional.* `WHvGetCapability` reports the hypervisor present and `NestedVirtSupport=1`; `Win32_OptionalFeature` misreports the feature as disabled |
 | Docker Desktop | 29.7.2, Linux engine on WSL2 (kernel 6.18.58.1-microsoft-standard-WSL2), 20 CPUs, about 31 GiB (`.wslconfig`: memory 32 GiB, default VHD 256 GiB). Privileged containers not yet tested |
 | git, gh, Python | git, an authenticated `gh` CLI, Python 3.14 |
 | WSL2 | An Ubuntu distro exists but isn't used by this plan |
@@ -504,8 +519,8 @@ images/minimal/  images/windows/   # minimal CI child kernel + initramfs; Window
 packaging/rpm/                     # specs: kernel-hv, hvdrv-kmod, hv-tools, openvmm-hv
 tests/payloads/  tests/probes/  tests/scenarios/  # bare-metal test payloads; throwaway probes; QEMU scenario definitions
 docker/                            # pinned Azure Linux 4 build image (RPMs, OpenVMM, image tooling)
-tools/                             # setup-windows.ps1, install-verus.ps1, versions.toml, self-hosted runner setup
-docs/                              # PLAN (this file), architecture, threat-model, abi, verification, TRUSTED, testing,
+tools/                             # setup-windows.ps1, install-verus.ps1, versions.toml
+docs/                              # PLAN (this file), architecture/ (pages), threat-model, abi, verification, TRUSTED, testing,
                                    # bare-metal, dev-setup, nested-probe, r4l-notes, openvmm-integration, perf
 ```
 
@@ -587,7 +602,7 @@ docs/                              # PLAN (this file), architecture, threat-mode
   format: item, location, why it's trusted, how it's validated).
 - `cargo xtask trust-report` diffs that list in CI.
 - Per-crate rlimit budgets and proof-stability checks.
-- A pinned Verus release, bumped on a schedule through a dedicated "verus bump" PR, as VeriSMo does.
+- A pinned Verus release, bumped weekly through a dedicated "verus bump" PR, as VeriSMo does.
 
 ### 6.5 Verus usage notes
 - **Opt in per crate** with `[package.metadata.verus] verify = true` in its `Cargo.toml`. Other keys: `no_vstd`,
@@ -784,21 +799,21 @@ expected `isa-debug-exit` code.
 
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
-| 1 | `repo-scaffold` | Scaffolding the hv repository | M0 | — | pending |
-| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | pending |
-| 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | pending |
-| 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | pending |
-| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | pending |
-| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | pending |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | pending |
+| 1 | `repo-scaffold` | Scaffolding the hv repository | M0 | — | in progress |
+| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | in progress |
+| 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | in progress |
+| 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | in progress |
+| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | in progress |
+| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in progress |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in progress |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | pending |
-| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | pending |
+| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in progress |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | pending |
-| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | pending |
-| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | pending |
+| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | in progress |
+| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | in progress |
 | 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | pending |
 | 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | pending |
-| 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | pending |
+| 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | in progress |
 | 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | pending |
 | 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | pending |
 | 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | pending |
@@ -821,7 +836,7 @@ expected `isa-debug-exit` code.
 | 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | pending |
 | 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | pending |
 | 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | pending |
-| 38 | `baremetal-laptop` | Running hv on the laptop | M6 | `child-tests`, `crash-diagnostics` | pending |
+| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | pending |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
 | 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `child-tests`, `virt-arch-abstraction` | pending |
@@ -837,7 +852,7 @@ Every component lands with its proofs ("verified by default"). There is no separ
 | **M3** Azure Linux root | Azure Linux 4 boots under hv to `multi-user.target` with VT-d active; `root-azurelinux` and `root-dma-isolation` are green |
 | **M4** Root interface | `hvdrv` and `hvctl` run a test-payload child; `child-payload` is green |
 | **M5** Linux children | Several SMP Linux children, including Azure Linux guests, run concurrently; all child scenarios are green |
-| **M6** Performance, hv-resident interrupts, bare metal | The vLAPIC runs inside hv; there's a performance baseline and crash diagnostics; hv runs on the laptop with a Linux child |
+| **M6** Performance, hv-resident interrupts, bare metal | The vLAPIC runs inside hv; there's a performance baseline and crash diagnostics; hv runs on the bare-metal test machine with a Linux child |
 | **M7** Windows Server 2025 | A Windows Server 2025 child boots under hv; `windows-server` is green |
 | **M8** AMD | The SVM backend passes the scenarios through `child-linux` on AMD |
 
@@ -962,7 +977,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `design-docs` — Writing architecture and threat-model docs
 - **Depends on:** `repo-scaffold`
 - **Work:**
-  - `docs/architecture.md`: components; the boot flow; the root model, including the LAPIC, NMI, and MTRR
+  - `docs/architecture/`, a directory of pages with Mermaid diagrams (owner request, 2026-12-01): components;
+    the boot flow; the root model, including the LAPIC, NMI, and MTRR
     contracts; the world switch and run-loop protocol; the memory ownership, unmap, and deposit protocols;
     exits; interrupts, stages A and B; consoles.
   - `docs/threat-model.md`: the root is trusted; children are mutually distrusting; DMA, side channels, SMT.
@@ -989,18 +1005,19 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `ci-pipeline` — Setting up CI pipelines
 - **Depends on:** `xtask-build-test`, `verus-toolchain-spike`
 - **Work:**
-  - Create the GitHub repo (owner and name to confirm; default private `<gh-user>/hv`).
+  - ~~Create the GitHub repo.~~ Done: public `nanvix/hv`.
   - Actions on hosted Linux runners:
     - build all targets; clippy, fmt, and `verusfmt` checks;
     - `cargo verus verify` for all verified crates, with Verus cached;
     - host tests and the trust-report diff gate;
-    - RPMs and images built in the pinned Azure Linux 4 Docker image.
-  - Register a self-hosted Windows runner on the laptop, running as a service, with the labels
-    `self-hosted,windows,whpx,vmx` for the QEMU/WHPX scenarios. Document its setup.
+    - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
+      change, and nightly.
+  - No self-hosted runner (decision 2026-12-01): QEMU/WHPX scenarios run locally through `cargo xtask qemu`.
+    Evaluate whether hosted Linux runners with KVM can run the scenarios that don't need VT-x.
 - **Done when:**
   - The PR workflow is green.
   - The Linux-artifact job runs once `azurelinux-images` lands.
-  - The self-hosted runner runs `boot-smoke`.
+  - `boot-smoke` passes locally through `cargo xtask qemu`, and in CI if a hosted runner can run it.
 
 #### `azurelinux-images` — Building Azure Linux root and child images
 - **Depends on:** `dev-env-setup`
@@ -1241,7 +1258,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The `root-dma-isolation` negative test.
   - CPU offline/online, plus the reboot and poweroff paths.
 - **Done when:**
-  - `root-azurelinux` and `root-dma-isolation` pass on the self-hosted runner.
+  - `root-azurelinux` and `root-dma-isolation` pass locally through `cargo xtask qemu`.
   - CPU hotplug, reboot, and poweroff work.
 
 #### M4 — Root interface
@@ -1419,7 +1436,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - `hvctl log` streams the log ring.
   - The watchdog catches an induced hang.
 
-#### `baremetal-laptop` — Running hv on the laptop
+#### `baremetal-laptop` — Running hv on bare metal
+- **Target:** a dedicated Intel test machine, not the development laptop (owner decision 2026-12-01). The ID
+  stays as it is for continuity. The laptop-specific items below apply only when the test machine has
+  matching hardware.
 - **Depends on:** `child-tests`, `crash-diagnostics`
 - **Work:**
   - **USB image:** built by the Image Customizer and `xtask image`, holding an ESP (hvloader, `hv.elf`,
@@ -1459,7 +1479,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     with VNC, and input.
   - Image-prep docs (§8.3).
   - Install and boot under hv; run mixed Linux and Windows children.
-  - A nightly `windows-server` scenario on the self-hosted runner.
+  - A `windows-server` scenario, run locally (manually or on a schedule).
 - **Done when:**
   - A Windows Server 2025 child boots to login with disk and network under hv.
   - Mixed children run together.
@@ -1542,13 +1562,13 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 
 ## 11. Open items and assumptions to verify
 
-### 11.1 Decide with the user (at the start of the next session)
-1. The GitHub repository owner, name, and visibility (default: private `<gh-user>/hv`).
-2. The Verus pin: release `0.2026.11.29.f823b28` with Rust 1.100.0 (recommended) or the rolling pre-release, and
-   how often to bump it.
-3. Whether bare-metal testing on this development laptop is allowed (§3.3), or a dedicated machine should be used.
-4. Whether to upstream `virt_hv` to OpenVMM, and whether to propose `CONFIG_RUST=y` to Azure Linux.
-5. Later, before M7: the user supplies the Windows Server 2025 evaluation ISO.
+### 11.1 Decide with the user (resolved at kickoff, 2026-12-01, unless noted)
+1. GitHub repository: public `nanvix/hv`.
+2. Verus pin: the release `0.2026.11.29.f823b28` with Rust 1.100.0, bumped weekly.
+3. Bare-metal testing: not on the development laptop. A dedicated test machine is to be provided.
+4. Upstreaming `virt_hv` to OpenVMM and proposing `CONFIG_RUST=y` to Azure Linux: decide later. The OpenVMM
+   fork is the existing `nanvix/openvmm`.
+5. Still open, needed before M7: the user supplies the Windows Server 2025 evaluation ISO.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -1632,7 +1652,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('nested-vmx-probe','Probing nested VMX (hard gate)','HARD GATE for M2: a UEFI probe proving nested VT-x under QEMU/WHPX, with results in docs/nested-probe.md. Details: docs/PLAN.md section 9.4.'),
 ('design-docs','Writing architecture and threat-model docs','docs/architecture.md, threat-model.md, abi.md draft, testing.md, bare-metal.md and the TRUSTED.md template. Details: docs/PLAN.md section 9.4.'),
 ('spec-model','Defining hardware and abstract specs','hv-hwspec trusted hardware models and the hv-spec abstract model with theorem statements T1 to T9. Details: docs/PLAN.md section 9.4.'),
-('ci-pipeline','Setting up CI pipelines','GitHub repo and Actions: hosted build, verify, tests and Linux artifacts; self-hosted Windows WHPX runner for QEMU scenarios. Details: docs/PLAN.md section 9.4.'),
+('ci-pipeline','Setting up CI pipelines','GitHub Actions on hosted runners: build, verify, tests and the trust-report gate on every PR; Linux artifacts when their inputs change and nightly. Details: docs/PLAN.md section 9.4.'),
 ('azurelinux-images','Building Azure Linux root and child images','Azure Linux 4 build container, kernel-hv RPMs with CONFIG_RUST=y, Image Customizer root disk and child images, minimal CI child. Details: docs/PLAN.md section 9.4.'),
 ('r4l-module-spike','Spiking the Rust-for-Linux module','Build and load a minimal Rust-for-Linux module against kernel-hv; compile hv-abi under both rustc versions; document gaps. Details: docs/PLAN.md section 9.4.'),
 ('openvmm-backend-spike','Spiking the OpenVMM virt_hv backend','Study the OpenVMM virt traits, build a virt_hv skeleton on a stub libhv, and write the ABI requirements for hv-abi-v0. Details: docs/PLAN.md section 9.4.'),
