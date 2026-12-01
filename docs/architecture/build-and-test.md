@@ -1,0 +1,137 @@
+# Build and test
+
+Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, and `ci-pipeline` entries in §9.4.
+Setup steps are in `docs/dev-setup.md`, and the test inventory is in [testing.md](../testing.md).
+
+hv is developed on Windows 11. Everything that targets Windows or bare metal builds natively there, and everything
+that targets Linux builds in a pinned Azure Linux 4 container. One tool, `cargo xtask`, drives both.
+
+## Build topology
+
+```mermaid
+flowchart LR
+    subgraph WIN["Windows 11 development host"]
+        XT["cargo xtask"]
+        RV["Rust and Verus:<br/>hv, hvloader, xtask"]
+        Q["QEMU with WHPX"]
+        subgraph DOCKER["Docker Desktop, Linux engine"]
+            BC["Pinned Azure Linux 4<br/>build container"]
+            IC["Image Customizer<br/>(privileged container)"]
+        end
+    end
+    XT --> RV
+    XT --> BC
+    XT --> IC
+    XT --> Q
+    BC -- "RPMs: kernel-hv, hvdrv-kmod,<br/>hv-tools, openvmm-hv" --> IC
+    IC -- "root disk, child images" --> Q
+    RV -- "hvloader, hv, ESP image" --> Q
+```
+
+- **Native builds:** hv, hvloader, and xtask build with Rust 1.100.0, the toolchain of the pinned Verus release,
+  which also runs natively. Bare-metal targets link with `rust-lld`.
+- **Container builds:** `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build only inside the
+  pinned container, locally and in CI alike. Sources are mounted read-only, build trees stay in named Docker
+  volumes, and only the outputs cross over to Windows, because bind mounts from NTFS are slow.
+- **Pins:** every external version is pinned in one place.
+
+## Nesting levels
+
+```mermaid
+flowchart TB
+    subgraph L0["L0: Windows 11 with Hyper-V"]
+        subgraph L1["L1: a QEMU/WHPX VM: q35, OVMF, intel-iommu, NVMe disks, two serial ports"]
+            HV["hv"]
+            subgraph L2["L2: partitions"]
+                R["The root: Azure Linux 4"]
+                C["Children"]
+            end
+        end
+    end
+    HV --> R
+    HV --> C
+```
+
+- hv runs at L1 and reads the VMX capabilities that Hyper-V exposes, not QEMU's. The root and the children both run
+  at L2. WHPX supports nested virtualization on the development host.
+- Expected under nesting: EPT, VPID, unrestricted guest, and MSR bitmaps. Not known until `nested-vmx-probe`:
+  APICv, posted interrupts, VMCS shadowing, the preemption timer, wait-for-SIPI, and `intel-iommu` under WHPX.
+  hv's fallbacks cover the gaps, such as running without APICv or intercepting the ICR.
+- `nested-vmx-probe` is a hard gate before M2. If something essential fails, the fallback is a bare-metal Linux
+  KVM host.
+- QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
+  scalar MMIO accesses.
+- QEMU's software emulator (TCG) can't emulate VT-x. Once the SVM backend exists, TCG with SVM may run AMD
+  scenarios, after its own probe.
+
+## The scenario framework
+
+```mermaid
+flowchart LR
+    DEF["Scenario definition: QEMU arguments,<br/>expected serial markers, timeout, exit code"]
+    X["cargo xtask qemu"]
+    ESP["ESP image"]
+    IMG["Root disk image"]
+    QEMU["QEMU/WHPX"]
+    LOGS["Serial logs:<br/>hv on COM1, the root on COM2"]
+    EXIT["Exit code from<br/>the isa-debug-exit device"]
+    V["Pass or fail"]
+    DEF --> X
+    X -- "builds" --> ESP
+    X -- "runs" --> QEMU
+    ESP --> QEMU
+    IMG --> QEMU
+    QEMU --> LOGS --> V
+    QEMU --> EXIT --> V
+    X -- "timeout" --> V
+```
+
+A scenario passes when its markers appear in the serial logs and QEMU exits with the expected code before the
+timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
+`(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container.
+
+## CI topology
+
+```mermaid
+flowchart LR
+    PR["Pull request or push"]
+    NIGHT["Nightly schedule"]
+    subgraph HOSTED["GitHub-hosted Linux runners"]
+        B["Build all targets;<br/>fmt, clippy, verusfmt"]
+        VER["Verus verification, cached"]
+        UT["Host tests;<br/>the trust-report gate"]
+        LA["RPMs and images<br/>in the pinned container"]
+    end
+    subgraph LOCAL["Development host"]
+        SC["QEMU/WHPX scenarios<br/>through cargo xtask qemu"]
+    end
+    PR --> B
+    PR --> VER
+    PR --> UT
+    PR -- "when container, packaging,<br/>or image inputs change" --> LA
+    NIGHT --> LA
+    SC -. "results reported<br/>in the PR body" .-> PR
+```
+
+- Every PR builds, lints, verifies, and tests on hosted runners, and the trust-report gate fails if the trusted
+  base changes without a matching TRUSTED.md entry.
+- Linux artifacts build when their inputs change, and nightly.
+- There's no self-hosted runner. The QEMU/WHPX scenarios run locally, and PRs report their results under "How
+  verified".
+
+## Design rationale
+
+- **Windows-native QEMU with WHPX** (PLAN.md §2.2), rather than WSL2 with KVM: the development host runs Windows 11,
+  and Hyper-V provides nested VT-x to QEMU.
+- **A pinned container for Linux builds,** rather than artifacts built only in CI: the same image produces the same
+  artifacts locally and in CI.
+- **Hosted runners only:** every PR gets builds, proofs, and tests. The scenarios need nested VT-x, which hosted
+  runners don't offer, so they run on the development host.
+
+## Open points
+
+- The `nested-vmx-probe` results: the go/no-go for M2, and the fallbacks it requires.
+- Whether hosted Linux runners with KVM can run the scenarios that don't need nested VT-x (`ci-pipeline`).
+- The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
+
+Related: [verification](verification.md), [root-side software](root-software.md), [testing](../testing.md).
