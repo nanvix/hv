@@ -5,9 +5,9 @@ Sets up or checks the hv development environment on Windows (docs/dev-setup.md).
 
 .DESCRIPTION
 Without -Check, installs whatever is missing (the Rust toolchain and targets, Verus and verusfmt,
-and QEMU) and then runs the checks. With -Check, only runs the checks. Either way it prints a table
-of the checks and exits non-zero if any of them fails. Nothing here needs admin rights; a failing
-check names the action to take.
+QEMU, the pinned Docker images, and the clone's git line-ending config) and then runs the checks.
+With -Check, only runs the checks. Either way it prints a table of the checks and exits non-zero if
+any of them fails. Nothing here needs admin rights; a failing check names the action to take.
 
 .EXAMPLE
 tools\setup-windows.ps1 -Check
@@ -26,6 +26,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $repo 'target\setup-check'
 $rust = Get-HvPin rust toolchain -Versions $versions
 $targets = 'x86_64-unknown-none', 'x86_64-unknown-uefi'
+$buildImage = "$(Get-HvPin azurelinux build-image -Versions $versions)@$(Get-HvPin azurelinux build-image-digest -Versions $versions)"
+$images = $buildImage, (Get-HvPin azurelinux image-customizer -Versions $versions)
 
 function Invoke-Native([string] $Exe, [string[]] $Arguments) {
     # Native stderr must not turn into terminating errors, which Windows PowerShell 5.1 does with
@@ -169,6 +171,44 @@ function Test-Ovmf {
     throw "OVMF didn't reach the UEFI shell under WHPX ($why): $((Get-Content -Raw -LiteralPath $stderr) -replace '\s+', ' ')"
 }
 
+function Test-Docker {
+    $result = Invoke-Native docker 'version', '--format', '{{.Server.Os}} {{.Server.Version}}'
+    if ($result.ExitCode -ne 0) {
+        throw "the Docker engine doesn't respond; start Docker Desktop: $($result.Output)"
+    }
+    if ($result.Output -notmatch '^linux ') {
+        throw "Docker runs the $($result.Output) engine; switch Docker Desktop to Linux containers"
+    }
+    "Linux engine $($result.Output -replace '^linux ', '')"
+}
+
+function Test-DockerImages {
+    $missing = $images | Where-Object { (Invoke-Native docker 'image', 'inspect', $_).ExitCode -ne 0 }
+    if ($missing) {
+        throw "not pulled: $($missing -join ', '); run tools\setup-windows.ps1 to pull them"
+    }
+    "pulled $(($images -replace '@.*$', ' (by digest)') -join ' and ')"
+}
+
+function Test-LoopDevice {
+    # The build image has no losetup, so the throwaway container installs it first.
+    $script = 'dnf5 install -y -q --setopt=install_weak_deps=False util-linux-core >/dev/null 2>&1 && ' +
+        'truncate -s 16M /tmp/loop.img && dev=$(losetup --find --show /tmp/loop.img) && losetup --detach $dev && echo $dev'
+    $result = Invoke-Native docker 'run', '--rm', '--privileged', '--name', "hv-setup-check-$PID", $buildImage, 'sh', '-c', $script
+    if ($result.ExitCode -ne 0 -or $result.Output -notmatch '/dev/loop\d+') {
+        throw "a privileged container can't attach a loop device; allow privileged containers in Docker Desktop: $($result.Output)"
+    }
+    "a privileged $($buildImage -replace '@.*$', '') container attached and detached $($Matches[0])"
+}
+
+function Test-GitConfig {
+    $value = (Invoke-Native git '-C', $repo, 'config', '--local', '--get', 'core.autocrlf').Output
+    if ($value -ne 'false') {
+        throw "core.autocrlf is '$value' in the clone's config; run tools\setup-windows.ps1 to set it to false"
+    }
+    'core.autocrlf = false in the clone, so .gitattributes alone decides line endings'
+}
+
 function Install-Missing {
     $installed = Get-RustTargets
     if ($null -eq $installed) {
@@ -188,6 +228,15 @@ function Install-Missing {
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
+    foreach ($image in $images) {
+        if ((Invoke-Native docker 'image', 'inspect', $image).ExitCode -ne 0) {
+            & docker pull $image
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "docker pull $image failed; the checks below say why"
+            }
+        }
+    }
+    & git -C $repo config --local core.autocrlf false
 }
 
 if (-not $Check) {
@@ -207,6 +256,10 @@ $checks = [ordered]@{
     'verusfmt' = ${function:Test-Verusfmt}
     'QEMU' = ${function:Test-Qemu}
     'OVMF boot (WHPX)' = ${function:Test-Ovmf}
+    'Docker engine' = ${function:Test-Docker}
+    'Docker images' = ${function:Test-DockerImages}
+    'Privileged loop device' = ${function:Test-LoopDevice}
+    'Git line endings' = ${function:Test-GitConfig}
 }
 $failed = 0
 foreach ($name in $checks.Keys) {
