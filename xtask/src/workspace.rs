@@ -1,6 +1,7 @@
 //! The cargo workspace: its root and its member packages.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -17,9 +18,12 @@ pub struct Workspace {
 /// A workspace member.
 pub struct Package {
     pub name: String,
+    pub dir: PathBuf,
     /// The only target the package builds for (`[package.metadata.hv] target`); `None` for
     /// host packages.
     pub target: Option<String>,
+    /// Whether Verus verifies the package (`[package.metadata.verus] verify = true`).
+    pub verified: bool,
 }
 
 impl Workspace {
@@ -69,11 +73,32 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         .context("cargo metadata lists no packages")?;
     let package = |package: &Value| Package {
         name: package["name"].as_str().unwrap_or_default().to_owned(),
+        dir: Path::new(package["manifest_path"].as_str().unwrap_or_default())
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
         target: package["metadata"]["hv"]["target"]
             .as_str()
             .map(str::to_owned),
+        verified: package["metadata"]["verus"]["verify"] == true,
     };
     Ok(packages.iter().map(package).collect())
+}
+
+/// The Rust source files under `dir`, except build outputs, sorted.
+pub fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_dir() && !path.ends_with("target") {
+            files.extend(rust_files(&path)?);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]
