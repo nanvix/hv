@@ -1,0 +1,54 @@
+//! `cargo xtask build`: the bare-metal images.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+use crate::process;
+use crate::workspace::Workspace;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Build with the release profile
+    #[arg(long)]
+    pub release: bool,
+}
+
+pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
+    for image in build(workspace, args.release)?.values() {
+        println!("{}", image.display());
+    }
+    Ok(())
+}
+
+/// Builds every bare-metal package for its target, and returns the images by package name.
+pub fn build(workspace: &Workspace, release: bool) -> Result<BTreeMap<String, PathBuf>> {
+    let profile = if release { "release" } else { "dev" };
+    let mut images = BTreeMap::new();
+    for (package, target) in workspace.bare_metal() {
+        let mut cargo = workspace.cargo();
+        cargo.args(["build", "--package", &package.name, "--target", target]);
+        cargo.args([
+            "--profile",
+            profile,
+            "--message-format=json-render-diagnostics",
+        ]);
+        let image = executable(&process::stdout(&mut cargo)?)
+            .with_context(|| format!("cargo built no executable for {}", package.name))?;
+        images.insert(package.name.clone(), image);
+    }
+    Ok(images)
+}
+
+/// The last executable that the JSON messages of `cargo build` report.
+fn executable(messages: &[u8]) -> Option<PathBuf> {
+    messages
+        .split(|&byte| byte == b'\n')
+        .rev()
+        .find_map(|line| {
+            let message: Value = serde_json::from_slice(line).ok()?;
+            message["executable"].as_str().map(PathBuf::from)
+        })
+}

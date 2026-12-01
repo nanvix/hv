@@ -13,5 +13,9 @@ name = "hv"
 test = false
 bench = false
 
+# `cargo xtask build` builds this package for this target only.
+[package.metadata.hv]
+target = "x86_64-unknown-none"
+
 [lints]
 workspace = true
