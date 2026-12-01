@@ -1,0 +1,18 @@
+[package]
+name = "hv-spec"
+description = "hv's abstract system model and the statements of its top-level theorems (Verus specs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true
