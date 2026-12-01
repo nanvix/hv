@@ -1,0 +1,8 @@
+[alias]
+xtask = "run --package xtask --"
+
+[target.x86_64-unknown-none]
+linker = "rust-lld"
+
+[target.x86_64-unknown-uefi]
+linker = "rust-lld"
