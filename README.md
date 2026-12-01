@@ -8,6 +8,9 @@ Linux first, then Windows Server 2025.
 - Plan and status: [docs/PLAN.md](docs/PLAN.md)
 - Architecture: [docs/architecture/](docs/architecture/)
 
+OpenVMM, the VMM that runs hv's children, is the `third_party/openvmm` submodule: clone with
+`git clone --recurse-submodules`, or run `git submodule update --init` in an existing clone.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). `hvdrv`, the Linux kernel module, is dual-licensed MIT/GPL.
