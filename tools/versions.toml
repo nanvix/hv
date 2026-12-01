@@ -16,6 +16,21 @@ bindgen-cli = "0.72.1"
 version = "0.2026.11.29.f823b28"
 release-tag = "release/0.2026.11.29.f823b28"
 rust-toolchain = "1.100.0"
+# Release assets; tools/install-verus.ps1 extracts the Windows one to <tools>\verus\<version>\.
+windows-asset = "verus-0.2026.11.29.f823b28-x86-win.zip"
+windows-sha256 = "40e564b0cb5d2407185a1f0a8c5598734ca2c13878284b53b055fe9cc13002e4"
+linux-asset = "verus-0.2026.11.29.f823b28-x86-linux.zip"
+linux-sha256 = "1cb9ec46bb68674a46697f1abb50b2471eda7bd91604cc5fca616821678acb16"
+# The Z3 version bundled in the release.
+z3 = "4.16.0"
+
+[verusfmt]
+# Release binaries from https://github.com/verus-lang/verusfmt (tag v<version>).
+version = "0.7.4"
+windows-asset = "verusfmt-x86_64-pc-windows-msvc.zip"
+windows-sha256 = "7979a8ee93485379af7d5970d5975cc10f923c2c059096cd658bf08c6352bc60"
+linux-asset = "verusfmt-x86_64-unknown-linux-gnu.tar.xz"
+linux-sha256 = "bbc5cb02c01efeaf9e66c93443ae782b11c5d8fd88c67d558c23216222971f4f"
 
 [qemu]
 # QEMU for Windows (https://qemu.weilnetz.de/w64/). An 11.2 build (installer 20261130 or later) is
