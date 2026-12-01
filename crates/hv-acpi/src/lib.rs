@@ -10,6 +10,7 @@
 pub mod bytes;
 pub mod records;
 pub mod rsdp;
+pub mod rsdt;
 pub mod sdt;
 #[cfg(test)]
 mod testing;
