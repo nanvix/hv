@@ -1,0 +1,26 @@
+//! Verified parsers for the ACPI tables that hv reads at boot.
+//!
+//! Every parser is a pure function over a byte slice that the caller maps from physical memory. Verus
+//! proves that the parsers never read outside the slice or past a table's `Length`, that they check
+//! checksums, and that they can't panic or overflow. The `spec` submodule of each table describes the
+//! table's layout (ACPI 6.5, and the VT-d specification for the DMAR), and every parser returns
+//! exactly the values that layout places in the bytes.
+#![cfg_attr(not(test), no_std)]
+
+pub mod bytes;
+pub mod sdt;
+#[cfg(test)]
+mod testing;
+
+use vstd::prelude::*;
+
+verus! {
+
+/// Why a table or structure was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The bytes end before the structure does.
+    Truncated,
+}
+
+} // verus!
