@@ -1,0 +1,177 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+Sets up or checks the hv development environment on Windows (docs/dev-setup.md).
+
+.DESCRIPTION
+Without -Check, installs whatever is missing (the Rust toolchain and targets, and Verus and
+verusfmt) and then runs the checks. With -Check, only runs the checks. Either way it prints a table
+of the checks and exits non-zero if any of them fails. Nothing here needs admin rights; a failing
+check names the action to take.
+
+.EXAMPLE
+tools\setup-windows.ps1 -Check
+#>
+[CmdletBinding()]
+param(
+    [switch] $Check,
+    [string] $ToolsRoot = (Join-Path $env:LOCALAPPDATA 'hv\tools'),
+    [string] $DownloadDir = (Join-Path $env:LOCALAPPDATA 'hv\downloads')
+)
+
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'HvTools.psm1') -Force
+$versions = Read-HvVersions
+$repo = Split-Path -Parent $PSScriptRoot
+$work = Join-Path $repo 'target\setup-check'
+$rust = Get-HvPin rust toolchain -Versions $versions
+$targets = 'x86_64-unknown-none', 'x86_64-unknown-uefi'
+
+function Invoke-Native([string] $Exe, [string[]] $Arguments) {
+    # Native stderr must not turn into terminating errors, which Windows PowerShell 5.1 does with
+    # $ErrorActionPreference = 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    $output = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String
+    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output.Trim() }
+}
+
+function Get-ToolExe([string] $Tool, [string] $RelativePath) {
+    $exe = Join-Path (Get-HvToolDir $Tool -ToolsRoot $ToolsRoot -Versions $versions) $RelativePath
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw "$exe is missing; run tools\setup-windows.ps1 to install it"
+    }
+    $exe
+}
+
+function Test-Whp {
+    if (-not ('HvSetup.WinHv' -as [type])) {
+        Add-Type -Namespace HvSetup -Name WinHv -MemberDefinition @'
+[DllImport("WinHvPlatform.dll")]
+public static extern int WHvGetCapability(uint code, byte[] buffer, uint size, out uint written);
+'@
+    }
+    $enable = 'enable it from an elevated prompt and reboot: DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All'
+    $buffer = New-Object byte[] 24
+    $written = [uint32] 0
+    try {
+        $hr = [HvSetup.WinHv]::WHvGetCapability(0, $buffer, 4, [ref] $written)
+    } catch {
+        throw "WinHvPlatform.dll can't be used ($($_.Exception.GetBaseException().Message)); $enable"
+    }
+    if ($hr -ne 0 -or [BitConverter]::ToUInt32($buffer, 0) -ne 1) {
+        throw "WHvGetCapability(HypervisorPresent) reports no hypervisor (0x$($hr.ToString('X8'))); $enable"
+    }
+    # WHV_PROCESSOR_FEATURES_BANKS: BanksCount, then Bank0 at offset 8 and Bank1 at offset 16.
+    $buffer = New-Object byte[] 24
+    $buffer[0] = 2
+    $hr = [HvSetup.WinHv]::WHvGetCapability(0x1006, $buffer, 24, [ref] $written)
+    if ($hr -ne 0 -or ([BitConverter]::ToUInt64($buffer, 16) -band 0x40) -eq 0) {
+        throw "WHvGetCapability(ProcessorFeaturesBanks) doesn't report NestedVirtSupport (0x$($hr.ToString('X8')))"
+    }
+    'hypervisor present, NestedVirtSupport = 1'
+}
+
+function Get-RustTargets {
+    # Returns $null if the toolchain is missing; rustup target list would install it automatically.
+    if ((Invoke-Native rustup 'toolchain', 'list').Output -notmatch "(?m)^$([regex]::Escape($rust))-") {
+        return $null
+    }
+    (Invoke-Native rustup 'target', 'list', '--installed', '--toolchain', $rust).Output -split '\r?\n'
+}
+
+function Test-Rust {
+    $installed = Get-RustTargets
+    if ($null -eq $installed) {
+        throw "rustup has no $rust toolchain; run tools\setup-windows.ps1 to install it"
+    }
+    $missing = $targets | Where-Object { $installed -notcontains $_ }
+    if ($missing) {
+        throw "the $rust toolchain lacks the targets $($missing -join ', '); run tools\setup-windows.ps1 to add them"
+    }
+    "$rust with $($targets -join ' and ')"
+}
+
+function Test-Verus {
+    $exe = Get-ToolExe verus 'verus-x86-win\verus.exe'
+    $version = Get-HvPin verus version -Versions $versions
+    if ((Invoke-Native $exe '--version').Output -notmatch "Version: $([regex]::Escape($version))\s") {
+        throw "verus --version doesn't report $version"
+    }
+    $z3 = Get-HvPin verus z3 -Versions $versions
+    if ((Invoke-Native (Get-ToolExe verus 'verus-x86-win\z3.exe') '--version').Output -notmatch "Z3 version $([regex]::Escape($z3))\s") {
+        throw "the bundled z3 --version doesn't report $z3"
+    }
+    $result = Invoke-Native $exe (Join-Path $work 'hello.rs')
+    if ($result.ExitCode -ne 0 -or $result.Output -notmatch 'verification results:: (\d+) verified, 0 errors') {
+        throw "the hello-world proof doesn't verify: $($result.Output)"
+    }
+    "$version with Z3 $z3; the hello-world proof verifies"
+}
+
+function Test-Verusfmt {
+    $exe = Get-ToolExe verusfmt 'verusfmt.exe'
+    $version = Get-HvPin verusfmt version -Versions $versions
+    if ((Invoke-Native $exe '--version').Output -ne "verusfmt $version") {
+        throw "verusfmt --version doesn't report $version"
+    }
+    $result = Invoke-Native $exe '--check', (Join-Path $work 'hello.rs')
+    if ($result.ExitCode -ne 0) {
+        throw "verusfmt --check rejects the hello-world proof: $($result.Output)"
+    }
+    "$version; accepts the hello-world proof"
+}
+
+function Install-Missing {
+    $installed = Get-RustTargets
+    if ($null -eq $installed) {
+        # Without arguments, rustup installs the toolchain that rust-toolchain.toml names, with its
+        # components and targets.
+        Push-Location -LiteralPath $repo
+        & rustup toolchain install --no-self-update
+        Pop-Location
+    } else {
+        $missing = @($targets | Where-Object { $installed -notcontains $_ })
+        if ($missing) {
+            & rustup target add --toolchain $rust @missing
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "rustup couldn't install the $rust toolchain and its targets"
+    }
+    & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
+}
+
+if (-not $Check) {
+    Install-Missing
+}
+
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+$hello = "use vstd::prelude::*;`n`nverus! {`n`nfn max(a: u64, b: u64) -> (r: u64)`n    ensures`n" +
+    "        r >= a && r >= b,`n        r == a || r == b,`n{`n    if a >= b {`n        a`n    } else {`n" +
+    "        b`n    }`n}`n`nfn main() {`n    let m = max(1, 2);`n    assert(m == 2);`n}`n`n} // verus!`n"
+[IO.File]::WriteAllText((Join-Path $work 'hello.rs'), $hello)
+
+$checks = [ordered]@{
+    'Windows Hypervisor Platform' = ${function:Test-Whp}
+    'Rust toolchain' = ${function:Test-Rust}
+    'Verus' = ${function:Test-Verus}
+    'verusfmt' = ${function:Test-Verusfmt}
+}
+$failed = 0
+foreach ($name in $checks.Keys) {
+    try {
+        $detail = & $checks[$name]
+        $status, $color = 'ok', 'Green'
+    } catch {
+        $detail = $_.Exception.Message
+        $status, $color = 'FAIL', 'Red'
+        $failed++
+    }
+    Write-Host ('{0,-28} ' -f $name) -NoNewline
+    Write-Host ('{0,-5}' -f $status) -ForegroundColor $color -NoNewline
+    Write-Host " $detail"
+}
+if ($failed) {
+    Write-Host "$failed check(s) failed." -ForegroundColor Red
+    exit 1
+}
