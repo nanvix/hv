@@ -1,0 +1,16 @@
+# Build outputs
+target/
+
+# Disk images, ISOs, firmware, packages, and archives are never committed
+*.img
+*.iso
+*.raw
+*.qcow2
+*.vhd
+*.vhdx
+*.vmdk
+*.fd
+*.rpm
+*.zip
+*.tar
+*.tar.*

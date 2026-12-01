@@ -1,0 +1,32 @@
+# Single source of truth for pinned external versions (docs/PLAN.md section 7.2).
+# Change pins only through a dedicated PR, and record the date they were verified.
+# Verified: 2026-12-01.
+
+[rust]
+# hv, hvloader, xtask, and the root user-space tools. Matches the Verus release's toolchain.
+toolchain = "1.100.0"
+
+[rust-kernel]
+# hvdrv and kernel-hv: must be identical to the Azure Linux 4 kernel's Rust toolchain.
+toolchain = "1.94.1"
+llvm = "21.1.8"
+
+[verus]
+version = "0.2026.11.29.f823b28"
+release-tag = "release/0.2026.11.29.f823b28"
+rust-toolchain = "1.100.0"
+
+[qemu]
+# QEMU for Windows (https://qemu.weilnetz.de/w64/). An 11.2 build (installer 20261130 or later) is
+# preferred; 11.1.0 is acceptable to start. dev-env-setup pins the exact build.
+version = "11.1.0"
+installer = "qemu-w64-setup-20260811.exe"
+
+[azurelinux]
+# Build container for RPMs, OpenVMM, and image tooling (floating tag: 4).
+build-image = "mcr.microsoft.com/azurelinux/core:4-2026113001"
+# Image Customizer input (OCI artifact).
+base-image = "mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001"
+image-customizer = "mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3"
+# The exact kernel version comes from the Azure Linux 4 repository at build time.
+kernel-series = "6.18"
