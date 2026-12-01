@@ -18,6 +18,7 @@ verus! {
 pub struct FrameBitmap {
     words: Vec<u64>,
     frames: usize,
+    free: usize,
 }
 
 impl FrameBitmap {
@@ -26,13 +27,14 @@ impl FrameBitmap {
         ensures
             bitmap.wf(),
             bitmap@ == Seq::new(frames as nat, |_i: int| false),
+            spec::num_free(bitmap@) == frames,
     {
         let rem = frames % 64;
         let mut words = vec![0u64; frames / 64];
         if rem != 0 {
             words.push(u64::MAX << (rem as u64));
         }
-        let bitmap = FrameBitmap { words, frames };
+        let bitmap = FrameBitmap { words, frames, free: frames };
         proof {
             proofs::lemma_new(bitmap);
         }
@@ -45,6 +47,16 @@ impl FrameBitmap {
             n == self@.len(),
     {
         self.frames
+    }
+
+    /// The number of free frames.
+    pub fn free_count(&self) -> (n: usize)
+        requires
+            self.wf(),
+        ensures
+            n == spec::num_free(self@),
+    {
+        self.free
     }
 
     /// Whether `frame` is allocated.
@@ -72,6 +84,7 @@ impl FrameBitmap {
                     &&& f < old(self)@.len()
                     &&& !old(self)@[f as int]
                     &&& final(self)@ == old(self)@.update(f as int, true)
+                    &&& spec::num_free(final(self)@) == spec::num_free(old(self)@) - 1
                 },
                 None => {
                     &&& forall|i: int| 0 <= i < old(self)@.len() ==> old(self)@[i]
@@ -86,6 +99,7 @@ impl FrameBitmap {
             proofs::lemma_lowest_free_bit(*self, w as int);
         }
         self.words[w] = word | (1u64 << bit);
+        self.free -= 1;
         proof {
             proofs::lemma_alloc(*old(self), *self, w as int, bit);
         }
@@ -101,11 +115,14 @@ impl FrameBitmap {
         ensures
             final(self).wf(),
             final(self)@ == old(self)@.update(frame as int, false),
+            spec::num_free(final(self)@) == spec::num_free(old(self)@) + 1,
     {
         proof {
             proofs::lemma_frame_word(*self, frame as int);
+            proofs::lemma_allocated_frame(*self, frame as int);
         }
         self.words[frame / 64] &= !(1u64 << (frame % 64) as u64);
+        self.free += 1;
         proof {
             proofs::lemma_free(*old(self), *self, frame as int);
         }
@@ -121,6 +138,12 @@ impl FrameBitmap {
                 None => forall|i: int| 0 <= i < self@.len() ==> self@[i],
             },
     {
+        if self.free == 0 {
+            proof {
+                proofs::lemma_none_free(*self);
+            }
+            return None;
+        }
         let mut w = 0;
         while w < self.words.len()
             invariant
