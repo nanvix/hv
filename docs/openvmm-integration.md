@@ -245,3 +245,90 @@ wait-for-SIPI activity state for children. APs start in wait-for-SIPI.
 hypercall from any thread, hv delivers them (posted interrupts, or an IPI to the CPU that runs
 the VP), halted VPs wait in hvdrv instead of the VMM, the APIC exits stop, and the APIC state
 moves into `GetVpState`. `virt_hv` picks the stage with a partition creation flag.
+
+## 6. Hypercalls
+
+These are the root-only calls that `virt_hv` needs, through `libhv` and hvdrv (PLAN §4.8 lists
+the v0 set). Inputs and outputs are semantic; "rep" marks a batched call with continuation.
+
+**Discovery and partitions:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `GetCapabilities` | none | hv version; feature flags (stage B vLAPIC, `TranslateGva`); maximum VPs; the guest physical address width; the TSC frequency; the XSAVE features and compacted size | `Hypervisor::new_partition`, reference time (§9) |
+| `GetSupportedCpuid` | none (rep) | the CPUID results hv can virtualize for a child: leaf, subleaf (or "any"), EAX–EDX | `Hypervisor::new_partition` |
+| `CreatePartition` | VP count; the APIC stage (VMM's APIC or hv's vLAPIC) | partition ID | `Hypervisor::new_partition` |
+| `SetVpCpuid` | partition, VP index, CPUID results (rep) | none | `ProtoPartition::build` |
+| `FinalizePartition` | partition | none | `ProtoPartition::build` |
+| `DeletePartition` | partition | none | dropping the partition |
+
+- `GetSupportedCpuid` plays the role of `KVM_GET_SUPPORTED_CPUID`. hv leaves out VMX, PT, LBR,
+  the PMU, and every feature whose state it doesn't switch (PLAN §4.4).
+- CPUID is set per VP because leaf 1 (EBX bits 31:24) and leaves 0Bh and 1Fh (EDX) carry the VP's
+  APIC ID; `virt_kvm` patches those fields per VP in user mode, and `virt_hv` does the same.
+- `SetVpCpuid` fails on a feature that `GetSupportedCpuid` didn't report, so the policy can't
+  expose state that hv doesn't isolate. Leaves `4000_0000h`–`4000_00FFh` are the exception: for
+  a child they belong to the VMM, which puts the HV#1 leaves there (§9). hv's own discovery leaves
+  are visible to the root only.
+- `FinalizePartition` freezes the CPUID policy and the VP set. `DispatchVp` fails before it.
+- `DeletePartition` unmaps all guest memory (with the acked shootdown) and deletes the VPs.
+- Calls that need hv metadata pages fail with an out-of-memory status. hvdrv then deposits pages
+  and retries, so deposits and withdrawals stay invisible to OpenVMM.
+
+**Guest memory:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `MapGpaPages` | partition, start GPA, access (read, write, execute), root page frames (rep) | none | `PartitionMemoryMap::map_range` |
+| `UnmapGpaPages` | partition, start GPA, page count (rep) | none | `PartitionMemoryMap::unmap_range` |
+
+- `map_range` passes a VMM virtual range. hvdrv pins it (`pin_user_pages` with `FOLL_LONGTERM`)
+  and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
+  that overlaps an existing one fails.
+- `UnmapGpaPages` returns only after the acked TLB shootdown (T4); hvdrv unpins afterwards.
+  OpenVMM requires unmapping to succeed whenever it covers whole earlier mappings, so hv must not
+  need memory to unmap: it may use a large page only inside a single `MapGpaPages` range.
+- OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
+  it needs no `ProtectGpaPages`.
+
+**VPs:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `CreateVp` | partition, VP index, the frames of the VP's run page | none | `ProtoPartition::build` |
+| `DeleteVp` | partition, VP index | none | dropping the partition |
+| `DispatchVp` | partition, VP index (fast call from hvdrv, on the current CPU) | exit for the VMM, or interrupted | `Processor::run_vp` |
+| `GetVpRegisters` | partition, VP index, register names (rep) | 128-bit values | `AccessVpState`, INIT |
+| `SetVpRegisters` | partition, VP index, names and values (rep) | none | `AccessVpState`, INIT, the TPR |
+| `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
+| `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
+| `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege; set A/D bits) | result code, GPA | optional (§10) |
+| `AssertVirtualInterrupt` | partition, destination, vector, delivery and trigger mode | none | stage B only, from any thread |
+
+- The run page (§7) is two root pages that hvdrv pins and the VMM maps. It stays registered until
+  `DeleteVp`.
+- Register names use the TLFS numbering (`HV_REGISTER_NAME`), so `virt`'s `HvRegisterState`
+  conversions (`vmm_core/virt/src/x86/vp.rs`) work unchanged, as in `virt_mshv`.
+- `SetVpRegisters` validates every value against the VM-entry checks, reserved bits, and the CPUID
+  policy, and fails without applying a partial update.
+- hv's VP state is authoritative and the register page is a cache of it: before any
+  `Get/SetVpRegisters` or `Get/SetVpState`, hv applies the register page's dirty fields, and
+  afterwards it refreshes the page.
+- State types: `Xsave`, the compacted format, sized from CPUID leaf 0Dh as `virt` computes it
+  (`XsaveCapabilities::compact_len`); `Lapic` in stage B (§10).
+
+**Register names** that `virt`'s state elements use:
+
+| State element | Registers |
+|---|---|
+| `Registers` | RAX–R15, RIP, RFLAGS, CR0, CR2, CR3, CR4, CR8, EFER, CS, DS, ES, FS, GS, SS, TR, LDTR, GDTR, IDTR |
+| `Activity` | internal activity state, pending interruption, interrupt state, pending event |
+| `DebugRegisters` | DR0–DR3, DR6, DR7 |
+| `Xcr0`, `Xss`, `Pat`, `Tsc`, `TscAux`, `TscDeadline` | XFEM (XCR0), IA32_XSS, PAT, TSC, TSC_AUX, TSC deadline |
+| `Mtrrs` | the default type, the 11 fixed-range MTRRs, and 8 variable base and mask pairs |
+| `VirtualMsrs` | KERNEL_GS_BASE, SYSENTER_CS/ESP/EIP, STAR, LSTAR, CSTAR, SFMASK |
+| `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
+| Stage B | the APIC base |
+
+hv-side VP state that has no register name stays internal (VMCS-only fields, the XSAVE area, the
+run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or `ProtectGpaPages`.
