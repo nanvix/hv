@@ -7,6 +7,7 @@ Linux first, then Windows Server 2025.
 
 - Plan and status: [docs/PLAN.md](docs/PLAN.md)
 - Architecture: [docs/architecture/](docs/architecture/)
+- Development setup (Windows): [docs/dev-setup.md](docs/dev-setup.md)
 
 ## License
 
