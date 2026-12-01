@@ -3,6 +3,8 @@
 mod build;
 mod lint;
 mod process;
+mod tools;
+mod verify;
 mod workspace;
 
 use std::process::ExitCode;
@@ -28,6 +30,8 @@ enum Command {
     Test,
     /// Check formatting, and run clippy with -D warnings on every package for its target
     Lint,
+    /// Verify the Verus crates with cargo verus
+    Verify(verify::Args),
 }
 
 fn main() -> ExitCode {
@@ -46,5 +50,6 @@ fn run(command: Command) -> Result<()> {
         Command::Build(args) => build::run(&workspace, &args),
         Command::Test => process::run(&mut workspace.cargo_host("test")),
         Command::Lint => lint::run(&workspace),
+        Command::Verify(args) => verify::run(&workspace, &args),
     }
 }
