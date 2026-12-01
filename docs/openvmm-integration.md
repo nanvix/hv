@@ -425,3 +425,88 @@ header: the VP index, the instruction length, the access type, the execution sta
   emulated; OpenVMM treats it as a fatal error.
 - Debug exits for OpenVMM's debugger (`Processor::set_debug_state`) aren't in v0: `virt_hv`
   reports the debugger as unsupported.
+
+## 9. The HV#1 interface
+
+In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it doesn't offload it:
+
+- hv forwards every VMCALL from a child and the synthetic MSRs (`4000_0000h` and up) to the VMM.
+  `hv1_emulator` (`vm/hv1/hv1_emulator`) implements the guest OS ID, the hypercall page, the VP
+  index, the reference counter, the reference TSC page, the TSC frequency MSR, the VP assist page
+  (with lazy EOI), and the SynIC MSRs and synthetic timers. The hypercall page it writes contains a
+  `VMCALL` stub, which is why hv must forward VMCALL.
+- `hv1_hypercall` dispatches the hypercalls the VMM implements: `HvPostMessage` and
+  `HvSignalEvent` for VMBus, plus `HvGetVpIndexFromApicId` and `HvRetargetDeviceInterrupt`. Its
+  `X64RegisterIo` implements the calling convention over the register page: the control in RCX,
+  the input and output GPAs in RDX and R8, fast calls in RDX, R8, and XMM0–XMM5, the 32-bit
+  forms when `EFER.LMA` is clear, and RIP past `VMCALL`. Input and output pages go through
+  `GuestMemory`. The header's CPL lets the VMM refuse calls from user mode, as the TLFS requires.
+- The VMM builds the HV#1 CPUID leaves (`hv1_emulator::cpuid::make_hv_cpuid_leaves`) and pushes
+  them with the rest of the child's CPUID (§6). It advertises only what it emulates.
+- SynIC: VMBus posts messages through `virt::synic::Synic::post_message` into per-VP message
+  queues. The VP thread writes them into the guest's SIMP slots (through `GuestMemory`) and raises
+  the SINT through the user-mode APIC (`LocalApicSet::synic_interrupt`); EOM is an MSR write.
+  Monitor-page writes reach the emulator as memory intercepts on a read-only page.
+- Reference time: a valid reference TSC page needs guest time that follows the guest TSC. The
+  guest TSC is the host TSC plus the partition's TSC offset (the TSC state register), and hv
+  reports the TSC frequency (`GetCapabilities`). `virt_hv` then derives reference time from
+  `RDTSC` in user mode, and `hv1_emulator` publishes a TSC-backed page. Without it, guests fall
+  back to the reference counter MSR, which exits on every read.
+
+In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
+the APIC MSRs, synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls.
+Their state then moves into `GetVpState`, as in `virt_mshv`.
+
+## 10. Guest memory, GVA translation, and APIC state
+
+**Guest memory.** OpenVMM's `GuestMemory` (`vm/vmcore/guestmem`) reaches child RAM through the
+VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5). Devices, the loader, and
+the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM as
+write-back with IPAT clear, leaving the guest's PAT in effect. RAM is mapped before the guest runs,
+so `virt_hv` reports no memory-fault resolution, and the pages stay lockable for the overlay pages
+of `hv1_emulator`. MMIO is any GPA that isn't mapped; ROM and the monitor page are mapped
+read-only.
+
+**GVA translation.** The instruction emulator translates GVAs through
+`EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
+- For non-nested guests, `virt_mshv` and `virt_kvm` implement it in user mode with
+  `emulate_translate_gva`: a page-table walk over `GuestMemory`, with CR0, CR3, CR4, EFER, RFLAGS,
+  and SS from the register page, that also sets the accessed and dirty bits. `virt_hv` does the
+  same, so emulation needs no hypercall.
+- The memory intercept's GVA and GPA seed the emulator's translation cache, so most emulations
+  don't walk at all.
+- `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
+  verified walker (`guest-pt-walker`). `virt_hv` switches to it if the user-mode walk turns out to
+  disagree with hv's view.
+
+**APIC state transfer.**
+- Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
+  user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state.
+- Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `Lapic` type transfer the
+  xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
+  which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
+  register, and it's restored first because it selects the APIC mode, as in `virt_mshv`. The
+  timer's current count keeps changing unless partition time is frozen.
+
+## 11. Summary for hv-abi-v0
+
+What OpenVMM needs from hv:
+1. Exit messages and a register page in the TLFS layouts, and TLFS register names for
+   `Get/SetVpRegisters`.
+2. A two-page run page per VP, with `immediate_exit`, interrupt and NMI injection, and window
+   requests.
+3. A dispatch in hvdrv that returns `-EINTR` on `immediate_exit` or a pending signal, and loops
+   after exits that only a physical interrupt caused.
+4. Per-VP CPUID, limited to `GetSupportedCpuid`, with the hypervisor leaves owned by the VMM for
+   children.
+5. Unmapping that never fails for whole mappings and returns after the acked shootdown.
+6. Injection that hv validates at entry, re-injection of interrupted events by hv, and windows
+   on request.
+7. In stage A, forwarding of APIC MMIO, `IA32_APIC_BASE`, the x2APIC MSRs, the synthetic MSRs,
+   VMCALL, and HLT; in stage B, hv's vLAPIC and `AssertVirtualInterrupt`.
+8. The TSC frequency and a per-partition TSC offset, for reference time.
+
+Costs to expect in stage A: an IPI takes an MSR exit on the sender and a kick to the target; a
+wakeup from HLT costs one cancelled dispatch; every exit copies about 400 bytes of registers into
+the register page. `vlapic-hv` and the M7 fast paths remove the first two.
