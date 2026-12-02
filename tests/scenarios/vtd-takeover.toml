@@ -27,5 +27,5 @@ com1 = [
     "; VT-d faults: 1",
     "hv: DMA probe: the edu read the root's frame at 0x",
     "; VT-d faults: 0",
-    "hv: BootInfo v2",
+    "hv: BootInfo v3",
 ]
