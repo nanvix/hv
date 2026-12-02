@@ -76,9 +76,9 @@ chunks whose frames are contiguous and aligned (out of 2):
 | memfd, `MFD_HUGETLB` 2 MiB | 2 | 2 | 9 |
 
 - `pin_user_pages` returns whole 2 MiB folios from THP and from hugetlbfs, and `FOLL_LONGTERM` keeps
-  them here: the root has no CMA area (`kernel-hv` sets `CMA_SIZE_MBYTES=0`) and no movable zone,
-  so long-term pins migrate nothing. Where memory is movable, `FOLL_LONGTERM` migrates the pages
-  first, and they may lose their large pages.
+  them here: the root has no CMA area (`kernel-hv`'s configuration has `CMA_SIZE_MBYTES=0`) and no
+  movable zone, so long-term pins migrate nothing. Where memory is movable, `FOLL_LONGTERM`
+  migrates the pages first, and they may lose their large pages.
 - Shared memory (memfd) gets THP only when the root allows it
   (`/sys/kernel/mm/transparent_hugepage/shmem_enabled` set to `advise` or above); hugetlb always, if
   pages are reserved (`vm.nr_hugepages`). THP can fail under fragmentation; hugetlb can't, once
