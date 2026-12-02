@@ -25,12 +25,15 @@ unsafe extern "C" {
 /// Validates `boot`, which hvloader handed over at the address `boot_info`, or stops hv with the
 /// reason.
 pub fn validate(boot: &BootInfo, boot_info: u64) -> Layout {
+    let readable = readable(boot);
     let map = boot.memory_map;
-    // SAFETY: hvloader wrote the memory map there, and the entry page tables identity-map it.
-    let map = unsafe { bytes(map.base, map.size) };
+    // SAFETY: hvloader wrote the memory map there, and the entry page tables identity-map every
+    // byte below `readable`.
+    let map = unsafe { bytes(map.base, map.size, readable) };
     let cmdline = boot.root.cmdline;
-    // SAFETY: hvloader wrote the command line and its NUL there, identity-mapped.
-    let cmdline = unsafe { bytes(cmdline.base, cmdline.size.saturating_add(1)) };
+    // SAFETY: hvloader wrote the command line and its NUL there, and the entry page tables
+    // identity-map every byte below `readable`.
+    let cmdline = unsafe { bytes(cmdline.base, cmdline.size.saturating_add(1), readable) };
     let (start, end) = (&raw const __hv_start as u64, &raw const __hv_end as u64);
     match info::validate(
         boot,
@@ -52,15 +55,24 @@ fn frame_limit() -> u64 {
     1 << (bits.clamp(32, 52) - 12)
 }
 
-/// The `len` bytes at `base`: none if `base` is null or `len` is bogus, which validation rejects.
+/// The end of what hv reads of `boot`'s memory before validation: the entry identity map, which
+/// validation checks to stay in the lower half of the address space.
+fn readable(boot: &BootInfo) -> u64 {
+    boot.entry.identity_end.min(info::LOWER_HALF_END)
+}
+
+/// The `len` bytes at `base`: none if `base` is null, `len` is bogus, or the bytes don't all lie
+/// below `readable`, which validation then rejects.
 ///
 /// # Safety
 ///
-/// The bytes are mapped, and they stay unchanged for as long as the slice lives.
-unsafe fn bytes<'a>(base: u64, len: u64) -> &'a [u8] {
-    if base == 0 || len > MAX_BYTES {
+/// Every byte below `readable` is mapped, and the bytes stay unchanged for as long as the slice
+/// lives.
+unsafe fn bytes<'a>(base: u64, len: u64, readable: u64) -> &'a [u8] {
+    if base == 0 || len > MAX_BYTES || base.checked_add(len).is_none_or(|end| end > readable) {
         return &[];
     }
-    // SAFETY: the caller guarantees that the bytes are mapped and stay unchanged.
+    // SAFETY: the bytes lie below `readable`, without wrapping around, and the caller guarantees
+    // that those are mapped and stay unchanged.
     unsafe { slice::from_raw_parts(base as *const u8, len as usize) }
 }
