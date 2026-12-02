@@ -19,10 +19,11 @@ impl<B: ControlBlock> Record<B> {
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
-    /// off, and its task priority fits CR8.
+    /// off, with hv owning the child's bits of CR0 and CR4, and its task priority fits CR8.
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
+        &&& self.block.guest().child_owned()
         &&& self.cr8 < 16
     }
 
