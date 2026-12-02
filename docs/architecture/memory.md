@@ -50,20 +50,22 @@ go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it
 and entry 3 UC.
 
 What's verified:
-- `check` accepts exactly the layouts that `build` can map: aligned segments in one half of the canonical
-  addresses, outside the direct map, that don't overlap, with frames below MAXPHYADDR; and sorted, disjoint
-  ranges below MAXPHYADDR and the direct map's end. hv isn't verified, so `build` checks its layout itself.
+- `check` accepts exactly the layouts that `build` can map, and that keep W^X across aliases:
+  - aligned segments in one half of the canonical addresses, outside the direct map, that don't overlap, with
+    frames below MAXPHYADDR;
+  - sorted, disjoint ranges below MAXPHYADDR and the direct map's end;
+  - no frame of an executable segment that another segment or the direct map maps writable.
+
+  hv isn't verified, so `build` checks its layout itself.
 - `build` returns tables whose view maps exactly the layout (`hv::spec::maps`), in frames that a verified
   allocator hands out from an arena that hv sets aside at boot (`hv::frames_needed` sizes it; tested).
 - For any physical memory that holds the tables, hv-hwspec's walk of them, in 4-level paging with NXE, finds
-  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So every translation is
-  supervisor-only, none is both writable and executable, and only hv's code is executable
-  (`lemma_protections`).
+  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So:
+  - every translation is supervisor-only, none is both writable and executable, and only hv's code is
+    executable (`lemma_protections`);
+  - no frame is executable at one address and writable at another (`lemma_no_writable_alias`).
 - The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
   pointers ([trusted base](../TRUSTED.md)).
-
-Whether `check` should also reject a frame of the code that's writable through another mapping is open
-(`hv-early`).
 
 ## The frame ownership table
 
