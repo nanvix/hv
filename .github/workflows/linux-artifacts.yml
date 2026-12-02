@@ -1,9 +1,11 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
-# and 7.3): when their inputs change, and nightly.
+# and 7.3): when their inputs change, and nightly. Draft pull requests skip the job until they're
+# marked ready for review.
 name: Linux artifacts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - docker/**
       - packaging/**
@@ -27,6 +29,7 @@ defaults:
 
 jobs:
   linux-artifacts:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
