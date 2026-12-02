@@ -28,7 +28,8 @@ stateDiagram-v2
 ```
 
 After the hand-over, hv draws only on panic. After a panic, hv resets the platform explicitly: under QEMU/WHPX, a
-triple fault of hv itself would hang the VM instead of resetting it.
+triple fault of hv itself would hang the VM instead of resetting it. Under a hypervisor, where hv runs only in
+tests, it ends the run through QEMU's isa-debug-exit device instead, with a failure status.
 
 ## Log flow
 
