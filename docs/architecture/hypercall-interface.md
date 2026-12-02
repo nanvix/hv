@@ -125,9 +125,13 @@ sequenceDiagram
   re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
   returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
   EPT and one IOTLB drain for deposits.
-- In v0, one lock serializes every partition and memory call. It covers the partition table, hv's pool, and the
-  root's EPT and VT-d domain, and a call holds it for a whole VMCALL execution, its shootdown and drain included.
-  Per-partition locks come later.
+- In v0, one lock serializes every partition, memory, and VP call but `DispatchVp`. It covers the partition table,
+  hv's pool, the root's EPT and VT-d domain, and the VPs of partitions in setup, and a call holds it for a whole
+  VMCALL execution, its shootdown and drain included. `DispatchVp` takes no lock, so other CPUs keep running child
+  VPs while a call holds it. Once its partition is finalized, a call that needs a VP idle also holds that VP while
+  it works: it waits while a dispatch is still checking the VP, which is bounded, and fails with
+  `INVALID_VP_STATE` if the VP is running ([world switch](partitions-and-world-switch.md#vp-run-ownership)). Not
+  every VP call needs the VP idle: `AssertInterrupt` posts its event in any state. Per-partition locks come later.
 - Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: neither splits
   a 2 MiB large page, which is one whole mapping ([memory](memory.md#child-ram-pinning-and-mapping)), and unmapping
   only frees tables. Unmapping also skips pages that aren't mapped, so the root can always undo what it mapped.
