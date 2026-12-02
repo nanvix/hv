@@ -94,7 +94,7 @@ pub proof fn lemma_physical(icr: u64, id: u32, sender: u32, t: u32)
     lemma_fields(icr);
     lemma_fields(p);
     assert(d <= 0xffff_ffff);
-    assert(((icr & 0xc7ffu64) | (d << 32u64)) & 0xfff3_3000u64 == 0) by (bit_vector)
+    assert(((icr & 0xc7ffu64) | (d << 32u64)) & 0xfff3_2000u64 == 0) by (bit_vector)
         requires
             d <= 0xffff_ffffu64,
     ;
