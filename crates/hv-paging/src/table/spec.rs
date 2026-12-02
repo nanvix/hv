@@ -21,6 +21,19 @@ pub open spec fn agrees(pm: PhysMem, mem: Map<u64, Seq<u64>>) -> bool {
         mem.contains_key(t) && i < 512 ==> pm(t | (i << 3)) == mem[t][i as int]
 }
 
+/// The bits of `v` that the walks of a 4-level table read: 47:0.
+pub open spec fn low(v: u64) -> nat {
+    (v & 0xffff_ffff_ffff) as nat
+}
+
+/// Whether `leaf`, the page that maps `v`, translates it to the physical address `pa`, with
+/// `attrs`.
+pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A) -> bool {
+    &&& leaf is Some
+    &&& leaf->0.attrs == attrs
+    &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
+}
+
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
     F::interp(entry, level) is Absent && F::wf(entry, level)
