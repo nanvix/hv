@@ -21,6 +21,8 @@ pub mod memory;
 #[cfg(verus_keep_ghost)]
 pub mod partition;
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod rep;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
