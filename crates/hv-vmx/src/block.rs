@@ -57,6 +57,8 @@ pub struct Block {
     /// that failed, after which hv-virt counts the block as launched while the processor still
     /// launches it.
     pub(crate) launched: bool,
+    /// The block holds a child's VP, as fixed when it was created (`Placement::child`).
+    pub(crate) child: bool,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -73,15 +75,17 @@ impl Block {
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
     /// its other registers 0, and no injection, window, timer, or translation. Its EPT pointer and
     /// VPID are 0, which fail the entry checks until `set_translation`. `host` is a placeholder:
-    /// every entry writes the entering processor's host state.
+    /// every entry writes the entering processor's host state. `child` tells whether the VP is a
+    /// child's, for good: hv-virt then enters it only with the exits that every child needs.
     ///
     /// # Safety
     ///
     /// `region` is a 4-KByte frame of hv's that starts with the VMCS revision identifier
     /// (`Caps::revision`), and no other block uses it.
-    pub unsafe fn new(caps: &Caps, host: VmcsHost, region: u64, filter: &Filter) -> (b: Block)
+    pub unsafe fn new(caps: &Caps, host: VmcsHost, region: u64, filter: &Filter, child: bool) -> (b:
+        Block)
         ensures
-            b.placement() == (Placement { id: region, cpu: None, launched: false }),
+            b.placement() == (Placement { id: region, cpu: None, launched: false, child }),
             b.guest().filter == filter@,
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
@@ -127,6 +131,7 @@ impl Block {
             vp_tag: 0,
             cpu: None,
             launched: false,
+            child,
         };
         b.set_translation(0, 0);
         b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
@@ -230,6 +235,14 @@ impl Block {
             launched == self.placement().launched,
     {
         self.launched
+    }
+
+    /// The block holds a child's VP (`Placement::child`).
+    pub fn child(&self) -> (child: bool)
+        ensures
+            child == self.placement().child,
+    {
+        self.child
     }
 
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
