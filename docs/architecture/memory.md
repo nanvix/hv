@@ -41,13 +41,16 @@ validated BootInfo and the linker's symbols:
 | Part | Where | Mapping |
 |---|---|---|
 | Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
-| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB for the pool, UC for MMIO |
+| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB (PAT entry 0, as on the entry tables, so the framebuffer keeps the type that the MTRRs give it), UC for the IOMMU's registers |
 | Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
 Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
 direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
 go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
-and entry 3 UC. The AP start-up pages aren't executable in hv's tables: only the APs' start-up tables run them.
+and entry 3 UC. The entry tables map everything through entry 0 too, so the MTRRs keep deciding the types of
+the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
+type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
+start-up tables run them.
 
 hv builds the tables from the boot pool once it has validated BootInfo, and moves each processor onto them, the
 bootstrap processor first and every AP on its way in. A processor sets IA32_PAT and EFER.NXE, which the entries
