@@ -92,8 +92,8 @@ page tables.
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
 callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
-column adds the boot step that runs each one in every QEMU scenario that boots hv; until hv calls a wrapper, review
-is its only check.
+column adds the boot step, scenario, or test that runs each one; until hv calls a wrapper, review is its only
+check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
