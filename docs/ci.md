@@ -35,9 +35,9 @@ directly or not. A change can't affect any other package, so the narrower check 
 touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec` alone; one that touches only
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
-`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff. `cargo fmt
---check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to `main` and the
-nightly stability runs check everything.
+`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
+`cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
+`main` and the nightly stability runs check everything.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each

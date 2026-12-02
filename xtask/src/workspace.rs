@@ -125,12 +125,23 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
             .any(|dependency| dependency["name"] == "verus_state_machines_macros"),
-        dependencies: (package["dependencies"].as_array().into_iter().flatten())
-            .filter(|dependency| dependency["path"].is_string())
-            .filter_map(|dependency| dependency["name"].as_str().map(str::to_owned))
-            .collect(),
+        dependencies: Vec::new(),
     };
-    Ok(packages.iter().map(package).collect())
+    let mut members: Vec<_> = packages.iter().map(package).collect();
+    // A dependency on a member is a path dependency whose path is the member's directory.
+    let dirs: Vec<_> = (members.iter())
+        .map(|member| (member.dir.clone(), member.name.clone()))
+        .collect();
+    for (member, package) in members.iter_mut().zip(packages) {
+        let paths = (package["dependencies"].as_array().into_iter().flatten())
+            .filter_map(|dependency| dependency["path"].as_str())
+            .map(Path::new);
+        member.dependencies = paths
+            .filter_map(|path| dirs.iter().find(|(dir, _)| dir == path))
+            .map(|(_, name)| name.clone())
+            .collect();
+    }
+    Ok(members)
 }
 
 /// The Rust source files under `dir`, except build outputs, sorted.
