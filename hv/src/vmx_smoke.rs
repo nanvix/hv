@@ -10,7 +10,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hv_intrinsics::vmx::{InveptType, invept};
 use hv_vmx::caps::Caps;
 use hv_vmx::cpu::Region;
 use hv_vmx::run::{self, Exit, NotRun};
@@ -94,9 +93,6 @@ pub fn run(cpu: &PerCpu) {
     let region = unsafe { &mut (*regions)[cpu.index as usize] };
     region.0[0] = caps.revision();
     let pa = physical(region as *const Region as u64);
-    if invept(InveptType::AllContext, 0).is_err() {
-        stop::fatal(|| error!("vmx: CPU {}: INVEPT failed", cpu.index));
-    }
     let choice = Choice {
         external_interrupts: false,
         idle_exits: false,
