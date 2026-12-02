@@ -4,9 +4,25 @@
 //! The test cases. Each one checks a part of the root's contract (docs/PLAN.md section 4.3), with
 //! expectations that depend on where the payload runs.
 
+mod acpi;
+mod boot;
 mod cpuid;
+mod exceptions;
+mod msr;
+mod mtrr;
+mod nmi;
+mod pio;
 
 use crate::harness::Case;
 
 /// Every case, in the order the payload runs them.
-pub const ALL: &[Case] = &[("cpuid", cpuid::run)];
+pub const ALL: &[Case] = &[
+    ("boot", boot::run),
+    ("acpi", acpi::run),
+    ("cpuid", cpuid::run),
+    ("exceptions", exceptions::run),
+    ("msr", msr::run),
+    ("pio", pio::run),
+    ("mtrr", mtrr::run),
+    ("nmi", nmi::run),
+];
