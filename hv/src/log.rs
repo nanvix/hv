@@ -85,6 +85,13 @@ impl Write for Consoles {
     }
 }
 
+/// Writes an `error` record: `error!("format", args...)`.
+macro_rules! error {
+    ($($arg:tt)*) => {
+        $crate::log::write(::hv_abi::boot::LogLevel::ERROR, format_args!($($arg)*))
+    };
+}
+
 /// Writes an `info` record: `info!("format", args...)`.
 macro_rules! info {
     ($($arg:tt)*) => {
@@ -92,4 +99,4 @@ macro_rules! info {
     };
 }
 
-pub(crate) use info;
+pub(crate) use {error, info};
