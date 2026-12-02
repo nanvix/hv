@@ -25,7 +25,7 @@ pub fn run(h: &mut Harness) {
     let Some(pm1) = acpi.ok().as_ref().and_then(Pm1::new) else {
         h.skip(
             "the PM1 control checks",
-            "the FADT names no PM1a control port, or the DSDT no \\_S3_ type apart from \\_S5_'s",
+            "the FADT names no PM1a control port, or the DSDT no \\_S3_ type, or \\_S3_'s is \\_S5_'s",
         );
         return;
     };
@@ -71,7 +71,7 @@ impl Pm1 {
     }
 
     /// Whether PM1a control reads back another sleep type, written without SLP_EN, before it gets
-    /// its value back.
+    /// its value back. Only SLP_TYP counts: the other bits belong to the platform.
     fn takes_a_type(&self) -> bool {
         // SAFETY: without SLP_EN, the writes only set the sleep type, which no request uses; the
         // second one restores it.
@@ -81,13 +81,14 @@ impl Pm1 {
             x86::outw(self.port, written);
             let read = x86::inw(self.port);
             x86::outw(self.port, before);
-            read == written
+            read & SLP_TYP == written & SLP_TYP
         }
     }
 
     /// Whether a request for S3 through `width` is dropped: the payload runs on, and PM1a control
     /// keeps the sleep type that it had before, another one than S3's, so that a policy that only
-    /// drops SLP_EN shows too. PM1a control then gets its value back.
+    /// drops SLP_EN shows too. Only SLP_TYP counts: the other bits belong to the platform. PM1a
+    /// control then gets its value back.
     fn drops(&self, width: Width) -> bool {
         // SAFETY: without SLP_EN, the first write only sets a sleep type, which no request uses.
         // Only runs under hv make the request, which hv drops; if it didn't, the machine would
@@ -104,7 +105,7 @@ impl Pm1 {
             }
             let after = x86::inw(self.port);
             x86::outw(self.port, before);
-            after == seeded
+            after & SLP_TYP == seeded & SLP_TYP
         }
     }
 }
