@@ -32,7 +32,7 @@ sequenceDiagram
     participant A as hv on each AP
     participant R as Root Linux
     FW->>L: start from the ESP
-    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with an AP trampoline page below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
+    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
@@ -85,7 +85,9 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, including the AP trampoline page;
+- hv's reserved memory, including two pages below 1 MiB for starting the APs: the startup trampoline, which the
+  SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
+  32-bit mode, so it must lie below 4 GiB;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
