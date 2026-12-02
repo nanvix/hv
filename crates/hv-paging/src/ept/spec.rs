@@ -6,7 +6,11 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::addr::Perms;
+use hv_hwspec::ept::{EptResult, EptTranslation, ept_leaf_translation};
+
 use super::*;
+use crate::table::Leaf;
 
 verus! {
 
@@ -96,6 +100,29 @@ pub open spec fn attrs_ok(attrs: Attrs) -> bool {
     &&& attrs.read
     &&& (attrs.memtype == 0 || attrs.memtype == 1 || attrs.memtype == 4 || attrs.memtype == 5
         || attrs.memtype == 6)
+}
+
+/// The accesses that a page with `attrs` permits.
+pub open spec fn perms(attrs: Attrs) -> Perms {
+    Perms { read: attrs.read, write: attrs.write, execute: attrs.execute }
+}
+
+/// What a processor caches for `leaf` (§31.4.1): the translation of hv's entry for it.
+pub open spec fn translation(leaf: Leaf<Attrs>) -> EptTranslation {
+    ept_leaf_translation(
+        encoding(Entry::Page { addr: leaf.addr, attrs: leaf.attrs }, leaf.level as nat),
+        leaf.level as nat,
+        perms(leaf.attrs),
+    )
+}
+
+/// What hardware's walk finds where the view finds `leaf`: an EPT violation where it finds no
+/// page.
+pub open spec fn walk_result(leaf: Option<Leaf<Attrs>>) -> EptResult {
+    match leaf {
+        Some(leaf) => EptResult::Translated(translation(leaf)),
+        None => EptResult::Violation,
+    }
 }
 
 } // verus!
