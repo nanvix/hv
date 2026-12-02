@@ -52,7 +52,7 @@ days. For now that's the image's package and toolchain list; the `kernel-hv` RPM
 
 ## Reproducing CI locally
 On the Windows development machine, with the tools installed under `%LOCALAPPDATA%\hv\tools`
-([docs/dev-setup.md](dev-setup.md)):
+(`docs/dev-setup.md`):
 
 ```powershell
 cargo xtask trust-report
