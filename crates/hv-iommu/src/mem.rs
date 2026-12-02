@@ -1,0 +1,98 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The memory of hv's VT-d tables: root and context tables, second-stage tables, and
+//! invalidation queues, in frames that hv reaches through a mapping of physical memory. A unit
+//! that doesn't snoop its table walks (ECAP_REG.C = 0, as on QEMU) reads memory past the CPU
+//! caches, so the memory writes each changed line back from them.
+
+use hv_paging::mem::TableMem;
+use vstd::prelude::*;
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// Table frames that hv reaches at their physical address plus a fixed offset. Trusted
+/// (docs/TRUSTED.md): it reads and writes the frames through raw pointers, and assumes that they
+/// hold what its contents say, as the units read them.
+pub struct VtdMem {
+    offset: u64,
+    flush: bool,
+    // Only ghost code reads the contents, and plain builds erase them.
+    #[allow(dead_code)]
+    contents: Ghost<Map<u64, Seq<u64>>>,
+}
+
+impl VtdMem {
+    /// Memory that holds no table yet, reaches frame `f` at `f + offset`, and writes each change
+    /// back to memory if `flush`.
+    ///
+    /// # Safety
+    ///
+    /// Each frame that the memory adopts must be RAM that hv uses for nothing else until the
+    /// memory forgets it, mapped read-write and write-back at its address plus `offset` for as
+    /// long as the memory holds it. `flush` must be set unless every unit that reads the frames
+    /// snoops its table walks (ECAP_REG.C = 1).
+    #[verifier::external_body]
+    pub unsafe fn new(offset: u64, flush: bool) -> (mem: Self)
+        ensures
+            mem.inv(),
+            mem.contents() == Map::<u64, Seq<u64>>::empty(),
+    {
+        VtdMem { offset, flush, contents: Ghost::assume_new() }
+    }
+}
+
+impl TableMem for VtdMem {
+    closed spec fn contents(&self) -> Map<u64, Seq<u64>> {
+        self.contents@
+    }
+
+    closed spec fn inv(&self) -> bool {
+        true
+    }
+
+    #[verifier::external_body]
+    fn read(&self, frame: u64, index: u64) -> (entry: u64) {
+        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *const u64;
+        // SAFETY: the memory holds `frame`, so it's mapped at `frame + offset` (`new`), and
+        // `index < 512` keeps the entry in it.
+        unsafe { entry.read_volatile() }
+    }
+
+    #[verifier::external_body]
+    fn write(&mut self, frame: u64, index: u64, entry: u64) {
+        let slot = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *mut u64;
+        // SAFETY: as in `read`; the mapping is writable, and hv uses the frame for nothing else.
+        // Units walk the tables while hv changes them, so each entry changes in one store.
+        unsafe { slot.write_volatile(entry) };
+        if self.flush {
+            // SAFETY: `slot` is mapped (see above).
+            unsafe { write_back(slot) };
+        }
+    }
+
+    #[verifier::external_body]
+    fn adopt(&mut self, _frame: u64) {
+    }
+
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn forget(&mut self, frame: u64) {
+        self.contents = Ghost(self.contents@.remove(frame));
+    }
+}
+
+} // verus!
+/// Writes the cache line that holds `slot` back to memory and drops it from the CPU caches
+/// (CLFLUSH). CLFLUSH is ordered with respect to later writes, so the line reaches memory before
+/// hv's next register write tells a unit to look (SDM Vol. 2A, CLFLUSH).
+///
+/// # Safety
+///
+/// `slot` is mapped.
+unsafe fn write_back(slot: *mut u64) {
+    // SAFETY: the caller guarantees that `slot` is mapped; CLFLUSH changes no memory and no flags.
+    unsafe { core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags)) }
+}

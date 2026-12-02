@@ -54,6 +54,9 @@ pub struct Caps {
     /// VER_REG.MAX (bits 7:4): the architecture's major version. Units of version 2 or later
     /// drain whether or not an invalidation asks.
     pub major_version: u64,
+    /// ECAP_REG.C (bit 0): the unit snoops its accesses to translation structures. If it
+    /// doesn't, hv's table writes must reach memory past the CPU caches.
+    pub coherent: bool,
     /// ECAP_REG.QI (bit 1): queued invalidation.
     pub qi: bool,
     /// ECAP_REG.DT (bit 2): device-TLBs.
@@ -108,6 +111,7 @@ impl Caps {
             drd: cap & (1u64 << 55u64) != 0,
             dwd: cap & (1u64 << 54u64) != 0,
             major_version: ((ver as u64) >> 4u64) & 0xf,
+            coherent: ecap & (1u64 << 0u64) != 0,
             qi: ecap & (1u64 << 1u64) != 0,
             device_tlb: ecap & (1u64 << 2u64) != 0,
             pass_through: ecap & (1u64 << 6u64) != 0,
