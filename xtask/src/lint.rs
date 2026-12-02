@@ -1,12 +1,12 @@
-//! `cargo xtask lint`: rustfmt, clippy for every package on its own target, and verusfmt for the
-//! verified crates.
+//! `cargo xtask lint`: rustfmt, clippy for every package on its own target (and verified crates on
+//! hv's), and verusfmt for the verified crates.
 
 use std::env::consts::EXE_SUFFIX;
 use std::process::Command;
 
 use anyhow::Result;
 
-use crate::workspace::{self, Workspace};
+use crate::workspace::{self, VERIFIED_TARGET, Workspace};
 use crate::{process, tools};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
@@ -26,11 +26,20 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         let verusfmt =
             tools::dir(workspace, "verusfmt", None)?.join(format!("verusfmt{EXE_SUFFIX}"));
         for package in verified {
+            let mut clippy = workspace.cargo();
+            clippy.args([
+                "clippy",
+                "--package",
+                &package.name,
+                "--target",
+                VERIFIED_TARGET,
+            ]);
+            clippy.args(["--", "-D", "warnings"]);
             let mut check = Command::new(&verusfmt);
             // rustfmt checks the code outside verus! {}.
             check.args(["--check", "--verus-only"]);
             check.args(workspace::rust_files(&package.dir)?);
-            checks.push(check);
+            checks.extend([clippy, check]);
         }
     }
     process::run_all(checks)
