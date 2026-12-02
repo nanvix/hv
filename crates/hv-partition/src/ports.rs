@@ -98,6 +98,16 @@ pub trait AddressSpace: Sized {
             empty == self.view().is_empty(),
     ;
 
+    /// An address space that maps nothing holds only its root table, since unmapping returns the
+    /// tables that empty to the pool. So deleting a child, which maps nothing, frees one table.
+    proof fn lemma_empty(&self)
+        requires
+            self.wf(),
+            self.view().is_empty(),
+        ensures
+            self.tables().len() == 1,
+    ;
+
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
     fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
         requires
@@ -189,7 +199,8 @@ pub trait AddressSpace: Sized {
             ),
     ;
 
-    /// Returns every table of child `p`'s address space, which maps nothing, to the pool.
+    /// Returns the tables of child `p`'s address space, which maps nothing, to the pool: its root
+    /// table alone (`lemma_empty`).
     fn destroy(self, frames: &mut Frames, p: u16)
         requires
             self.wf(),

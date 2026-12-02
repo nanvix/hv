@@ -74,10 +74,7 @@ impl AddressSpace for Space {
     }
 
     fn destroy(self, frames: &mut Frames, p: u16) {
-        assert!(self.translations.is_empty());
-        for table in self.tables.into_values() {
-            frames.release(table, p).unwrap();
-        }
+        assert!(self.translations.is_empty() && self.tables.is_empty());
         frames.release(self.root, p).unwrap();
     }
 }
