@@ -160,6 +160,9 @@ fn steps<H: MemoryCalls, C: Clock>(
                 }
                 proof {
                     proofs::lemma_step(pre@, all, outs, out, start, i as nat, cur@, next@);
+                    if call.reps.has_output() {
+                        proofs::lemma_element(out);
+                    }
                     proofs::lemma_written_step(
                         call.reps,
                         old(output)@,
@@ -200,7 +203,10 @@ fn one<H: MemoryCalls>(h: &mut H, pre: Ghost<State>, reps: Reps, i: u16, input: 
         final(h).refines_reps(r.1@),
         ({
             let rep = spec::rep(reps, input@, i as nat);
-            match r.0 {
+            &&& spec::bounded(r.2@)
+            &&& r.0 is Ok && reps.spec_has_output() ==> r.2@ is Frame || r.2@ is Mapping
+            &&& !reps.spec_has_output() ==> r.2@ == Output::None
+            &&& match r.0 {
                 Ok(element) => crate::handler::spec::rep_ok(pre@, r.1@, rep, r.2@) && element
                     == spec::element(r.2@),
                 Err(status) => crate::handler::spec::rep_failed(pre@, r.1@, rep, status),

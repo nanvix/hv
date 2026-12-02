@@ -1,15 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! How a simple call ran, in hv-spec's terms.
+//! How a simple call ran, and what it wrote, in hv-spec's terms.
 
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::{Status, status};
+use hv_spec::abi::decode::Inputs;
+use hv_spec::abi::encode::output_page;
 use hv_spec::hypercall::{Hypercall, Output};
 use hv_spec::state::State;
 
-use crate::handler::spec::{simple_failed, simple_ok};
+use crate::handler::spec::{log_read, simple_failed, simple_ok};
+use crate::page::spec::le_bytes;
 
 verus! {
 
@@ -37,6 +40,44 @@ pub open spec fn simple_ran(
         },
         Hypercall::Rep { .. } => false,
     }
+}
+
+/// hv's output buffer `page` starts with hv-spec's encoding of output `out` of simple call `hc`,
+/// decoded from inputs `i` in state `s`, if it returned success `st`, within the `length` bytes
+/// that hv copies to the root's output page (`abi::encode::output_page`). The outputs that the
+/// model leaves open, LogRead's and Stats' among them, have no bytes there.
+pub open spec fn simple_wrote(
+    s: State,
+    i: Inputs,
+    hc: Hypercall,
+    st: Status,
+    out: Output,
+    page: Seq<u8>,
+    length: nat,
+) -> bool {
+    match hc {
+        Hypercall::Simple { call } => st.0 == status::SUCCESS.0 ==> {
+            let bytes = output_page(s, i, call, out);
+            bytes.len() <= length && page.take(bytes.len() as int) =~= bytes
+        },
+        _ => true,
+    }
+}
+
+/// hv's output buffer went from `before` to `after` with LogRead's output for a read of hv's log
+/// `log` from stream position `position`: the header (the next position, the bytes lost, and the
+/// length) and then the bytes read, as `handler::spec::log_read` says.
+pub open spec fn log_output(
+    log: (Seq<u8>, u64),
+    position: u64,
+    before: Seq<u8>,
+    after: Seq<u8>,
+) -> bool {
+    exists|read: Seq<u8>, r: (u64, u64, usize)|
+        {
+            &&& #[trigger] log_read(log, position, before, 24, read, r)
+            &&& after == le_bytes(r.0) + le_bytes(r.1) + le_bytes(r.2 as u64) + read.skip(24)
+        }
 }
 
 /// The value that a call with output `out` writes at the start of the output page: a new

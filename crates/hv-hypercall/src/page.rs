@@ -11,7 +11,7 @@ use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64};
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

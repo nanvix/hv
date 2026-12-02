@@ -40,20 +40,39 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
     ensures
         r.1 <= PAGE_SIZE,
         forall|i: Inputs|
-            i.rcx == rcx && i.page == input@ ==> crate::call::spec::simple_ran(
-                pre@,
-                pre@,
-                #[trigger] decode(i),
-                r.0,
-                r.2@,
-            ),
+            i.rcx == rcx && i.page == input@ ==> {
+                &&& crate::call::spec::simple_ran(pre@, pre@, #[trigger] decode(i), r.0, r.2@)
+                &&& crate::call::spec::simple_wrote(
+                    pre@,
+                    i,
+                    decode(i),
+                    r.0,
+                    r.2@,
+                    final(output)@,
+                    r.1 as nat,
+                )
+            },
+        hv_spec::abi::code(rcx as nat) == call_code::LOG_READ.0 ==> r.0 == status::SUCCESS
+            && crate::call::spec::log_output(
+            h.log(),
+            hv_spec::abi::decode::le_u64(input@, 0),
+            old(output)@,
+            final(output)@,
+        ),
 {
     let bytes = Ghost(Output::Bytes { bytes: Seq::empty() });
     if control::code(rcx) == call_code::LOG_READ.0 {
+        let ghost before = output@;
         let (next, lost, length) = h.log_read(page::read_u64(input, 0), output, LOG_HEADER);
+        let ghost read = output@;
         page::write_u64(output, 0, next);
         page::write_u64(output, 8, lost);
         page::write_u64(output, 16, length as u64);
+        proof {
+            let header = crate::page::spec::le_bytes(next) + crate::page::spec::le_bytes(lost)
+                + crate::page::spec::le_bytes(length as u64);
+            assert(output@ =~= header + read.skip(24));
+        }
         return (status::SUCCESS, LOG_HEADER + length, bytes);
     }
     let (partition, index, scope) = (

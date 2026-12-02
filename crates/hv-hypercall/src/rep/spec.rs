@@ -14,8 +14,8 @@ use hv_spec::state::State;
 
 use super::{RepCall, Reps};
 use crate::handler::spec::{perms, rep_fails};
-use crate::page::spec::le_bytes;
 use hv_spec::abi::decode::le_u64;
+use hv_spec::abi::encode::rep_element;
 
 verus! {
 
@@ -127,6 +127,15 @@ pub open spec fn element(out: Output) -> u64 {
     }
 }
 
+/// Rep output `out` names frames below 2^64, as the components' frame numbers are.
+pub open spec fn bounded(out: Output) -> bool {
+    match out {
+        Output::Frame { frame } => frame <= u64::MAX,
+        Output::Mapping { mapping: Some(m) } => m.frame <= u64::MAX,
+        _ => true,
+    }
+}
+
 /// How a run of reps `start` to `end` (excluded) of `all`, which left the model in `post`, ended
 /// with `status`: `None` after one rep at least, with reps left; success once every rep is done;
 /// otherwise the status of rep `end`, which failed.
@@ -183,7 +192,8 @@ pub open spec fn ran(
 }
 
 /// `after` is `before` with the output elements of reps `start` to `end` (excluded), whose outputs
-/// are `outs`, in their places; a call without an output page writes nothing.
+/// are `outs`, in their places, as hv-spec encodes them; a call without an output page writes
+/// nothing, and its reps output nothing.
 pub open spec fn written(
     reps: Reps,
     before: Seq<u8>,
@@ -198,9 +208,10 @@ pub open spec fn written(
             0 <= j < after.len() && !(8 * start <= j < 8 * end) ==> #[trigger] after[j] == before[j]
         &&& forall|k: int|
             0 <= k < end - start ==> after.subrange(8 * (start + k), 8 * (start + k) + 8)
-                == le_bytes(element(#[trigger] outs[k]))
+                == rep_element(#[trigger] outs[k])
     } else {
-        after == before
+        &&& after == before
+        &&& forall|k: int| 0 <= k < end - start ==> #[trigger] outs[k] == Output::None
     }
 }
 

@@ -24,8 +24,9 @@ use crate::page::{self, Page};
 
 verus! {
 
-/// Runs the partition call of control word `rcx`, with RDX `rdx` and the input page `input`, and writes its output to the start of `output`. Returns its status, the length of its
-/// output, the state after it, and its output.
+/// Runs the partition call of control word `rcx`, with RDX `rdx` and the input page `input`, and
+/// writes its output to the start of `output`. Returns its status, the length of its output, the
+/// state after it, and its output.
 pub fn run<H: PartitionCalls>(
     h: &mut H,
     pre: Ghost<State>,
@@ -41,17 +42,19 @@ pub fn run<H: PartitionCalls>(
     ensures
         final(h).refines(r.2@),
         forall|i: Inputs|
-            i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> crate::call::spec::simple_ran(
-                pre@,
-                r.2@,
-                #[trigger] decode(i),
-                r.0,
-                r.3@,
-            ),
-        r.1 == 0 ==> final(output)@ == old(output)@,
-        r.1 != 0 ==> r.1 == 8 && final(output)@ == crate::page::spec::le_bytes(
-            crate::call::spec::value(r.3@),
-        ) + old(output)@.skip(8),
+            i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
+                &&& crate::call::spec::simple_ran(pre@, r.2@, #[trigger] decode(i), r.0, r.3@)
+                &&& crate::call::spec::simple_wrote(
+                    pre@,
+                    i,
+                    decode(i),
+                    r.0,
+                    r.3@,
+                    final(output)@,
+                    r.1 as nat,
+                )
+            },
+        r.1 == 0 || r.1 == 8,
 {
     let code = control::code(rcx);
     let none = Ghost(Output::None);
@@ -63,6 +66,10 @@ pub fn run<H: PartitionCalls>(
         match r {
             Ok(id) => {
                 page::write_u64(output, 0, id);
+                proof {
+                    crate::page::proofs::lemma_le_bytes(id);
+                    assert(output@.take(8) =~= crate::page::spec::le_bytes(id));
+                }
                 (status::SUCCESS, 8, post, Ghost(Output::Partition { id: id as nat }))
             },
             Err(s) => (s, 0, post, none),
@@ -79,6 +86,10 @@ pub fn run<H: PartitionCalls>(
         match h.get_property(pre, page::read_u64(input, 0), page::read_u32(input, 8)) {
             Ok(value) => {
                 page::write_u64(output, 0, value);
+                proof {
+                    crate::page::proofs::lemma_le_bytes(value);
+                    assert(output@.take(8) =~= crate::page::spec::le_bytes(value));
+                }
                 (status::SUCCESS, 8, pre, Ghost(Output::Value { value: value as int }))
             },
             Err(s) => (s, 0, pre, none),

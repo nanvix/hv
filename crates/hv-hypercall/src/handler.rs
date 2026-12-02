@@ -317,8 +317,9 @@ pub trait MemoryCalls: Model {
 pub trait VpCalls: Model {
     /// Runs the call of control word `rcx`, with RDX `rdx`, R8 `r8`, and hv's copy of the input
     /// page `input`, once the generic checks have passed. Writes its output, if any, to the start
-    /// of `output`, and returns its status, the length of the output, the state after it, and
-    /// its output. The call decodes from some copy of the other pages that it reads.
+    /// of `output`, as hv-spec encodes it, and returns its status, the length of the output, the
+    /// state after it, and its output. The call decodes from some copy of the other pages that it
+    /// reads.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -341,14 +342,25 @@ pub trait VpCalls: Model {
             final(self).refines(r.2@),
             r.1 <= PAGE_SIZE,
             exists|i: Inputs|
-                i.rcx == rcx && i.rdx == rdx && i.r8 == r8 && i.page == input@
-                    && crate::call::spec::simple_ran(
-                    pre@,
-                    r.2@,
-                    #[trigger] decode(pre@, i),
-                    r.0,
-                    r.3@,
-                ),
+                {
+                    &&& i.rcx == rcx && i.rdx == rdx && i.r8 == r8 && i.page == input@
+                    &&& crate::call::spec::simple_ran(
+                        pre@,
+                        r.2@,
+                        #[trigger] decode(pre@, i),
+                        r.0,
+                        r.3@,
+                    )
+                    &&& crate::call::spec::simple_wrote(
+                        pre@,
+                        i,
+                        decode(pre@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
     ;
 }
 
