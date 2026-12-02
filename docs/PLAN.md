@@ -126,7 +126,7 @@ What the requirements mean here:
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
 | SMT | **Off by default:** only one hardware thread per core runs the root and children. hv starts each sibling once, to enable machine checks on it, then parks it in hv for good, as Linux does with `nosmt`. Enabling SMT is an explicit opt-in |
 | Root access to hv | `/dev/hv` is root-only, and each open file manages only the partitions it created. VMCALL from root user mode (CPL 3) gets #UD: only `hvdrv`, in the root kernel, calls hv |
-| Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, presents it as locked so the root stays in x2APIC mode, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping |
+| Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, presents it as locked so the root stays in x2APIC mode, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping. The root uses physical destination mode (`x2apic_phys`), because it has no interrupt remapping |
 | Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
 | QEMU | **11.2.0-rc0** (installer `20261201`, plus the files it lacks, copied from 11.1.0) until the first complete 11.2 installer ships, then that one. 11.1.0 works only with `-cpu host,-vmx` (§7.2, §7.4) |
 | Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8) |
@@ -186,6 +186,10 @@ What the requirements mean here:
 | Minor details (2026-12-01) | Boot: `BootInfo` carries the firmware's UEFI memory map unchanged, and verified hv code parses it; hv is a static higher-half executable at `0xffffffff80000000`; `hv.toml` defaults to `log = "info"`, `serial = "com1"`, and `reserve_mib = 256`, and unknown keys are errors; the entry identity map covers max(4 GiB, the end of RAM, the end of the framebuffer). hv-spec: pool frames record whose metadata they hold; one global EPT-generation counter; hypercalls fail as "invalid" exactly when their preconditions fail, and otherwise only for lack of memory | | All as recommended by the todos that raised them |
 | ACPI, xtask, and CI details (2026-12-01) | ACPI: the RSDP's Length is ignored, as ACPICA does; trailing partial entries are ignored, but entry lists must exactly cover their region; consumers check RMRR alignment; the FADT decodes only the fields hv uses; the fixture capture script stays in Python; fuzzing runs nightly in CI. xtask: a `[package.metadata.hv] target` marker; `fatfs` 0.3.6 for QEMU, and a pinned `fatfs` git revision before bare metal. CI: runs on `main` aren't cancelled; the runner is pinned to `ubuntu-26.04`; QEMU and OVMF come from Ubuntu, unpinned, with their versions printed | | All as recommended |
 | Trusted base listing (2026-12-01) | `docs/TRUSTED.md` gets a "Library specifications" category, and hardware-model entries by module path; the trust report also lists `#[verifier::external]` items and external type specifications. Real-hardware fixtures are committed only after scrubbing, and raw dumps stay local | | All as recommended |
+| Child #AC and #DB (2026-12-02) | Always intercepted for children and reflected back; the VMM can't turn them off (§4.6) | Leaving them to the VMM's exception policy | Without the intercept, a guest can hang the CPU in an exception-delivery loop with no exit (CVE-2015-5307, CVE-2015-8104); KVM intercepts both for the same reason |
+| Partition deletion (2026-12-02, owner) | `DeletePartition` takes only an empty child, with no mapped guest pages and no VPs; `hvdrv` unmaps, deletes the VPs, deletes the partition, then withdraws (§4.8) | A deletion that unmaps and deletes the VPs itself | Every call does bounded work, and hv has no "deleting" state |
+| Large child pages (2026-12-02, owner) | `MapGpaPages` has a large-page flag, as the TLFS's `HV_MAP_GPA_LARGE_PAGE`: each rep entry then maps one 2 MiB-aligned, physically contiguous root range to a 2 MiB-aligned GPA (§4.5) | 4 KiB entries only | One call holds at most 509 page entries, so without the flag child RAM never got large pages. A large page is one whole mapping, so unmapping it never splits or needs memory |
+| Root x2APIC destination mode (2026-12-02) | Physical: hv appends `x2apic_phys` to the root's command line, and every root CPU's x2APIC ID must be below 255 (§4.3) | Linux's default cluster mode | Without interrupt remapping, cluster mode programs MSIs and IOAPIC entries with only 8 destination bits, so device interrupts can't reach x2APIC IDs of 8 and up. Multicast IPIs cost one intercepted ICR write per destination CPU |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -285,7 +289,7 @@ flowchart TB
    - The loader reads `hv.toml` and loads `hv.elf`, the Azure Linux `vmlinuz` (from `kernel-hv`, a bzImage), the
      dracut initramfs, and the kernel command line.
    - The command line includes `root=PARTUUID=…` for the Azure Linux root filesystem: an NVMe or virtio disk in
-     QEMU, the USB stick on the bare-metal test machine.
+     QEMU, the USB stick on the bare-metal test machine. hv appends `x2apic_phys` to it (§4.3).
    - The loader allocates hv-reserved memory, including a page below 1 MiB for the AP trampoline.
 2. **The loader hands over to hv.** It collects the UEFI memory map, ACPI RSDP, SMBIOS, and the GOP framebuffer
    mode, and builds initial page tables for hv's entry (an identity map plus the hv image; hv replaces them in
@@ -359,6 +363,11 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     Linux then keeps x2APIC mode, although its ACPI view has no DMAR and so no interrupt remapping; without the
     lock, it would switch back to xAPIC mode during boot. An `IA32_APIC_BASE` write that would leave x2APIC mode
     gets the architectural #GP, and relocation is refused. Physical APIC IDs are exposed as-is.
+  - The root uses x2APIC physical destination mode: hv appends `x2apic_phys` to its command line. Without
+    interrupt remapping, Linux's default cluster mode programs MSIs and IOAPIC entries with only 8 destination
+    bits, so device interrupts couldn't reach x2APIC IDs of 8 and up. Every root CPU's x2APIC ID must be below
+    255, Linux's limit without interrupt remapping. hv's ICR handler still decodes both physical and cluster
+    destinations.
   - hv intercepts only the x2APIC ICR (MSR 0x830), for INIT and SIPI (§4.2); other IPIs go out as written. There's
     no xAPIC MMIO trapping.
   - The root owns the physical LAPIC timer, LVTs, and TPR.
@@ -440,7 +449,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   the root), and `Reserved`/MMIO. This table is the core verified invariant. It takes 2 bytes per frame up to
   max(4 GiB, the end of the memory map), and every frame above that is `Reserved`.
 - **Child RAM** is memory OpenVMM allocates in the root. `hvdrv` pins it (`pin_user_pages`, `FOLL_LONGTERM`), and
-  `MapGpaPages` places it in the child's EPT. hv checks that every frame is root-owned RAM.
+  `MapGpaPages` places it in the child's EPT. hv checks that every frame is root-owned RAM. With the large-page flag
+  (as the TLFS's `HV_MAP_GPA_LARGE_PAGE`), each rep entry maps one 2 MiB-aligned, physically contiguous root range
+  to a 2 MiB-aligned GPA; `hvdrv` uses it where its pinned memory is 2 MiB contiguous, and 4 KiB entries elsewhere.
+  A large page is one whole mapping, so unmapping it never splits it or needs memory.
 - **No child-to-child sharing:** a `Shared` frame names exactly one child, so no frame is reachable by two children
   (T1), and a child reaches only frames it owns or `Shared(Root, itself)` (T10). Sharing between children is
   excluded, with no future support planned. In v0, all child RAM is `Shared(Root, P)`.
@@ -470,6 +482,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     the root's own LAPIC timer bounds guest time there: any physical interrupt ends a dispatch (§4.4, §7.5);
   - VMX instructions (inject #UD), and, under nested VMX, MONITOR and MWAIT, which the child's CPUID hides
     (inject #UD);
+  - #AC and #DB, which hv always intercepts for children, whatever the VMM configures, and reflects back: without
+    the intercept, a guest can hang the CPU in an exception-delivery loop with no exit (CVE-2015-5307,
+    CVE-2015-8104);
   - triple faults (reported to the VMM).
 - **Forwarded to the VMM in the per-VP run page:**
   - port I/O;
@@ -526,7 +541,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
   compatibility (§2.2).
 - **Root-only calls:**
-  - partitions: create, delete, get/set properties, finalize;
+  - partitions: create, delete, get/set properties, finalize. Delete takes only an empty child, with no mapped
+    guest pages and no VPs, so every call does bounded work and hv has no "deleting" state: `hvdrv` tears a child
+    down with unmap, delete for each VP, delete, and then withdraw;
   - memory: deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls);
   - vCPUs: create and delete VPs; `DispatchVp`; get/set registers and state (XSAVE, APIC);
   - `TranslateGva`, assert interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
@@ -535,7 +552,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
   - Unmapping a range that covers whole earlier mappings never fails, even when the range also covers pages
-    that were never mapped, so hv needs no memory to unmap: it may use a large page only within one map call.
+    that were never mapped, so hv needs no memory to unmap: it maps a large page only for a map call's
+    large-page entry, as one whole mapping (§4.5).
   - Only `hvdrv` reads the run page's `immediate_exit`, and it returns `-EINTR`; hv needs no kick call.
   - Stage A forwards APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT.
   - OpenVMM's user-mode APIC has no TSC-deadline mode, so `virt_hv` hides it in CPUID.
@@ -850,8 +868,10 @@ the source of truth.
 - **Illustrative command** (`cargo xtask qemu` generates it; the probe fixes the exact flags):
 
 ```powershell
-qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
-  -drive if=pflash,format=raw,readonly=on,file="$env:QEMU_DIR\share\edk2-x86_64-code.fd" `
+Import-Module .\tools\HvTools.psm1
+$qemu = Get-HvToolDir qemu
+& "$qemu\qemu-system-x86_64.exe" -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
+  -drive "if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd" `
   -drive if=pflash,format=raw,file=target\qemu\ovmf-vars.fd `
   -device intel-iommu,intremap=off `
   -drive if=none,id=esp,format=raw,file=target\qemu\esp.img -device nvme,serial=hvesp,drive=esp `
@@ -861,8 +881,11 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
 ```
 
   Notes on the command:
+  - QEMU isn't on `PATH`; `Get-HvToolDir` finds the pinned one (`docs/dev-setup.md`). Quote a `-drive` value
+    that names a variable: PowerShell 7 doesn't expand it inside an unquoted, comma-separated argument.
   - `ovmf-vars.fd` is a per-run copy of `edk2-i386-vars.fd`.
-  - `-cpu host` and `-cpu max` behave the same under WHPX, so use `host`. On 11.1.0, xtask uses `host,-vmx`.
+  - `-cpu host` and `-cpu max` behave the same under WHPX, so use `host`. With QEMU before 11.2 (11.1.0), xtask
+    uses `host,-vmx` and refuses the scenarios that need VT-x; under TCG, it uses `max` and refuses them too.
   - Put `-device intel-iommu` before the other PCI devices.
   - `isa-debug-exit` makes QEMU exit with code `(value << 1) | 1`, which xtask maps to pass or fail.
   - xtask builds the ESP image with the `fatfs` crate, holding `\EFI\BOOT\BOOTX64.EFI` (= hvloader), `hv.elf`,
@@ -963,13 +986,13 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of the evening of 2026-12-01: **done** (merged, and every "Done when" item met), **in review** (the
+Status as of the afternoon of 2026-12-02: **done** (merged, and every "Done when" item met), **in review** (the
 work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
 | 1 | `repo-scaffold` | Scaffolding the hv repository | M0 | — | done |
-| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | in review |
+| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | done |
 | 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | in review |
 | 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | in review |
 | 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
@@ -978,15 +1001,15 @@ work is in open PRs), **in progress** (being worked on), or **pending** (not sta
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | in review; the Linux-artifact jobs wait on `azurelinux-images` |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in review |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | pending |
-| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | in review |
-| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | in review |
+| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | done |
+| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | done |
 | 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in review |
 | 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | in review |
 | 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | in review |
 | 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | in review |
 | 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in review |
 | 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | in review |
-| 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | pending |
+| 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | in review |
 | 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | in review |
 | 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | in review |
 | 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | in review |
@@ -1752,6 +1775,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    INIT and SIPI, the hv-abi details, the frame table, the hv-early and hardware-model details, and the minor
    ones), and the autonomous PR workflow: decided on 2026-12-01, all as recommended (§2.1, §2.2). From then on,
    the owner decides design questions only.
+8. Settled on 2026-12-02 (§2.2): partition deletion takes only an empty child, and `MapGpaPages` gets a
+   large-page flag (owner); children always intercept #AC and #DB, and the root uses x2APIC physical destination
+   mode.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -1790,9 +1816,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
   - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
-- **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
-  mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
-  line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
   write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
   so that every access is write-back; the run page is two root pages that `CreateVp` registers; and an exhausted
@@ -1801,7 +1824,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
   such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
   (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
-  (`docs/architecture/hypercall-interface.md`, and §4.8).
+  (`docs/architecture/hypercall-interface.md`, and §4.8). The root uses x2APIC physical destination mode, from
+  `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
