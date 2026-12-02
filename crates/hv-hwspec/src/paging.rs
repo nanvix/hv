@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! 4-level and 5-level paging (SDM Vol. 3A §5.5).
+//! 4-level and 5-level paging (SDM Vol. 3A §5.5–§5.8).
 //!
-//! The model is ordinary paging; HLAT paging and linear-address pre-processing (§4) are not
-//! modeled.
+//! The model is ordinary paging; HLAT paging, protection keys (CR4.PKE = CR4.PKS = 0),
+//! shadow-stack accesses, and linear-address pre-processing (§4) are not modeled.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -14,6 +14,9 @@ use crate::bits::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// The paging-mode controls and features that 4-level and 5-level paging depend on.
@@ -22,6 +25,12 @@ pub struct PagingMode {
     pub la57: bool,
     /// IA32_EFER.NXE: bit 63 of an entry is the execute-disable flag (XD) rather than reserved.
     pub nxe: bool,
+    /// CR0.WP: supervisor-mode writes honor the R/W flags.
+    pub wp: bool,
+    /// CR4.SMEP.
+    pub smep: bool,
+    /// CR4.SMAP.
+    pub smap: bool,
     /// MAXPHYADDR, or with EPT the width that CPUID.80000008H:EAX\[7:0\] reports: bits
     /// 51:MAXPHYADDR of a present entry are reserved (§5.1.4, §5.5.4).
     pub maxphyaddr: u64,
@@ -76,6 +85,24 @@ pub enum WalkResult {
     ReservedBit,
     /// The address is not canonical: a general-protection or stack fault, not a page fault.
     NonCanonical,
+}
+
+/// An access through a linear address (§5.6.1).
+pub struct Access {
+    pub kind: AccessKind,
+    /// CPL = 3.
+    pub cpl3: bool,
+    /// An implicit supervisor-mode data access, such as to the GDT or the IDT, at any CPL.
+    pub implicit: bool,
+    /// EFLAGS.AC.
+    pub ac: bool,
+}
+
+impl Access {
+    /// A supervisor-mode access; the others are user-mode accesses.
+    pub open spec fn supervisor(self) -> bool {
+        !self.cpl3 || self.implicit
+    }
 }
 
 /// The number of levels: a PML5 table at the top with 5-level paging, a PML4 table otherwise.
@@ -175,6 +202,43 @@ pub open spec fn walk(mem: PhysMem, mode: PagingMode, cr3: u64, la: LinearAddr) 
 /// The physical address that `la` translates to.
 pub open spec fn phys_addr(t: Translation, la: LinearAddr) -> PhysAddr {
     t.page | t.size.offset(la)
+}
+
+/// Whether the access rights of translation `t` permit access `a` (§5.6.1).
+pub open spec fn access_allowed(mode: PagingMode, t: Translation, a: Access) -> bool {
+    let r = t.rights;
+    let smap_allows = !mode.smap || (a.ac && !a.implicit);
+    let xd_allows = !mode.nxe || !r.execute_disable;
+    match a.kind {
+        AccessKind::Read => if a.supervisor() {
+            !r.user || smap_allows
+        } else {
+            r.user
+        },
+        AccessKind::Write => if a.supervisor() {
+            (!r.user || smap_allows) && (!mode.wp || r.writable)
+        } else {
+            r.user && r.writable
+        },
+        AccessKind::Execute => if a.supervisor() {
+            (!r.user || !mode.smep) && xd_allows
+        } else {
+            r.user && xd_allows
+        },
+    }
+}
+
+/// The accessed (bit 5) and dirty (bit 6) flags (§5.8).
+pub spec const ACCESSED_DIRTY: u64 = 0x60;
+
+/// Whether `after` differs from `before` only by accessed and dirty flags that were set. Paging
+/// writes to paging-structure entries satisfy this: it writes them only to set these flags, and
+/// it never clears them (§5.8).
+pub open spec fn sets_accessed_dirty_only(before: PhysMem, after: PhysMem) -> bool {
+    forall|a: PhysAddr|
+        #![trigger after(a)]
+        after(a) & !ACCESSED_DIRTY == before(a) & !ACCESSED_DIRTY && before(a) & ACCESSED_DIRTY
+            & !after(a) == 0
 }
 
 } // verus!
