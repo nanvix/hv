@@ -23,6 +23,7 @@ mod console;
 mod exit;
 mod harness;
 mod idt;
+mod irq;
 mod nmi;
 mod smp;
 mod time;
