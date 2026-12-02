@@ -33,6 +33,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -76,6 +77,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -204,6 +206,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -489,6 +492,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -644,6 +648,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
         forall|q: nat|
             q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
             v.index,

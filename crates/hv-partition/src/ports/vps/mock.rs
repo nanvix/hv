@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the VP directory for host tests: the phase and TSC offset of each slot that holds a
-//! child, and the VPs, by partition and index, with their run pages, the pool frames of their
-//! records, their registers, whether they're active, and their pending events; the VP that the
-//! lock holder holds; and the host's TSC.
+//! A double of the VP directory for host tests: the phase, TSC offset, and MSR policy of each slot
+//! that holds a child, and the VPs, by partition and index, with their run pages, the pool frames of
+//! their records, their registers, whether they're active, and their pending events; the VP that
+//! the lock holder holds; and the host's TSC.
 
 extern crate std;
 
@@ -41,7 +41,12 @@ pub struct Directory {
     pub tsc: u64,
     /// The children's TSC offsets.
     pub tsc_offsets: BTreeMap<u16, u64>,
+    /// The MSR ranges of the children whose VMM set an MSR policy.
+    pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
 }
+
+/// The MSRs that the double can handle: the SYSENTER MSRs and EFER.
+pub const HANDLEABLE: [u32; 4] = [0x174, 0x175, 0x176, 0xc000_0080];
 
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
@@ -62,6 +67,7 @@ impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
         self.tsc_offsets.insert(p, 0);
+        self.msr_policies.remove(&p);
     }
 
     fn finalize(&mut self, p: u16) {
@@ -180,5 +186,23 @@ impl Vps for Directory {
     fn assert(&mut self, p: u16, i: u32, vector: u32) {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
         self.events.entry((p, i)).or_default().insert(vector);
+    }
+
+    fn handles(&self, first: u32, last: u32) -> bool {
+        assert!(first <= last);
+        let within = HANDLEABLE
+            .iter()
+            .filter(|&&msr| first <= msr && msr <= last);
+        within.count() as u64 == u64::from(last - first) + 1
+    }
+
+    fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(
+            ranges
+                .iter()
+                .all(|&(first, last)| self.handles(first, last))
+        );
+        self.msr_policies.insert(p, ranges.to_vec());
     }
 }

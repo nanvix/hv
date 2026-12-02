@@ -124,6 +124,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
         after.vps.tsc_offset(id) == 0,
+        after.vps.msrs(id) is None,
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -192,6 +193,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
+        after.vps.msrs(p) == before.vps.msrs(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
@@ -252,6 +254,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.vps.held() == before.vps.held(),
         after.vps.tsc_offset(p) == value as u64,
         forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         0 <= value < 0x1_0000_0000_0000_0000,
     ensures
         valid(pre, Call::SetProperty { partition: p, prop: TSC_OFFSET as nat, value }),

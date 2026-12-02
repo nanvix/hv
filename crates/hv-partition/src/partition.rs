@@ -38,6 +38,7 @@ use hv_spec::system::init;
 use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
 
 pub mod memory;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;

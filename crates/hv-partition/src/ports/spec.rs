@@ -22,6 +22,19 @@ pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
 }
 
+/// The MSRs of the MSR ranges `ranges`, each from its first MSR to its last (hv-spec's
+/// `decode::policy::msr_ranges`).
+pub open spec fn msr_set(ranges: Seq<(u32, u32)>) -> Set<nat>
+    decreases ranges.len(),
+{
+    if ranges.len() == 0 {
+        Set::empty()
+    } else {
+        let (first, last) = ranges.last();
+        msr_set(ranges.drop_last()).union(Set::<nat>::range(first as nat, last as nat + 1))
+    }
+}
+
 /// The first guest frame of the large page that holds guest frame `g`.
 pub open spec fn large_base(g: Gfn) -> Gfn {
     (g - g % (LARGE_PAGE as nat)) as nat
