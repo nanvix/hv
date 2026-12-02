@@ -55,8 +55,9 @@ Open the repository root as the new session's workspace; this file is already th
 - Pin every external version in one file, `tools/versions.toml` (§7.2).
 - Linux-side artifacts build only inside the pinned Docker image. Everything else builds natively on Windows.
 - Never commit disk images, ISOs, or other large binaries. They live under `target\` or a cache directory.
-- **Bare metal:** ask the user before every firmware change, boot-order change, or boot of hv on the laptop.
-  Never mount the laptop's internal NVMe read-write from the hv root.
+- **Bare metal** runs only on the dedicated test machine, never on the development laptop. Ask the user before every
+  firmware change, boot-order change, or boot of hv there, and never mount its internal disk read-write from the
+  hv root.
 - There is no self-hosted CI runner (decision 2026-12-01). QEMU/WHPX scenarios run locally through
   `cargo xtask qemu`.
 
@@ -87,8 +88,8 @@ overcommit, and hv contains no scheduler.
 What the requirements mean here:
 - **Linux first:** the Azure Linux 4 root, then Linux children, before any Windows child.
 - **Multi-core:** hv itself is SMP, the root runs on every CPU, and children can have several vCPUs.
-- **Bare metal:** hv boots through UEFI on real Intel hardware (this laptop first, a server later) as well as
-  under QEMU.
+- **Bare metal:** hv boots through UEFI on real Intel hardware (a dedicated test machine first, a server later) as
+  well as under QEMU.
 
 **Non-goals for now:** nested virtualization inside partitions, live migration, device drivers inside hv
 (beyond console, IOMMU, and APIC), confidential partitions, and a Windows root partition.
@@ -194,16 +195,16 @@ What the requirements mean here:
 
 ## 3. Environment snapshot (probed 2026-12-01)
 
-### 3.1 Development laptop (also the first bare-metal target)
+### 3.1 Development laptop (not a bare-metal target, §2.1)
 
 | Item | Value |
 |---|---|
 | Machine | An Intel workstation laptop with UEFI firmware |
-| CPU | Intel Core i9-12900H (Alder Lake, hybrid: 6 P-cores with Hyper-Threading + 8 E-cores = 14 cores / 20 threads) |
+| CPU | Intel Alder Lake hybrid, 14 cores / 20 threads |
 | RAM | 64 GB |
 | OS | Windows 11 |
 | Hypervisor | Hyper-V is running, so Windows already uses VT-x |
-| Firmware capabilities | VT-x, **VT-d (IOMMU, DMA protection)**, Secure Boot, NX, **APIC virtualization** |
+| Firmware capabilities | VT-x and VT-d |
 | WMI virtualization flags | `VirtualizationFirmwareEnabled=False` and `SLAT=False`. That's expected while a hypervisor is running; VT-x is on, because Hyper-V uses it |
 | Serial port | None |
 
@@ -226,8 +227,8 @@ What the requirements mean here:
   dynamic root of trust. hv must check `IA32_FEATURE_CONTROL` (lock bit, and the "VMX outside SMX" bit) and
   handle `GETSEC` per policy.
 - **Booting anything else changes TPM measurements**, which can trigger disk-encryption recovery.
-- **Device policy** may forbid disabling Secure Boot or booting unsigned code on a development machine. Confirm
-  with the user first; a dedicated test machine may be better.
+- **Device policy** may forbid disabling Secure Boot or booting unsigned code on a development machine, which is
+  one reason bare metal uses a dedicated test machine. Confirm the test machine's policy with the user first.
 - **Hybrid CPU:** P-cores and E-cores report different CPUID data (leaf 0x1A and others). Child CPUID must be
   normalized, and the RFDS mitigation matters on the E-cores.
 
@@ -273,7 +274,7 @@ flowchart TB
    - The loader reads `hv.toml` and loads `hv.elf`, the Azure Linux `vmlinuz` (from `kernel-hv`, a bzImage), the
      dracut initramfs, and the kernel command line.
    - The command line includes `root=PARTUUID=…` for the Azure Linux root filesystem: an NVMe or virtio disk in
-     QEMU, the USB stick on the laptop.
+     QEMU, the USB stick on the bare-metal test machine.
    - The loader allocates hv-reserved memory, including a page below 1 MiB for the AP trampoline.
 2. **The loader hands over to hv.** It collects the UEFI memory map, ACPI RSDP, SMBIOS, and the GOP framebuffer
    mode, and builds initial page tables for hv's entry (an identity map plus the hv image; hv replaces them in
@@ -326,7 +327,7 @@ Illustrative `hv.toml`; the format is finalized in `uefi-loader`:
 [hv]
 image = '\EFI\hv\hv.elf'
 log = "info"
-serial = "com1"          # "none" on the laptop
+serial = "com1"          # "none" on machines without a serial port
 reserve_mib = 256        # hv-owned memory, allocated before ExitBootServices
 
 [root]
@@ -486,8 +487,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **Log ring:** hv keeps an in-memory log ring, which the root reads with the `LogRead` hypercall (`hvctl log`).
 - **GOP framebuffer:** hv draws a text console until it starts the root. After that, the framebuffer belongs to the
   root (efifb/simpledrm, from `screen_info`), and hv draws only on panic.
-- **Laptop:** there's no serial port. Diagnostics come from GOP, the log ring, and a persistent log region that
-  survives warm reboot (`crash-diagnostics`).
+- **Machines without a serial port**, which the bare-metal test machine may be: diagnostics come from GOP, the log
+  ring, and a persistent log region that survives warm reboot (`crash-diagnostics`).
 
 ### 4.8 Hypercall ABI v0 (hv's own, TLFS-style)
 - **Discovery:** CPUID `0x4000_0000..` returns the vendor signature, version, features, and privileges. Only the
@@ -532,7 +533,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **`kernel-hv`:** the Azure Linux 4 kernel (6.18 LTS) rebuilt with a config overlay:
   - `CONFIG_RUST=y`. Azure Linux's kernel config already records an available toolchain: rustc 1.94.1
     (`CONFIG_RUSTC_VERSION=109401`) and LLVM 21.1.8 (`CONFIG_RUSTC_LLVM_VERSION=210108`).
-  - Drivers for QEMU devices and for the laptop: i915/xe, iwlwifi, NVMe, USB, I2C-HID.
+  - Drivers for QEMU devices and for the bare-metal test machine. For client hardware like the development
+    laptop's, that's i915/xe, iwlwifi, NVMe, USB, and I2C-HID.
   - It tracks Azure Linux's monthly kernel updates. We plan to propose `CONFIG_RUST=y` upstream so stock kernels
     eventually work.
 - **`hvdrv`:** an out-of-tree **Rust-for-Linux** module, built against `kernel-hv-devel` and packaged as the
@@ -556,7 +558,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
       optionally `isolcpus`/`nohz_full`.
     - Serial and SSH login, and the systemd units.
     - The disk keeps its own ESP with Azure Linux's normal boot path, for recovery boots without hv.
-  - **Laptop USB image:** an ESP holding `hvloader`, hv, `vmlinuz`, the initramfs, and `hv.toml`, plus the root
+  - **Bare-metal USB image:** an ESP holding `hvloader`, hv, `vmlinuz`, the initramfs, and `hv.toml`, plus the root
     partition.
 
   `xtask` extracts `vmlinuz` and the initramfs for the hv ESP.
@@ -895,8 +897,10 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
 - Unit and property tests for the pure-logic crates.
 - Fuzzing (`cargo-fuzz`) for ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input
   handling.
-- Fixtures include ACPI dumps from QEMU q35 (with `intel-iommu`) and from the laptop. Capture the laptop's with
-  ACPICA `acpidump` on Windows (admin; Hyper-V may hide DMAR) or from a Linux live boot (with user approval).
+- Fixtures include ACPI dumps from QEMU q35 (with `intel-iommu`) and from real hardware: the bare-metal test
+  machine once it's available, and the development laptop's tables, captured on Windows with ACPICA `acpidump`
+  (admin; Hyper-V may hide DMAR). Real-hardware dumps identify the machine, so the public repository gets only
+  scrubbed copies (`docs/testing.md`).
 - Every verified crate must pass in CI, and `trust-report` must not grow without review.
 
 ### 8.2 QEMU scenarios
@@ -937,36 +941,39 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
+Status as of the evening of 2026-12-01: **done** (merged, and every "Done when" item met), **in review** (the
+work is in open PRs), **in progress** (being worked on), or **pending** (not started).
+
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
-| 1 | `repo-scaffold` | Scaffolding the hv repository | M0 | — | in progress |
-| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | in progress |
-| 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | in progress |
-| 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | in progress |
-| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | in progress |
-| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in progress |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in progress |
-| 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | pending |
-| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in progress |
+| 1 | `repo-scaffold` | Scaffolding the hv repository | M0 | — | done |
+| 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | in review |
+| 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | in review |
+| 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | in review |
+| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
+| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review |
+| 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | in review; the Linux-artifact jobs wait on `azurelinux-images` |
+| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in review |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | pending |
-| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | in progress |
-| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | in progress |
-| 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | pending |
-| 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | pending |
-| 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | in progress |
-| 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | pending |
-| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | pending |
-| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | pending |
+| 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | in review |
+| 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | in review |
+| 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in review |
+| 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | in review |
+| 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | in review |
+| 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | in review |
+| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in review |
+| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | in review |
 | 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | pending |
-| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | pending |
-| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | pending |
-| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | pending |
-| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | pending |
-| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | pending |
+| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | in review |
+| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | in review |
+| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | in review |
+| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | in review |
+| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | in review |
 | 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | pending |
-| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | pending |
-| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | pending |
-| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | pending |
+| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | in review |
+| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | in review |
+| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
 | 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | pending |
 | 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | pending |
 | 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | pending |
@@ -1169,7 +1176,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - **Kernel packages:** `packaging/rpm` defines `kernel-hv` and `kernel-hv-devel`: the Azure Linux 4 kernel
     (6.18) spec plus a config overlay.
     - The overlay sets `CONFIG_RUST=y` and enables drivers for the QEMU devices (virtio, AHCI, NVMe, e1000e) and
-      for the laptop (i915/xe, iwlwifi, NVMe, USB, I2C-HID).
+      for the bare-metal test machine (for laptop-class hardware: i915/xe, iwlwifi, NVMe, USB, I2C-HID).
     - `-devel` ships the Rust artifacts that out-of-tree modules need.
     - The packages go into a local RPM repo.
   - **Images:** `images/azurelinux` holds Image Customizer configs that produce the root disk (raw, for a QEMU
@@ -1259,14 +1266,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - Disjointness and conservation proofs, plus host unit tests.
 - **Done when:**
   - The table and allocator verify: disjointness, conservation, and no allocation from `Reserved`.
-  - Host tests pass over memory-map fixtures from QEMU and the laptop.
+  - Host tests pass over memory-map fixtures from QEMU and from real hardware (§8.1).
 
 #### `acpi-parse` — Verifying ACPI parsing
 - **Depends on:** `verus-toolchain-spike`
 - **Work:**
   - Verified, bounds-checked parsers for RSDP, RSDT/XSDT, MADT, FADT, MCFG, DMAR (DRHD, RMRR, ATSR), HPET, and
     SRAT. DMAR is parsed first.
-  - A `cargo-fuzz` harness, and fixtures from QEMU q35 and from the laptop.
+  - A `cargo-fuzz` harness, and fixtures from QEMU q35 and from real hardware (§8.1).
 - **Done when:**
   - The parsers verify: bounds and checksums are checked, and they are panic-free.
   - All fixtures parse correctly.
@@ -1282,7 +1289,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - A verified ticket spinlock and generation-numbered per-CPU mailboxes with acks and retries (VerusSync).
   - The NMI kick mechanism.
 - **Done when:**
-  - `boot-smoke` and `smp-smoke` pass with `-smp 8` (20 CPUs on the laptop later).
+  - `boot-smoke` and `smp-smoke` pass with `-smp 8` (every core of the bare-metal test machine later).
   - The TSC is calibrated.
   - The lock and mailbox protocols verify.
   - The NMI kick round trip works on every CPU.
@@ -1392,7 +1399,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The driver verifies.
   - VT-d runs with the root identity domain under QEMU's `intel-iommu`.
   - A DMA aimed at an hv frame faults and is logged.
-  - The firmware-takeover path is exercised, on the laptop if QEMU can't.
+  - The firmware-takeover path is exercised, on the bare-metal test machine if QEMU can't.
 
 #### `root-linux-boot` — Validating Azure Linux root boot
 - **Depends on:** `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads`
@@ -1598,7 +1605,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The internal NVMe is never mounted read-write.
   - A bring-up checklist.
 - **Done when:**
-  - With the user's approval, the laptop boots hv from USB.
+  - With the user's approval, the test machine boots hv from USB.
   - The Azure Linux root reaches `multi-user.target` with display, USB, and network working (or with documented
     fallbacks).
   - At least one Linux child runs.
@@ -1679,16 +1686,17 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Maintaining `kernel-hv` on top of Azure Linux.** The stock kernel has `CONFIG_RUST` unset. Mitigations: limit
   the delta to a config overlay (no source patches, unless the in-tree contingency is chosen), rebuild
   automatically on each Azure Linux kernel release, and propose `CONFIG_RUST=y` upstream.
-- **Azure Linux is cloud- and server-focused**, so laptop drivers and firmware (Wi-Fi, display, input) may be
-  missing. Mitigations: enable them in the `kernel-hv` overlay, add `linux-firmware` where available, and fall
-  back to the efifb/simpledrm console plus USB Ethernet.
+- **Azure Linux is cloud- and server-focused**, so drivers and firmware for client hardware (Wi-Fi, display, input)
+  may be missing on the test machine. Mitigations: enable them in the `kernel-hv` overlay, add `linux-firmware`
+  where available, and fall back to the efifb/simpledrm console plus USB Ethernet.
 - **OpenVMM fork drift.** Mitigations: isolate the work in `virt_hv`, rebase regularly, and upstream.
-- **Bare-metal boots on a development machine.**
+- **Bare-metal boots.**
   - Disabling Secure Boot or booting another OS changes TPM measurements, which can trigger disk-encryption
     recovery. It may also conflict with device policy.
-  - Mitigations: confirm the policy first; keep the recovery key at hand; boot hv only from USB and never touch
-    the internal disk; consider a dedicated test machine.
-- **Other laptop hazards:**
+  - Mitigations: boot hv only on the dedicated test machine, never on the development laptop (decided
+    2026-12-01); confirm its policy first; keep the recovery key at hand; boot hv only from USB and never touch
+    the internal disk.
+- **Other hazards of client hardware**, if the test machine shares them with the development laptop:
   - Secure Boot must be off (signing comes later).
   - There's no serial port.
   - The P/E cores are hybrid: child CPUID must be normalized.
@@ -1739,8 +1747,33 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - The Verus Windows release verifies and builds for `x86_64-unknown-none` and `x86_64-unknown-uefi`
   (`verus-toolchain-spike`). *Resolved:* yes, and the probe binaries for both targets run in QEMU
   (`docs/verification.md`).
-- On the laptop: the `IA32_FEATURE_CONTROL` bits, the TXT state, the DMAR/RMRR contents, and whether firmware
-  allows turning Secure Boot off (`baremetal-laptop`, with user approval).
+- On the bare-metal test machine: the `IA32_FEATURE_CONTROL` bits, the TXT state, the DMAR/RMRR contents, the
+  chipset lock bits, and whether firmware allows turning Secure Boot off (`baremetal-laptop`, with user approval).
+
+### 11.3 Inconsistencies and unspecified behavior (found 2026-12-01, not yet resolved)
+`design-docs` found these while it wrote `docs/architecture/`. Each needs a decision, usually in the todo named.
+- **WBINVD:** `root-vmx` lists a WBINVD exit handler, but §4.3 doesn't intercept WBINVD, and nested VMX can't
+  (§7.5). Does hv intercept it on bare metal?
+- **The RSDP copy:** §4.2 builds root-owned copies of the RSDT and XSDT only, while `acpi-root-view` also copies
+  the RSDP.
+- **VPIDs in v0:** `world-switch` has an INVVPID policy, which implies VPIDs in v0, but `perf-hardening` adds
+  "VPID usage" later.
+- **Unspecified behavior:**
+  - what happens when the root touches the hidden IOMMU registers (`root-vmx`, `vtd-iommu`);
+  - unexplained NMIs, or physical INITs, that arrive while a child runs (`world-switch`);
+  - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
+  - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
+  - how mitigations are chosen per CPU model (`world-switch`).
+- **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
+  write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
+  so that every access is write-back; the run page is two root pages that `CreateVp` registers; and an exhausted
+  pool fails a call with `INSUFFICIENT_MEMORY` (or a withdrawal with `NO_RESOURCES`) (`docs/abi.md`). INIT and
+  SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner, 2026-12-01). The
+  root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
+  such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
+  (`docs/architecture/boot.md`).
+- **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
+  can forge interrupt messages, including NMIs and INITs, to any CPU.
 
 ---
 
@@ -1805,7 +1838,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('verus-toolchain-spike','Validating the Verus no_std pipeline','Prove cargo verus verify and build for a no_std plus alloc vstd crate on x86_64-unknown-none and x86_64-unknown-uefi; choose the pipeline. Details: docs/PLAN.md section 9.4.'),
 ('xtask-build-test','Building xtask build and test tooling','cargo xtask build, verify, test, qemu scenarios, rpms, images, openvmm, image, lint and trust-report, running natively on Windows. Details: docs/PLAN.md section 9.4.'),
 ('nested-vmx-probe','Probing nested VMX (hard gate)','HARD GATE for M2: a UEFI probe proving nested VT-x under QEMU/WHPX, with results in docs/nested-probe.md. Details: docs/PLAN.md section 9.4.'),
-('design-docs','Writing architecture and threat-model docs','docs/architecture.md, threat-model.md, abi.md draft, testing.md, bare-metal.md and the TRUSTED.md template. Details: docs/PLAN.md section 9.4.'),
+('design-docs','Writing architecture and threat-model docs','docs/architecture/ pages, threat-model.md, abi.md draft, testing.md, bare-metal.md and the TRUSTED.md template. Details: docs/PLAN.md section 9.4.'),
 ('spec-model','Defining hardware and abstract specs','hv-hwspec trusted hardware models and the hv-spec abstract model with theorem statements T1 to T10. Details: docs/PLAN.md section 9.4.'),
 ('ci-pipeline','Setting up CI pipelines','GitHub Actions on hosted runners: build, verify, tests and the trust-report gate on every PR; Linux artifacts when their inputs change and nightly. Details: docs/PLAN.md section 9.4.'),
 ('azurelinux-images','Building Azure Linux root and child images','Azure Linux 4 build container, kernel-hv RPMs with CONFIG_RUST=y, Image Customizer root disk and child images, minimal CI child. Details: docs/PLAN.md section 9.4.'),
@@ -1814,7 +1847,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('uefi-loader','Building the hvloader UEFI app','hvloader.efi reads hv.toml, loads hv, kernel and initramfs, collects platform info, exits boot services and jumps to hv with BootInfo. Details: docs/PLAN.md section 9.4.'),
 ('hv-early','Bringing up hv entry and consoles','hv entry, consoles, GDT, TSS, IDT and exceptions, verified BootInfo validation and page tables, per-CPU data. Details: docs/PLAN.md section 9.4.'),
 ('frame-ownership','Verifying frame ownership and allocators','Verified frame ownership table and hv allocator with disjointness and conservation proofs. Details: docs/PLAN.md section 9.4.'),
-('acpi-parse','Verifying ACPI parsing','Verified ACPI parsers with DMAR parsed first, fuzzing, and QEMU and laptop fixtures. Details: docs/PLAN.md section 9.4.'),
+('acpi-parse','Verifying ACPI parsing','Verified ACPI parsers with DMAR parsed first, fuzzing, and QEMU and real-hardware fixtures. Details: docs/PLAN.md section 9.4.'),
 ('smp-bringup','Bringing up SMP, timers and locks','APIC driver, TSC calibration, AP startup, verified spinlock and mailboxes, NMI kicks; boot-smoke and smp-smoke scenarios. Details: docs/PLAN.md section 9.4.'),
 ('virt-arch-abstraction','Defining the virtualization arch abstraction','Arch-neutral virtualization interface so the SVM backend slots in later. Details: docs/PLAN.md section 9.4.'),
 ('vmx-enable','Enabling VMX on all CPUs','VMX discovery and VMXON on every CPU, typed VMCS with verified VM-entry validity (T8). Details: docs/PLAN.md section 9.4.'),
@@ -1837,7 +1870,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('vlapic-hv','Verifying the hv-resident vLAPIC','Verified vLAPIC inside hv, APICv when available, hv-ctl MSI-X notifications to the root. Details: docs/PLAN.md section 9.4.'),
 ('perf-hardening','Optimizing performance and hardening','VPID, lazy VMCLEAR, MSR switch minimization, benchmarks versus KVM, SMT isolation, fuzzing. Details: docs/PLAN.md section 9.4.'),
 ('crash-diagnostics','Adding crash diagnostics','Persistent log, GOP panic screen, hvctl log, watchdog, MCE policy, counters. Details: docs/PLAN.md section 9.4.'),
-('baremetal-laptop','Running hv on the laptop','USB image and bring-up on the bare-metal target; run Linux children on bare metal (user approval required). Details: docs/PLAN.md section 9.4.'),
+('baremetal-laptop','Running hv on bare metal','USB image and bring-up on the bare-metal test machine; run Linux children on bare metal (user approval required). Details: docs/PLAN.md section 9.4.'),
 ('hyperv-enlightenments','Supporting Hyper-V enlightenments','Forward Hyper-V MSRs and hypercalls to the OpenVMM hv1 emulator first, then add verified fast paths in hv. Details: docs/PLAN.md section 9.4.'),
 ('windows-child','Booting Windows Server 2025 children','Windows Server 2025 children via OpenVMM UEFI and VMBus; windows-server scenario. Details: docs/PLAN.md section 9.4.'),
 ('svm-backend','Adding the AMD-V/SVM backend','AMD-V backend: VMCB, NPT, ASIDs, AMD-Vi, SVM entry-check spec. Details: docs/PLAN.md section 9.4.');
