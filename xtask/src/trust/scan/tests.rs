@@ -76,3 +76,32 @@ fn gated() {}
         .collect();
     assert_eq!(found, expected);
 }
+
+#[test]
+fn finds_axioms_which_carry_no_attribute() {
+    let source = r#"
+verus! {
+pub uninterp spec fn f(x: int) -> int;
+
+pub axiom fn axiom_f_zero(x: int)
+    ensures
+        f(x) == 0,
+;
+
+pub broadcast axiom fn axiom_f_one(x: int)
+    ensures
+        #[trigger] f(x) == 1,
+;
+
+proof fn lemma() {}
+}
+"#;
+    let found: Vec<_> = (scan(source, &["hv_x".to_owned()]).unwrap().into_iter())
+        .map(|f| (f.kind, f.item, f.line))
+        .collect();
+    let expected = [
+        ("axiom", "hv_x::axiom_f_zero".to_owned(), 5),
+        ("axiom", "hv_x::axiom_f_one".to_owned(), 10),
+    ];
+    assert_eq!(found, expected);
+}
