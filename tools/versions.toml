@@ -34,13 +34,21 @@ linux-sha256 = "bbc5cb02c01efeaf9e66c93443ae782b11c5d8fd88c67d558c23216222971f4f
 
 [qemu]
 # QEMU for Windows (https://qemu.weilnetz.de/w64/<year>/), extracted to <tools>\qemu\<version>\ by
-# tools/install-qemu.ps1. An 11.2 build is preferred once a working one is published: on 2026-12-01,
-# 20261130 had no installer, and 20261201 (11.1.90) lacked DLLs that qemu-system-x86_64 needs.
-version = "11.1.0"
-installer = "qemu-w64-setup-20260811.exe"
-installer-sha512 = "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543"
+# tools/install-qemu.ps1. The pin is 11.2.0-rc0 (installer 20261201), because 11.1.0 can't give a
+# guest VMX under WHPX: it hangs with -cpu host and runs only with -cpu host,-vmx. This installer
+# lacks the fallback-files, which install-qemu.ps1 copies from the fallback build. When the first
+# complete 11.2 installer ships, pin it and delete the fallback-* keys.
+version = "11.1.90"
+installer = "qemu-w64-setup-20261201.exe"
+installer-sha512 = "ff4f511e5807c0d6ea4138f0c2b1299506ab40f8bf4cb77dd80b3afa7dd603e24aed97a34639b610ae340d60bddeb0257462695d83e76a8abeb253662485111f"
 # What qemu-system-x86_64 --version reports for this installer.
-build = "v11.1.0-12130-ge470268ff4"
+build = "v11.2.0-rc0-12131-gc96bb3027c-dirty"
+# SDL2.dll replaces the installer's sdl2-compat shim, which needs the missing SDL3.dll.
+fallback-files = "SDL2.dll libcrypto-3-x64.dll libssl-3-x64.dll share/edk2-i386-vars.fd"
+fallback-version = "11.1.0"
+fallback-installer = "qemu-w64-setup-20260811.exe"
+fallback-installer-sha512 = "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543"
+fallback-build = "v11.1.0-12130-ge470268ff4"
 
 [7zip]
 # Unpacks the QEMU installer, which requires admin rights to run (https://github.com/ip7z/7zip).

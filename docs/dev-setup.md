@@ -51,7 +51,7 @@ The checks print one green or red row each, and the script exits non-zero if any
 | Verus | `verus --version` and the bundled `z3 --version` match the pins, and a hello-world proof verifies |
 | verusfmt | `verusfmt --version` matches the pin, and it accepts the hello-world proof |
 | QEMU | `qemu-system-x86_64 --version` reports the pinned build, and `-accel help` lists `whpx` and `tcg` |
-| OVMF boot (WHPX) | QEMU's bundled OVMF reaches the UEFI shell under `-accel whpx` |
+| OVMF boot (WHPX) | QEMU's bundled OVMF reaches its boot manager under `-accel whpx -cpu host,+vmx,enforce`, so the guest CPU has VMX |
 | Docker engine | Docker answers, on the Linux engine |
 | Docker images | The pinned build image (by digest) and Image Customizer image are pulled |
 | Privileged loop device | A privileged container of the build image attaches and detaches a loop device |
@@ -89,6 +89,13 @@ The installers also run on their own: `tools\install-verus.ps1` (Verus and verus
 `tools\install-qemu.ps1` (7-Zip and QEMU). Both take `-ToolsRoot` and `-DownloadDir`, to install
 into another directory, and `-Force`, to replace an invalid install. A valid install is never touched.
 
+QEMU is pinned to 11.2.0-rc0 (installer `20261201`, version 11.1.90), because 11.1.0 can't give a
+guest VMX under WHPX. That installer lacks a few files: `SDL2.dll` (its replacement needs a missing
+`SDL3.dll`), the OpenSSL 3 DLLs, and `share\edk2-i386-vars.fd`. So `install-qemu.ps1` also installs
+11.1.0 (`[qemu] fallback-version`) and copies those files (`fallback-files`) from it. The 11.2.0-rc0
+OVMF has no UEFI shell, so with nothing to boot it stops in its boot manager. Once a complete 11.2
+installer ships, pinning it drops the fallback.
+
 ## Troubleshooting
 
 - **`... is not a valid ... install`:** an install directory exists but fails validation (a missing
@@ -100,12 +107,12 @@ into another directory, and `-Force`, to replace an invalid install. A valid ins
 - **The install's final rename is denied:** antivirus scans can hold the new files open; the
   installers retry for up to two minutes.
 - **Verus fails to start:** it needs the Rust toolchain of its release (`[verus] rust-toolchain`).
-- **OVMF doesn't reach the shell:** read `<repo>\target\setup-check\ovmf-stderr.log` and
-  `ovmf-serial.log`. If WHPX itself fails, check the Windows Hypervisor Platform row; `-accel tcg`
-  works without it, but can't run VT-x guests. Under WHPX, QEMU's warnings about `svm` and
-  "interrupt vector 0" are harmless.
+- **OVMF doesn't reach its boot manager:** read `<repo>\target\setup-check\ovmf-stderr.log` and
+  `ovmf-serial.log`. If QEMU reports that the host doesn't support `vmx`, WHPX can't expose nested
+  VT-x: check the Windows Hypervisor Platform row. `-accel tcg` works without WHPX, but can't run
+  VT-x guests. Under WHPX, QEMU's warning about "interrupt vector 0" is harmless.
 - **Docker checks fail:** start Docker Desktop, switch it to Linux containers, and allow privileged
   containers. The loop-device check installs `util-linux-core` in its throwaway container, so it
   needs network access.
-- **QEMU 11.2:** the pin stays at 11.1.0 until a working 11.2 installer is published
-  ([PLAN.md](PLAN.md) §7.4).
+- **QEMU 11.1.0:** under WHPX it hangs with `-cpu host`; it runs only with `-cpu host,-vmx`, which
+  hides VMX from the guest.
