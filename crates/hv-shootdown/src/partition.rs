@@ -27,10 +27,11 @@ verus! {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Exhausted;
 
-/// What has a CPU leave the translations of the partition that it runs behind: a mailbox request
-/// and an NMI, which make it exit to hv. The protocol's safety doesn't depend on it, only how long
-/// [`Slot::wait`] takes, as long as a CPU checks its partition's generation again before it
-/// re-enters it.
+/// What has a CPU leave the translations of the partition that it runs behind: an NMI, which makes
+/// it exit to hv. The protocol's safety doesn't depend on it, only how long [`Slot::wait`] takes,
+/// as long as a CPU checks its partition's generation again before it re-enters it. A kick may
+/// send nothing while an earlier one is still in flight to the CPU, since that one makes it exit
+/// too. `cpu` is the CPU's index among the words that `wait` reads.
 pub trait Kick {
     /// Has CPU `cpu` stop running its partition soon.
     fn kick(&self, cpu: usize);
