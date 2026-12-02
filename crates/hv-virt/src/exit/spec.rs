@@ -3,6 +3,13 @@
 
 use vstd::prelude::*;
 
+use hv_spec::exit as model;
+use hv_spec::prim::CpuId;
+use hv_spec::state::{State, Vp};
+
+use crate::guest::Reg;
+use crate::guest::spec::Guest;
+
 use super::*;
 
 verus! {
@@ -27,6 +34,149 @@ impl ExitInfo {
     /// A well-formed exit, of an instruction of at most 15 bytes.
     pub open spec fn wf(self) -> bool {
         self.exit.wf() && self.insn_len <= 15
+    }
+}
+
+/// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
+/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR, and `insn`
+/// holds the instruction bytes that hv fetched for a child's nested fault. The other exits are no
+/// exit step: a window only leads to injections, hv drops a native INIT, the root's NMIs are
+/// mailbox work, its hypercalls are the dispatcher's steps, and a reset ends the system.
+pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: Seq<u8>) -> Option<
+    model::Exit,
+> {
+    match e {
+        Exit::Cpuid => Some(
+            model::Exit::Cpuid {
+                leaf: (g.reg(Reg::Gpr(0)) & 0xffff_ffff) as nat,
+                subleaf: (g.reg(Reg::Gpr(1)) & 0xffff_ffff) as nat,
+            },
+        ),
+        Exit::Xsetbv => Some(model::Exit::Xsetbv),
+        Exit::CrAccess { .. } => Some(model::Exit::CrAccess),
+        Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
+        Exit::TimerExpired => Some(model::Exit::PreemptionTimer),
+        Exit::Exception { .. } => Some(model::Exit::Local),
+        Exit::Msr { msr, .. } => Some(
+            if covered {
+                model::Exit::Msr { msr: msr as nat }
+            } else if root {
+                model::Exit::RootIntercept
+            } else {
+                model::Exit::UnknownMsr { msr: msr as nat }
+            },
+        ),
+        Exit::Mwait
+        | Exit::Monitor
+        | Exit::Pause
+        | Exit::Invd
+        | Exit::Wbinvd
+        | Exit::Getsec => Some(
+            if root {
+                model::Exit::RootIntercept
+            } else {
+                model::Exit::Local
+            },
+        ),
+        Exit::Hlt => Some(
+            if root {
+                model::Exit::RootIntercept
+            } else {
+                model::Exit::Hlt
+            },
+        ),
+        Exit::PortIo { .. } => Some(
+            if root {
+                model::Exit::RootIntercept
+            } else {
+                model::Exit::PortIo
+            },
+        ),
+        Exit::NestedFault { gpa, access } => Some(
+            if root {
+                model::Exit::RootIntercept
+            } else {
+                model::Exit::Mmio { gfn: (gpa / 4096) as nat, access: access@, insn }
+            },
+        ),
+        Exit::ExternalInterrupt => if root {
+            None
+        } else {
+            Some(model::Exit::ExternalInterrupt)
+        },
+        Exit::Nmi => if root {
+            None
+        } else {
+            Some(model::Exit::Nmi)
+        },
+        Exit::Hypercall => if root {
+            None
+        } else {
+            Some(model::Exit::Vmcall)
+        },
+        Exit::TripleFault | Exit::Unsupported { .. } => if root {
+            None
+        } else {
+            Some(model::Exit::TripleFault)
+        },
+        _ => None,
+    }
+}
+
+/// The state after hv serves exit `x` of the VP that `cpu` runs, which keeps running: CPUID
+/// returns its result, and any other exit has its effect on the VP's own state. `info` is what the
+/// hardware reported about the exit beyond `x`.
+pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitInfo) -> State {
+    let v = s.running(cpu);
+    match x {
+        model::Exit::Cpuid { leaf, subleaf } => s.with_vp(
+            v,
+            Vp {
+                regs: model::cpuid_return(
+                    s.vp(v).regs,
+                    model::cpuid_result(s, v, leaf, subleaf),
+                    info,
+                ),
+                ..s.vp(v)
+            },
+        ),
+        _ => model::handled(s, v, x, info),
+    }
+}
+
+/// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
+/// about it (`info`): return the CPU to the root, or serve the exit and keep the VP running. A
+/// window, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit step.
+pub open spec fn agrees(
+    s: State,
+    cpu: CpuId,
+    d: Disposition,
+    x: Option<model::Exit>,
+    info: model::ExitInfo,
+) -> bool {
+    match d {
+        Disposition::ToRoot => x matches Some(step) && model::exit(
+            s,
+            model::to_root(s, cpu, step, info),
+            cpu,
+            step,
+            info,
+        ),
+        Disposition::Handle => x matches Some(step) && model::exit(
+            s,
+            served(s, cpu, step, info),
+            cpu,
+            step,
+            info,
+        ),
+        Disposition::Deliver => x matches Some(step) ==> model::exit(
+            s,
+            served(s, cpu, step, info),
+            cpu,
+            step,
+            info,
+        ),
+        _ => x is None,
     }
 }
 
