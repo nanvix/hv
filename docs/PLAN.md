@@ -204,6 +204,7 @@ What the requirements mean here:
 | `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `kernel-hv` stays a configuration-only change (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
 | Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
 | `/dev/hv` interface (2026-12-02, owner) | One open file per VMM, which names its partitions by hv's IDs. Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in bytes), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`. `RUN_VP` returns `EINTR` on a signal; an ioctl that makes hypercalls reports in its argument the exact `HV_STATUS` of the one that failed, except `DELETE_PARTITION`, whose teardown can finish after the ioctl returns; and the ioctl type is `0xB9` (§4.9, `docs/hvdrv.md`) | Typed ioctls for every call (KVM style, about 22); a descriptor per partition or VP | No root frame ever comes from user space: hv validates every value that `HVCALL` passes, and `hvdrv` checks that the partition is the file's. Descriptors per partition or VP would need an anonymous-inode abstraction, which 6.18's kernel crate lacks |
+| Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. All children share one VPID, and the root keeps its own: a dispatch flushes that VPID on its CPU unless the VP was the last child to run there and, since then, hasn't run elsewhere nor had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP; no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -454,14 +455,16 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **State switch obligations are generated from the CPUID/MSR allowlist:**
   - general registers, FS/GS base, `KERNEL_GS_BASE`, the syscall MSRs, PAT, DEBUGCTL, debug registers, CR2,
     TSC_AUX, SPEC_CTRL;
-  - XSAVE/XSAVES state including `IA32_XSS` and PKRU; XFD/XFD_ERR; PKRS;
-  - CET (the VMCS CET fields or MSRs, plus the SSPs).
-  - PT, LBR, and the PMU are hidden from children until fully switched. A feature stays masked until every
+  - XSAVE/XSAVES state including `IA32_XSS` and PKRU.
+  - In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so
+    hv switches none of their state (owner, 2026-12-02). hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS,
+    UINTR, and FRED for children (#646), so no child can turn them on. A feature stays masked until every
     register, VMCS field, reset value, and migration rule for it is implemented and tested.
   - XSAVE areas are sized from CPUID.(EAX=0xD,ECX=0):ECX, the maximum for all supported features. They're never
     sized from EBX, which depends on the current XCR0 (and QEMU 11.1 under WHPX reports it wrongly, §7.4).
-- **Speculation mitigations on partition change:** IBPB, VERW where needed (RFDS affects the Alder Lake E-cores),
-  RSB fill, and BHI.
+- **Speculation mitigations on partition change:** IBPB on both directions of every dispatch, root to child and
+  child to root (owner, 2026-12-02: enhanced IBRS doesn't separate guests, and the root is a guest too); VERW
+  where needed (RFDS affects the Alder Lake E-cores); RSB fill; and BHI.
 - **SMT is off by default:** only one hardware thread per core runs partitions, and hv parks the siblings for good
   (§4.2), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and isolation between
   siblings then comes from Linux core scheduling of the VP threads.
@@ -469,8 +472,16 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - Start with VMCLEAR on every return to the root.
   - Track launch state (VMLAUNCH vs. VMRESUME) per VMCS. A VMCS may only be loaded on a new CPU after the old CPU
     acknowledges its VMCLEAR.
-  - A VPID is reused only after every CPU has invalidated it (T4); an explicit INVVPID policy implements that.
   - Optimize to lazy cross-CPU VMCLEAR later (`perf-hardening`).
+- **VPIDs** (owner, 2026-12-02): all children share one VPID, and the root keeps its own. A dispatch invalidates
+  the children's VPID on its CPU (INVVPID single-context) unless the VP was the last child to run on that CPU and,
+  since then, hasn't run elsewhere nor had its registers or state set by a call. Such a call can change the VP's
+  paging state (CR3, for example) without the invalidation that the guest's own change would bring, and a VM entry
+  doesn't invalidate either. A VP that is deleted and created again counts as a new one
+  (`docs/architecture/partitions-and-world-switch.md`). Partitions stay isolated by the EPT-root (EP4TA) tag on
+  every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has
+  invalidated it on every CPU (T4). So a bug in the flush rule could only confuse one partition's VPs, never leak
+  across partitions.
 
 ### 4.5 Memory model
 - **Frame ownership table** covering all RAM. States: `Hv`, `Root`, `Shared(Root, P)`, `HvPool` (deposited by
@@ -1585,13 +1596,16 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - `DispatchVp`, implementing §4.4: save the root, load the child VMCS, run, and return on VMM-bound exits or on
     any physical interrupt.
   - The verified atomic VP run-owner state machine.
-  - VMCLEAR on return, with acked release by the old CPU and launch-state tracking; the INVVPID policy.
-  - State-switch obligations generated from the CPUID/MSR allowlist; PT, LBR, and the PMU stay masked.
+  - VMCLEAR on return, with acked release by the old CPU and launch-state tracking; the shared child VPID and its
+    per-CPU flush rule (owner, 2026-12-02; §4.4).
+  - State-switch obligations generated from the CPUID/MSR allowlist. The v0 hidden set stays masked (AMX/XFD,
+    PKS, CET, WAITPKG, Intel PT, LBR, and the PMU), and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS,
+    UINTR, and FRED (#646; owner, 2026-12-02).
   - Event injection and interrupt/NMI windows.
   - Bounded time in hv (owner, 2026-12-02; §4.4): return to the root after reflecting an exception whose exit
     interrupted another event delivery (IDT-vectoring information valid), and after 64 consecutive exits that hv
     handled itself.
-  - Speculation mitigations: IBPB, VERW, RSB fill, BHI.
+  - Speculation mitigations: IBPB on both directions of every dispatch (owner, 2026-12-02), VERW, RSB fill, BHI.
   - Verified state isolation (T6).
 - **Done when:**
   - `DispatchVp` runs a child test payload from the root.
@@ -1704,7 +1718,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `perf-hardening` — Optimizing performance and hardening
 - **Depends on:** `child-tests`
 - **Work:**
-  - VPID usage.
   - Lazy cross-CPU VMCLEAR instead of a VMCLEAR on every dispatch.
   - Fewer MSR switches.
   - Exit-latency microbenchmarks (CPUID, port I/O, MMIO, IPI round trips), and Linux-child benchmarks against
@@ -1879,7 +1892,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    intercept #AC and #DB, and the root uses x2APIC physical destination mode. `hvdrv` is an out-of-tree Rust
    module with a C file inside it, and it stays unsigned for now. `/dev/hv` gives each VMM one open file, with
    typed ioctls for whatever owns kernel resources or root frames, and an allowlisted pass-through for value-only
-   calls (owner).
+   calls. The child world switch issues IBPB in both directions, hides v0's unswitched features, and gives all
+   children one VPID (owner).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -1912,8 +1926,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   (§7.5). Does hv intercept it on bare metal?
 - **The RSDP copy:** §4.2 builds root-owned copies of the RSDT and XSDT only, while `acpi-root-view` also copies
   the RSDP.
-- **VPIDs in v0:** `world-switch` has an INVVPID policy, which implies VPIDs in v0, but `perf-hardening` adds
-  "VPID usage" later.
 - **Unspecified behavior:**
   - what happens when the root touches the hidden IOMMU registers (`root-vmx`, `vtd-iommu`);
   - unexplained NMIs, or physical INITs, that arrive while a child runs (`world-switch`);
@@ -1929,7 +1941,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
   (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
   (`docs/architecture/hypercall-interface.md`, and §4.8). The root uses x2APIC physical destination mode, from
-  `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3).
+  `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3). v0 uses VPIDs: all children share one,
+  with a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02, §4.4).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
@@ -2026,7 +2039,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('linux-child','Booting Linux child partitions','Minimal and Azure Linux 4 children via OpenVMM, SMP and concurrent; child-linux scenarios. Details: docs/PLAN.md section 9.4.'),
 ('child-tests','Testing Linux children and isolation','children-4x, lifecycle-churn, isolation-negative, stress and fault-isolation scenarios. Details: docs/PLAN.md section 9.4.'),
 ('vlapic-hv','Verifying the hv-resident vLAPIC','Verified vLAPIC inside hv, APICv when available, hv-ctl MSI-X notifications to the root. Details: docs/PLAN.md section 9.4.'),
-('perf-hardening','Optimizing performance and hardening','VPID, lazy VMCLEAR, MSR switch minimization, benchmarks versus KVM, SMT isolation, fuzzing. Details: docs/PLAN.md section 9.4.'),
+('perf-hardening','Optimizing performance and hardening','Lazy VMCLEAR, MSR switch minimization, benchmarks versus KVM, SMT isolation, fuzzing. Details: docs/PLAN.md section 9.4.'),
 ('crash-diagnostics','Adding crash diagnostics','Persistent log, GOP panic screen, hvctl log, watchdog, MCE policy, counters. Details: docs/PLAN.md section 9.4.'),
 ('baremetal-laptop','Running hv on bare metal','USB image and bring-up on the bare-metal test machine; run Linux children on bare metal (user approval required). Details: docs/PLAN.md section 9.4.'),
 ('hyperv-enlightenments','Supporting Hyper-V enlightenments','Forward Hyper-V MSRs and hypercalls to the OpenVMM hv1 emulator first, then add verified fast paths in hv. Details: docs/PLAN.md section 9.4.'),
