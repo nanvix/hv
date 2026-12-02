@@ -5,6 +5,8 @@ The question: can hvdrv be a Rust-for-Linux module built out of tree against `ke
 what does the kernel's Rust lack for it? The spike is `root/hvdrv-spike`, a throwaway module that
 `hvdrv-module` replaces: a root-only misc device (`/dev/hv-spike`), an `mmap`ed run page, pinned
 user memory, and a VMCALL stub on hv-abi, with a user-space round-trip test (#533, #534, #535).
+On 2026-12-02 the owner decided, as the spike recommended, that hvdrv is an out-of-tree Rust module
+with a small C file inside it, and that it stays unsigned for now (the decision is below).
 
 Everything below was checked on `kernel-hv` 6.18.64-1.1.hv.azl4 (Rust 1.94.1, bindgen 0.72.1), built
 by `cargo xtask rpms`, with the root disk from `cargo xtask images` booted in plain QEMU 11.2.0-rc0
@@ -99,23 +101,32 @@ chunks whose frames are contiguous and aligned (out of 2):
 ## Other findings
 
 - **Module signing.** `kernel-hv` signs its own modules at build time, with a key that the build
-  generates and no package ships, so hvdrv is unsigned. Without Secure Boot, which stays off until
-  signing comes (PLAN §10), it loads with a taint; with Secure Boot, the kernel's lockdown
-  (`CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT`) refuses unsigned modules. hv boots the root directly,
-  without UEFI, so no lockdown applies under hv. Signing `hvdrv-kmod` belongs with signing
-  `kernel-hv`: a key that both builds keep (through `CONFIG_MODULE_SIG_KEY` and
-  `CONFIG_SYSTEM_TRUSTED_KEYS`), or one enrolled as a machine owner key.
+  generates and no package ships, so hvdrv is unsigned. Without Secure Boot it loads with a taint;
+  with Secure Boot, the kernel's lockdown (`CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT`) refuses unsigned
+  modules. hv boots the root directly, without UEFI, so no lockdown applies under hv. **Decided**
+  (owner, 2026-12-02): hvdrv stays unsigned for now, because QEMU and the test machine run without
+  Secure Boot, and `hvdrv-kmod` is signed together with `kernel-hv` in a later todo, before any
+  bare-metal boot with Secure Boot. The ways to do it: a key that both builds keep (through
+  `CONFIG_MODULE_SIG_KEY` and `CONFIG_SYSTEM_TRUSTED_KEYS`), or one enrolled as a machine owner key.
 - **Preemption.** `kernel-hv` is `PREEMPT_VOLUNTARY` without `PREEMPT_COUNT`, so `preempt_disable`
   is only a compiler barrier there; the run loop's real guard is disabling interrupts.
 - **Kernel ABI.** Like any out-of-tree module, hvdrv must be rebuilt for each `kernel-hv` release
   (`vermagic`, `modversions`), and the kernel crate's APIs change between kernel versions: Azure
   Linux follows 6.18 LTS, so they stay put until the next LTS.
 
-## Recommendation: an out-of-tree module, in-tree build, or C shim?
+## Decision: an out-of-tree Rust module with a C file inside it
 
-This is the owner's decision (PLAN §4.9, §7.3, §10). The options:
+The owner decided on 2026-12-02 (PLAN §4.9, §7.3, §10), as the spike recommended: **hvdrv is an
+out-of-tree Rust-for-Linux module** built against `kernel-hv-devel` and packaged as `hvdrv-kmod`,
+with a small C file inside it that only wraps kernel functions that are macros or inline in C. It
+shares hv-abi through `#[path]`, and `kernel-hv` stays a configuration-only change. An in-tree build
+and an all-C hvdrv were rejected. If a later `kernel-hv-devel` stopped carrying usable Rust
+artifacts, or hvdrv needed a kernel symbol that isn't exported to modules, the build would go back
+to the owner. Module signing waits ("Module signing", above).
 
-1. **An out-of-tree Rust module with a small C shim inside it** (what the spike does). hvdrv is a
+The options that the decision weighed:
+
+1. **An out-of-tree Rust module with a small C shim inside it** (chosen; what the spike does). hvdrv is a
    Rust crate built against `kernel-hv-devel` as `hvdrv-kmod`; a C file in the same module wraps
    the kernel APIs that are macros or inline (preemption and interrupt control, `need_resched`,
    `page_to_pfn`, folio queries, per-CPU state), with no logic of its own.
@@ -125,14 +136,14 @@ This is the owner's decision (PLAN §4.9, §7.3, §10). The options:
      Rust.
    - Against: pinning goes through raw bindings (`unsafe`, owned by a small wrapper); the module
      tracks the kernel crate's API at each kernel series; signing needs a key (above).
-2. **An in-tree build inside `kernel-hv`**: a source patch that adds hvdrv to the kernel tree,
+2. **An in-tree build inside `kernel-hv`** (not chosen): a source patch that adds hvdrv to the kernel tree,
    built by `kernel-hv`'s rpmbuild.
    - For: hvdrv can add its helpers to `rust/helpers/` instead of a shim; it's signed with the
      kernel's key; no `vermagic` drift.
    - Against: every hvdrv change rebuilds `kernel-hv` (about 1 h 40 min at 5 CPUs); a source patch
      to carry across Azure Linux's monthly kernel updates; hv-abi copied into the kernel tree at
      build time. Its helpers are C too.
-3. **A C shim**, in one of two forms:
+3. **A C shim** (not chosen), in one of two forms:
    - **hvdrv in C**, as Linux's `mshv_root` does the same job for Microsoft's hypervisor.
      For: the kernel's complete C APIs; `mshv_root` as a model. Against: drops Rust from the kernel
      side; hv-abi must be mirrored in a C header that can drift (PLAN §4.8 shares one crate).
@@ -141,19 +152,22 @@ This is the owner's decision (PLAN §4.9, §7.3, §10). The options:
      symbols, a load-order dependency, and its own packaging and signing, for what a C file inside
      hvdrv does in option 1.
 
-**Recommendation: option 1.** It has no blocker: every gap above has a small, contained
-workaround, and the C stays a few wrappers. Keep option 2 as the contingency if a future
-`kernel-hv-devel` stops carrying usable Rust artifacts, or hvdrv needs a symbol that the kernel
-doesn't export to modules.
+Option 1 has no blocker: every gap above has a small, contained workaround, and the C stays a few
+wrappers.
 
 ## Follow-ups
 
-- `hvdrv-module`: start from `root/hvdrv-spike` (layout, `#[path]` include, shim, build), package
-  `hvdrv-kmod` in `packaging/rpm`, and decide module signing.
-- CI: run hv-abi's tests under the kernel's rustc with edition 2021, so hv-abi changes can't break
-  the in-kernel build unnoticed; build the module in the Linux-artifact workflow, next to
-  `kernel-hv`.
-- `openvmm-virt-hv`: back guest RAM with 2 MiB-aligned THP or hugetlb memory (above).
+- `hvdrv-module`: start from `root/hvdrv-spike` (layout, `#[path]` include, C shim, build), and
+  package `hvdrv-kmod` in `packaging/rpm`, unsigned for now.
+- Module signing: sign `hvdrv-kmod` together with `kernel-hv`, in a later todo, before any
+  bare-metal boot with Secure Boot.
+- CI (a plan item): run hv-abi's tests under the kernel's rustc (1.94.1) with edition 2021 in the
+  build container, in the Linux-artifact workflow (`linux-artifacts.yml`), whose build image
+  already has that toolchain, so that hv-abi changes can't break the in-kernel build unnoticed. The
+  workflow's path filter then also needs `crates/hv-abi/**`. Once that workflow builds `kernel-hv`,
+  `build.sh`'s module build can run there too.
+- `openvmm-virt-hv`: guest RAM must be anonymous, memfd, or hugetlbfs memory, 2 MiB-aligned in the
+  VMM's and the guest's address spaces, with THP or hugetlb pages for large-page maps (above).
 
 ## Reproducing
 
