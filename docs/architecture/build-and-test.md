@@ -33,6 +33,10 @@ flowchart LR
 - **Container builds:** `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build only inside the
   pinned container, locally and in CI alike. Sources are mounted read-only, build trees stay in named Docker
   volumes, and only the outputs cross over to Windows, because bind mounts from NTFS are slow.
+- **Image builds:** the Image Customizer runs in a privileged container of its own, because it attaches loop
+  devices, and it sees only the build cache. Steps in the build container stage its inputs (the digest-checked
+  base image, the image definitions, and the local RPM repository), then check its outputs and extract the root's
+  kernel, initramfs, and command line for the hv boot medium.
 - **Pins:** every external version is pinned in one place.
 
 ## Nesting levels
@@ -54,14 +58,21 @@ flowchart TB
 
 - hv runs at L1 and reads the VMX capabilities that Hyper-V exposes, not QEMU's. The root and the children both run
   at L2. WHPX supports nested virtualization on the development host.
-- The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host (`docs/nested-probe.md`).
-  Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and `intel-iommu` DMA remapping. It has no
-  VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that run a partition), and no APICv, VMCS
-  shadowing, PML, or WBINVD exiting, and it forces HLT and MWAIT exiting. So hv's fallbacks are mandatory there:
-  parked APs with the ICR intercept, no preemption timer, and no APICv.
+- The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host
+  ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
+  `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
+  run a partition), and no APICv, VMCS shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR
+  exiting. hv parks APs and intercepts the x2APIC ICR on every platform anyway, so the fallbacks that nesting forces
+  are no preemption timer and no APICv.
 - An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
   and xtask keeps its timeouts.
-- Nested VMX needs QEMU 11.2: 11.1.0 can't boot OVMF while CPUID shows VMX.
+- Nested VMX needs QEMU 11.2. QEMU 11.1.0 can't boot OVMF while CPUID shows VMX, and runs only with
+  `-cpu host,-vmx`, which hides VMX from hv. QEMU is pinned to 11.2.0-rc0, whose Windows installer lacks a few files
+  that come from 11.1.0, until the first complete 11.2 installer ships and replaces the pin.
+- Nesting needs QEMU's in-kernel APIC, the default under WHPX, so there's no split irqchip, and with it no
+  interrupt remapping: `intel-iommu` does DMA remapping only.
+- QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, and its VT-d keeps a single fault record.
+  Real hardware may differ in both.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
@@ -112,6 +123,7 @@ flowchart LR
             VER["verify: Verus"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
+        STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
     subgraph LOCAL["Development host"]
         SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
@@ -119,18 +131,25 @@ flowchart LR
     PR --> PRW
     CHG --> LA
     NIGHT --> LA
+    NIGHT --> STAB
     SC -. "results reported<br/>in the PR body" .-> PR
 ```
 
-- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Its jobs are
-  independent, and each runs one `cargo xtask` command, so CI and the development host share their entry points.
+- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Draft pull
+  requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each runs one
+  `cargo xtask` command, so CI and the development host share their entry points.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
+- `main` is protected: it requires resolved review conversations and every check of the PR workflow.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
+- Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
+  instance per function, so that a proof that passes by luck shows up.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
   on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
   verified".
+- CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
+  prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
 ## Design rationale
 

@@ -4,6 +4,8 @@
 //! Partition hypercalls (§4.8): create, delete, properties, the MSR policy, and finalize.
 use vstd::prelude::*;
 
+use hv_abi_verus::partition::property;
+
 use crate::prim::*;
 use crate::state::*;
 
@@ -11,27 +13,29 @@ pub mod proofs;
 
 verus! {
 
-/// Whether `value` is valid for property `prop`. hv-abi-v0 defines the properties.
+/// Whether `value` is valid for property `prop`. v0 has one property, the TSC offset, which takes
+/// any 64-bit value.
 #[verifier::opaque]
 pub open spec fn property_valid(prop: nat, value: int) -> bool {
-    arbitrary::<spec_fn(nat, int) -> bool>()(prop, value)
+    prop == property::TSC_OFFSET.0 as nat && 0 <= value < crate::abi::U64_RANGE
 }
 
-/// A new partition's properties, such as a zero TSC offset, so that GetProperty works before
-/// any SetProperty. hv-abi-v0 defines them.
+/// A new partition's properties, so that GetProperty works before any SetProperty: a zero TSC
+/// offset.
 #[verifier::opaque]
 pub open spec fn default_props() -> Map<nat, int> {
-    arbitrary()
+    Map::empty().insert(property::TSC_OFFSET.0 as nat, 0)
 }
 
-/// The MSRs that hv handles for a new partition: those it switches itself. Accesses to the others,
-/// such as IA32_APIC_BASE and the x2APIC range, exit to the VMM. hv-abi-v0 defines them.
+/// The MSRs that hv handles for a new partition: every one that it can handle. Accesses to the
+/// others, such as IA32_APIC_BASE and the x2APIC range, exit to the VMM.
 #[verifier::opaque]
 pub open spec fn default_msrs() -> Set<nat> {
-    arbitrary::<spec_fn(nat) -> Set<nat>>()(0)
+    handleable_msrs()
 }
 
-/// The MSRs that hv can handle for a child: the ones it implements. hv-abi-v0 defines them.
+/// The MSRs that hv can handle for a child: the ones whose state it switches. world-switch
+/// defines them.
 #[verifier::opaque]
 pub open spec fn handleable_msrs() -> Set<nat> {
     // Tag 1, apart from `default_msrs`, which has the same type (crate docs).
@@ -39,11 +43,10 @@ pub open spec fn handleable_msrs() -> Set<nat> {
 }
 
 /// The TSC offset's property: what the partition's VPs read as their TSC, less the host's TSC.
-/// Writing any VP's TSC sets it (`vp::set_state`). hv-abi-v0 defines it.
+/// Writing any VP's TSC sets it (`vp::set_state`). The ABI numbers it `TSC_OFFSET`.
 #[verifier::opaque]
 pub open spec fn tsc_offset_property() -> nat {
-    // Tag 4, apart from the other `nat` placeholders (crate docs).
-    arbitrary::<spec_fn(nat) -> nat>()(4)
+    property::TSC_OFFSET.0 as nat
 }
 
 /// `id` can name a new child: it names no partition. Identifiers are the tags under which CPUs

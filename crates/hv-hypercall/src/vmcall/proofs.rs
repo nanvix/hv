@@ -1,0 +1,337 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Lemmas that make one execution of the root's VMCALL a step of hv-spec's system.
+
+use vstd::arithmetic::div_mod::{
+    lemma_div_denominator, lemma_div_multiples_vanish_fancy, lemma_mod_breakdown, lemma_mod_mod,
+};
+use vstd::arithmetic::power2::{lemma_pow2_adds, lemma_pow2_pos, lemma2_to64, pow2};
+use vstd::prelude::*;
+
+use hv_abi_verus::hypercall::{Status as AbiStatus, status};
+use hv_abi_verus::register::register_name;
+use hv_spec::abi::decode::{self, Inputs, generic_failure};
+use hv_spec::abi::{self, reg};
+use hv_spec::env::proofs::{lemma_pool_moves_refl, lemma_runs_settle_refl};
+use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
+use hv_spec::hypercall::{Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned};
+use hv_spec::invariant::inv;
+use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
+use hv_spec::state::State;
+
+use super::spec::{
+    applied, encodes, failed, handled, handled_in, ran, rep_outcome, simple_mid, simple_outcome,
+    wrote,
+};
+use super::{Return, VmcallRegs};
+use crate::call::spec::{simple_ran, simple_wrote};
+use crate::rep::{self, RepCall};
+use decode::decode;
+
+verus! {
+
+/// What the dispatcher did in the state `pre` that the call found is hv-spec's hypercall step once
+/// hv returns to the root, from a CPU that runs its root VP at CPL 0, followed by the pool moves of
+/// the components: T7's step and pool moves (`hv_spec::theorems::t7_hypercall_correctness`), as
+/// `lemma_t7` puts them for `handle`.
+pub proof fn lemma_hypercall(
+    pre: State,
+    mid: State,
+    post: State,
+    cpu: CpuId,
+    hc: Hypercall,
+    outcome: Outcome,
+)
+    requires
+        ran(pre, mid, hc, outcome),
+        pool_moves(mid, post),
+        pre.cpus.contains_key(cpu),
+        pre.cpus[cpu].mode is Root,
+        cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
+    ensures
+        hypercall(pre, returned(mid, cpu, outcome), cpu, hc, outcome),
+        pool_moves(returned(mid, cpu, outcome), returned(post, cpu, outcome)),
+{
+    if let Hypercall::Simple { call } = hc {
+        if outcome.status == Some(Status::Success) {
+            assert(effect(pre, 0, call, outcome.out[0]) == effect(pre, cpu, call, outcome.out[0]));
+        }
+    }
+    lemma_returned_pool_moves(mid, post, cpu, outcome);
+}
+
+/// What `handle` did from `pre`, the state under hv's lock, is the start of T7's conclusion
+/// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root, from a CPU that
+/// runs its root VP at CPL 0: in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's
+/// hypercall step with an outcome that `ret` encodes, followed by the pool moves of the components
+/// to `post` as the root returns.
+pub proof fn lemma_t7(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        handled(pre, post, cpu, regs, page, out_page, ret),
+        pre.cpus.contains_key(cpu),
+        pre.cpus[cpu].mode is Root,
+        cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
+    ensures
+        exists|lin: State, hc: Hypercall, outcome: Outcome, mid: State|
+            {
+                &&& runs_settle(pre, lin, cpu)
+                &&& #[trigger] hypercall(lin, returned(mid, cpu, outcome), cpu, hc, outcome)
+                &&& pool_moves(returned(mid, cpu, outcome), returned(post, cpu, outcome))
+                &&& encodes(ret, regs.rcx, outcome)
+            },
+{
+    let lin = choose|lin: State|
+        runs_settle(pre, lin, cpu) && #[trigger] handled_in(lin, post, regs, page, out_page, ret);
+    let (i, outcome, mid) = choose|i: Inputs, outcome: Outcome, mid: State|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+            &&& #[trigger] ran(lin, mid, decode(lin, i), outcome)
+            &&& pool_moves(mid, post)
+            &&& wrote(lin, i, decode(lin, i), outcome, out_page)
+            &&& encodes(ret, regs.rcx, outcome)
+        };
+    assert(lin.cpus.contains_key(cpu));
+    lemma_hypercall(lin, mid, post, cpu, decode(lin, i), outcome);
+}
+
+/// The root's CPL, which hv-spec reads from SS's attributes in the TLFS segment format at bit 112
+/// of SS's value, is 0 exactly when the attributes `ss_attributes` that the root exit loop hands
+/// to `handle` have DPL 0: `handle` returns #UD exactly when `lemma_hypercall`'s CPL condition fails.
+pub proof fn lemma_cpl(regs: Regs, ss_attributes: u16)
+    requires
+        regs.contains_key(reg(register_name::SS)),
+        abi::field(regs[reg(register_name::SS)] as nat, 112, 0x1_0000) == ss_attributes as nat,
+    ensures
+        (cpl(regs) == 0) == ((ss_attributes >> 5u16) & 3 == 0),
+{
+    reveal(cpl);
+    let x = regs[reg(register_name::SS)] as nat;
+    lemma2_to64();
+    lemma_pow2_adds(112, 5);
+    lemma_pow2_pos(112);
+    let y = x / pow2(112);
+    lemma_div_denominator(x as int, pow2(112) as int, 32);
+    let k = y / 32;
+    lemma_mod_breakdown(y as int, 32, 2048);
+    lemma_div_multiples_vanish_fancy(k as int % 2048, y as int % 32, 32);
+    lemma_mod_mod(k as int, 4, 512);
+    assert(((ss_attributes >> 5u16) & 3) as nat == ss_attributes as nat / 32 % 4) by {
+        assert((ss_attributes >> 5u16) & 3 == (ss_attributes / 32) % 4) by (bit_vector);
+    }
+}
+
+/// Applying `ret` to the root's registers, whose RCX is the VMCALL's control word, is hv-spec's
+/// return from the VMCALL.
+pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome)
+    requires
+        regs[reg(register_name::RCX)] == rcx,
+        encodes(ret, rcx, outcome),
+    ensures
+        applied(regs, ret) == abi::vmcall_return(regs, outcome),
+{
+}
+
+/// A VMCALL that ran in state `s` with inputs `i` to `outcome`, which `ret` encodes, to model state
+/// `mid`, which is `post` up to pool moves, and wrote its outputs to `out_page`, was handled in `s`
+/// with `ret`.
+pub(super) proof fn lemma_handled(
+    s: State,
+    mid: State,
+    post: State,
+    regs: VmcallRegs,
+    i: Inputs,
+    outcome: Outcome,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        i.rcx == regs.rcx,
+        i.rdx == regs.rdx,
+        i.r8 == regs.r8,
+        ran(s, mid, decode(s, i), outcome),
+        pool_moves(mid, post),
+        wrote(s, i, decode(s, i), outcome, out_page),
+        encodes(ret, regs.rcx, outcome),
+    ensures
+        handled_in(s, post, regs, i.page, out_page, ret),
+{
+    hide(decode);
+    hide(ran);
+    hide(wrote);
+}
+
+/// A VMCALL from CPU `cpu` that was handled in the state `lin` that it found, which other CPUs'
+/// runs reached from `pre`, was handled from `pre`.
+pub(super) proof fn lemma_settled(
+    pre: State,
+    lin: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        runs_settle(pre, lin, cpu),
+        handled_in(lin, post, regs, page, out_page, ret),
+    ensures
+        handled(pre, post, cpu, regs, page, out_page, ret),
+{
+    hide(runs_settle);
+    hide(handled_in);
+}
+
+/// A VMCALL from CPU `cpu` that was handled in `pre` itself, as the calls that read no VP are,
+/// was handled from `pre`.
+pub(super) proof fn lemma_still(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        inv(pre),
+        handled_in(pre, post, regs, page, out_page, ret),
+    ensures
+        handled(pre, post, cpu, regs, page, out_page, ret),
+{
+    lemma_runs_settle_refl(pre, cpu);
+    lemma_settled(pre, pre, post, cpu, regs, page, out_page, ret);
+}
+
+/// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool
+/// moves, and wrote its output as hv-spec encodes it.
+pub(super) proof fn lemma_simple(
+    pre: State,
+    post: State,
+    i: Inputs,
+    hc: Hypercall,
+    s: AbiStatus,
+    out: Output,
+    page: Seq<u8>,
+    length: nat,
+)
+    requires
+        simple_ran(pre, post, hc, s, out),
+        simple_wrote(pre, i, hc, s, out, page, length),
+    ensures
+        ran(pre, simple_mid(pre, hc, s, out), hc, simple_outcome(s, out)),
+        pool_moves(simple_mid(pre, hc, s, out), post),
+        wrote(pre, i, hc, simple_outcome(s, out), page),
+{
+    if hc is Malformed {
+        lemma_pool_moves_refl(pre);
+    }
+}
+
+/// A VMCALL that fails the generic checks fails with their status and changes nothing.
+pub(super) proof fn lemma_malformed(pre: State, i: Inputs, s: AbiStatus, reps: u16)
+    requires
+        generic_failure(pre, i) == Some(s),
+        decode::reported_start(i.rcx) == reps,
+        s.0 != status::SUCCESS.0,
+        s.0 != status::INSUFFICIENT_MEMORY.0,
+    ensures
+        ran(pre, pre, decode(pre, i), failed(s, reps)),
+        pool_moves(pre, pre),
+        decode(pre, i) is Malformed,
+{
+    lemma_pool_moves_refl(pre);
+}
+
+/// A memory call whose header doesn't decode fails with INVALID_PARAMETER and changes nothing.
+pub(super) proof fn lemma_invalid_header(pre: State, i: Inputs, reps: u16)
+    requires
+        generic_failure(pre, i) is None,
+        abi::code(i.rcx) / 0x100 == 1,
+        !(decode::memory::decode(i) is Rep),
+        abi::rep_start(i.rcx) == reps,
+    ensures
+        ran(pre, pre, decode(pre, i), failed(status::INVALID_PARAMETER, reps)),
+        pool_moves(pre, pre),
+        decode(pre, i) is Malformed,
+{
+    lemma_pool_moves_refl(pre);
+}
+
+/// A run of reps that went as the rep loop says is a rep call's execution as hv-spec says, up to
+/// pool moves, which wrote the completed reps' output elements as hv-spec encodes them.
+pub(super) proof fn lemma_reps(
+    pre: State,
+    post: State,
+    hc: Hypercall,
+    call: RepCall,
+    input: Seq<u8>,
+    pages: (Seq<u8>, Seq<u8>),
+    end: u16,
+    status: Option<AbiStatus>,
+    outs: Seq<Output>,
+)
+    requires
+        hc == (Hypercall::Rep {
+            reps: rep::spec::reps(call.reps, input, call.count as nat),
+            start: call.start as nat,
+        }),
+        rep::spec::ran(pre, post, call, input, pages.0, pages.1, end, status, outs),
+    ensures
+        ran(
+            pre,
+            rep::spec::reached(pre, call, input, outs, end as nat),
+            hc,
+            rep_outcome(end, status, outs),
+        ),
+        pool_moves(rep::spec::reached(pre, call, input, outs, end as nat), post),
+        forall|i: Inputs| wrote(pre, i, hc, rep_outcome(end, status, outs), pages.1),
+{
+}
+
+/// Once a VMCALL passes the generic checks, it decodes as its class decodes it; and a call's
+/// form tells whether it is a memory call.
+pub(super) proof fn lemma_class(pre: State, i: Inputs)
+    requires
+        generic_failure(pre, i) is None,
+    ensures
+        ({
+            let code = abi::code(i.rcx);
+            &&& code / 0x100 == 0 ==> decode(pre, i) == decode::partition::decode(i)
+                && decode::partition::form(code) == decode::form(code)
+            &&& code / 0x100 == 1 ==> decode(pre, i) == decode::memory::decode(i)
+                && decode::memory::form(code) == decode::form(code)
+            &&& code / 0x100 == 5 ==> decode(pre, i) == decode::diag::decode(i)
+                && decode::diag::form(code) == decode::form(code)
+            &&& decode::form(code) matches Some(f) ==> code / 0x100 <= 5 && (f is Rep <==> code
+                / 0x100 == 1)
+        }),
+{
+}
+
+/// DispatchVp is a fast call.
+pub(super) proof fn lemma_dispatch_form()
+    ensures
+        decode::form(hv_abi_verus::vp::call_code::DISPATCH_VP.0 as nat) == Some(decode::Form::Fast),
+{
+}
+
+/// Shifting a call code right by 8 bits gives its class.
+pub(super) proof fn lemma_shift8(c: u16)
+    ensures
+        (c >> 8u16) as nat == c as nat / 0x100,
+{
+    assert(c >> 8u16 == c / 0x100) by (bit_vector);
+}
+
+} // verus!

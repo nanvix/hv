@@ -13,43 +13,43 @@ pub mod proofs;
 verus! {
 
 /// Whether hv can enter a VP with `regs` and `activity`: the VM-entry checks pass (T8). DispatchVp
-/// requires it. hv-abi-v0 and world-switch define it.
+/// requires it. world-switch defines it, against hv-hwspec's VM-entry checks.
 #[verifier::opaque]
 pub open spec fn state_valid(regs: Regs, activity: Activity) -> bool {
     arbitrary::<spec_fn(Regs, Activity) -> bool>()(regs, activity)
 }
 
 /// Whether hv accepts each value in `regs` for VP `v` on its own: no reserved bits set, and only
-/// features that its CPUID table reports. SetVpState sets all of `regs` or none; the checks across
-/// registers wait for DispatchVp (`state_valid`), since the VMM may restore a VP's state in
-/// several calls. hv-abi-v0 defines it.
+/// features that its CPUID table reports (`abi::value_valid`). SetVpState sets all of `regs` or
+/// none; the checks across registers wait for DispatchVp (`state_valid`), since the VMM may
+/// restore a VP's state in several calls.
 #[verifier::opaque]
 pub open spec fn values_valid(v: Vp, regs: Regs) -> bool {
-    arbitrary::<spec_fn(Vp, Regs) -> bool>()(v, regs)
+    forall|id: RegId| #[trigger] regs.contains_key(id) ==> crate::abi::value_valid(v, id, regs[id])
 }
 
-/// The most VPs a partition can have: VP indices are below it. hv reports it in a discovery leaf;
-/// hv-abi-v0 defines it.
+/// The most VPs a partition can have: VP indices are below it. hv reports it in the limits
+/// discovery leaf (`abi::discovery`): hv-abi's `discovery::MAX_VPS`, 256 in v0, above every root
+/// VP index, since the root's VPs are its CPUs, whose x2APIC IDs are below 255.
 #[verifier::opaque]
 pub open spec fn max_vps() -> nat {
-    // Tag 1, apart from `memory::max_gfn`, which has the same type (crate docs).
-    arbitrary::<spec_fn(nat) -> nat>()(1)
+    hv_abi_verus::discovery::MAX_VPS as nat
 }
 
 /// The TSC's register. Writing it sets the partition's TSC offset, which all its VPs share, as in
-/// Hyper-V (an owner decision), so a VP keeps no TSC of its own. hv-abi-v0 defines it.
+/// Hyper-V (an owner decision), so a VP keeps no TSC of its own. The ABI names it by its TLFS
+/// number (`abi::reg`).
 #[verifier::opaque]
 pub open spec fn tsc_register() -> RegId {
-    // Tag 3, apart from the other `nat` placeholders (crate docs).
-    arbitrary::<spec_fn(nat) -> nat>()(3)
+    crate::abi::reg(hv_abi_verus::register::register_name::TSC)
 }
 
-/// Whether hv accepts `result` for `key` in a child VP's CPUID table: it reports only what hv can
-/// virtualize, such as the XSAVE components that hv switches. hv-abi-v0 defines it, accepting any
-/// results for the hypervisor leaves that the VMM emulates.
+/// Whether hv accepts `result` for `key` in a child VP's CPUID table: any results in the
+/// hypervisor leaves, which the VMM emulates, and elsewhere only what hv can virtualize, such as
+/// the XSAVE components that hv switches (`abi::features_supported`).
 #[verifier::opaque]
 pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
-    arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
+    crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
 }
 
 /// `v` is an idle VP of a child.

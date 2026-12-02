@@ -167,4 +167,20 @@ pub proof fn lemma_inv_t10(s: State)
     }
 }
 
+/// Every step follows T4's reuse rule: only CreatePartition adds a partition, with an identifier
+/// that no partition holds, and the invariant keeps the CPUs' caches to live partitions.
+pub proof fn lemma_next_t4_tag_reuse(pre: State, post: State, step: Step)
+    requires
+        inv(pre),
+        next(pre, post, step),
+    ensures
+        t4_tag_reuse(pre, post),
+{
+    if let Step::Hypercall { cpu, call, outcome } = step {
+        crate::hypercall::proofs::lemma_hypercall(pre, post, cpu, call, outcome);
+    } else {
+        assert(post.partitions.dom() <= pre.partitions.dom());
+    }
+}
+
 } // verus!
