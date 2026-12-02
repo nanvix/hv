@@ -27,7 +27,8 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
   outputs are zero. (BootInfo's memory-map descriptors are the exception: their padding is the firmware's, and
   readers ignore it.)
 - `hvdrv` includes `hv-abi`'s modules with `#[path]`, in edition 2021, inside an `#[allow(missing_docs)]` module:
-  the kernel warns on undocumented items. The modules name each other through `super::`.
+  the kernel warns on undocumented items. The modules name each other through `super::`. CI's `linux-artifacts`
+  job runs `hv-abi`'s tests under the kernel's rustc and edition 2021 ([docs/ci.md](ci.md)).
 
 ## Discovery
 
@@ -341,9 +342,10 @@ no kick call.
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
 number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, and hv's deposit-pool limit;
-the address space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a
-record whose magic or version it doesn't know.
+tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, hv's deposit-pool limit, and
+the most partitions that hv hosts, the root's included (from 1 to 16,384; 256 unless `hv.toml` sets it); the address
+space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose
+magic or version it doesn't know.
 
 ## Versioning
 

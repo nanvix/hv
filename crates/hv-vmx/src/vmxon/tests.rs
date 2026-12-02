@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::caps::discover;
+use crate::caps::{Raw, discover};
 use crate::fixtures::NESTED;
 
 #[test]
@@ -38,4 +38,13 @@ fn vmx_operation_refuses_other_fixed_bits() {
     assert_eq!(control_registers(&caps, 0x0005_0033, 0x0030_06b0), refused);
     assert_eq!(control_registers(&caps, 0x8005_0033, 0x0030_16b0), refused);
     assert_eq!(control_registers(&caps, 0x8005_0033, 0x0040_06b0), refused);
+    // Unlike the VM-entry checks, VMXON's don't ignore CR0.CD (bit 30): where IA32_VMX_CR0_FIXED1
+    // forbids it, a CR0 that sets it is refused.
+    assert!(control_registers(&caps, 0xc005_0033, 0x0030_06b0).is_ok());
+    let no_cd = discover(&Raw {
+        cr0_fixed1: 0xbfff_ffff,
+        ..NESTED
+    })
+    .unwrap();
+    assert_eq!(control_registers(&no_cd, 0xc005_0033, 0x0030_06b0), refused);
 }
