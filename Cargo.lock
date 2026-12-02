@@ -233,6 +233,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-boot"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -241,6 +248,13 @@ dependencies = [
 
 [[package]]
 name = "hv-intrinsics"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-partition"
 version = "0.1.0"
 dependencies = [
  "vstd",

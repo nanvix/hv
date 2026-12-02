@@ -109,9 +109,11 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
-that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
-retrying, until deletions free metadata.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` can't succeed by depositing more, so
+hvdrv fails the request (with `ENOMEM`) instead of retrying. Either hv's pool is at the capacity that hv fixed at
+boot, which deletions free again, or removing the page from the root's mappings needs a page-table split for which
+hv's boot-time memory has no table left. Nothing frees that, since split tables stay, so hv sizes its boot-time
+memory for the splits that it allows.
 
 ## Calls
 
@@ -126,9 +128,9 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
 | `0101h` | `DepositMemory` | Rep (511) | Flags; one root page per rep |
 | `0102h` | `WithdrawMemory` | Rep (512) | Flags → one root page per rep |
-| `0103h` | `MapGpaPages` | Rep (509) | Child, first guest page, rights; one root page per rep |
-| `0104h` | `UnmapGpaPages` | Rep (4095) | Child, first guest page |
-| `0105h` | `ProtectGpaPages` | Rep (4095) | Child, first guest page, rights |
+| `0103h` | `MapGpaPages` | Rep (509) | Child, first guest page, rights, large flag; one root page per rep |
+| `0104h` | `UnmapGpaPages` | Rep (4095) | Child, first guest page, large flag |
+| `0105h` | `ProtectGpaPages` | Rep (4095) | Child, first guest page, rights, large flag |
 | `0106h` | `QueryGpaPages` | Rep (512) | Partition, first guest page → one mapping per rep |
 | `0201h` | `CreateVp` | Simple | Child, VP index, the run page's two root pages |
 | `0202h` | `DeleteVp` | Fast | RDX: child; R8: VP index |
@@ -168,6 +170,14 @@ child's that they removed or narrowed (T4), so a well-formed unmap of a child's 
 its own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result
 is zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
 2^52, the pages of 64-bit addresses: a call whose range reaches past them fails with `INVALID_PARAMETER`.
+
+With the large-page flag (`HV_MAP_GPA_LARGE_PAGE`'s bit, 31), each rep of a map, unmap, or protect covers a 2 MiB
+large page, and the rep count counts large pages: 512 guest pages from a multiple of 512, mapped to 512 contiguous
+root frames from a multiple of 512, as one mapping. hvdrv maps large pages where its pinned memory is 2 MiB
+contiguous, and 4 KiB pages elsewhere. hv maps, protects, and unmaps a large mapping whole: a large unmap clears its
+2 MiB however it was mapped, and a rep without the flag on a page inside a large mapping fails with
+`INVALID_PARAMETER`, since it would split it. A misaligned large page fails the same way. Queries stay per 4 KiB
+page.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
@@ -237,9 +247,10 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
 | 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
-| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
+| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
-| 267 | Reserved | | | Zero; hv doesn't read it |
+| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check |
+| 268 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
@@ -247,8 +258,10 @@ XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4
 interruption, and the interrupt state are read only there. The calls that read registers or state, and
 `TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
-dirty bits when they succeed. A reserved dirty bit fails these calls with `INVALID_PARAMETER`, and so does a window
-field above 1 or a malformed injection for `DispatchVp`.
+dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
+also ends an STI or MOV SS interrupt shadow, unless the call names the interrupt state. A reserved dirty bit fails
+these calls with `INVALID_PARAMETER`, and so do a window field above 1, a priority above 15, or a malformed
+injection for `DispatchVp`.
 
 ## Exit messages
 
