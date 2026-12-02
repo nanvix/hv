@@ -96,7 +96,7 @@ pub fn copy_root<M: AcpiMemory>(
             t,
             wide,
             final(out)@.subrange(off as int, off + n),
-        ),
+        ) && spec::lists(mem, madt, t, wide, final(out)@.subrange(off as int, off + n)),
         r matches Ok(n) ==> same_outside(old(out)@, final(out)@, off as int, off + n),
 {
     let t = table(mem, root)?;
@@ -185,6 +185,7 @@ pub fn copy_root<M: AcpiMemory>(
         let entries = copied.subrange(off + HEADER_LEN, end as int);
         assert(entries + spec::kept(mem, madt, t@, pos as int, wide) =~= entries);
         lemma_finished(copied, out@, t@, off as int, end as int, HEADER_LEN as int);
+        proofs::lemma_root_entries(mem, madt, t@, wide, out@.subrange(off as int, end as int));
     }
     Ok(end - off)
 }

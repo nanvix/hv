@@ -144,4 +144,50 @@ pub open spec fn is_root_copy<M: AcpiMemory>(
     &&& c.subrange(HEADER_LEN as int, c.len() as int) == entries
 }
 
+/// The addresses that the root's copy of a root table lists for the addresses `es` that the
+/// firmware's lists: none for a table that the root doesn't see, `madt` for the MADT, and the same
+/// address for any other table.
+pub open spec fn root_entries<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>) -> Seq<u64>
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        seq![]
+    } else {
+        let signature = signature(mem, es[0]);
+        let rest = root_entries(mem, madt, es.drop_first());
+        if hidden(signature) {
+            rest
+        } else if signature == crate::madt::SIGNATURE@ {
+            seq![madt] + rest
+        } else {
+            seq![es[0]] + rest
+        }
+    }
+}
+
+/// Every address in `addresses` is `madt`, or holds a valid table that the root sees and that isn't
+/// a MADT.
+pub open spec fn resolves<M: AcpiMemory>(mem: &M, madt: u64, addresses: Seq<u64>) -> bool {
+    forall|i: int|
+        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || (table(
+            mem,
+            addresses[i],
+        ) is Some && !hidden(signature(mem, addresses[i])) && signature(mem, addresses[i])
+            != crate::madt::SIGNATURE@)
+}
+
+/// The root table `c` lists the root's entries for the addresses that the root table `t` lists,
+/// and each of them resolves.
+pub open spec fn lists<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    t: Seq<u8>,
+    wide: bool,
+    c: Seq<u8>,
+) -> bool {
+    let entries = listed(c, HEADER_LEN as int, wide);
+    &&& entries == root_entries(mem, madt, listed(t, HEADER_LEN as int, wide))
+    &&& resolves(mem, madt, entries)
+}
+
 } // verus!
