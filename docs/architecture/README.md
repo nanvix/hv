@@ -155,7 +155,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [glossary.md](glossary.md) | Terms used across these pages | — |
 | [boot.md](boot.md) | Firmware to a running root; VT-d first; BootInfo; INIT/SIPI; the Linux boot contract | §4.2 |
 | [root-partition.md](root-partition.md) | Trust, identity EPT, LAPIC, NMI, memory types, CPUID, intercepts | §4.3 |
-| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, run ownership, state switching, VMCS migration | §4.4 |
+| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
