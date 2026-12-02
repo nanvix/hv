@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::env::pool_moves;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -104,6 +105,98 @@ pub proof fn lemma_hypercall(pre: State, post: State, cpu: CpuId, call: Hypercal
         },
         Hypercall::Malformed { start: _, code: _ } => lemma_returned(pre, cpu, outcome),
     }
+}
+
+/// What pool moves keep: everything but pool frames, so whether a frame is root-owned, shared,
+/// or a run page.
+proof fn lemma_pool_moves_keep(a: State, b: State)
+    requires
+        pool_moves(a, b),
+    ensures
+        forall|f: Frame| #[trigger]
+            a.frames.contains_key(f) ==> (a.frames[f] is Root) == (b.frames[f] is Root) && (
+            a.frames[f] is Shared) == (b.frames[f] is Shared),
+        forall|f: Frame| #[trigger] a.in_run_page(f) == b.in_run_page(f),
+{
+    assert forall|f: Frame| #[trigger] a.frames.contains_key(f) implies (a.frames[f] is Root) == (
+    b.frames[f] is Root) && (a.frames[f] is Shared) == (b.frames[f] is Shared) by {
+        if b.frames[f] != a.frames[f] {
+            assert(b.frames.contains_key(f));
+        }
+    }
+}
+
+/// Pool moves don't change whether a rep other than a withdraw can succeed, or its output, and
+/// they commute with its effect, so hv may take and return pool frames while it runs a rep. (They
+/// do change which frames a withdraw rep can pick.)
+pub proof fn lemma_rep_pool_moves(a: State, b: State, r: Rep, out: Output)
+    requires
+        pool_moves(a, b),
+        !(r is Withdraw),
+    ensures
+        rep::rep_valid(a, r) == rep::rep_valid(b, r),
+        rep::rep_output(a, r) == rep::rep_output(b, r),
+        rep::rep_ok(a, r, out) == rep::rep_ok(b, r, out),
+        rep::rep_valid(a, r) ==> pool_moves(rep::rep_effect(a, r, out), rep::rep_effect(b, r, out)),
+{
+    lemma_pool_moves_keep(a, b);
+    if rep::rep_valid(a, r) {
+        let ea = rep::rep_effect(a, r, out);
+        let eb = rep::rep_effect(b, r, out);
+        assert(eb.frames.dom() =~= ea.frames.dom());
+        assert(eb.iotlb =~= ea.iotlb);
+        assert(eb == State { frames: eb.frames, ..ea });
+        assert forall|f: Frame| #[trigger]
+            eb.frames.contains_key(f) && eb.frames[f] != ea.frames[f] implies {
+            &&& ea.frames[f] is HvPool
+            &&& match eb.frames[f] {
+                FrameState::HvPool { user: Some(p) } => ea.partitions.contains_key(p),
+                FrameState::HvPool { user: None } => true,
+                _ => false,
+            }
+        } by {
+            assert(b.frames.contains_key(f) && b.frames[f] != a.frames[f]);
+        }
+    }
+}
+
+/// Pool moves don't change whether a simple call is valid or what it may return, and they commute
+/// with its effect.
+pub proof fn lemma_call_pool_moves(a: State, b: State, cpu: CpuId, call: Call, out: Output)
+    requires
+        pool_moves(a, b),
+    ensures
+        valid(a, call) == valid(b, call),
+        output(a, call, out) == output(b, call, out),
+        valid(a, call) ==> pool_moves(effect(a, cpu, call, out), effect(b, cpu, call, out)),
+{
+    lemma_pool_moves_keep(a, b);
+    if valid(a, call) {
+        let ea = effect(a, cpu, call, out);
+        let eb = effect(b, cpu, call, out);
+        assert(eb.frames.dom() =~= ea.frames.dom());
+        assert(eb == State { frames: eb.frames, ..ea });
+        assert forall|f: Frame| #[trigger]
+            eb.frames.contains_key(f) && eb.frames[f] != ea.frames[f] implies {
+            &&& ea.frames[f] is HvPool
+            &&& match eb.frames[f] {
+                FrameState::HvPool { user: Some(p) } => ea.partitions.contains_key(p),
+                FrameState::HvPool { user: None } => true,
+                _ => false,
+            }
+        } by {
+            assert(b.frames.contains_key(f) && b.frames[f] != a.frames[f]);
+        }
+    }
+}
+
+/// Pool moves commute with resuming the root VP from its VMCALL.
+pub proof fn lemma_returned_pool_moves(a: State, b: State, cpu: CpuId, outcome: Outcome)
+    requires
+        pool_moves(a, b),
+    ensures
+        pool_moves(returned(a, cpu, outcome), returned(b, cpu, outcome)),
+{
 }
 
 } // verus!

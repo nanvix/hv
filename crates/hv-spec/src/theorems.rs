@@ -14,6 +14,7 @@
 //! it in CI.
 use vstd::prelude::*;
 
+use crate::env::pool_moves;
 use crate::hypercall::*;
 use crate::invariant::*;
 use crate::prim::*;
@@ -168,23 +169,19 @@ pub open spec fn t6_cpu_state_isolation(
 }
 
 /// T7, hypercall functional correctness: hv's hypercall handlers implement `hypercall`, the
-/// semantics of the ABI (hv-abi-v0 adds its encoding as the `abi` module). hypercall-core
-/// proves it by refinement: with `abs` mapping hv's concrete state to this model, every VMCALL
-/// that hv handles (`handles`: on `cpu`, from concrete state `c1` to `c2`, with `outcome`) is a
-/// `hypercall` transition between the abstract states, one execution of a simple call or of a
-/// prefix of a rep call.
+/// semantics of the ABI (hv-abi-v0 adds its encoding as the `abi` module), up to the pool frames
+/// that they take for metadata and return while they run. hypercall-core proves it by refinement:
+/// with `abs` mapping hv's concrete state to this model, every VMCALL that hv handles (`handles`: on
+/// `cpu`, from concrete state `c1` to `c2`, with `outcome`) is a `hypercall` transition between the
+/// abstract states, one execution of a simple call or of a prefix of a rep call, followed by pool
+/// moves, which are a run of PoolTake and PoolRelease steps (`env::proofs::lemma_pool_moves_run`).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
     handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
 ) -> bool {
     forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> hypercall(
-            abs(c1),
-            abs(c2),
-            cpu,
-            call,
-            outcome,
-        )
+        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> exists|mid: State| #[trigger]
+            hypercall(abs(c1), mid, cpu, call, outcome) && pool_moves(mid, abs(c2))
 }
 
 /// T8, VM-entry validity: hv enters guests only with VMCS states that pass the modeled VM-entry

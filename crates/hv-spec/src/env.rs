@@ -114,4 +114,27 @@ pub open spec fn pool_release(pre: State, post: State, f: Frame) -> bool {
     &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: None }), ..pre }
 }
 
+/// `post` is `pre` once hv has taken pool frames for metadata and returned some, as its handlers
+/// do while they run: only pool frames change, between free and holding the metadata of a live
+/// partition. Such moves are runs of `pool_take` and `pool_release` steps
+/// (`proofs::lemma_pool_moves_run`).
+pub open spec fn pool_moves(pre: State, post: State) -> bool {
+    &&& post == State { frames: post.frames, ..pre }
+    &&& post.frames.dom() == pre.frames.dom()
+    &&& forall|f: Frame| #[trigger]
+        post.frames.contains_key(f) && post.frames[f] != pre.frames[f] ==> {
+            &&& pre.frames[f] is HvPool
+            &&& match post.frames[f] {
+                FrameState::HvPool { user: Some(p) } => pre.partitions.contains_key(p),
+                FrameState::HvPool { user: None } => true,
+                _ => false,
+            }
+        }
+}
+
+/// The frames that pool moves from `pre` to `post` change.
+pub open spec fn moved(pre: State, post: State) -> Set<Frame> {
+    pre.frames.dom().filter(|f: Frame| post.frames[f] != pre.frames[f])
+}
+
 } // verus!
