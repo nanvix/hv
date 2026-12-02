@@ -4,6 +4,7 @@
 //! The root's view of the ACPI tables.
 use super::AcpiMemory;
 use crate::bytes::spec::{spec_u32, spec_u64};
+use crate::rsdp::Rsdp;
 use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::{spec_checksum, table_at};
 use crate::write::spec::{le32, le64};
@@ -142,6 +143,103 @@ pub open spec fn is_root_copy<M: AcpiMemory>(
     &&& c.subrange(10, HEADER_LEN as int) == t.subrange(10, HEADER_LEN as int)
     &&& spec_checksum(c) == 0
     &&& c.subrange(HEADER_LEN as int, c.len() as int) == entries
+}
+
+/// The addresses that the root's copy of a root table lists for the addresses `es` that the
+/// firmware's lists: none for a table that the root doesn't see, `madt` for the MADT, and the same
+/// address for any other table.
+pub open spec fn root_entries<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>) -> Seq<u64>
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        seq![]
+    } else {
+        let signature = signature(mem, es[0]);
+        let rest = root_entries(mem, madt, es.drop_first());
+        if hidden(signature) {
+            rest
+        } else if signature == crate::madt::SIGNATURE@ {
+            seq![madt] + rest
+        } else {
+            seq![es[0]] + rest
+        }
+    }
+}
+
+/// Every address in `addresses` is `madt`, or holds a valid table that the root sees and that isn't
+/// a MADT.
+pub open spec fn resolves<M: AcpiMemory>(mem: &M, madt: u64, addresses: Seq<u64>) -> bool {
+    forall|i: int|
+        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || (table(
+            mem,
+            addresses[i],
+        ) is Some && !hidden(signature(mem, addresses[i])) && signature(mem, addresses[i])
+            != crate::madt::SIGNATURE@)
+}
+
+/// The root table `c` lists the root's entries for the addresses that the root table `t` lists,
+/// and each of them resolves.
+pub open spec fn lists<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    t: Seq<u8>,
+    wide: bool,
+    c: Seq<u8>,
+) -> bool {
+    let entries = listed(c, HEADER_LEN as int, wide);
+    &&& entries == root_entries(mem, madt, listed(t, HEADER_LEN as int, wide))
+    &&& resolves(mem, madt, entries)
+}
+
+/// The first of the tables at `addresses` that has `signature`, if every table before it is valid.
+pub open spec fn find_in<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, signature: Seq<u8>) -> Option<
+    Seq<u8>,
+>
+    decreases addresses.len(),
+{
+    if addresses.len() == 0 {
+        None
+    } else {
+        match table(mem, addresses[0]) {
+            Some(t) => if t.subrange(0, 4) == signature {
+                Some(t)
+            } else {
+                find_in(mem, addresses.drop_first(), signature)
+            },
+            None => None,
+        }
+    }
+}
+
+/// The XSDT's address if `rsdp` gives one, and 0 otherwise.
+pub open spec fn xsdt_of(rsdp: Rsdp) -> u64 {
+    match rsdp.xsdt_address {
+        Some(address) => address,
+        None => 0,
+    }
+}
+
+/// The root table that hv looks tables up in: the XSDT if the RSDP gives one, as OSPM does, and
+/// the RSDT otherwise.
+pub open spec fn primary(rsdp: Rsdp) -> Option<(u64, bool)> {
+    if xsdt_of(rsdp) != 0 {
+        Some((xsdt_of(rsdp), true))
+    } else if rsdp.rsdt_address != 0 {
+        Some((rsdp.rsdt_address as u64, false))
+    } else {
+        None
+    }
+}
+
+/// The first table with `signature` that the RSDP's primary root table lists.
+pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -> Option<Seq<u8>> {
+    match primary(rsdp) {
+        Some((root, wide)) => match root_table(mem, root, wide) {
+            Some(t) => find_in(mem, listed(t, HEADER_LEN as int, wide), signature),
+            None => None,
+        },
+        None => None,
+    }
 }
 
 } // verus!
