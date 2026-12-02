@@ -37,7 +37,7 @@ flowchart TB
 
 | Component | Responsibility |
 |---|---|
-| `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt with a configuration overlay: Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine. It tracks Azure Linux's monthly kernel updates |
+| `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay: Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine. It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
 | `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created. It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
 | `libhv` | A safe Rust API over `/dev/hv`, for the tools and the VMM backend |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition, and systemd runs one supervised VMM service per partition |
@@ -46,9 +46,55 @@ flowchart TB
 
 ## Toolchains and the shared ABI
 
-`hvdrv` must be built with the root kernel's own Rust toolchain (1.94.1, matching `kernel-hv`), while hv and the
-root's user-space tools use the Verus toolchain (1.100.0). The ABI crate is the only code shared across that line,
-so it's kept compatible with both ([hypercall interface](hypercall-interface.md#the-abi-crate)).
+Three Rust toolchains are involved:
+- the root kernel's own (1.94.1, matching `kernel-hv`), which `hvdrv` must use;
+- the Verus toolchain (1.100.0), for hv, hvloader, and the root's user-space tools;
+- OpenVMM's own, for the VMM: upstream's pin (now 1.97.1), adopted again at each sync with upstream.
+
+The ABI crate is shared across all three, so it's kept compatible with all of them
+([hypercall interface](hypercall-interface.md#the-abi-crate)). `libhv` is shared by the tools and `virt_hv`, so it
+builds with both of their toolchains.
+
+## OpenVMM on hv
+
+```mermaid
+flowchart LR
+    subgraph VMMP["OpenVMM process, for one child"]
+        VPT["VP threads, one per VP:<br/>dispatch loops in virt_hv"]
+        DEV["Device models and VMBus"]
+        APIC["User-mode APIC, in stage A"]
+        HV1["hv1: the Hyper-V interface"]
+        GM["Guest memory: the VMM's<br/>own mappings of child RAM"]
+    end
+    DRV["hvdrv"]
+    HV["hv"]
+    RAM[("Child RAM: root memory,<br/>pinned and mapped into the child")]
+    VPT -- "DispatchVp, through libhv" --> DRV --> HV
+    DEV -- "interrupts" --> APIC
+    APIC -- "events to inject" --> VPT
+    VPT -- "forwarded VMCALLs and synthetic MSRs" --> HV1
+    DEV --> GM
+    GM --- RAM
+    HV -- "the child's EPT" --> RAM
+```
+
+- **Threads:** each VP has its own VMM thread, which runs the VP's dispatch loop and handles its exits. Linux may
+  move the thread to another CPU between dispatches. Device threads reach a VP through its APIC and a kick
+  ([run cancellation](exits-and-interrupts.md#run-cancellation)).
+- **CPUID:** the VMM builds each VP's CPUID from what hv supports, its own settings, and the VP's APIC ID, and pushes
+  it per VP. hv refuses features it can't isolate, but the leaves from `0x4000_0000` belong to the VMM, and `hv1`
+  puts the Hyper-V interface there.
+- **The Hyper-V interface:** `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
+  messages and events. For reference time, hv reports the TSC frequency and applies a per-partition TSC offset, so
+  the VMM can give children a TSC-based reference page instead of a clock MSR that exits on every read.
+- **Guest memory:** the VMM reaches child RAM through its own mappings of the memory it allocated, which `hvdrv`
+  pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
+  the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
+- **Build:** OpenVMM builds in the pinned Azure Linux 4 container with its own toolchain, the distribution's `protoc`,
+  and the system OpenSSL, and it ships as the `openvmm-hv` package. At run time, it needs OpenSSL 3, zlib, and
+  `libgcc_s` besides glibc, all from the root image.
+- **Code:** `virt_hv` lands on the fork's `hv/main` through reviewed PRs (`openvmm-virt-hv`, M5). The spike's
+  skeleton stays on the `hv/virt-hv-spike` branch as a reference.
 
 ## Deployment
 
@@ -75,11 +121,17 @@ flowchart LR
 - **Root disk:** Azure Linux 4 with the `kernel-hv`, `hvdrv-kmod`, `hv-tools` (`libhv`, `hvctl`, `hv-testvmm`), and
   `openvmm-hv` packages. Its kernel command line sets `nmi_watchdog=0`, the consoles, `mem_sleep_default=s2idle`,
   and optionally `isolcpus` and `nohz_full`. It has serial and SSH logins and the systemd units, and it keeps its
-  own ESP with Azure Linux's normal boot path, for recovery boots without hv.
+  own ESP with Azure Linux's normal boot path, for recovery boots without hv. It's a GPT disk with that ESP and an
+  ext4 root filesystem. hv boots the disk's kernel and initramfs with the disk's own command line, which names the
+  root filesystem by partition UUID. The root's console is COM2, because hv owns COM1, and its initramfs is
+  generic, so the same disk boots under QEMU and on the test machine.
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
-  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7).
+  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7). The
+  minimal child's kernel comes from the same pinned source as `kernel-hv`, with a small configuration of its own;
+  its init reports the kernel and the online CPUs, then prints a shell marker that tests wait for. The Azure Linux
+  child is built like the root disk, but keeps the distribution kernel, and its console is its own COM1.
 - **Build:** all Linux-side artifacts are built in a pinned Azure Linux 4 container, and the images by the Azure
   Linux Image Customizer ([build and test](build-and-test.md)).
 
@@ -100,8 +152,8 @@ Upstreaming `virt_hv` will be decided later.
 ## Open points
 
 - Out-of-tree module, in-tree build, or C shim (`r4l-module-spike`).
-- How `kernel-hv` is packaged and named (`azurelinux-images`).
 - The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
+- How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
 [threat model](../threat-model.md).
