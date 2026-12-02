@@ -11,6 +11,7 @@ use kernel::{
     ioctl::_IOC_SIZE,
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
     new_mutex,
+    page::PAGE_SIZE,
     prelude::*,
     sync::{Arc, Mutex},
     transmute::AsBytes,
@@ -22,10 +23,11 @@ use crate::{
     discovery::Hv,
     hv_abi::{
         hypercall::{CallCode, Status},
-        partition::{CreatePartitionInput, CreatePartitionOutput},
+        partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
     },
     hypercall::{self, Pages},
     partition::Partition,
+    passthrough::{self, Names},
     uapi,
 };
 
@@ -122,6 +124,7 @@ impl MiscDevice for HvFile {
             uapi::CREATE_PARTITION => me.create_partition(user),
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => me.finalize_partition(user),
+            uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
         Ok(0)
@@ -188,6 +191,36 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
         arg.status = status.0;
+        reply(writer, &arg, status)
+    }
+
+    fn hvcall(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::Hvcall = reader.read()?;
+        let code = CallCode(arg.code);
+        let names = passthrough::names(code).ok_or(EINVAL)?;
+        let (input_size, output_size) = (arg.input_size as usize, arg.output_size as usize);
+        if arg.reserved != 0 || input_size > PAGE_SIZE || output_size > PAGE_SIZE {
+            return Err(EINVAL);
+        }
+        let pages = Pages::new()?;
+        let input = UserSlice::new(UserPtr::from_addr(arg.input as usize), input_size);
+        pages.copy_in(&mut input.reader(), input_size)?;
+        // hv reads hvdrv's copy of the input, so the partition that it names can't change after
+        // this check; the call holds the partition until it returns.
+        let _partition = match names {
+            Names::Nothing => None,
+            names => match pages.read_input::<u64>(0)? {
+                id if id == PartitionId::ROOT.0 && names == Names::PartitionOrRoot => None,
+                id => Some(self.partition(id)?),
+            },
+        };
+        let status = pages.simple(code);
+        arg.status = status.0;
+        if status == Status::SUCCESS {
+            let output = UserSlice::new(UserPtr::from_addr(arg.output as usize), output_size);
+            pages.copy_out(&mut output.writer(), output_size)?;
+        }
         reply(writer, &arg, status)
     }
 

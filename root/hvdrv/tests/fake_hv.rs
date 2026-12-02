@@ -17,12 +17,16 @@ use core::{
 use kernel::bindings;
 
 use crate::hv_abi::{
+    diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope},
     discovery::{
         LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY, LEAF_VENDOR, Privileges,
         SIGNATURE,
     },
     hypercall::{CallCode, Control, Status},
-    partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
+    partition::{
+        CreatePartitionInput, CreatePartitionOutput, GetPropertyInput, PartitionId, Property,
+        PropertyOutput, SetPropertyInput,
+    },
 };
 
 /// The most VPs that a partition can have.
@@ -33,6 +37,8 @@ const GPA_WIDTH: u32 = 40;
 const TSC_FREQUENCY: u32 = 1_000_000_000;
 /// The most partitions that the fake hv holds at once: one more fails with `INSUFFICIENT_MEMORY`.
 const PARTITIONS: usize = 8;
+/// The fake hv's log.
+const LOG: &[u8] = b"fake hv\n";
 
 /// The fake hv's answer to CPUID for `leaf`: its discovery leaves, and zeros elsewhere.
 pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
@@ -63,7 +69,7 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                 (0, Some(slot)) => {
                     *slot = Partition {
                         id: hv.next_id,
-                        finalized: false,
+                        ..Partition::FREE
                     };
                     hv.next_id += 1;
                     let reply = CreatePartitionOutput {
@@ -92,6 +98,74 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
             }
             None => Status::INVALID_PARTITION_ID,
         },
+        CallCode::GET_PARTITION_PROPERTY => {
+            // SAFETY: The caller vouches for the input page.
+            let request: GetPropertyInput = unsafe { read(input) };
+            let value = match request.partition {
+                PartitionId::ROOT => Some(0),
+                id => hv.partition(id.0).map(|slot| slot.tsc_offset),
+            };
+            match (request.reserved, request.property, value) {
+                (1.., ..) => Status::INVALID_PARAMETER,
+                (_, _, None) => Status::INVALID_PARTITION_ID,
+                (_, Property::TSC_OFFSET, Some(value)) => {
+                    // SAFETY: The caller vouches for the output page.
+                    unsafe { write(output, PropertyOutput { value }) };
+                    Status::SUCCESS
+                }
+                _ => Status::UNKNOWN_PROPERTY,
+            }
+        }
+        CallCode::SET_PARTITION_PROPERTY => {
+            // SAFETY: The caller vouches for the input page.
+            let request: SetPropertyInput = unsafe { read(input) };
+            match (request.reserved, hv.partition(request.partition.0)) {
+                (1.., _) => Status::INVALID_PARAMETER,
+                (_, None) => Status::INVALID_PARTITION_ID,
+                (_, Some(slot)) if slot.finalized => Status::INVALID_PARTITION_STATE,
+                (_, Some(slot)) if request.property == Property::TSC_OFFSET => {
+                    slot.tsc_offset = request.value;
+                    Status::SUCCESS
+                }
+                _ => Status::UNKNOWN_PROPERTY,
+            }
+        }
+        CallCode::LOG_READ => {
+            // SAFETY: The caller vouches for the input page.
+            let request: LogReadInput = unsafe { read(input) };
+            let text = LOG.get(request.position as usize..).unwrap_or_default();
+            let header = LogReadHeader {
+                next: LOG.len() as u64,
+                lost: 0,
+                length: text.len() as u32,
+                reserved: 0,
+            };
+            // SAFETY: The caller vouches for the output page, which has room for the log.
+            unsafe {
+                write(output, header);
+                let bytes = virt(output).add(size_of::<LogReadHeader>());
+                bytes.copy_from_nonoverlapping(text.as_ptr(), text.len());
+            }
+            Status::SUCCESS
+        }
+        CallCode::STATS => {
+            // SAFETY: The caller vouches for the input page.
+            let request: StatsInput = unsafe { read(input) };
+            match (request.scope, request.partition, request.vp.0) {
+                (StatsScope::HV, PartitionId::ROOT, 0) => {
+                    let partitions = hv.partitions.iter().filter(|slot| slot.id != 0).count();
+                    let stats = HvStats {
+                        partitions: partitions as u64,
+                        log_bytes: LOG.len() as u64,
+                        ..HvStats::default()
+                    };
+                    // SAFETY: The caller vouches for the output page.
+                    unsafe { write(output, stats) };
+                    Status::SUCCESS
+                }
+                _ => Status::INVALID_PARAMETER,
+            }
+        }
         _ => Status::INVALID_HYPERCALL_CODE,
     });
     (status.0.into(), input, output)
@@ -103,12 +177,14 @@ struct Partition {
     /// Its ID, or zero for a free slot.
     id: u64,
     finalized: bool,
+    tsc_offset: u64,
 }
 
 impl Partition {
     const FREE: Self = Self {
         id: 0,
         finalized: false,
+        tsc_offset: 0,
     };
 }
 
