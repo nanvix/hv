@@ -59,6 +59,9 @@ pub struct Block {
     pub(crate) launched: bool,
     /// The block holds a child's VP, as fixed when it was created (`Placement::child`).
     pub(crate) child: bool,
+    /// The guest's IA32_SPEC_CTRL, which the trampoline loads before each entry and saves after
+    /// each exit, where the processor switches it (`cpu::Mitigations::spec_ctrl`).
+    pub(crate) spec_ctrl: u64,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -143,6 +146,7 @@ impl Block {
             cpu: None,
             launched: false,
             child,
+            spec_ctrl: 0,
         };
         b.set_translation(0, 0);
         b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });

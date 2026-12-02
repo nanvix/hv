@@ -10,6 +10,7 @@
 //! operands that it rejects outright, raises #UD or #GP instead, which hv treats as fatal.
 
 use core::arch::{asm, naked_asm};
+use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::AtomicU32;
 use vstd::prelude::*;
@@ -17,27 +18,41 @@ use vstd::prelude::*;
 /// The VMCS field encoding of the host RSP (Appendix B.4.4), which the entry trampoline sets.
 const HOST_RSP: u64 = 0x6c14;
 
+/// The MSRs that the trampoline writes (SDM Vol. 4): IA32_SPEC_CTRL, and IA32_FLUSH_CMD, whose bit 0
+/// (L1D_FLUSH) writes back and invalidates the L1 data cache.
+const IA32_SPEC_CTRL: u32 = 0x48;
+const IA32_FLUSH_CMD: u32 = 0x10b;
+
 // The trampoline addresses register n of `Gprs` as `[rdi + 8 * n]`: the registers are its only
 // field, in register-number order.
 const _: () =
     assert!(core::mem::size_of::<Gprs>() == 16 * 8 && core::mem::offset_of!(Gprs, regs) == 0);
 
-/// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME otherwise,
+/// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME if it's 1,
 /// after loading its general-purpose registers from `gprs`, unless the gate at `gate` isn't 0 (a
-/// null `gate` is no gate). Returns 1 on VMfailInvalid, 2 on VMfailValid, and 3 for a gate that
-/// isn't 0. Otherwise the next VM exit returns 0 from here through `vm_exit`, with the guest's
-/// registers saved in `gprs`: the trampoline points the host RSP field at its own stack frame,
-/// which holds `gprs`, `resume`, `gate`, and hv's callee-saved registers. The labels avoid the
+/// null `gate` is no gate), and with the mitigations that `switch` turns on. Returns 1 on
+/// VMfailInvalid, 2 on VMfailValid, and 3 for a gate that isn't 0. Otherwise the next VM exit
+/// returns 0 from here through `vm_exit`, with the guest's registers saved in `gprs`: the
+/// trampoline points the host RSP field at its own stack frame, which holds `gprs`, `resume`,
+/// `gate`, the selector for VERW, `switch`, and hv's callee-saved registers. The labels avoid the
 /// digits 0 and 1, which Intel syntax reads as binary in `1b`-style references.
 ///
 /// The entry window, from `hv_entry_window_start` to `hv_entry_window_end`, is restartable: it
-/// reads the gate, then loads the guest's registers and enters, and it reads everything it uses
-/// from the frame, at RSP, which it doesn't change, and stores nothing. hv's NMI handler moves an
-/// NMI that interrupts the window back to its start, so the gate's check repeats after the NMI,
-/// and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed leaves its
-/// `jmp` in the window, and the repeat fails the same way.
+/// reads the gate, then loads the guest's IA32_SPEC_CTRL and flushes the L1 data cache if `switch`
+/// says so, loads the guest's registers, runs VERW if `switch` says so, and enters. It reads what
+/// it uses from the frame, at RSP, which it doesn't change, and from `switch`, and it stores
+/// nothing in memory, and the MSRs that it writes take the same values each time. hv's NMI handler
+/// moves an NMI that interrupts the window back to its start, so the gate's check repeats after
+/// the NMI, and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed
+/// leaves its `jmp` in the window, and the repeat fails the same way. The paths that don't enter
+/// load hv's IA32_SPEC_CTRL back.
 #[unsafe(naked)]
-unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const AtomicU32) -> u64 {
+unsafe extern "sysv64" fn vm_enter(
+    gprs: *mut Gprs,
+    resume: u64,
+    gate: *const AtomicU32,
+    switch: *mut Switch,
+) -> u64 {
     naked_asm!(
         "push rbp",
         "push rbx",
@@ -45,6 +60,10 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const At
         "push r13",
         "push r14",
         "push r15",
+        "push rcx",
+        // VERW takes its selector from memory, which the window reads at RSP.
+        "movzx eax, word ptr [rcx + {verw_selector}]",
+        "push rax",
         "push rdx",
         "push rsi",
         "push rdi",
@@ -59,9 +78,29 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const At
         "cmp dword ptr [rax], 0",
         "jne 5f",
         "6:",
+        "mov rsi, [rsp + 32]",
+        "cmp byte ptr [rsi + {spec_ctrl}], 0",
+        "je 7f",
+        "mov rax, [rsi + {guest_spec_ctrl}]",
+        "cmp rax, [rsi + {host_spec_ctrl}]",
+        "je 7f",
+        "mov rdx, rax",
+        "shr rdx, 32",
+        "mov ecx, {ia32_spec_ctrl}",
+        "wrmsr",
+        "7:",
+        "cmp byte ptr [rsi + {flush_l1d}], 0",
+        "je 8f",
+        "mov ecx, {ia32_flush_cmd}",
+        "mov eax, 1",
+        "xor edx, edx",
+        "wrmsr",
+        "8:",
+        // ZF says whether to skip VERW, and BT puts `resume` in CF, which picks VMLAUNCH or
+        // VMRESUME; BT and the loads keep ZF, and VERW keeps CF. RDI, the pointer, goes last.
+        "cmp byte ptr [rsi + {verw}], 0",
+        "bt qword ptr [rsp + 8], 0",
         "mov rdi, [rsp]",
-        // CMP picks VMLAUNCH or VMRESUME; the loads keep its flags. RDI, the pointer, goes last.
-        "cmp qword ptr [rsp + 8], 0",
         "mov rax, [rdi]",
         "mov rcx, [rdi + 8]",
         "mov rdx, [rdi + 16]",
@@ -77,7 +116,10 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const At
         "mov r14, [rdi + 112]",
         "mov r15, [rdi + 120]",
         "mov rdi, [rdi + 56]",
-        "jnz 2f",
+        "jz 9f",
+        "verw word ptr [rsp + 24]",
+        "9:",
+        "jc 2f",
         "vmlaunch",
         "jmp 3f",
         "2:",
@@ -86,11 +128,25 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const At
         "hv_entry_window_end:",
         // The entry failed: CF for VMfailInvalid, ZF for VMfailValid.
         "3:",
-        "mov eax, 1",
+        "mov ebx, 1",
         "jc 4f",
-        "mov eax, 2",
+        "mov ebx, 2",
+        "jmp 4f",
+        // The gate is closed: no entry.
+        "5:",
+        "mov ebx, 3",
+        // No guest ran, but the window may have loaded its IA32_SPEC_CTRL.
         "4:",
-        "add rsp, 24",
+        "mov rsi, [rsp + 32]",
+        "cmp byte ptr [rsi + {spec_ctrl}], 0",
+        "je 22f",
+        "mov ecx, {ia32_spec_ctrl}",
+        "mov eax, [rsi + {host_spec_ctrl}]",
+        "mov edx, [rsi + {host_spec_ctrl} + 4]",
+        "wrmsr",
+        "22:",
+        "mov eax, ebx",
+        "add rsp, 40",
         "pop r15",
         "pop r14",
         "pop r13",
@@ -98,17 +154,26 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const At
         "pop rbx",
         "pop rbp",
         "ret",
-        // The gate is closed: no entry.
-        "5:",
-        "mov eax, 3",
-        "jmp 4b",
         host_rsp = const HOST_RSP,
+        ia32_spec_ctrl = const IA32_SPEC_CTRL,
+        ia32_flush_cmd = const IA32_FLUSH_CMD,
+        guest_spec_ctrl = const offset_of!(Switch, guest_spec_ctrl),
+        host_spec_ctrl = const offset_of!(Switch, host_spec_ctrl),
+        verw_selector = const offset_of!(Switch, verw_selector),
+        spec_ctrl = const offset_of!(Switch, spec_ctrl),
+        flush_l1d = const offset_of!(Switch, flush_l1d),
+        verw = const offset_of!(Switch, verw),
     );
 }
 
 /// The exit path of `vm_enter`, which the host RIP field of every VMCS points at (`exit_rip`). A VM
-/// exit arrives with RSP at `vm_enter`'s frame, so this saves the guest's registers in its `gprs`,
-/// restores hv's callee-saved registers, and returns 0 to `vm_enter`'s caller. It's never called.
+/// exit arrives with RSP at `vm_enter`'s frame, so this saves the guest's registers in its `gprs`
+/// and clears them from the processor's, so that no speculation uses them. Then, with the
+/// mitigations that the frame's `switch` turns on, before hv's first return or indirect branch, it
+/// fills the return stack buffer with 32 entries that lead to speculation barriers, saves the
+/// guest's IA32_SPEC_CTRL in `switch` and loads hv's, and overwrites the branch history with Intel's
+/// sequence. It restores hv's callee-saved registers and returns 0 to `vm_enter`'s caller. It's
+/// never called.
 #[unsafe(naked)]
 unsafe extern "sysv64" fn vm_exit() {
     naked_asm!(
@@ -130,15 +195,89 @@ unsafe extern "sysv64" fn vm_exit() {
         "mov [rdi + 120], r15",
         "pop rax",
         "mov [rdi + 56], rax",
-        "add rsp, 24",
+        "xor eax, eax",
+        "xor ecx, ecx",
+        "xor edx, edx",
+        "xor ebx, ebx",
+        "xor ebp, ebp",
+        "xor esi, esi",
+        "xor edi, edi",
+        "xor r8d, r8d",
+        "xor r9d, r9d",
+        "xor r10d, r10d",
+        "xor r11d, r11d",
+        "xor r12d, r12d",
+        "xor r13d, r13d",
+        "xor r14d, r14d",
+        "xor r15d, r15d",
+        "mov rsi, [rsp + 32]",
+        // RSB stuffing (Intel's retpoline guidance, ID 758357): each call leaves an entry that
+        // leads a mispredicted return to a speculation barrier.
+        "cmp byte ptr [rsi + {fill_rsb}], 0",
+        "je 32f",
+        ".rept 32",
+        "call 33f",
+        "pause",
+        "lfence",
+        "33:",
+        ".endr",
+        "add rsp, 256",
+        "32:",
+        "cmp byte ptr [rsi + {spec_ctrl}], 0",
+        "je 34f",
+        "mov ecx, {ia32_spec_ctrl}",
+        "rdmsr",
+        "mov [rsi + {guest_spec_ctrl}], eax",
+        "mov [rsi + {guest_spec_ctrl} + 4], edx",
+        "mov eax, [rsi + {host_spec_ctrl}]",
+        "mov edx, [rsi + {host_spec_ctrl} + 4]",
+        "wrmsr",
+        // No later instruction runs, even speculatively, before hv's value is in place.
+        "lfence",
+        "34:",
+        // The BHB-clearing sequence (Intel's Branch History Injection guidance, ID 824191,
+        // listings 1 and 2), with its loop counts from `switch`.
+        "cmp byte ptr [rsi + {clear_bhb}], 0",
+        "je 39f",
+        "mov ecx, [rsi + {bhb_outer}]",
+        "call 42f",
+        "jmp 46f",
+        ".balign 64",
+        "42:",
+        "call 43f",
+        "ret",
+        ".balign 64",
+        "43:",
+        "mov eax, [rsi + {bhb_inner}]",
+        "44:",
+        "jmp 45f",
+        "nop",
+        "45:",
+        "sub eax, 1",
+        "jnz 44b",
+        "sub ecx, 1",
+        "jnz 42b",
+        "ret",
+        "46:",
+        "lfence",
+        "39:",
+        "xor eax, eax",
+        "add rsp, 40",
         "pop r15",
         "pop r14",
         "pop r13",
         "pop r12",
         "pop rbx",
         "pop rbp",
-        "xor eax, eax",
         "ret",
+        ia32_spec_ctrl = const IA32_SPEC_CTRL,
+        guest_spec_ctrl = const offset_of!(Switch, guest_spec_ctrl),
+        host_spec_ctrl = const offset_of!(Switch, host_spec_ctrl),
+        bhb_outer = const offset_of!(Switch, bhb_outer),
+        bhb_inner = const offset_of!(Switch, bhb_inner),
+        spec_ctrl = const offset_of!(Switch, spec_ctrl),
+        fill_rsb = const offset_of!(Switch, fill_rsb),
+        clear_bhb = const offset_of!(Switch, clear_bhb),
     );
 }
 
@@ -169,6 +308,38 @@ pub enum Entry {
 #[derive(Clone, Copy, Debug)]
 pub struct Gprs {
     pub regs: [u64; 16],
+}
+
+/// What `vmlaunch` and `vmresume` do around a guest's run beside switching its general-purpose
+/// registers: the mitigations of speculative-execution attacks across VM entries and exits that hv
+/// chose for the processor and the guest.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Switch {
+    /// The guest's IA32_SPEC_CTRL, with `spec_ctrl`: the entry loads it unless it's hv's, and the
+    /// exit saves the guest's value here.
+    pub guest_spec_ctrl: u64,
+    /// hv's IA32_SPEC_CTRL, with `spec_ctrl`, which the processor holds whenever hv runs: the exit
+    /// loads it, and so do the paths that don't enter.
+    pub host_spec_ctrl: u64,
+    /// The outer and inner loop counts of the BHB-clearing sequence, with `clear_bhb`: 5 and 5 for
+    /// Intel's short sequence, and 12 and 7 for its long one.
+    pub bhb_outer: u32,
+    pub bhb_inner: u32,
+    /// The selector that VERW checks, with `verw`. Any works, and a writable data segment's is the
+    /// fastest.
+    pub verw_selector: u16,
+    /// Switch IA32_SPEC_CTRL between the guest's value and hv's.
+    pub spec_ctrl: bool,
+    /// Before the entry, write back and invalidate the L1 data cache (IA32_FLUSH_CMD).
+    pub flush_l1d: bool,
+    /// Last before the entry, overwrite the processor's buffers (VERW with a memory operand).
+    pub verw: bool,
+    /// After the exit, fill the return stack buffer with 32 entries that lead to speculation
+    /// barriers.
+    pub fill_rsb: bool,
+    /// After the exit, overwrite the branch history.
+    pub clear_bhb: bool,
 }
 
 /// The INVEPT types (§33.3 INVEPT).
@@ -382,25 +553,32 @@ pub fn exit_rip() -> u64
 
 /// Launches the guest of the current VMCS, whose launch state is clear, with its general-purpose
 /// registers from `gprs` (§33.3 VMLAUNCH), unless `gate` holds a value other than 0 (`vm_enter`;
-/// `None` for no gate). Returns `Exited` at the next VM exit, with the guest's registers saved in
-/// `gprs`, `Gated` if the gate kept hv from entering, or the failure of an entry that didn't
-/// happen. An entry that fails the checks on the guest state also exits, with bit 31 of the exit
-/// reason set (§29.8).
+/// `None` for no gate), and with the mitigations that `switch` turns on. Returns `Exited` at the
+/// next VM exit, with the guest's registers saved in `gprs` and, with `switch.spec_ctrl`, its
+/// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`, `Gated` if the gate kept hv from entering, or the
+/// failure of an entry that didn't happen. An entry that fails the checks on the guest state also
+/// exits, with bit 31 of the exit reason set (§29.8).
 ///
 /// # Safety
 ///
 /// The current VMCS's host-state fields hold the processor's current state, with `exit_rip()` in
 /// the host RIP field, so that the VM exit resumes hv; this wrapper sets the host RSP field. The
-/// VMCS's controls and guest state keep the guest within what it may use.
+/// VMCS's controls and guest state keep the guest within what it may use. The processor supports
+/// what `switch` turns on: IA32_SPEC_CTRL, which holds `switch.host_spec_ctrl` and accepts
+/// `switch.guest_spec_ctrl`, for `spec_ctrl`, and IA32_FLUSH_CMD for `flush_l1d`.
 #[verifier::external_body]
-pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>) -> Result<Entry, VmFail>
+pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>, switch: &mut Switch) -> Result<
+    Entry,
+    VmFail,
+>
     opens_invariants none
     no_unwind
 {
-    // SAFETY: the caller guarantees that the VMCS's host state returns to `vm_exit` and that its
-    // guest state is sound; the trampoline saves and restores hv's callee-saved registers, and
-    // only reads the gate, atomically.
-    entry(unsafe { vm_enter(gprs, 0, gate.map_or(ptr::null(), ptr::from_ref)) })
+    // SAFETY: the caller guarantees that the VMCS's host state returns to `vm_exit`, that its
+    // guest state is sound, and that the processor supports what `switch` turns on; the trampoline
+    // saves and restores hv's callee-saved registers and hv's IA32_SPEC_CTRL, and only reads the
+    // gate, atomically.
+    entry(unsafe { vm_enter(gprs, 0, gate.map_or(ptr::null(), ptr::from_ref), switch) })
 }
 
 /// Resumes the guest of the current VMCS, whose launch state is launched, as `vmlaunch` does
@@ -410,12 +588,15 @@ pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>) -> Result<Entr
 ///
 /// As for `vmlaunch`.
 #[verifier::external_body]
-pub unsafe fn vmresume(gprs: &mut Gprs, gate: Option<&AtomicU32>) -> Result<Entry, VmFail>
+pub unsafe fn vmresume(gprs: &mut Gprs, gate: Option<&AtomicU32>, switch: &mut Switch) -> Result<
+    Entry,
+    VmFail,
+>
     opens_invariants none
     no_unwind
 {
     // SAFETY: as for `vmlaunch`.
-    entry(unsafe { vm_enter(gprs, 1, gate.map_or(ptr::null(), ptr::from_ref)) })
+    entry(unsafe { vm_enter(gprs, 1, gate.map_or(ptr::null(), ptr::from_ref), switch) })
 }
 
 /// What `vm_enter`'s result `r` reports.

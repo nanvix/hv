@@ -12,6 +12,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::msr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
@@ -19,8 +21,7 @@ use hv_virt::filter::FilterPolicy;
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
-use hv_vmx::caps::Caps;
-use hv_vmx::cpu::{Cpu, Region};
+use hv_vmx::cpu::{BhbClear, Cpu, Mitigations, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vmx::run::{self, Exit, NotRun};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
@@ -61,6 +62,9 @@ const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
 /// The basic exit reasons that the guest causes (SDM Vol. 3D Appendix C).
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
+
+/// IA32_SPEC_CTRL (SDM Vol. 4).
+const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// The physical address of shared page `i`.
 fn page(i: usize) -> u64 {
@@ -112,7 +116,7 @@ fn build() {
 }
 
 /// Runs the trivial guest on this CPU, whose data is `cpu`, first from a VMCS shadow of its own
-/// and then through hv-virt; any failure stops hv.
+/// and then through hv-virt, with every mitigation that the CPU supports; any failure stops hv.
 ///
 /// # Safety
 ///
@@ -127,8 +131,53 @@ pub unsafe fn run(cpu: &PerCpu) {
     } else if !BUILT.load(Ordering::Acquire) {
         stop::fatal(|| error!("vmx: CPU {}: the guest isn't built", cpu.index));
     }
+    let mitigations = supported();
+    // SAFETY: `supported` turns on only what CPUID enumerates, with the CPU's own IA32_SPEC_CTRL,
+    // and nothing else in hv writes the MSR.
+    unsafe { vmx.set_mitigations(mitigations) };
+    info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);
     run_virt(cpu.index, vmx);
+}
+
+/// Every mitigation that this CPU supports, so that the trampoline takes each of its paths, with
+/// hv's IA32_SPEC_CTRL as the CPU holds it.
+fn supported() -> Mitigations {
+    let edx = leaf_7_edx();
+    // CPUID.(EAX=07H,ECX=0):EDX enumerates IA32_SPEC_CTRL with any of bits 26, 27, and 31 (IBRS,
+    // STIBP, and SSBD), and IA32_FLUSH_CMD with bit 28.
+    let spec_ctrl = edx & 0x8c00_0000 != 0;
+    Mitigations {
+        // SAFETY: CPUID enumerates the MSR, which reads without side effects.
+        spec_ctrl: spec_ctrl.then(|| unsafe { msr::read(IA32_SPEC_CTRL) }),
+        flush_l1d: edx & (1 << 28) != 0,
+        verw: true,
+        fill_rsb: true,
+        clear_bhb: Some(BhbClear::Short),
+    }
+}
+
+/// CPUID.(EAX=07H,ECX=0):EDX, or 0 where the leaf doesn't exist.
+fn leaf_7_edx() -> u32 {
+    if cpuid(0, 0).eax >= 7 {
+        cpuid(7, 0).edx
+    } else {
+        0
+    }
+}
+
+/// A guest IA32_SPEC_CTRL that differs from hv's, `host`, in one control that the CPU has (IBRS,
+/// STIBP, or SSBD), so that an entry loads it and its exit loads hv's back.
+fn guest_spec_ctrl(host: u64) -> u64 {
+    let edx = leaf_7_edx();
+    let control = if edx & (1 << 26) != 0 {
+        1
+    } else if edx & (1 << 27) != 0 {
+        2
+    } else {
+        4
+    };
+    host ^ control
 }
 
 /// Runs the trivial guest from a VMCS shadow on the CPU with index `index`, `vmx`.
@@ -176,19 +225,37 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     if let Err(failed) = unsafe { run::load(&mut vmcs) } {
         stop::fatal(|| error!("vmx: CPU {index}: VMCLEAR or VMPTRLD failed: {failed:?}"));
     }
-    let exit = enter(index, caps, &mut vmcs, EXIT_CPUID);
+    let exit = enter(index, vmx, &mut vmcs, EXIT_CPUID);
     vmcs.checked.guest.rip += u64::from(exit.instruction_length);
-    enter(index, caps, &mut vmcs, EXIT_VMCALL);
+    enter(index, vmx, &mut vmcs, EXIT_VMCALL);
 }
 
-/// Enters the guest of `vmcs` on the CPU with index `index` and checks that it exits for
-/// `reason`.
-fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
+/// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, and checks that it exits for
+/// `reason`. The trampoline also takes the mitigations that only children's runs get, so that
+/// each of its paths runs, and the guest's IA32_SPEC_CTRL differs from hv's, so that the check
+/// sees the exit save the guest's value and load hv's back.
+fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
+    let host = vmx.mitigations().spec_ctrl;
+    let guest = host.map_or(0, guest_spec_ctrl);
+    let mut switch = vmx.switch(true, guest);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page. There's no gate.
-    match unsafe { run::run(caps, vmcs, None) } {
+    // guest's code page. There's no gate, and the CPU supports the mitigations that `run` turned
+    // on and the guest's IA32_SPEC_CTRL.
+    match unsafe { run::run(vmx.caps(), vmcs, None, &mut switch) } {
         Ok(exit) if exit.reason == reason => {
+            if let Some(host) = host {
+                // SAFETY: hv's mitigations name IA32_SPEC_CTRL, which reads without side effects.
+                let now = unsafe { msr::read(IA32_SPEC_CTRL) };
+                if switch.guest_spec_ctrl != guest || now != host {
+                    stop::fatal(|| {
+                        error!(
+                            "vmx: CPU {index}: IA32_SPEC_CTRL {now:#x} after the exit, guest's {:#x}",
+                            switch.guest_spec_ctrl
+                        )
+                    })
+                }
+            }
             info!(
                 "vmx: CPU {index}: guest exit {} after {}",
                 exit.reason,
