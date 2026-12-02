@@ -1,11 +1,60 @@
-//! Repository automation, invoked as `cargo xtask <command>`.
+//! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
+
+mod build;
+mod esp;
+mod image;
+mod lint;
+mod process;
+mod tools;
+mod verify;
+mod workspace;
 
 use std::process::ExitCode;
 
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+use crate::workspace::Workspace;
+
+/// hv repository automation.
+#[derive(Parser)]
+#[command(bin_name = "cargo xtask")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Build the bare-metal images: hv (an ELF) and hvloader.efi
+    Build(build::Args),
+    /// Run the host unit tests (every package except the bare-metal ones)
+    Test,
+    /// Check formatting, and run clippy with -D warnings on every package for its target
+    Lint,
+    /// Verify the Verus crates with cargo verus
+    Verify(verify::Args),
+    /// Build the bare-metal test machine's ESP image (target/images/esp.img)
+    Image(build::Args),
+}
+
 fn main() -> ExitCode {
-    eprintln!("usage: cargo xtask <command>");
-    eprintln!(
-        "no commands yet; they arrive with the xtask-build-test todo (docs/PLAN.md section 9.4)"
-    );
-    ExitCode::FAILURE
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<()> {
+    let workspace = Workspace::load()?;
+    match command {
+        Command::Build(args) => build::run(&workspace, &args),
+        Command::Test => process::run(&mut workspace.cargo_host("test")),
+        Command::Lint => lint::run(&workspace),
+        Command::Verify(args) => verify::run(&workspace, &args),
+        Command::Image(args) => image::run(&workspace, &args),
+    }
 }
