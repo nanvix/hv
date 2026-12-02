@@ -1,17 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A straightforward reference model of linear-address translation, written from the SDM (Vol. 3A
-//! chapter 5) independently of hv-guest's verified code, for differential tests and fuzzing. It
-//! favors directness over speed: masks are spelled out per paging mode.
+//! A straightforward reference model of linear-address translation and instruction fetches,
+//! written from the SDM (Vol. 3A §3.4 and chapter 5) independently of hv-guest's verified code,
+//! for differential tests and fuzzing. It favors directness over speed: masks are spelled out per
+//! paging mode, and every instruction byte is translated on its own.
 
 use hv_guest::access::{Access, AccessKind};
+use hv_guest::fetch::CodeSegment;
 use hv_guest::regs::{Features, Regs};
 
 pub mod scenario;
 
 const PG: u64 = 1 << 31;
 const WP: u64 = 1 << 16;
+const PSE: u64 = 1 << 4;
 const PAE: u64 = 1 << 5;
 const LA57: u64 = 1 << 12;
 const SMEP: u64 = 1 << 20;
@@ -19,6 +22,7 @@ const SMAP: u64 = 1 << 21;
 const PKE: u64 = 1 << 22;
 const PKS: u64 = 1 << 24;
 const LME: u64 = 1 << 8;
+const LMA: u64 = 1 << 10;
 const NXE: u64 = 1 << 11;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
@@ -66,6 +70,10 @@ impl Guest<'_> {
         (self.read)(gpa).ok_or(Outcome::Unreadable(gpa))
     }
 
+    fn read32(&self, gpa: u64) -> Result<u64, Outcome> {
+        Ok((self.read64(gpa & !7)? >> (8 * (gpa & 4))) & 0xffff_ffff)
+    }
+
     /// Bits 63:MAXPHYADDR.
     fn above_maxphyaddr(&self) -> u64 {
         !0u64 << self.features.maxphyaddr
@@ -74,6 +82,75 @@ impl Guest<'_> {
     /// Bit 63 if IA32_EFER.NXE = 0, where it's reserved.
     fn xd_reserved(&self) -> u64 {
         u64::from(self.regs.efer & NXE == 0) << 63
+    }
+
+    /// 32-bit paging (§5.3): 4-byte entries, and 4-MByte pages with CR4.PSE.
+    fn walk_32(&self, la: u64) -> Result<Leaf, Outcome> {
+        let r = &self.regs;
+        let pde = self.read32((r.cr3 & 0xffff_f000) + 4 * ((la >> 22) & 0x3ff))?;
+        if pde & 1 == 0 {
+            return Err(Outcome::NotPresent);
+        }
+        if r.cr4 & PSE != 0 && pde & 0x80 != 0 {
+            let f = &self.features;
+            let m = if f.pse36 {
+                f.maxphyaddr.clamp(32, 40)
+            } else {
+                32
+            };
+            if pde & ((1u64 << 22) - (1u64 << (m - 19))) != 0 {
+                return Err(Outcome::Reserved);
+            }
+            let gpa = (pde & 0xffc0_0000) | (((pde >> 13) & 0xff) << 32) | (la & 0x3f_ffff);
+            return Ok(leaf(gpa, pde, false, 0));
+        }
+        let pte = self.read32((pde & 0xffff_f000) + 4 * ((la >> 12) & 0x3ff))?;
+        if pte & 1 == 0 {
+            return Err(Outcome::NotPresent);
+        }
+        Ok(leaf(
+            (pte & 0xffff_f000) | (la & 0xfff),
+            pde & pte,
+            false,
+            0,
+        ))
+    }
+
+    /// PAE paging (§5.4), from the PDPTE registers.
+    fn walk_pae(&self, la: u64) -> Result<Leaf, Outcome> {
+        let pdpte = self.regs.pdptes[((la >> 30) & 3) as usize];
+        if pdpte & 1 == 0 {
+            return Err(Outcome::NotPresent);
+        }
+        if pdpte & (0x1e6 | self.above_maxphyaddr()) != 0 {
+            return Err(Outcome::Reserved);
+        }
+        let reserved = (self.above_maxphyaddr() & !(1 << 63)) | self.xd_reserved();
+        let pde = self.read64((pdpte & ADDRESS) + 8 * ((la >> 21) & 0x1ff))?;
+        if pde & 1 == 0 {
+            return Err(Outcome::NotPresent);
+        }
+        let large = pde & 0x80 != 0;
+        if pde & reserved != 0 || (large && pde & 0x1f_e000 != 0) {
+            return Err(Outcome::Reserved);
+        }
+        if large {
+            let gpa = (pde & ADDRESS & !0x1f_ffff) | (la & 0x1f_ffff);
+            return Ok(leaf(gpa, pde, pde >> 63 != 0, 0));
+        }
+        let pte = self.read64((pde & ADDRESS) + 8 * ((la >> 12) & 0x1ff))?;
+        if pte & 1 == 0 {
+            return Err(Outcome::NotPresent);
+        }
+        if pte & reserved != 0 {
+            return Err(Outcome::Reserved);
+        }
+        Ok(leaf(
+            (pte & ADDRESS) | (la & 0xfff),
+            pde & pte,
+            (pde | pte) >> 63 != 0,
+            0,
+        ))
     }
 
     /// 4-level and 5-level paging (§5.5).
@@ -150,21 +227,58 @@ impl Guest<'_> {
         !enabled || (!access_disable && !(write && write_disable && (!supervisor || wp)))
     }
 
-    /// Translates `la` for access `a`, with paging off or with 4-level or 5-level paging, as the
-    /// registers select (Table 5-1).
+    /// Translates `la` for access `a` in the paging mode that the registers select (Table 5-1).
     pub fn translate(&self, la: u64, a: Access) -> Outcome {
         let r = &self.regs;
         if r.cr0 & PG == 0 {
             return Outcome::Gpa(la & 0xffff_ffff);
         }
-        assert!(
-            r.cr4 & PAE != 0 && r.efer & LME != 0,
-            "the model covers 4-level and 5-level paging"
-        );
-        match self.walk_long(la) {
+        let long = r.cr4 & PAE != 0 && r.efer & LME != 0;
+        let walk = if r.cr4 & PAE == 0 {
+            self.walk_32(la)
+        } else if !long {
+            self.walk_pae(la)
+        } else {
+            self.walk_long(la)
+        };
+        match walk {
             Err(outcome) => outcome,
-            Ok(leaf) if self.permitted(&leaf, a, true) => Outcome::Gpa(leaf.gpa),
+            Ok(leaf) if self.permitted(&leaf, a, long) => Outcome::Gpa(leaf.gpa),
             Ok(_) => Outcome::Denied,
         }
+    }
+
+    /// The bytes of the instruction at `rip` in `cs` that an instruction fetch at CPL 3 (if
+    /// `cpl3`) or at CPL 0 to 2 could fetch, up to the first byte that it can't.
+    pub fn fetch(&self, cs: &CodeSegment, rip: u64, cpl3: bool) -> Vec<u8> {
+        let long = self.regs.efer & LMA != 0 && cs.long && !cs.default_big;
+        let fetch = Access {
+            kind: AccessKind::Execute,
+            cpl3,
+            implicit: false,
+            ac: false,
+        };
+        let mut bytes = Vec::new();
+        for i in 0..15 {
+            let Some(offset) = rip.checked_add(i) else {
+                break;
+            };
+            if !long && offset > u64::from(cs.limit) {
+                break;
+            }
+            let la = if long {
+                offset
+            } else {
+                cs.base.wrapping_add(offset) & 0xffff_ffff
+            };
+            let Outcome::Gpa(gpa) = self.translate(la, fetch) else {
+                break;
+            };
+            let Some(word) = (self.read)(gpa & !7) else {
+                break;
+            };
+            bytes.push((word >> (8 * (gpa & 7))) as u8);
+        }
+        bytes
     }
 }

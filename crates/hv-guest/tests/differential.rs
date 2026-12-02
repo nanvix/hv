@@ -7,6 +7,7 @@ mod reference;
 
 use std::collections::BTreeMap;
 
+use hv_guest::fetch::{MAX_INSTRUCTION_LEN, fetch};
 use hv_guest::translate::translate;
 use hv_guest::translation::Fault;
 use reference::scenario::{SplitMix, scenario};
@@ -58,5 +59,40 @@ fn translations_match_the_reference_model() {
     assert!(
         kinds.values().all(|&n| n >= CASES / 200),
         "each outcome is common: {kinds:?}"
+    );
+}
+
+#[test]
+fn fetches_match_the_reference_model() {
+    let mut rng = SplitMix(0x6875_6573_7400_0002);
+    let mut lengths = [0u64; MAX_INSTRUCTION_LEN + 1];
+    for case in 0..CASES {
+        let s = scenario(&mut rng);
+        let read = |gpa| s.world.word(gpa);
+        let guest = Guest {
+            read: &read,
+            features: s.features,
+            regs: s.regs,
+        };
+        let expected = guest.fetch(&s.cs, s.rip, s.cpl3);
+        let actual = fetch(&s.world, &s.features, &s.regs, &s.cs, s.rip, s.cpl3);
+        assert_eq!(
+            &actual.bytes[..actual.len],
+            &expected[..],
+            "case {case}: {s:?}"
+        );
+        assert!(
+            actual.bytes[actual.len..].iter().all(|&b| b == 0),
+            "case {case}"
+        );
+        lengths[actual.len] += 1;
+    }
+    assert!(
+        lengths[0] > 0 && lengths[MAX_INSTRUCTION_LEN] > 0,
+        "{lengths:?}"
+    );
+    assert!(
+        lengths[1..MAX_INSTRUCTION_LEN].iter().sum::<u64>() > 0,
+        "{lengths:?}"
     );
 }

@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! Random guests for differential tests and fuzzing: memory whose words look like paging-structure
-//! entries, and registers, addresses, and accesses for paging off and 4-level and 5-level paging.
+//! entries, and registers, addresses, and accesses that reach every paging mode.
 
 use hv_guest::access::{Access, AccessKind};
+use hv_guest::fetch::CodeSegment;
 use hv_guest::memory::GpaReader;
 use hv_guest::regs::{Features, Regs};
 
@@ -72,7 +73,7 @@ impl GpaReader for World {
     }
 }
 
-/// A guest and an access through a linear address.
+/// A guest, an access through a linear address, and an instruction to fetch.
 #[derive(Clone, Copy, Debug)]
 pub struct Scenario {
     pub world: World,
@@ -80,6 +81,9 @@ pub struct Scenario {
     pub regs: Regs,
     pub la: u64,
     pub access: Access,
+    pub cs: CodeSegment,
+    pub rip: u64,
+    pub cpl3: bool,
 }
 
 /// `v` sign-extended from bit `width - 1`.
@@ -99,19 +103,28 @@ pub fn scenario(src: &mut impl Source) -> Scenario {
         pse36,
     };
     let paging = (1 << 31) * u64::from(src.chance(9, 10));
+    let pae = src.some(1 << 5);
+    let lme = if pae != 0 { src.some(1 << 8) } else { 0 };
+    let lma = u64::from(lme != 0 && paging != 0) << 10;
     let cr0 = 1 | paging | src.some(1 << 16);
-    let cr4 = (1 << 5) | src.some(1 << 4) | src.some(1 << 12) | src.some(1 << 20);
+    let cr4 = pae | src.some(1 << 4) | src.some(1 << 12) | src.some(1 << 20);
     let cr4 = cr4 | src.some(1 << 21) | src.some(1 << 22) | src.some(1 << 24);
-    let efer = (1 << 8) | (u64::from(paging != 0) << 10) | src.some(1 << 11);
+    let efer = lme | lma | src.some(1 << 11);
     let far = (src.next() & 0x000f_ffff_ffff_f000) * u64::from(src.chance(1, 8));
     let cr3 = (src.below(64) << 12) | (src.next() & 0xfff) | far;
+    let mut pdptes = [0; 4];
+    for pdpte in &mut pdptes {
+        // Loading a PDPTE that sets a reserved bit faults, so most clear them.
+        let reserved = 0x1e6 * u64::from(src.chance(7, 8));
+        *pdpte = world.word(src.next() & !7).unwrap_or(0) & !reserved;
+    }
     let (pkru, pkrs) = (src.next() as u32, src.next() & 0xffff_ffff);
     let regs = Regs {
         cr0,
         cr3,
         cr4,
         efer,
-        pdptes: [0; 4],
+        pdptes,
         pkru,
         pkrs,
     };
@@ -129,11 +142,35 @@ pub fn scenario(src: &mut impl Source) -> Scenario {
         implicit,
         ac,
     };
+    let base = src.next() & 0xffff_ffff;
+    let base = src.some(base);
+    let limit = if src.chance(1, 2) {
+        u32::MAX
+    } else {
+        src.next() as u32
+    };
+    let (long, default_big) = (src.chance(3, 4), src.chance(1, 4));
+    let cs = CodeSegment {
+        base,
+        limit,
+        long,
+        default_big,
+    };
+    // Outside 64-bit mode, bits 63:32 of RIP are 0.
+    let page = if src.chance(1, 4) {
+        canonical(src.next(), 48)
+    } else {
+        src.next() & 0xffff_ffff
+    };
+    let rip = (page & !0xfff) | (0xff0 + src.below(16));
     Scenario {
         world,
         features,
         regs,
         la,
         access,
+        cs,
+        rip,
+        cpl3: src.chance(1, 2),
     }
 }
