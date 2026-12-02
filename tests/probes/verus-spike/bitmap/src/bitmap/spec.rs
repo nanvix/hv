@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The specification of the bitmap frame allocator: its view and its invariant.
 
 use vstd::prelude::*;

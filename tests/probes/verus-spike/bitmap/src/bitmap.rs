@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! A bitmap frame allocator: bit `i % 64` of word `i / 64` is set iff frame `i` is allocated.
 
 use alloc::vec;
