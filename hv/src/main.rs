@@ -3,6 +3,9 @@
 #![no_std]
 #![no_main]
 
+mod entry;
+mod gdt;
+
 use core::arch::asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -10,26 +13,29 @@ use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 
+use crate::gdt::CpuTables;
+
 /// QEMU's `isa-debug-exit` port: writing `value` makes QEMU exit with `(value << 1) | 1`.
 const DEBUG_EXIT_PORT: u16 = 0xf4;
 const DEBUG_EXIT_SUCCESS: u32 = 0x10;
 const DEBUG_EXIT_FAILURE: u32 = 0x11;
 
-/// The entry point, in the state that `hv_abi::boot` describes. A stub until `hv-early`: it prints
-/// a summary of the BootInfo on the serial console, and then exits QEMU.
-///
-/// # Safety
-///
-/// `boot_info` points to a BootInfo that nothing else writes, with mapped payloads.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn _start(boot_info: *const BootInfo) -> ! {
-    // SAFETY: the caller passes a valid BootInfo.
-    let info = unsafe { &*boot_info };
+/// The bootstrap processor's descriptor tables and IST stacks.
+static mut BSP_TABLES: CpuTables = CpuTables::new();
+
+/// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
+/// over the processor from the firmware, prints a summary of the BootInfo on the serial console,
+/// and then exits QEMU.
+extern "C" fn main(boot_info: u64) -> ! {
+    // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
+    let info = unsafe { (boot_info as *const BootInfo).read() };
+    // SAFETY: only the bootstrap processor uses its tables, and only through this call.
+    unsafe { gdt::load(&raw mut BSP_TABLES) };
     if info.magic != BOOT_INFO_MAGIC || info.version != BOOT_INFO_VERSION {
         exit(DEBUG_EXIT_FAILURE);
     }
     let mut serial = Serial(info.console.serial_port);
-    match summarize(&mut serial, info) {
+    match summarize(&mut serial, &info) {
         Ok(()) => exit(DEBUG_EXIT_SUCCESS),
         Err(fmt::Error) => exit(DEBUG_EXIT_FAILURE),
     }
