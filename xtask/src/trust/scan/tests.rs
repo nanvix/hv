@@ -199,6 +199,11 @@ macro_rules! trusted {
     };
 }
 
+// A field of that name specifies nothing.
+macro_rules! field {
+    ($x:expr) => { $x.assume_specification + $x.assume_specification[0] };
+}
+
 trusted!(first);
 "#;
     let expected = [

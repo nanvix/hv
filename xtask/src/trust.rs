@@ -128,8 +128,9 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         "a verified crate's code belongs in verus!: move each UNVERIFIED item into it (with \
          #[verifier::external_body] and a docs/TRUSTED.md entry if it can't be verified), into a \
          #[cfg(test)] module, or out of the crate; rename each UNVERIFIED macro or import that \
-         takes the name of one that the report trusts, or a name that a macro generates; and \
-         replace each include!, and each import of it, with a module"
+         takes the name of one that the report trusts, or a name that a macro generates; replace \
+         include! with modules, and remove the identifier include; and declare each UNVERIFIED \
+         module among a module's items, where the report follows it to its file"
     );
     ensure!(
         foreign == 0,

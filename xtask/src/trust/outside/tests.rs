@@ -488,6 +488,18 @@ macro_rules! cast { ($value:expr, $ty:ty) => { $value as $ty } }
 pub use core::include as load;
 macro_rules! import { ($path:path) => { use $path as imported; } }
 macro_rules! reexport { () => { pub use $crate::widen as widened; } }
+macro_rules! load { ($m:ident) => { $m!("../outside.rs"); } }
+load!(include);
+mod declared;
+mod inline_module { mod nested; }
+verus! { mod verified; }
+#[cfg(test)]
+mod tests;
+pub fn helper() { #[path = "../outside.rs"] mod hidden; }
+macro_rules! modules { () => { #[path = "../hidden.rs"] mod generated; }; }
+macro_rules! declare { ($kw:tt $name:ident) => {} }
+declare!(mod passed);
+other::verus! { mod qualified; }
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -495,15 +507,21 @@ include!("../macros.rs");
         .into_iter())
     .map(|(item, _)| item)
     .collect();
-    // A cast isn't a `use`, and `$crate` is the crate's own root.
+    // A cast isn't a `use`, and a `use` may rename anything to another name: what a macro puts
+    // in its path was written where the report reads it, such as `include` in `load!(include)`.
+    // The module declarations among a module's items, in `verus!` too, are the walk's to follow.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
         "hv_abi::$name!",
         "hv_abi::$alias!",
         "hv_abi::r#state_machine!",
-        "hv_abi::load!",
-        "hv_abi::imported!",
+        "hv_abi::include!",
+        "hv_abi::include!",
+        "hv_abi::hidden",
+        "hv_abi::generated",
+        "hv_abi::passed",
+        "hv_abi::qualified",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);

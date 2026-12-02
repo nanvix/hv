@@ -25,9 +25,10 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   takes one of Verus's names, or that a `[patch]` or `[replace]` puts in place of one of Verus's crates.
   A trust annotation in the `macro_rules!` of a workspace package that a verified crate builds on needs an entry here
   too. In these packages and in the verified crates, no `macro_rules!` or `use ... as` may take a name that the report
-  trusts, or a name that a macro generates (`macro_rules! $name`), no code may come from `include!`, by that name or
-  another, and every crate root and module file must be a `.rs` file in the package's `src`, outside any directory
-  named `target`: the report reads nothing else.
+  trusts, or a name that a macro generates (`macro_rules! $name`). The identifier `include` may not appear, so no code
+  comes from `include!` under any name. A module with a file of its own is declared only among a module's items, not
+  in a function or a macro, and every crate root and module file is a `.rs` file in the package's `src`, outside any
+  directory named `target`: the report reads nothing else.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.

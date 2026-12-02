@@ -85,19 +85,23 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 // `axiom fn` and `broadcast axiom fn` have no body, and Verus trusts them as it
                 // trusts `external_body`, with no attribute in the source.
                 "axiom" if text(i + 1) == "fn" => found("axiom", item(path, Some(text(i + 2)))),
-                "assume_specification" => {
+                // A specification, `assume_specification<...>[ path ](...)`, rather than a field.
+                "assume_specification" if previous(1) != "." => {
                     let brackets = tokens[i..].iter().find_map(|token| match token {
                         TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket => {
                             Some(group.stream())
                         }
                         _ => None,
                     });
-                    // In a macro's body, like any annotation there, it's the macro's.
-                    let in_macro = path.iter().any(|scope| scope.ends_with('!'));
-                    if in_macro {
-                        found("assume_specification", item(path, None));
-                    } else if let Some(brackets) = brackets {
-                        found("assume_specification", render(brackets));
+                    if let Some(brackets) = brackets {
+                        // In a macro's body, like any annotation there, it's the macro's.
+                        let in_macro = path.iter().any(|scope| scope.ends_with('!'));
+                        let name = if in_macro {
+                            item(path, None)
+                        } else {
+                            render(brackets)
+                        };
+                        found("assume_specification", name);
                     }
                 }
                 call @ ("assume" | "admit")

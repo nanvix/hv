@@ -165,34 +165,47 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 /// depth, each with its line:
 /// - a `macro_rules!`, or a name that a `use` gives with `as`, that the report trusts, raw or not,
 ///   or that a macro generates (`$name`), which could be one;
-/// - `include!`, which reads a file that the report doesn't, and a `use` that gives `include`, or a
-///   path that a macro generates, which could be it, another name.
+/// - the identifier `include`, raw or not, through which `include!` reads a file that the report
+///   doesn't. A macro can't make up an identifier, so every way to `include!`, whether an
+///   invocation, a `use`, or a macro's argument, names it in the sources;
+/// - a module with a file of its own declared anywhere but among a module's items, such as in a
+///   function or a macro, where the report can't follow it to its file. The keyword `mod` too can
+///   only come from the sources.
 ///
 /// It runs on the verified crates, and on the workspace packages that they build on, whose macros
 /// expand in them.
 pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
-    // Whether a macro named `name` is one that the report can't see through.
-    fn hides(name: &str) -> bool {
-        trusted_name(name) || name.starts_with('$') || unraw(name) == "include"
-    }
-    fn scan(tokens: &[TokenTree], module: &[String], found: &mut Vec<(String, usize)>) {
+    // `items` says whether `tokens` are a module's items, whose module declarations the report
+    // follows: a file's, an inline module's, and those in `verus!` among them.
+    fn scan(
+        tokens: &[TokenTree],
+        module: &[String],
+        items: bool,
+        found: &mut Vec<(String, usize)>,
+    ) {
         let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
-        let add = |found: &mut Vec<_>, name: &str, line: usize| {
-            found.push((item(module, Some(format!("{name}!"))), line));
+        let add = |found: &mut Vec<_>, name: String, line: usize| {
+            found.push((item(module, Some(name)), line));
+        };
+        // Whether the name that starts at `j`, `name` or `$name`, comes before a body.
+        let body_after = |j: usize| {
+            let k = if text(j) == "$" { j + 2 } else { j + 1 };
+            matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace)
         };
         for (j, token) in tokens.iter().enumerate() {
             let line = token.span().start().line;
             match token {
                 TokenTree::Ident(ident) if ident == "macro_rules" && text(j + 1) == "!" => {
                     let name = named(&text(j + 2), &text(j + 3));
-                    if hides(&name) {
-                        add(found, &name, line);
+                    if trusted_name(&name) || name.starts_with('$') {
+                        add(found, format!("{name}!"), line);
                     }
                 }
-                TokenTree::Ident(ident)
-                    if unraw(&ident.to_string()) == "include" && text(j + 1) == "!" =>
-                {
-                    add(found, &ident.to_string(), line);
+                TokenTree::Ident(ident) if unraw(&ident.to_string()) == "include" => {
+                    add(found, format!("{ident}!"), line);
+                }
+                TokenTree::Ident(ident) if ident == "mod" && !items && !body_after(j + 1) => {
+                    add(found, named(&text(j + 1), &text(j + 2)), line);
                 }
                 // A `use` item, up to its `;`, but not the `use<...>` of precise capturing.
                 TokenTree::Ident(ident) if ident == "use" && text(j + 1) != "<" => {
@@ -201,35 +214,34 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                         .unwrap_or(tokens.len());
                     let mut renames = Vec::new();
                     renamed(&tokens[j + 1..end], &mut renames);
-                    for (from, to, line) in renames {
-                        let generated = from.starts_with('$') && from != "$crate";
-                        if hides(&to) || unraw(&from) == "include" || generated {
-                            add(found, &to, line);
+                    for (name, line) in renames {
+                        if trusted_name(&name) || name.starts_with('$') {
+                            add(found, format!("{name}!"), line);
                         }
                     }
                 }
-                TokenTree::Group(group) => scan(
-                    &group.stream().into_iter().collect::<Vec<_>>(),
-                    module,
-                    found,
-                ),
+                TokenTree::Group(group) => {
+                    // Only a bare `verus!`'s, which the walk follows too.
+                    let module_body = j >= 2 && text(j - 2) == "mod" && body_after(j - 1);
+                    let verus_body = j >= 2
+                        && text(j - 2) == "verus"
+                        && text(j - 1) == "!"
+                        && (j < 3 || text(j - 3) != ":");
+                    let tokens = group.stream().into_iter().collect::<Vec<_>>();
+                    scan(&tokens, module, items && (module_body || verus_body), found);
+                }
                 _ => {}
             }
         }
     }
-    // What a `use` tree renames, at any depth: the last segment before each `as`, the name after
-    // it, and its line. Either may be a metavariable, `$name`.
-    fn renamed(tokens: &[TokenTree], found: &mut Vec<(String, String, usize)>) {
+    // The names that a `use` tree gives with `as`, at any depth, each with its line. A name may be
+    // a metavariable, `$name`.
+    fn renamed(tokens: &[TokenTree], found: &mut Vec<(String, usize)>) {
         let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
         for (k, token) in tokens.iter().enumerate() {
             match token {
-                TokenTree::Ident(ident) if ident == "as" && k > 0 => {
-                    let from = match k.checked_sub(2).map(text) {
-                        Some(dollar) if dollar == "$" => format!("${}", text(k - 1)),
-                        _ => text(k - 1),
-                    };
-                    let to = named(&text(k + 1), &text(k + 2));
-                    found.push((from, to, token.span().start().line));
+                TokenTree::Ident(ident) if ident == "as" => {
+                    found.push((named(&text(k + 1), &text(k + 2)), token.span().start().line));
                 }
                 TokenTree::Group(group) => {
                     renamed(&group.stream().into_iter().collect::<Vec<_>>(), found);
@@ -249,7 +261,12 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let mut found = Vec::new();
-    scan(&tokens.into_iter().collect::<Vec<_>>(), module, &mut found);
+    scan(
+        &tokens.into_iter().collect::<Vec<_>>(),
+        module,
+        true,
+        &mut found,
+    );
     Ok(found)
 }
 
