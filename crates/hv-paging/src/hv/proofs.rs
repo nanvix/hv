@@ -1,17 +1,23 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about hv's address space: where the walked bits of its addresses lie, and how mapping
-//! its segments and the direct map's ranges one after the other comes to `maps`.
+//! Lemmas about hv's address space: where the walked bits of its addresses lie, how mapping its
+//! segments and the direct map's ranges one after the other comes to `maps`, and what hardware's
+//! walk of the tables then finds.
 
 use vstd::prelude::*;
+
+use hv_hwspec::addr::PhysMem;
+use hv_hwspec::paging::{PagingMode, WalkResult, is_canonical, walk};
 
 use super::spec::*;
 use super::{Caps, DIRECT_BASE, Range, Segment};
 use crate::format::MAX_PHYS;
-use crate::table::Leaf;
-use crate::table::spec::{low, translates};
-use crate::x64::Attrs;
+use crate::mem::TableMem;
+use crate::table::spec::{agrees, low, translates};
+use crate::table::{Leaf, PageTable};
+use crate::x64::proofs::{lemma_offset, lemma_translation, lemma_walk};
+use crate::x64::{Attrs, X64};
 
 verus! {
 
@@ -378,6 +384,94 @@ pub proof fn lemma_maps(
         }
         assert(!covered(segments, direct, segments.len() as int, direct.len() as int, va));
     }
+}
+
+/// The canonical addresses of 4-level paging are those of `canonical`.
+pub proof fn lemma_canonical(mode: PagingMode, va: u64)
+    requires
+        !mode.la57,
+    ensures
+        is_canonical(mode, va) == canonical(va),
+{
+    assert((va >> 47u64 == 0 || va >> 47u64 == u64::MAX >> 47u64) == (va < 0x8000_0000_0000 || va
+        >= 0xffff_8000_0000_0000)) by (bit_vector);
+}
+
+/// Hardware's walk of hv's tables, as `build` returns them, finds what the layout says at every
+/// canonical address: in 4-level paging with NXE, with the processor's MAXPHYADDR and 1 GiB pages
+/// if the tables may use them, and in any physical memory that holds the tables.
+pub proof fn lemma_hw<M: TableMem>(
+    t: &PageTable<X64, M>,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    caps: Caps,
+    pm: PhysMem,
+    mode: PagingMode,
+    va: u64,
+)
+    requires
+        valid(segments, direct, caps),
+        t.wf(),
+        t.spec_levels() == 4,
+        t.spec_max_leaf() == if caps.page_1g {
+            3u64
+        } else {
+            2u64
+        },
+        t.spec_max_phys() == max_phys(caps),
+        maps(t@, segments, direct),
+        agrees(pm, t.contents()),
+        !mode.la57,
+        mode.nxe,
+        mode.maxphyaddr == caps.maxphyaddr,
+        caps.page_1g ==> mode.page_1g,
+        canonical(va),
+    ensures
+        hw_maps(walk(pm, mode, t.spec_root(), va), segments, direct, va),
+{
+    lemma_max_phys(caps);
+    lemma_canonical(mode, va);
+    lemma_walk(t, pm, mode, va);
+    t.lemma_leaf(va);
+    if let Some(leaf) = t@(va) {
+        lemma_translation(leaf);
+        lemma_offset(leaf.level as nat, va);
+        if exists|i: int| 0 <= i < segments.len() && in_segment(#[trigger] segments[i], va) {
+            let i = choose|i: int|
+                0 <= i < segments.len() && in_segment(#[trigger] segments[i], va);
+            assert(translates(
+                t@(va),
+                va,
+                segments[i].phys + (va - segments[i].virt),
+                segment_attrs(segments[i]),
+            ));
+        } else if exists|k: int| 0 <= k < direct.len() && in_range(#[trigger] direct[k], va) {
+            let k = choose|k: int| 0 <= k < direct.len() && in_range(#[trigger] direct[k], va);
+            assert(translates(t@(va), va, va - DIRECT_BASE, range_attrs(direct[k])));
+        }
+    }
+}
+
+/// hv's protections, as hardware applies them: every translation in hv's tables is
+/// supervisor-only, none is both writable and executable, and only those of hv's executable
+/// segments are executable.
+pub proof fn lemma_protections(
+    result: WalkResult,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    va: u64,
+)
+    requires
+        hw_maps(result, segments, direct, va),
+    ensures
+        result matches WalkResult::Translated(tr) ==> {
+            &&& !tr.rights.user
+            &&& tr.rights.writable ==> tr.rights.execute_disable
+            &&& !tr.rights.execute_disable ==> exists|i: int|
+                0 <= i < segments.len() && in_segment(#[trigger] segments[i], va)
+                    && segments[i].access is ReadExecute
+        },
+{
 }
 
 } // verus!
