@@ -215,8 +215,10 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-smp",
 ]
 
 [[package]]
@@ -312,6 +314,14 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
