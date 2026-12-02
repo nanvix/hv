@@ -11,6 +11,7 @@ on:
       - packaging/**
       - images/**
       - root/hvdrv/**
+      - crates/hv-abi/**
       - tools/versions.toml
       - .github/workflows/linux-artifacts.yml
   schedule:
