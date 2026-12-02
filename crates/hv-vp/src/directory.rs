@@ -5,8 +5,9 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase and its TSC offset, and a slot per VP index (`slot`). A slot's word holds the
-//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, and its MSR policy, and a slot per VP index (`slot`). A
+//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the
+//! VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -100,6 +101,7 @@ struct_with_invariants! {
     pub struct Entry {
         phase: AtomicU64<_, (), _>,
         tsc_offset: AtomicU64<_, (), _>,
+        msrs: AtomicU64<_, (), _>,
     }
 
     #[verifier::type_invariant]
@@ -109,6 +111,10 @@ struct_with_invariants! {
         }
 
         invariant on tsc_offset is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on msrs is (v: u64, g: ()) {
             true
         }
     }
@@ -171,7 +177,8 @@ impl<R, M: Records<R>> Directory<R, M> {
         {
             let phase = AtomicU64::new(Ghost(()), PHASE_NONE, Tracked(()));
             let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset });
+            let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset, msrs });
             p += 1;
         }
         Directory { entries, slots, cpus }
@@ -255,6 +262,32 @@ impl<R, M: Records<R>> Directory<R, M> {
             use_type_invariant(entry);
         }
         atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+    }
+
+    /// Partition `p`'s MSR policy, which DispatchVp reads without the lock: the MSRs that hv
+    /// handles for its VPs rather than their VMM, as bits over a fixed list of the MSRs that hv can
+    /// handle, which the partition calls define.
+    pub fn msrs(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.msrs => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s MSR policy to `bits`.
+    pub fn set_msrs(&self, p: u64, bits: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.msrs => store(bits); ghost g => {});
     }
 }
 
