@@ -184,19 +184,20 @@ unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
     if start.magic != PVH_MAGIC {
         return Err("the PVH start info has a bad magic number");
     }
+    if start.version < 1 {
+        return Err("the PVH start info is version 0, which has no memory map");
+    }
     let mut memory = MemoryMap::new();
-    if start.version >= 1 {
-        let entries = start.memmap_paddr as *const MemmapEntry;
-        for i in 0..(start.memmap_entries as usize).min(REGIONS_MAX) {
-            // SAFETY: a version 1 start info points at its memory map, which the caller guarantees
-            // is mapped.
-            let entry = unsafe { ptr::read_unaligned(entries.add(i)) };
-            memory.push(Region {
-                base: entry.addr,
-                size: entry.size,
-                kind: entry.kind,
-            });
-        }
+    let entries = start.memmap_paddr as *const MemmapEntry;
+    for i in 0..(start.memmap_entries as usize).min(REGIONS_MAX) {
+        // SAFETY: a version 1 start info points at its memory map, which the caller guarantees is
+        // mapped.
+        let entry = unsafe { ptr::read_unaligned(entries.add(i)) };
+        memory.push(Region {
+            base: entry.addr,
+            size: entry.size,
+            kind: entry.kind,
+        });
     }
     Ok(Info {
         protocol: Protocol::Pvh,
