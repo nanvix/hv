@@ -42,6 +42,8 @@ so it stays mapped in the root while a child uses it. The identity EPT changes r
 withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
 runs the root again: a deposit kicks the CPUs that run the root, and the others flush when they return to it
 ([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it needs none.
+Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by iTLB multihit
+([memory](memory.md#child-ram-pinning-and-mapping)), since the root is trusted for availability.
 
 ## The LAPIC contract
 
