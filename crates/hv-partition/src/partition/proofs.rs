@@ -18,8 +18,8 @@ verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
 /// the root's identity maps, and its generations, where only the root has one.
-pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -39,12 +39,15 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.pending is None,
         1 <= t.children@.len() <= PARTITIONS,
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
+        t.vps.wf(),
+        forall|p: nat| #[trigger] t.vps.phase(p) is None,
     ensures
         t.refines(s),
 {
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
+    assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
         <==> t.live(p)) by {
         assert(s.partitions.dom() == set![ROOT]);
@@ -54,9 +57,9 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
 
 /// A table whose frames changed only in ways that hv-spec doesn't see, such as when an address
 /// space that failed to be created took a frame and gave it back, refines the same state.
-pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -85,9 +88,9 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
 
 /// A new child in a free slot makes the table refine the state after CreatePartition, once the
 /// pool frame of its root table is counted, and its identifier is unused.
-pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     id: PartitionId,
 )
@@ -111,6 +114,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.child(id).space.view().is_empty(),
         after.child(id).space.large().is_empty(),
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
+        rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -120,6 +124,11 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     let tables = after.child(id).space.tables();
     lemma_retabled_hides(before, after, id, Set::empty(), tables);
     assert forall|q: PartitionId| #[trigger] after.live(q) == (before.live(q) || q == id) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        if q != id {
+            assert(before.vps.phase(q) == before.phase(q));
+        }
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         if q != id {
             assert(before.live(q));
@@ -149,9 +158,9 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
 
 /// Finalizing child `p`, which is in setup, makes the table refine the state after
 /// FinalizePartition.
-pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
 )
@@ -168,12 +177,18 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
+        rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        if q != p {
+            assert(before.vps.phase(q) == before.phase(q));
+        }
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -195,9 +210,9 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 
 /// Setting the TSC offset of child `p`, which is in setup, makes the table refine the state after
 /// SetPartitionProperty.
-pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     value: int,
@@ -216,6 +231,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
+        after.vps == before.vps,
         0 <= value < 0x1_0000_0000_0000_0000,
     ensures
         valid(pre, Call::SetProperty { partition: p, prop: TSC_OFFSET as nat, value }),
@@ -225,6 +241,9 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
     assert(property_valid(TSC_OFFSET as nat, value));
     assert(post.partitions[p].props =~= props(Some(value as u64)));
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -247,9 +266,9 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
 /// Deleting child `p`, which maps nothing, once every CPU has retired `p`'s tags, makes the table
 /// refine the state after DeletePartition: `p`'s tables were all of its metadata, and they're free
 /// pool frames again.
-pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     child: Child<A>,
     pre: State,
     p: PartitionId,
@@ -273,6 +292,7 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, None),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
+        rephased(before.vps, after.vps, p, None),
     ensures
         valid(pre, Call::DeletePartition { partition: p }),
         after.refines(delete(pre, p)),
@@ -283,6 +303,11 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     lemma_retabled_hides(before, after, p, tables, Set::empty());
     assert(pre.aspace(p) =~= Map::empty());
     assert forall|q: PartitionId| #[trigger] after.live(q) == (before.live(q) && q != p) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        if q != p {
+            assert(before.vps.phase(q) == before.phase(q));
+        }
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -316,9 +341,15 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
 
 /// When only frames that join partition `p`'s tables from the free pool, or leave them for it,
 /// change, the root's maps still hide every pool frame.
-pub(super) proof fn lemma_retabled_hides<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_retabled_hides<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     p: PartitionId,
     from: Set<Frame>,
     to: Set<Frame>,

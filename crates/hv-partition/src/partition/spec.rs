@@ -102,6 +102,18 @@ pub open spec fn map_refused(
     }
 }
 
+/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`.
+pub open spec fn rephased<V: Vps>(
+    before: V,
+    after: V,
+    p: PartitionId,
+    phase: Option<hv_spec::state::Phase>,
+) -> bool {
+    &&& after.wf()
+    &&& after.phase(p) == phase
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
+}
+
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
 /// partitions (hv-spec's `PoolTake` and `PoolRelease` steps).
 pub open spec fn pool_moves(pre: State, post: State) -> bool {
@@ -127,7 +139,7 @@ pub open spec fn retyped(s: State) -> State {
     s.shrunk(ROOT, a).shrunk(ROOT, a)
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -151,6 +163,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
     /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
     /// partitions with generations, and only the pending invalidation is pending in the protocol.
+    /// The VP directory holds the children's phases.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -166,6 +179,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|p: PartitionId| #[trigger]
             self.cpus.generation(p) is Some <==> (p == ROOT || self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
+        &&& self.vps.wf()
+        &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
+    }
+
+    /// The phase of the child in slot `p`, if there's one.
+    pub open(super) spec fn phase(&self, p: PartitionId) -> Option<hv_spec::state::Phase> {
+        if self.live(p) {
+            Some(self.child(p).phase@)
+        } else {
+            None
+        }
     }
 
     /// The root's EPT and identity domain hid frame `f`.

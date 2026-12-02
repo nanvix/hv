@@ -78,6 +78,11 @@ sequenceDiagram
 
 ## VP run ownership
 
+`DispatchVp` doesn't take the lock that serializes the partition, memory, and other VP calls. It finds the VP in a
+directory that hv allocates at boot and never frees, with an entry per slot of the partition table: the child's
+phase, and a run-owner word per VP, which dispatches change atomically. The partition calls keep the phases in step
+with the partition table, under the lock, and a VP of a child in setup never runs.
+
 A verified, atomic state machine guarantees that a VP never runs on two CPUs at once:
 
 ```mermaid

@@ -16,7 +16,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The root's MTRR values, which the memory types of its EPT follow.
     pub fn root_mtrrs(&self) -> (mtrrs: &E::Mtrrs)
         requires
