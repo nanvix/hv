@@ -18,8 +18,12 @@ mod tests;
 
 verus! {
 
-/// `xloadflags`: the kernel has a 64-bit entry point, 0x200 bytes into its protected-mode code.
+/// `xloadflags`: the kernel has a 64-bit entry point, [`ENTRY_64`] bytes into its protected-mode
+/// code.
 pub const XLF_KERNEL_64: u16 = 1 << 0;
+
+/// The 64-bit entry point's offset in the protected-mode code.
+pub const ENTRY_64: u64 = 0x200;
 
 /// `xloadflags`: the kernel, its boot parameters, its command line, and its initrd can lie
 /// above 4 GiB.
@@ -98,7 +102,8 @@ pub enum Error {
     No64BitEntry,
     /// `kernel_alignment` isn't a power of two from [`MIN_ALIGNMENT`] to [`MAX_ALIGNMENT`].
     Alignment,
-    /// The image has no protected-mode code, or `init_size` doesn't cover it.
+    /// The protected-mode code ends at or before its 64-bit entry point, or `init_size` doesn't
+    /// cover it.
     Size,
 }
 
@@ -109,7 +114,8 @@ pub struct SetupHeader {
     /// `setup_sects` sectors of setup code.
     pub code_offset: u64,
     /// The length of the protected-mode code, which hv copies to the kernel's load address:
-    /// `syssize` 16-byte paragraphs, which the image holds. A signature may follow them.
+    /// `syssize` 16-byte paragraphs, which the image holds, past the 64-bit entry point. A
+    /// signature may follow them.
     pub code_size: u64,
     /// The end of the setup header in the image: `0x202` plus the jump's offset. The boot
     /// parameters take the header's bytes from [`SETUP_SECTS`] up to here.
@@ -180,7 +186,7 @@ pub fn parse(image: &[u8]) -> (r: Result<SetupHeader, Error>)
     }
     let code_size = read_u32(image, SYSSIZE) as u64 * 16;
     let init_size = read_u32(image, INIT_SIZE) as u64;
-    if code_size == 0 || code_size > init_size {
+    if code_size <= ENTRY_64 || code_size > init_size {
         return Err(Error::Size);
     }
     if code_size > image.len() as u64 - code_offset {
