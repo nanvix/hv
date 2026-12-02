@@ -95,16 +95,15 @@ impl PerCpu {
         unsafe { *self.vmx.get() = Some(vmx) };
     }
 
-    /// The linear address of the CPU's GDT.
+    /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
+    /// no reference to them is made.
     pub fn gdt_base(&self) -> u64 {
-        // SAFETY: only the address is taken; the tables stay in place for good.
-        unsafe { (*self.tables.get()).gdt_base() }
+        CpuTables::gdt_base(self.tables.get())
     }
 
-    /// The linear address of the CPU's TSS.
+    /// The linear address of the CPU's TSS, as [`Self::gdt_base`].
     pub fn tss_base(&self) -> u64 {
-        // SAFETY: as above.
-        unsafe { (*self.tables.get()).tss_base() }
+        CpuTables::tss_base(self.tables.get())
     }
 }
 
