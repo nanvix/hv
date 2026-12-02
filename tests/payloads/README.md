@@ -10,7 +10,10 @@ build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, a
 boots its flat image, a bzImage, through the Linux boot protocol.
 
 The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
-trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases.
+trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
+`sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
+another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
+Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
 ## Command line
 
