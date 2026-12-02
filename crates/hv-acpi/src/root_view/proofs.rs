@@ -105,17 +105,16 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
         pos + width(wide) <= t.len(),
     ensures
         listed(t, pos, wide) == seq![entry_at(t, pos, wide)] + listed(t, pos + width(wide), wide),
-        all_valid(mem, listed(t, pos, wide)) == (table(mem, entry_at(t, pos, wide)) is Some
-            && all_valid(mem, listed(t, pos + width(wide), wide))),
+        all_valid(mem, listed(t, pos, wide)) == (valid(mem, entry_at(t, pos, wide)) && all_valid(
+            mem,
+            listed(t, pos + width(wide), wide),
+        )),
 {
     let all = listed(t, pos, wide);
     let rest = listed(t, pos + width(wide), wide);
     assert(all == seq![entry_at(t, pos, wide)] + rest);
-    if table(mem, entry_at(t, pos, wide)) is Some && all_valid(mem, rest) {
-        assert forall|i: int| 0 <= i < all.len() implies (#[trigger] table(
-            mem,
-            all[i],
-        )) is Some by {
+    if valid(mem, entry_at(t, pos, wide)) && all_valid(mem, rest) {
+        assert forall|i: int| 0 <= i < all.len() implies #[trigger] valid(mem, all[i]) by {
             if i > 0 {
                 assert(all[i] == rest[i - 1]);
             }
@@ -123,10 +122,7 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
     }
     if all_valid(mem, all) {
         assert(all[0] == entry_at(t, pos, wide));
-        assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] table(
-            mem,
-            rest[i],
-        )) is Some by {
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] valid(mem, rest[i]) by {
             assert(all[i + 1] == rest[i]);
         }
     }
@@ -218,11 +214,8 @@ proof fn lemma_resolves<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>)
 {
     if es.len() > 0 {
         let rest = es.drop_first();
-        assert(table(mem, es[0]) is Some);
-        assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] table(
-            mem,
-            rest[i],
-        )) is Some by {
+        assert(valid(mem, es[0]));
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] valid(mem, rest[i]) by {
             assert(rest[i] == es[i + 1]);
         }
         lemma_resolves(mem, madt, rest);
