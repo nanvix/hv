@@ -10,6 +10,10 @@
 //! - INIT, after which it waits for a SIPI, silent;
 //! - a SIPI to another page, where it starts in the state that INIT left;
 //! - Linux's sequence, with INIT de-assert, which restarts it once.
+//!
+//! Last, INIT-SIPI-SIPI goes to x2APIC IDs that the MADT doesn't list, and must start nothing.
+//! Under hv, these include the SMT siblings that it parks, which never become root vCPUs
+//! (docs/PLAN.md section 4.2).
 
 use crate::acpi::{self, Acpi, Cpus};
 use crate::cmdline::Env;
@@ -21,6 +25,9 @@ use crate::{apic, nmi, time};
 const ONLINE_US: u64 = 1_000_000;
 /// How long a start that shouldn't happen would take to show, in microseconds.
 const QUIET_US: u64 = 10_000;
+/// The most x2APIC IDs that the MADT doesn't list that get INIT-SIPI-SIPI.
+const UNLISTED_MAX: usize = 8;
+const UNLISTED: &str = "INIT-SIPI-SIPI to x2APIC IDs absent from the MADT";
 /// What INIT leaves (SDM Vol. 3A, Table 12-1): EFLAGS, CR0's ET (and, under hv, NE, which hv
 /// keeps set), DR6, and DR7. INIT keeps CR0's CD and NW.
 const EFLAGS: u32 = 0x2;
@@ -55,7 +62,8 @@ pub fn run(h: &mut Harness) {
     }
     // An AP that didn't finish the smp case may still enter its trampoline, which the pages below
     // take over.
-    if !(0..aps.clone().count()).all(|index| smp::reached(index, smp::DONE, 0)) {
+    let count = aps.clone().count();
+    if !(0..count).all(|index| smp::reached(index, smp::DONE, 0)) {
         h.skip("INIT and SIPI", "an AP didn't run the cases");
         return;
     }
@@ -74,6 +82,34 @@ pub fn run(h: &mut Harness) {
                 "the remaining APs",
                 "an AP didn't end up back in its halt loop, so the trampolines aren't safe to reuse",
             );
+            return;
+        }
+    }
+    let listed = Cpus::listed(madt);
+    if count < smp::APS && listed.complete() {
+        unlisted(h, listed.ids(), count, &first);
+    } else {
+        h.skip(
+            UNLISTED,
+            "the MADT lists more processors than the payload keeps",
+        );
+    }
+}
+
+/// Sends INIT-SIPI-SIPI to the x2APIC IDs up to one past the highest in `listed`, every processor
+/// that the MADT lists, that aren't in it, and checks that none starts. A start would take mailbox
+/// `index`, which no AP has.
+fn unlisted(h: &mut Harness, listed: &[u32], index: usize, trampoline: &Trampoline) {
+    let end = listed.iter().max().map_or(0, |&max| max.saturating_add(1));
+    let ids = (0..=end).filter(|id| !listed.contains(id));
+    for id in ids.take(UNLISTED_MAX) {
+        trampoline.prepare(index, id);
+        let silent = trampoline.signal(Sequence::Sdm) && quiet(trampoline);
+        h.check(
+            format_args!("INIT-SIPI-SIPI to x2APIC ID {id}, absent from the MADT, starts nothing"),
+            silent,
+        );
+        if !silent {
             return;
         }
     }
