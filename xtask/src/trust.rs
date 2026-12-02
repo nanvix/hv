@@ -1,5 +1,5 @@
-//! `cargo xtask trust-report`: the inventory of what the verified crates trust rather than prove
-//! (docs/PLAN.md section 6.4).
+//! `cargo xtask trust-report`: the inventory of what the verified crates trust rather than prove,
+//! checked against docs/TRUSTED.md (docs/PLAN.md section 6.4).
 
 mod scan;
 
@@ -12,6 +12,51 @@ use self::scan::{Finding, scan};
 use crate::workspace::{self, Workspace};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
+    let findings = inventory(workspace)?;
+    let trusted = workspace.root.join("docs").join("TRUSTED.md");
+    // Until the file exists, nothing is listed.
+    let entries = fs::read_to_string(trusted).map_or_else(|_| Vec::new(), |text| entries(&text));
+    let (mut calls, mut unlisted) = (0, 0);
+    for (location, Finding { kind, item, line }) in &findings {
+        let status = if matches!(*kind, "assume" | "admit") {
+            calls += 1;
+            "FORBIDDEN"
+        } else if entries.contains(&(item.clone(), location.clone())) {
+            "listed"
+        } else {
+            unlisted += 1;
+            "UNLISTED"
+        };
+        println!("{status:<9} {kind:<28} {item}  {location}:{line}");
+    }
+    // An entry for a Rust item (a path in a .rs file) must still match a finding.
+    let stale: Vec<_> = (entries.iter())
+        .filter(|(item, location)| item.contains("::") && location.ends_with(".rs"))
+        .filter(|(item, location)| {
+            !findings
+                .iter()
+                .any(|(l, f)| f.item == *item && l == location)
+        })
+        .collect();
+    for (item, location) in &stale {
+        println!("{:<9} {item}  {location}", "STALE");
+    }
+    let (trusted, stale) = (findings.len() - calls, stale.len());
+    println!("{trusted} trusted items, {unlisted} unlisted; {stale} stale TRUSTED.md entries");
+    ensure!(
+        calls == 0,
+        "assume and admit aren't allowed on main: {calls} found"
+    );
+    ensure!(
+        unlisted == 0 && stale == 0,
+        "docs/TRUSTED.md doesn't match the code: add an entry for each UNLISTED item, and fix or \
+         remove each STALE entry"
+    );
+    Ok(())
+}
+
+/// The trust annotations of the verified crates, each with its repository-relative file.
+fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
     let mut findings = Vec::new();
     for package in workspace.packages.iter().filter(|package| package.verified) {
         let src = package.dir.join("src");
@@ -26,18 +71,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
         }
     }
-    for (location, Finding { kind, item, line }) in &findings {
-        println!("{kind:<28} {item}  {location}:{line}");
-    }
-    let calls = (findings.iter())
-        .filter(|(_, finding)| matches!(finding.kind, "assume" | "admit"))
-        .count();
-    println!("{} trusted items", findings.len() - calls);
-    ensure!(
-        calls == 0,
-        "assume and admit aren't allowed on main: {calls} found"
-    );
-    Ok(())
+    Ok(findings)
 }
 
 /// The module path of the file at `relative` in the `src` directory of the crate `package`.
@@ -52,3 +86,40 @@ fn module(package: &str, relative: &Path) -> Vec<String> {
     }
     module
 }
+
+/// The (item, location) pairs in the rows of the Markdown tables that have Item and Location
+/// columns.
+fn entries(markdown: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    // Inside a table: the Item and Location columns, if it has them.
+    let mut table = None;
+    for line in markdown.lines() {
+        let Some(row) = line.trim().strip_prefix('|') else {
+            table = None;
+            continue;
+        };
+        let cells: Vec<_> = (row.trim_end_matches('|').split('|'))
+            .map(|cell| cell.trim().replace('`', ""))
+            .collect();
+        let column = |name: &str| {
+            cells
+                .iter()
+                .position(|cell| cell.eq_ignore_ascii_case(name))
+        };
+        match table {
+            None => table = Some(column("item").zip(column("location"))),
+            Some(Some((item, location))) => {
+                if let (Some(item), Some(location)) = (cells.get(item), cells.get(location))
+                    && !item.starts_with("---")
+                {
+                    entries.push((item.clone(), location.clone()));
+                }
+            }
+            Some(None) => {}
+        }
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests;
