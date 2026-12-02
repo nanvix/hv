@@ -206,6 +206,7 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Group | Names |
 |---|---|
 | General | RAX to R15, RIP, RFLAGS |
+| Vector | XMM0 to XMM15 |
 | Control | CR0, CR2, CR3, CR4, CR8, XCR0 (`XFEM`) |
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
@@ -214,8 +215,8 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero. Writing the activity state makes a VP
-that a triple fault shut down active again. XMM and x87 state travel in the XSAVE state, and the APIC registers stay
-the VMM's until stage B.
+that a triple fault shut down active again. x87 and the other XSAVE features travel in the XSAVE state, which holds
+the XMM registers too, and the APIC registers stay the VMM's until stage B.
 
 ## The run page
 
