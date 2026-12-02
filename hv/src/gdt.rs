@@ -11,7 +11,8 @@ use hv_intrinsics::segment;
 pub const CODE_SELECTOR: u16 = 0x08;
 /// The selector of hv's data segment.
 pub const DATA_SELECTOR: u16 = 0x10;
-const TSS_SELECTOR: u16 = 0x18;
+/// The selector of the CPU's TSS.
+pub const TSS_SELECTOR: u16 = 0x18;
 
 /// A 64-bit code segment: present, DPL 0, execute/read, accessed.
 const CODE_DESCRIPTOR: u64 = 0x00af_9b00_0000_ffff;
@@ -66,6 +67,16 @@ impl CpuTables {
                 io_map_base: 0,
             },
         }
+    }
+
+    /// The GDT's linear address.
+    pub fn gdt_base(&self) -> u64 {
+        &raw const self.gdt as u64
+    }
+
+    /// The TSS's linear address.
+    pub fn tss_base(&self) -> u64 {
+        &raw const self.tss as u64
     }
 }
 
