@@ -50,6 +50,20 @@ impl Local {
         }
     }
 
+    /// Whether the CPU runs partition `p`, or is about to: it has read p's generation.
+    pub open spec fn runs(self, p: nat) -> bool {
+        match self.phase {
+            Phase::Checked { p: q, .. } => q == p,
+            Phase::Inside { p: q } => q == p,
+            _ => false,
+        }
+    }
+
+    /// Whether the CPU caches no translation of partition `p`.
+    pub open spec fn clean(self, p: nat) -> bool {
+        forall|t: nat| !#[trigger] self.tlb.contains((p, t))
+    }
+
     /// Whether the CPU can't use a translation of partition `p` from before generation `g`: if
     /// it has read p's generation, it read `g` or later or flushed `p` at `g` or later, and if it
     /// runs `p`, it flushed `p` at `g` or later.
@@ -91,10 +105,20 @@ impl Op {
         }
     }
 
-    /// The CPUs that the unmap in progress hasn't seen yet.
+    /// The purge round of the retirement in progress.
+    pub open spec fn round(self) -> nat {
+        match self {
+            Op::Purging { round, .. } => round,
+            _ => 0,
+        }
+    }
+
+    /// The CPUs that the unmap or retirement in progress waits for.
     pub open spec fn waiting(self) -> Set<nat> {
         match self {
             Op::Unmap { waiting, .. } => waiting,
+            Op::Closing { waiting } => waiting,
+            Op::Purging { waiting, .. } => waiting,
             _ => Set::empty(),
         }
     }
