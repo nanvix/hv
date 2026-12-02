@@ -189,10 +189,13 @@ stateDiagram-v2
 - All children's VPs share one VPID, apart from the root's. It never passes to another owner, so T4's rule for
   reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the translations that
   it cached itself, so hv keeps each CPU's translations under that VPID to one VP instead: a dispatch invalidates
-  the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and hasn't run elsewhere since.
-  So no VP runs with another VP's translations, nor, after it migrated, with stale ones of its own. A VP that is
-  deleted and created again counts as a new one. The proofs keep, for each CPU, the VP that its translations under
-  the children's VPID belong to, and show that a dispatch to any other VP invalidates them first.
+  the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and, since then, hasn't run
+  elsewhere nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for
+  example) without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate
+  either. So no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and
+  created again counts as a new one. The proofs keep, for each CPU, the VP that its translations under the
+  children's VPID belong to, and show that a dispatch to any other VP, or to one whose translations went stale,
+  invalidates them first.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
   the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
   reuse rule then covers.

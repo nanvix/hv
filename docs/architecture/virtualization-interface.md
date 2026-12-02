@@ -188,8 +188,8 @@ message, since only the VMM knows the event.
   flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. A nested-table
   tag is bound to one partition, and reused only after every CPU has flushed it (T4). A VP tag can serve several
   VPs, because a CPU uses only the translations that it cached itself: before a CPU enters a VP under a tag, hv
-  flushes that tag on the CPU, unless the CPU last used it for that VP and the VP hasn't run elsewhere since
-  ([world switch](partitions-and-world-switch.md#vmcs-migration)).
+  flushes that tag on the CPU, unless the CPU last used it for that VP and the VP has since neither run elsewhere
+  nor had its registers set ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 - Each processor tracks the tags under which its CPU may cache translations, and updates them exactly: an entry adds
   the block's tag, and a flush removes the tags it names. A backend can't report less than the CPU may hold, so hv
   knows when no CPU can still use a tag.
