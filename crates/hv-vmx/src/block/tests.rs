@@ -1,0 +1,233 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::boxed::Box;
+
+use hv_virt::event::Injection;
+
+use super::*;
+use crate::caps::discover;
+use crate::filter::Bitmaps;
+use crate::fixtures::{NESTED, host};
+
+/// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
+pub(super) fn block() -> (Caps, Block) {
+    let caps = discover(&NESTED).unwrap();
+    let bitmaps: &'static Bitmaps = Box::leak(Box::new(Bitmaps {
+        io: [0; 1024],
+        msr: [0; 512],
+    }));
+    // SAFETY: the test never hands the filter or the block to a processor.
+    let block = unsafe {
+        let filter = Filter::new(bitmaps, 0x30_0000);
+        Block::new(&caps, host(), 0x40_0000, &filter)
+    };
+    (caps, block)
+}
+
+#[test]
+fn a_new_block_holds_a_real_mode_guest() {
+    let (_, block) = block();
+    let reads = [
+        (Reg::Rflags, 2),
+        (Reg::Gpr(4), 0),
+        (Reg::Selector(Segment::Cs), 0),
+        (Reg::Limit(Segment::Ss), 0xffff),
+        (Reg::Attributes(Segment::Cs), 0x9b),
+        (Reg::Attributes(Segment::Ldtr), 0x82),
+        (Reg::GdtrLimit, 0xffff),
+    ];
+    for (r, v) in reads {
+        assert_eq!(block.read(r), v);
+    }
+    assert_eq!(block.vmcs.checked.controls.msr_bitmap, 0x30_2000);
+}
+
+#[test]
+fn an_unusable_segment_reads_as_not_present() {
+    let (_, mut block) = block();
+    // The access rights that a VM exit may save for an unusable LDTR: bit 16 with P still set.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0x02);
+}
+
+/// `block()`, with the root's translation: an EPT at 2 MiB and VPID 1.
+fn translated() -> (Caps, Block) {
+    let (caps, mut block) = block();
+    assert!(!block.vmcs.check(&caps));
+    block.vmcs.checked.controls.eptp = 0x20_001e;
+    block.vmcs.checked.controls.vpid = 1;
+    assert!(block.vmcs.check(&caps));
+    (caps, block)
+}
+
+#[test]
+fn registers_read_back_what_was_written() {
+    let (_, mut block) = block();
+    let writes = [
+        (Reg::Gpr(4), 0x7000),
+        (Reg::Gpr(3), 0x1234),
+        (Reg::Cr2, 0xdead_0000),
+        (Reg::Dr(2), 0x10),
+        (Reg::Selector(Segment::Gs), 0x18),
+        (Reg::Limit(Segment::Gs), 0xffff_ffff),
+        (Reg::GdtrLimit, 0x37),
+    ];
+    for (r, v) in writes {
+        block.write(r, v);
+    }
+    for (r, v) in writes {
+        assert_eq!(block.read(r), v);
+    }
+    assert_eq!(block.vmcs.unchecked.rsp, 0x7000);
+    // A segment that isn't present is unusable, and reads back as written.
+    block.write(Reg::Attributes(Segment::Ldtr), 0);
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0000);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0);
+}
+
+#[test]
+fn an_ap_enters_at_its_sipi_vector_as_after_init() {
+    // SDM Table 12-1 after INIT, then a SIPI with vector 9Ah: CS's attributes are 93h, a data
+    // type, which VM entry allows with unrestricted guest.
+    let (caps, mut block) = translated();
+    for s in [
+        Segment::Ss,
+        Segment::Ds,
+        Segment::Es,
+        Segment::Fs,
+        Segment::Gs,
+    ] {
+        block.write(Reg::Attributes(s), 0x93);
+    }
+    let writes = [
+        (Reg::Selector(Segment::Cs), 0x9a00),
+        (Reg::Base(Segment::Cs), 0x9_a000),
+        (Reg::Limit(Segment::Cs), 0xffff),
+        (Reg::Attributes(Segment::Cs), 0x93),
+        (Reg::Attributes(Segment::Ldtr), 0x82),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+        (Reg::Rip, 0),
+        (Reg::Rflags, 0x2),
+        (Reg::Efer, 0),
+    ];
+    for (r, v) in writes {
+        block.write(r, v);
+    }
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn blocking_holds_a_single_step_trap_back() {
+    let (caps, mut block) = translated();
+    // Blocking by STI, then RFLAGS.TF: the trap waits in BS of the pending debug exceptions.
+    block.vmcs.checked.guest.interruptibility = 1;
+    block.write(Reg::Rflags, 0x302);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    block.write(Reg::Rflags, 0x202);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_new_block_enters_once_it_has_a_translation() {
+    let (caps, mut block) = block();
+    assert_eq!((block.active_on(), block.launched()), (None, false));
+    block.set_translation(0x20_0000, 1);
+    assert!(block.vmcs.check(&caps));
+    let c = &block.vmcs.checked.controls;
+    assert_eq!((c.eptp, c.vpid), (0x20_001e, 1));
+    // An unaligned root or a tag beyond 16 bits fails the checks instead of aliasing a VP's.
+    block.set_translation(0x20_0010, 1);
+    assert!(!block.vmcs.check(&caps));
+    block.set_translation(0x20_0000, 0x1_0001);
+    assert!(!block.vmcs.check(&caps));
+}
+
+#[test]
+fn waiting_for_a_sipi_stays_in_the_shadow() {
+    let (caps, mut block) = translated();
+    block.set_activity(Activity::WaitForSipi);
+    assert_eq!(block.activity(), Activity::WaitForSipi);
+    // Nested VMX has no wait-for-SIPI state, so no entry could carry it.
+    assert!(!block.vmcs.check(&caps));
+    block.set_activity(Activity::Halted);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn init_discards_pending_debug_exceptions() {
+    let (caps, mut block) = translated();
+    // A single-step trap (BS) and a data breakpoint (B0) caught pending, as by an NMI exit.
+    block.vmcs.checked.guest.pending_debug = 0x4001;
+    block.set_activity(Activity::Active);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    block.set_activity(Activity::WaitForSipi);
+    block.set_activity(Activity::Active);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_blocking(true, false);
+    let g = &block.vmcs.checked.guest;
+    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
+    assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
+}
+
+#[test]
+fn plans_and_intercepts_set_their_controls() {
+    let (caps, mut block) = translated();
+    block.set_plan(Plan {
+        inject: Some(Injection::Interrupt { vector: 0x30 }),
+        interrupt_window: false,
+        nmi_window: true,
+    });
+    let x = Intercepts {
+        external_interrupt: true,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        exceptions: 1 << 14,
+    };
+    block.set_intercepts(x);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(c.event, 0x8000_0030);
+    assert_eq!((c.pin & 0x29, c.proc1 & 0x40_0004), (0x29, 0x40_0000));
+    assert_eq!(block.vmcs.unchecked.exception_bitmap, 1 << 14);
+    // An external interrupt needs RFLAGS.IF at entry (§29.3.1.4).
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::Rflags, 0x202);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
+    // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
+    // delivering #DB or #AC forever.
+    let (caps, mut block) = translated();
+    let asked = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        exceptions: 0,
+    };
+    let x = asked.for_child();
+    assert!(caps.offer().allows(x));
+    block.set_intercepts(x);
+    assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
+    assert!(block.vmcs.check(&caps));
+}

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::caps::discover;
+use crate::caps::{PROC2_NATIVE, discover};
 use crate::fixtures::{NESTED, host, root_choice};
 
 fn unchecked() -> Unchecked {
@@ -36,6 +36,10 @@ fn a_real_mode_guest_passes_the_checks_under_nesting() {
     let vmcs = real_mode(&caps, &root_choice());
     assert!(vmcs.check(&caps));
     assert_eq!(vmcs.checked.controls.proc1 & 0x2000_0480, 0x2000_0480);
+    assert_eq!(
+        u64::from(vmcs.checked.controls.proc2) & PROC2_NATIVE,
+        PROC2_NATIVE
+    );
 }
 
 #[test]

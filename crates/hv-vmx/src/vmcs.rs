@@ -14,7 +14,7 @@ pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
-use crate::caps::Caps;
+use crate::caps::{Caps, PROC2_NATIVE};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
@@ -110,7 +110,8 @@ const EXIT_ALWAYS: u64 = 0x3c_0204;
 const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
-/// 0-settings) and that hv always sets, plus `choice`.
+/// 0-settings) and that hv always sets, the native-instruction controls that the processor
+/// allows (`caps::PROC2_NATIVE`), plus `choice`.
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
@@ -131,7 +132,8 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
-        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+            >> 32))) as u32,
         exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
         entry: ((vmx.entry & 0xffff_ffff) | entry) as u32,
         cr3_target_count: 0,
@@ -147,6 +149,54 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
         event: 0,
         event_error_code: 0,
         entry_instruction_length: 0,
+    }
+}
+
+/// A copy of segment register `s`.
+fn copy_segment(s: &Segment) -> (r: Segment)
+    ensures
+        r == *s,
+{
+    Segment { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// A copy of guest state `g`.
+pub fn copy_guest(g: &VmcsGuest) -> (r: VmcsGuest)
+    ensures
+        r == *g,
+{
+    VmcsGuest {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rip: g.rip,
+        rflags: g.rflags,
+        es: copy_segment(&g.es),
+        cs: copy_segment(&g.cs),
+        ss: copy_segment(&g.ss),
+        ds: copy_segment(&g.ds),
+        fs: copy_segment(&g.fs),
+        gs: copy_segment(&g.gs),
+        ldtr: copy_segment(&g.ldtr),
+        tr: copy_segment(&g.tr),
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        link_pointer: g.link_pointer,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
     }
 }
 
