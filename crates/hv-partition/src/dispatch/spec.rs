@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::hypercall::{Status, status as code};
+use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
@@ -34,6 +35,19 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
+}
+
+/// The ABI status of result `r` of a call without an output.
+pub open spec fn result_status(r: Result<(), Error>) -> Status {
+    match r {
+        Ok(()) => code::SUCCESS,
+        Err(e) => status(e),
+    }
+}
+
+/// The MSR range at index `k` of a SET_MSR_POLICY input page `p`: its first MSR and its last.
+pub open spec fn range_at(p: Seq<u8>, k: int) -> (u32, u32) {
+    (le_u32(p, 16 + 8 * k), le_u32(p, 16 + 8 * k + 4))
 }
 
 /// What `reason` says about `s` when the table refuses call `call`.

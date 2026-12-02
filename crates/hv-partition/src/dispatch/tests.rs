@@ -1,6 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
+use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
@@ -8,6 +12,7 @@ use hv_mm::table::FrameTable;
 use super::*;
 use crate::partition::TSC_OFFSET;
 use crate::ports::mock::{Cpus, Domain, RootMap, Space};
+use crate::ports::vps::MAX_VPS;
 use crate::ports::vps::mock::Directory;
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
@@ -59,6 +64,141 @@ fn pre() -> Ghost<State> {
 
 const READ_EXECUTE: Access = Access(access::READ.0 | access::EXECUTE.0);
 const READ_WRITE: Access = Access(access::READ.0 | access::WRITE.0);
+
+/// Writes the little-endian `width` low bytes of `value` at offset `off` of `page`.
+fn put(page: &mut Page, off: usize, value: u64, width: usize) {
+    page[off..off + width].copy_from_slice(&value.to_le_bytes()[..width]);
+}
+
+/// CREATE_VP's input for VP `index` of child `p`, with flags `flags` and run page `run_page`.
+fn create_vp(p: u64, index: u32, flags: u32, run_page: [u64; 2]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, flags.into(), 4);
+    put(&mut page, 16, run_page[0], 8);
+    put(&mut page, 24, run_page[1], 8);
+    page
+}
+
+/// ASSERT_INTERRUPT's input for VP `index` of child `p`: an event of type `kind` with vector
+/// `vector`, and the reserved field `reserved`.
+fn interrupt(p: u64, index: u32, kind: u32, vector: u32, reserved: u32) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, kind.into(), 4);
+    put(&mut page, 16, vector.into(), 4);
+    put(&mut page, 20, reserved.into(), 4);
+    page
+}
+
+/// SET_MSR_POLICY's input for child `p`: the count `count`, the reserved field `reserved`, and
+/// `ranges`.
+fn msr_policy(p: u64, count: u32, reserved: u32, ranges: &[(u32, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, count.into(), 4);
+    put(&mut page, 12, reserved.into(), 4);
+    for (k, &(first, last)) in ranges.iter().enumerate() {
+        put(&mut page, 16 + 8 * k, first.into(), 4);
+        put(&mut page, 20 + 8 * k, last.into(), 4);
+    }
+    page
+}
+
+#[test]
+fn create_vp_decodes_its_input_and_fails_with_the_status_of_its_reason() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let cases = [
+        (create_vp(1, 0, 1, [0x30, 0x31]), code::INVALID_PARAMETER),
+        (create_vp(1, 0, 0, [0x30, 0x30]), code::INVALID_PARAMETER),
+        (create_vp(2, 0, 0, [0x30, 0x31]), code::INVALID_PARTITION_ID),
+        (
+            create_vp(1, MAX_VPS, 0, [0x30, 0x31]),
+            code::INVALID_VP_INDEX,
+        ),
+        (create_vp(1, 0, 0, [0x30, 0x100]), code::ACCESS_DENIED),
+        (create_vp(1, 0, 0, [0x30, 0x31]), code::SUCCESS),
+        (create_vp(1, 0, 0, [0x40, 0x41]), code::OBJECT_IN_USE),
+        (create_vp(1, 1, 0, [0x40, 0x31]), code::OBJECT_IN_USE),
+        (create_vp(1, 1, 0, [0x40, 0x41]), code::INSUFFICIENT_MEMORY),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.create_vp_call(pre(), &page).0, status);
+    }
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    assert_eq!(
+        t.create_vp_call(pre(), &create_vp(1, 1, 0, [0x40, 0x41])).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
+
+#[test]
+fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let cases = [
+        (interrupt(1, 0, FIXED.0, 15, 0), code::INVALID_PARAMETER),
+        (interrupt(1, 0, FIXED.0, 256, 0), code::INVALID_PARAMETER),
+        (interrupt(1, 0, NMI.0, 2, 0), code::INVALID_PARAMETER),
+        (interrupt(1, 0, 1, 32, 0), code::INVALID_PARAMETER),
+        (interrupt(1, 0, FIXED.0, 32, 1), code::INVALID_PARAMETER),
+        (interrupt(2, 0, FIXED.0, 32, 0), code::INVALID_PARTITION_ID),
+        (interrupt(1, 1, FIXED.0, 32, 0), code::INVALID_VP_INDEX),
+        (interrupt(1, 0, FIXED.0, 16, 0), code::SUCCESS),
+        (interrupt(1, 0, FIXED.0, 255, 0), code::SUCCESS),
+        (interrupt(1, 0, NMI.0, 0, 0), code::SUCCESS),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.assert_interrupt_call(pre(), &page).0, status);
+    }
+}
+
+#[test]
+fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let handled = [(0x174, 0x176), (0xc000_0080, 0xc000_0080)];
+    let cases = [
+        (
+            msr_policy(1, 1, 0, &[(0x175, 0x174)]),
+            code::INVALID_PARAMETER,
+        ),
+        (msr_policy(1, 0, 1, &[]), code::INVALID_PARAMETER),
+        (
+            msr_policy(1, MSR_POLICY_MAX + 1, 0, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            msr_policy(1, 1, 0, &[(0x174, 0x177)]),
+            code::INVALID_PARAMETER,
+        ),
+        (msr_policy(2, 0, 0, &[]), code::INVALID_PARTITION_ID),
+        (msr_policy(1, 2, 0, &handled), code::SUCCESS),
+        (
+            msr_policy(1, 1, 0, &[(0x174, 0x174), (1, 0)]),
+            code::SUCCESS,
+        ),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.msr_policy_call(pre(), &page).0, status);
+    }
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    assert_eq!(
+        t.msr_policy_call(pre(), &msr_policy(1, 0, 0, &[])).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
 
 #[test]
 fn refuses_partition_calls_with_the_status_of_their_reason() {
