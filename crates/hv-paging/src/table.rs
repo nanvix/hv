@@ -15,7 +15,8 @@ use crate::format::{MAX_PHYS, encodable, page_size};
 use hv_hwspec::table::table_index;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
+mod range;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -178,6 +179,9 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
                 }),
         decreases 512 - j,
     {
+        proof {
+            proofs::lemma_sub_page(addr as nat, level as nat + 1, j as int);
+        }
         let page = F::encode(Entry::Page { addr: addr + j * size, attrs }, level);
         mem.write(frame, j, page);
         j += 1;
