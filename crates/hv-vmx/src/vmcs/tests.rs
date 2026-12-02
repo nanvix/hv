@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::caps::{PROC2_NATIVE, discover};
+use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT, discover};
 use crate::fixtures::{NESTED, host, root_choice};
 
 fn unchecked() -> Unchecked {
@@ -18,6 +18,7 @@ fn unchecked() -> Unchecked {
         cr4_mask: 0,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     }
 }
 
@@ -49,11 +50,18 @@ fn a_child_with_every_exit_passes_the_checks() {
     let choice = Choice {
         external_interrupts: true,
         idle_exits: true,
+        user_wait: false,
         ..root_choice()
     };
     let vmcs = real_mode(&caps, &choice);
     assert!(vmcs.check(&caps));
     assert_eq!(vmcs.checked.controls.pin & 0x29, 0x29);
+    // Nested VMX allows every native-instruction control, and a child's VMCS sets all but user
+    // wait and pause.
+    assert_eq!(
+        u64::from(vmcs.checked.controls.proc2) & PROC2_NATIVE,
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    );
 }
 
 type Change = fn(&mut Vmcs);

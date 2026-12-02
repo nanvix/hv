@@ -8,7 +8,7 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::discover;
+use crate::caps::{PROC2_USER_WAIT, discover};
 use crate::filter::Bitmaps;
 use crate::fixtures::{NESTED, host};
 
@@ -312,4 +312,14 @@ fn the_guests_efer_decides_its_ia32e_mode() {
     block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
     assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
+    let (_, child) = block_of(true);
+    let (_, root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
 }

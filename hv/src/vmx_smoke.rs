@@ -143,6 +143,7 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: true,
         eptp: page(EPT_PML4) | 0x1e,
         vpid: 1,
         io_bitmap_a: bitmaps(),
@@ -167,6 +168,7 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
         cr4_mask: 0,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     };
     let mut vmcs = Vmcs::new(pa, checked, unchecked);
     // SAFETY: the CPU is in VMX root operation, and the VMCS region is its own and starts with
