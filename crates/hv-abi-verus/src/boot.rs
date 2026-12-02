@@ -17,7 +17,7 @@ verus! {
 
 pub const BOOT_INFO_MAGIC: u64 = 0x6e69_746f_6f62_7668;
 
-pub const BOOT_INFO_VERSION: u32 = 2;
+pub const BOOT_INFO_VERSION: u32 = 3;
 
 pub const PAGE_SIZE: u64 = 4096;
 
