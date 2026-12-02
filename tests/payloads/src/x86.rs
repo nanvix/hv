@@ -4,6 +4,12 @@
 //! Wrappers over the x86 instructions that the payload uses.
 
 use core::arch::asm;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
+
+/// The CPUID leaf `leaf`, subleaf `subleaf`.
+pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
+    __cpuid_count(leaf, subleaf)
+}
 
 /// Writes `value` to the I/O port `port`.
 ///
@@ -27,8 +33,28 @@ pub unsafe fn inb(port: u16) -> u8 {
     value
 }
 
+/// Reads the 32-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
 /// Halts the processor until the next interrupt.
 pub fn hlt() {
     // SAFETY: `hlt` only pauses the processor; it touches no memory.
     unsafe { asm!("hlt", options(nomem, nostack)) };
+}
+
+/// CR2: the linear address of the last #PF.
+pub fn cr2() -> u64 {
+    let value;
+    // SAFETY: reading CR2 has no side effects.
+    unsafe { asm!("mov {}, cr2", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
 }

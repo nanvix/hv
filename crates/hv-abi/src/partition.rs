@@ -14,9 +14,12 @@ impl CallCode {
     /// Creates a child, in setup: [`CreatePartitionInput`] to [`CreatePartitionOutput`].
     /// Fails with `INVALID_PARAMETER` (reserved bits) or `INSUFFICIENT_MEMORY`.
     pub const CREATE_PARTITION: Self = Self(0x0001);
-    /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes the child and its VPs, unmapping its
-    /// memory as `UNMAP_GPA_PAGES` does, and returns its metadata to hv's pool. Fails with
-    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_VP_STATE` (a VP is running).
+    /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes a child that has no mapped guest pages
+    /// and no VPs, and returns its metadata to hv's pool; so the call's work is bounded. Fails with
+    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARAMETER` (the child still has mapped
+    /// guest pages or VPs). hvdrv tears a child down with `UNMAP_GPA_PAGES` over its memory,
+    /// `DELETE_VP` for each VP, then `DELETE_PARTITION`, and then withdraws the pool frames that
+    /// the child's metadata freed.
     pub const DELETE_PARTITION: Self = Self(0x0002);
     /// Reads a property of any partition, the root included: [`GetPropertyInput`] to
     /// [`PropertyOutput`]. Fails with `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID`,
