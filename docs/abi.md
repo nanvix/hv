@@ -57,8 +57,8 @@ to its VMM.
 
 - **Control word:** bits 15:0 the call code, bit 16 the fast flag, bits 43:32 the rep count, bits 59:48 the rep
   start index; the other bits are zero. A malformed control word (a reserved bit, a fast flag that doesn't match
-  the call, a rep field in a simple call, a start index above the count, or a count above the call's limit) fails
-  with `INVALID_HYPERCALL_INPUT`.
+  the call, a rep field in a simple call, a rep call whose count isn't above its start index, so a count of zero
+  too, or a count above the call's limit) fails with `INVALID_HYPERCALL_INPUT`, as in the TLFS.
 - **Result value:** bits 15:0 the status, bits 43:32 the reps completed; the other bits are zero.
 - **Pages:** the input and output pages are page aligned (else `INVALID_ALIGNMENT`) and root RAM (else
   `ACCESS_DENIED`). A call without an output ignores R8. hv copies the input in once, before it checks it, and
