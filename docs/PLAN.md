@@ -201,6 +201,8 @@ What the requirements mean here:
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
 | iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 executable entries instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take one pool frame for the table, so it can fail with `INSUFFICIENT_MEMORY`. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
+| `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `kernel-hv` stays a configuration-only change (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
+| Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -434,7 +436,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   So a child can never pin a physical CPU in hv, even in an exception-delivery loop (CVE-2015-5307,
   CVE-2015-8104), and the normal path costs nothing.
 - **Run-loop protocol in `hvdrv`:**
-  1. Disable preemption, then interrupts.
+  1. Disable preemption, then interrupts. `kernel-hv` is `PREEMPT_VOLUNTARY` without `PREEMPT_COUNT`, where
+     `preempt_disable` is only a compiler barrier, so disabling interrupts is what guards the loop
+     (`docs/r4l-notes.md`).
   2. Check pending signals, `need_resched`, and the `immediate_exit` / kick flags.
   3. Mark the per-CPU state as "in child", while holding off CPU hotplug.
   4. Issue `DispatchVp`.
@@ -614,7 +618,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - It exposes `/dev/hv`, which is root-only, and each open file manages only the partitions it created. It pins
     memory, runs VPs, and handles signals and `need_resched`.
   - A udev rule creates the device node, plus an SELinux policy module if SELinux is enforcing.
-  - Build rules are in §7.3. Contingency: build `hvdrv` in-tree as part of `kernel-hv`.
+  - Build rules are in §7.3: a small C file inside the module wraps only the kernel functions that are macros or
+    inline in C, and `hvdrv` stays unsigned for now (owner, 2026-12-02).
 - **`libhv`:** a safe Rust API over `/dev/hv`. It builds with Rust 1.100.0 and with OpenVMM's 1.97.1, because
   `virt_hv` links it (decided 2026-12-01).
 - **`hvctl`:** the CLI (list, create, start, stop, pause, resume, destroy, console, log, stats).
@@ -672,7 +677,8 @@ crates/
   hv-abi/        hv-hwspec/   hv-spec/      hv-intrinsics/  hv-boot/     hv-acpi/
   hv-mm/         hv-paging/   hv-iommu/     hv-virt/        hv-vmx/      hv-svm/ (later)
   hv-vp/         hv-guest/    hv-vlapic/    hv-partition/   hv-hypercall/ hv-smp/  hv-console/
-root/  hvdrv/ (Kbuild, Rust-for-Linux, kernel rustc)   libhv/   hvctl/   hv-testvmm/
+root/  hvdrv/ (Kbuild, Rust-for-Linux plus a C shim, kernel rustc)   libhv/   hvctl/   hv-testvmm/
+       hvdrv-spike/ (the r4l-module-spike module, which hvdrv/ replaces)
 third_party/openvmm/               # submodule: OpenVMM fork with virt_hv
 images/azurelinux/                 # kernel-hv config overlay, Image Customizer YAML (root disk, USB), child image configs
 images/minimal/  images/windows/   # minimal CI child kernel + initramfs; Windows image prep docs
@@ -850,8 +856,15 @@ the source of truth.
 - **Out-of-tree Rust modules** need `kernel-hv-devel` to ship the kernel's Rust build artifacts: `rust/*.rmeta`,
   `libmacros.so`, the generated bindings, and the matching `scripts/` pieces. They also need the identical rustc
   and bindgen.
-  - `r4l-module-spike` verifies this works.
-  - Contingency: build `hvdrv` in-tree as part of `kernel-hv` (a small source patch), or use a C shim.
+  - *Verified 2026-12-02* (`r4l-module-spike`, `docs/r4l-notes.md`): `kernel-hv-devel` carries them, and a module
+    builds out of tree in about 2 s. Inside the repository, `RUSTUP_TOOLCHAIN=system` keeps `rust-toolchain.toml`
+    from selecting 1.100.0, because the kernel's `.rmeta` files load only in the rustc that built them.
+  - **`hvdrv` is built this way** (owner, 2026-12-02), with a small C file inside the module that only wraps the
+    kernel functions that are macros or inline in C, so `kernel-hv` stays a configuration-only change. If a later
+    `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported
+    to modules, the build goes back to the owner.
+  - **Module signing** (owner, 2026-12-02): `hvdrv` stays unsigned for now, and a later todo signs `hvdrv-kmod`
+    together with `kernel-hv`, before any bare-metal boot with Secure Boot.
 - **Images:** the Image Customizer runs with `docker run --rm --privileged -v <staging>:/mnt/staging:z
   mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3 --image-file /mnt/staging/<base> --config-file
   /mnt/staging/<config>.yaml --build-dir /build --output-image-format raw --output-image-file
@@ -1035,7 +1048,7 @@ work is in open PRs), **in progress** (being worked on), or **pending** (not sta
 | 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | in review; the Linux-artifact jobs wait on `azurelinux-images` |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in review |
-| 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | pending |
+| 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | done |
 | 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | done |
 | 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | done |
 | 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in review |
@@ -1239,7 +1252,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - `cargo xtask verify`: one `cargo verus focus` per verified crate, under its budget, with Verus cached;
     - host tests and the trust-report diff gate;
     - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
-      change, and nightly.
+      change, and nightly;
+    - *planned (2026-12-02), owned by maint-tooling:* `linux-artifacts.yml` also runs `hv-abi`'s tests under the
+      kernel's rustc 1.94.1 with edition 2021, in its build container, which already has that toolchain, and its
+      path filter adds `crates/hv-abi/**`, so that an `hv-abi` change can't break `hvdrv`'s in-kernel build
+      unnoticed.
   - No self-hosted runner (decision 2026-12-01): QEMU/WHPX scenarios run locally through `cargo xtask qemu`.
     Evaluate whether hosted Linux runners with KVM can run the scenarios that don't need VT-x. *Done
     2026-12-01:* KVM hangs OVMF too often, so CI runs them under TCG (§7.6).
@@ -1286,7 +1303,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The module loads, `/dev/hv-spike` exists, and a user-space test completes an mmap plus pin/unpin round trip.
   - `hv-abi` builds in-kernel (via `#[path]`) and with 1.100.0.
   - `docs/r4l-notes.md` lists the API gaps and records the decision: an out-of-tree module, an in-tree build
-    inside `kernel-hv`, or a C shim.
+    inside `kernel-hv`, or a C shim. *Decided 2026-12-02:* an out-of-tree module with a C file inside it (§7.3).
 
 #### `openvmm-backend-spike` — Spiking the OpenVMM virt_hv backend
 - **Depends on:** `repo-scaffold`, `design-docs`
@@ -1568,13 +1585,16 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 
 #### `hvdrv-module` — Writing the hvdrv Rust-for-Linux module
 - **Depends on:** `hypercall-core`, `world-switch`, `r4l-module-spike`
-- **Work:** `root/hvdrv` ("Dual MIT/GPL"), packaged as the `hvdrv-kmod` RPM for `kernel-hv`:
+- **Work:** `root/hvdrv` ("Dual MIT/GPL"), packaged as the `hvdrv-kmod` RPM for `kernel-hv`, unsigned for now (§7.3):
+  - a start from `root/hvdrv-spike`: its layout, the `#[path]` include of `hv-abi`, the C file, and the build;
   - discovery via CPUID, and VMCALL wrappers;
   - `/dev/hv` miscdevice ioctls (partitions, memory, VPs, run, interrupts, log), root-only and scoped to each open
     file's partitions (§4.9), with a udev rule and an SELinux policy module if SELinux is enforcing;
-  - `pin_user_pages` with `FOLL_LONGTERM`, plus batched map hypercalls;
+  - `pin_user_pages` with `FOLL_LONGTERM`, plus batched map hypercalls. A 2 MiB chunk gets a large-page entry when
+    it lies whole inside one map call's range at an aligned GPA and its pinned frames are contiguous and aligned,
+    checked on the frames rather than on folio orders; everything else gets 4 KiB entries;
   - the deposit allocator;
-  - the run-loop protocol from §4.4;
+  - the run-loop protocol from §4.4, guarded by disabling interrupts;
   - autoload via `modules-load.d`.
 - **Done when:**
   - `hvdrv-kmod` installs into the root image and autoloads.
@@ -1600,7 +1620,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Depends on:** `libhv-hvctl`, `openvmm-backend-spike`
 - **Work:** a `virt_hv` crate in the OpenVMM fork that implements the virt traits over `libhv`, modeled on
   `virt_kvm` and `virt_mshv`:
-  - `PartitionMemoryMap` via `hvdrv` pinning;
+  - `PartitionMemoryMap` via `hvdrv` pinning (`docs/r4l-notes.md`):
+    - Guest RAM is anonymous, memfd, or hugetlbfs memory, because a shared mapping of a regular file can't be
+      pinned long-term for writing.
+    - It's 2 MiB-aligned in both the VMM's and the guest's address spaces, so that `hvdrv` can map it with large
+      pages.
+    - THP through `madvise`, and hugetlb pages reserved through `vm.nr_hugepages`, give 2 MiB-contiguous frames.
+      A memfd gets THP only when the root's `transparent_hugepage/shmem_enabled` is `advise` or higher, unless
+      it's a hugetlb memfd (`MFD_HUGETLB`).
   - the run loop and exit translation;
   - port I/O and MMIO via `x86emu`, with register and GVA support;
   - pushing the CPUID/MSR policy;
@@ -1773,10 +1800,12 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - Out-of-tree Rust modules need the Rust build artifacts in `-devel` (§7.3).
   - Mitigations: in M0, build and load a real module skeleton against `kernel-hv`; compile `hv-abi` under both
     toolchains; keep a thin `unsafe` layer over `kernel::bindings`.
-  - Contingencies: build `hvdrv` in-tree inside `kernel-hv`, or use a minimal C shim.
+  - *2026-12-02:* `r4l-module-spike` found a small workaround for every gap, and the owner chose an out-of-tree
+    module with a C file inside it (§7.3). If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv`
+    needs a kernel symbol that isn't exported to modules, the build goes back to the owner.
 - **Maintaining `kernel-hv` on top of Azure Linux.** The stock kernel has `CONFIG_RUST` unset. Mitigations: limit
-  the delta to a config overlay (no source patches, unless the in-tree contingency is chosen), rebuild
-  automatically on each Azure Linux kernel release, and propose `CONFIG_RUST=y` upstream.
+  the delta to a config overlay (no source patches), rebuild automatically on each Azure Linux kernel release, and
+  propose `CONFIG_RUST=y` upstream.
 - **Azure Linux is cloud- and server-focused**, so drivers and firmware for client hardware (Wi-Fi, display, input)
   may be missing on the test machine. Mitigations: enable them in the `kernel-hv` overlay, add `linux-firmware`
   where available, and fall back to the efifb/simpledrm console plus USB Ethernet.
@@ -1826,7 +1855,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    partition and memory calls in v0, the root may only enter S5, `TranslateGva` only reads, the Azure Linux
    images are accepted as built, a child can't pin a CPU in hv with an exception-delivery loop, ABI v0 is tagged,
    and CPUs affected by iTLB multihit back child large mappings with 4 KiB EPT entries (owner); children always
-   intercept #AC and #DB, and the root uses x2APIC physical destination mode.
+   intercept #AC and #DB, and the root uses x2APIC physical destination mode. `hvdrv` is an out-of-tree Rust
+   module with a C file inside it, and it stays unsigned for now (owner).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -1844,7 +1874,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - Azure Linux 4 repos provide rustc 1.94.1, `rust-src`, and `bindgen-cli`, or rustup fallbacks work
   (`azurelinux-images`). *Resolved:* the repositories provide all three, plus clang/LLVM 21.1.8, and the build
   image installs and version-locks them (`docker/Dockerfile`).
-- `kernel-hv-devel` can carry the Rust artifacts that out-of-tree modules need (`r4l-module-spike`).
+- `kernel-hv-devel` can carry the Rust artifacts that out-of-tree modules need (`r4l-module-spike`). *Resolved
+  2026-12-02:* it carries them (`rust/*.rmeta`, the proc-macro libraries, and the generated bindings), and an
+  out-of-tree Rust module builds against it and loads on the root disk (§7.3, `docs/r4l-notes.md`).
 - The Verus Windows release verifies and builds for `x86_64-unknown-none` and `x86_64-unknown-uefi`
   (`verus-toolchain-spike`). *Resolved:* yes, and the probe binaries for both targets run in QEMU
   (`docs/verification.md`).
