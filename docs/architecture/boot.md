@@ -34,8 +34,8 @@ sequenceDiagram
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables and IDT, consoles
-    B->>A: INIT-SIPI-SIPI through the trampoline,<br/>one thread per core unless SMT is enabled
-    Note over A: per-CPU setup, x2APIC mode, VMXON
+    B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
+    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
     B->>A: root partition ready
     Note over A: wait as root vCPU i: in the wait-for-SIPI state,<br/>or parked in hv
@@ -45,8 +45,10 @@ sequenceDiagram
     Note over R: dracut, systemd, root filesystem,<br/>hvdrv, configured children
 ```
 
-Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: hv brings up one hardware thread per
-core, and only those threads become root vCPUs. Enabling SMT is an explicit opt-in.
+Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: only one hardware thread per core
+becomes a root vCPU, and enabling SMT is an explicit opt-in. hv still starts every sibling thread once, to enable
+machine checks on it, because a broadcast machine check that finds CR4.MCE clear on any thread shuts the machine
+down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 ## VT-d first
 
@@ -99,8 +101,8 @@ The root's runtime contracts (LAPIC, NMIs, memory types, CPUID, intercepts) are 
 
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
 That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. hv acts on
-INIT and SIPI aimed at a root vCPU, drops them for threads that aren't root vCPUs (the SMT siblings, by default),
-and sends every other IPI as the root wrote it. So the root can never start a CPU outside hv's control.
+INIT and SIPI aimed at a root vCPU, drops them for threads that aren't root vCPUs (the parked SMT siblings, by
+default), and sends every other IPI as the root wrote it. So the root can never start a CPU outside hv's control.
 
 Where the CPU offers the wait-for-SIPI activity state, hv brings each AP's root vCPU up in that state and follows a
 verified state machine. INIT exits are unconditional in VMX non-root mode, and SIPI exits happen in the
@@ -157,7 +159,7 @@ and GRUB path, and the root disk keeps its own ESP for recovery boots without hv
   point (`linux-direct-boot`).
 - Which lock bits hv checks, and the explicit dev-only override that QEMU needs if q35 leaves them open
   (`vtd-iommu`).
-- How the root's view of the MADT hides the threads that hv doesn't bring up (`acpi-root-view`, `smp-bringup`).
+- How the root's view of the MADT hides the SMT siblings that hv parks (`acpi-root-view`, `smp-bringup`).
 - Whether bare metal keeps the wait-for-SIPI path at all, since nested VMX needs parked APs anyway (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
 

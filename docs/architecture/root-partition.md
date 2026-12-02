@@ -45,8 +45,11 @@ withdrawals, and MTRR updates; those changes are batched and invalidated on ever
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
 root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively.
-- The root stays in x2APIC mode. `IA32_APIC_BASE` writes that would leave it, or relocate the APIC, are refused.
-  Physical APIC IDs are exposed as-is.
+- The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
+  (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
+  leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
+  view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
+  Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
 - hv intercepts only the x2APIC ICR. It handles INIT and SIPI itself ([boot](boot.md#ap-start-the-initsipi-state-machine)),
   drops them for threads that aren't root vCPUs, and sends every other IPI as the root wrote it. There's no xAPIC
   MMIO trapping.
@@ -129,7 +132,8 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | CR accesses | Bits that hv owns, such as CR4.VMXE | Shadowed |
 | XSETBV | XSAVE features must be supported and switched | Checked |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized and folded into EPT memory types |
-| `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode and relocation refused |
+| `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
+| `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS` reads | The LAPIC contract | The x2APIC reported as locked |
 | x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI handled by hv; other IPIs sent as written |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
@@ -158,6 +162,9 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 ## Open points
 
 - What hv does when the root touches the hidden IOMMU registers (`root-vmx`).
+- Without interrupt remapping, device interrupts must use x2APIC physical destination mode, which Linux picks by
+  itself only under a hypervisor it recognizes: whether the root gets it from its command line (`x2apic_phys`) or
+  from its FADT (`root-vmx`, `acpi-root-view`).
 - Whether the virtual MTRRs are per vCPU or partition-wide; Linux programs the same values on every CPU
   (`root-vmx`).
 - The GETSEC policy, and the `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
