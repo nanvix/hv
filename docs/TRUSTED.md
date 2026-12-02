@@ -71,14 +71,15 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, for the loads and stores through
-which hv reaches its page tables, and for the memory-mapped registers of the devices that hv drives, specified with
-`external_body`.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; the loads and stores through which hv reaches its page
+tables; and the memory-mapped registers of the devices that hv drives.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
-boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
+callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
+column adds the boot step that runs each one in every QEMU scenario; until hv calls a wrapper, review is its only
+check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -177,7 +178,7 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned), with `__rodata_start` and `__data_start` where the read-only data and the data start. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned), with `__rodata_start` and `__data_start` where the read-only data and the data start, and the boot stack's section last, at `__boot_stack`, above a guard page at `__stack_guard`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 

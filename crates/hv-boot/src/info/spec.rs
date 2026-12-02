@@ -49,12 +49,18 @@ pub open spec fn placed(base: u64, len: nat, limit: nat) -> bool {
     &&& base as nat + len <= limit * PAGE_SIZE as nat
 }
 
-/// The frames that hold any of the `len` bytes at `base`, which needn't be page-aligned.
+/// The frames that hold any of the `len` bytes at `base`, which needn't be page-aligned: none if
+/// `len` is 0.
 pub open spec fn covering(base: u64, len: nat) -> Frames {
+    let start = base as nat / PAGE_SIZE as nat;
     let end = base as nat + len;
     Frames {
-        start: (base as nat / PAGE_SIZE as nat) as u64,
-        end: ((end + (PAGE_SIZE - 1) as nat) / PAGE_SIZE as nat) as u64,
+        start: start as u64,
+        end: if len == 0 {
+            start as u64
+        } else {
+            ((end + (PAGE_SIZE - 1) as nat) / PAGE_SIZE as nat) as u64
+        },
     }
 }
 
