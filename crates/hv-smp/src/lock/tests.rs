@@ -21,6 +21,15 @@ fn unlock_keeps_the_new_value() {
 }
 
 #[test]
+fn into_inner_returns_the_value() {
+    let lock = TicketLock::<Vec<u8>, Unconstrained>::new(Vec::from([1, 2]));
+    let mut guard = lock.lock();
+    guard.get_mut().push(3);
+    guard.unlock();
+    assert_eq!(lock.into_inner(), [1, 2, 3]);
+}
+
+#[test]
 fn holders_exclude_each_other() {
     const THREADS: u64 = 4;
     const ROUNDS: u64 = 10_000;
