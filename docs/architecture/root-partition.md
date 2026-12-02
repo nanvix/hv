@@ -180,7 +180,9 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 - What hv does when the root touches the hidden IOMMU registers (`root-vmx`).
 - Without interrupt remapping, device interrupts must use x2APIC physical destination mode, which Linux picks by
   itself only under a hypervisor it recognizes: whether the root gets it from its command line (`x2apic_phys`) or
-  from its FADT (`root-vmx`, `acpi-root-view`).
+  from its FADT (`root-vmx`, `acpi-root-view`). The FADT route adds an FADT copy to the
+  [root's ACPI view](boot.md#the-roots-acpi-view), with the flag that forces physical destination mode (bit 19)
+  set.
 - Whether the virtual MTRRs are per vCPU or partition-wide; Linux programs the same values on every CPU
   (`root-vmx`).
 - The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
