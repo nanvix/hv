@@ -9,7 +9,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
 | Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back |
-| DispatchVp | The hypercall that runs a child VP on the calling CPU until an exit needs the root |
+| DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
 | EPT generation | A partition's generation number, renewed when its mappings or rights are removed; each CPU compares it with the generation it last flushed, to flush lazily |

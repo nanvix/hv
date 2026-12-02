@@ -54,12 +54,14 @@ const CR4_OSXSAVE: u64 = 1 << 18;
 const CPUID_XSAVE: u32 = 1 << 26;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
-/// and calibrates the TSC from the ACPI tables, builds its frame table and the root's EPT, brings
-/// VT-d up, starts the pool that the root deposits frames into, moves to its own page tables, logs
-/// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs
-/// the DMA faults that VT-d recorded, and shares what the root's vCPUs need. Then it runs the
-/// root's bootstrap vCPU, or stops while nothing loads the root kernel.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
+/// table and the root's EPT, brings VT-d up, starts the pool that the root deposits frames into,
+/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
+/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's
+/// vCPUs need. Then it runs the root's bootstrap vCPU, or stops while nothing loads the root
+/// kernel.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -93,6 +95,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
