@@ -225,9 +225,10 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
 | 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
-| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
+| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
-| 267 | Reserved | | | Zero; hv doesn't read it |
+| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check |
+| 268 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
@@ -235,8 +236,10 @@ XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4
 interruption, and the interrupt state are read only there. The calls that read registers or state, and
 `TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
-dirty bits when they succeed. A reserved dirty bit fails these calls with `INVALID_PARAMETER`, and so does a window
-field above 1 or a malformed injection for `DispatchVp`.
+dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
+also ends an STI or MOV SS interrupt shadow, unless the call names the interrupt state. A reserved dirty bit fails
+these calls with `INVALID_PARAMETER`, and so do a window field above 1, a priority above 15, or a malformed
+injection for `DispatchVp`.
 
 ## Exit messages
 
