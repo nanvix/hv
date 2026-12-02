@@ -11,13 +11,14 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::guest::Reg;
+use hv_virt::guest::{Activity, Reg};
+use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::child::{Events, Handled, Host, Stop, run};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 
-use mock::{Block, Cpu, Run};
+use mock::{Block, Cpu, IF, Run};
 
 /// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md).
 fn caps() -> Caps {
@@ -64,13 +65,18 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// hv's side of a run: the VP's asserted events, and a handler that answers CPUID.
+/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
+/// CPUID and raise #GP for RDPMC.
 #[derive(Default)]
 struct Hv {
     nmi: bool,
     vectors: Vec<u8>,
+    windows: Option<Windows>,
     /// The NMI exits served.
     nmis: u32,
+    closing: bool,
+    /// The nested tables now allow what faulted.
+    widened: bool,
 }
 
 impl Host<Block> for Hv {
@@ -79,6 +85,14 @@ impl Host<Block> for Hv {
             nmi: self.nmi,
             interrupt: self.vectors.iter().copied().max(),
         }
+    }
+
+    fn windows(&self) -> Windows {
+        self.windows.unwrap_or(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: false,
+        })
     }
 
     fn take(&mut self, e: Injection) {
@@ -101,7 +115,7 @@ impl Host<Block> for Hv {
     }
 
     fn refresh(&mut self) -> bool {
-        true
+        !self.closing
     }
 
     fn nmi(&mut self) {
@@ -112,6 +126,10 @@ impl Host<Block> for Hv {
         msr == 0x10
     }
 
+    fn spurious(&mut self, _: u64, _: Rights) -> bool {
+        self.widened
+    }
+
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
         match info.exit {
             Exit::Cpuid => {
@@ -119,6 +137,10 @@ impl Host<Block> for Hv {
                 complete(&mut rec.block, info.insn_len);
                 Handled::Done
             }
+            Exit::Rdpmc => Handled::Raise {
+                vector: 13,
+                error_code: Some(0),
+            },
             _ => Handled::Vmm,
         }
     }
@@ -235,4 +257,116 @@ fn hv_returns_after_a_run_of_handled_exits() {
     );
     assert_eq!(cpu.left(), 1);
     assert_eq!(rec.block.reg(Reg::Rip), 2 * u64::from(HANDLED_LIMIT));
+}
+
+#[test]
+fn hv_completes_hlt_before_the_vmm_sees_it() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rip, 0x100);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x101);
+}
+
+#[test]
+fn a_triple_fault_shuts_the_vp_down() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::TripleFault, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), Stop::Shutdown);
+    assert_eq!(rec.block.activity(), Activity::Shutdown);
+}
+
+#[test]
+fn rdpmc_raises_gp_in_the_child() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        exit(Exit::Hlt, 1)
+    );
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+}
+
+#[test]
+fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        closing: true,
+        vectors: vec![0x30],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    hv.closing = false;
+    rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Invalid);
+    assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    assert_eq!((cpu.left(), rec.block.launched), (1, false));
+}
+
+#[test]
+fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: true,
+            class: 3,
+            nmi: false,
+        }),
+        ..Hv::default()
+    };
+    let window = Run::exit(Exit::InterruptWindow, 0);
+    let (mut cpu, mut rec) = child([window]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        exit(Exit::InterruptWindow, 0)
+    );
+    // A task priority at the class keeps the window shut, so the CPU runs the child to its HLT.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 3;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+}
+
+#[test]
+fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
+    let opened = Run {
+        writes: vec![(Reg::Rflags, IF | 2)],
+        ..Run::exit(Exit::InterruptWindow, 0)
+    };
+    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    let mut hv = Hv {
+        vectors: vec![0x30],
+        windows: Some(Windows {
+            interrupt: true,
+            class: 0,
+            nmi: false,
+        }),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+}
+
+#[test]
+fn a_spurious_nested_fault_resumes_the_child() {
+    let fault = Exit::NestedFault {
+        gpa: 0x20_0000,
+        access: Rights {
+            read: false,
+            write: true,
+            execute: false,
+        },
+    };
+    let (mut cpu, mut rec) = child([Run::exit(fault, 0), Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        widened: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), exit(fault, 0));
 }

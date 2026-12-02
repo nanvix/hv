@@ -11,14 +11,17 @@
 //! exception whose exit interrupted another delivery, and after `HANDLED_LIMIT` exits in a row
 //! that it handled itself. So a run ends within `HANDLED_LIMIT` entries, whatever the child does.
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
-//! the record, or an asserted event in the host's set.
+//! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
+//! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
+//! longer cause.
 
 use vstd::prelude::*;
 
 use hv_virt::block::ControlBlock;
-use hv_virt::event::{Injection, plan};
+use hv_virt::event::{Injection, Plan, plan};
 use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::guest::{Activity, Reg};
+use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{Recorded, Reflection, reflection};
 
@@ -53,6 +56,16 @@ pub struct Events {
     pub interrupt: Option<u8>,
 }
 
+/// The windows that the VP's VMM asked for in its run page (stage A): an interrupt window once the
+/// VP can take an external interrupt of priority class `class` (its vector's high 4 bits: CR8 must
+/// be below it, and 0 skips that check), and an NMI window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Windows {
+    pub interrupt: bool,
+    pub class: u8,
+    pub nmi: bool,
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -64,12 +77,16 @@ pub enum Handled {
     Vmm,
 }
 
-/// What a child's run needs from hv besides the processor: the VP's asserted events, the CPU's
-/// translations of its partition, hv's cross-CPU requests, and the handlers of the exits that hv
-/// handles itself, which follow the partition's and the VP's policies.
+/// What a child's run needs from hv besides the processor: the VP's asserted events and the
+/// windows that its VMM asked for, the CPU's translations of its partition, hv's cross-CPU
+/// requests, and the handlers of the exits that hv handles itself, which follow the partition's
+/// and the VP's policies.
 pub trait Host<B: ControlBlock> {
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
+
+    /// The windows that the VP's VMM asked for.
+    fn windows(&self) -> Windows;
 
     /// Takes `e`, an event that `events` reported, which the next entry injects.
     fn take(&mut self, e: Injection);
@@ -88,6 +105,11 @@ pub trait Host<B: ControlBlock> {
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
 
+    /// The partition's nested tables now allow an access with rights `access` at `gpa`, which
+    /// they refused: they changed meanwhile, as widening a large page's rights does entry by
+    /// entry. The VP then just runs again.
+    fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
+
     /// Handles exit `info`, which hv handles itself, other than an exception.
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
@@ -97,6 +119,11 @@ pub trait Host<B: ControlBlock> {
             final(rec).block.placement() == old(rec).block.placement(),
             final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
     ;
+}
+
+/// The VMM's interrupt window is open to the VP with task priority `cr8`.
+fn vmm_interrupt(windows: Windows, cr8: u8) -> bool {
+    windows.interrupt && (windows.class == 0 || cr8 < windows.class)
 }
 
 /// The delivery to redo after an exit that interrupted `interrupted`, or none, when `held` waited
@@ -202,6 +229,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return Stop::Idle;
         }
         let events = host.events();
+        let windows = host.windows();
         let mine = plan(rec.redo, events.nmi, events.interrupt, rec.block.interruptibility());
         if let (None, Some(e)) = (rec.redo, mine.inject) {
             host.take(e);
@@ -211,7 +239,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         } else {
             None
         };
-        rec.block.set_plan(mine);
+        let interrupt_window = vmm_interrupt(windows, rec.cr8);
+        rec.block.set_plan(
+            Plan {
+                inject: mine.inject,
+                interrupt_window: mine.interrupt_window || interrupt_window,
+                nmi_window: mine.nmi_window || windows.nmi,
+            },
+        );
         if !cpu.check(&rec.block) {
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
@@ -224,11 +259,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return Stop::Interrupted;
         }
+        let vmm_window = match info.exit {
+            Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,
+            Exit::NmiWindow => windows.nmi && !mine.nmi_window,
+            _ => false,
+        };
         let covered = match info.exit {
             Exit::Msr { msr, .. } => host.covered(msr),
             _ => true,
         };
-        let disposition = route(info.exit, false, covered, false);
+        let disposition = route(info.exit, false, covered, vmm_window);
         if let Disposition::Handle = disposition {
             if let Exit::Exception { .. } = info.exit {
                 match reflection(info, recorded_by(&rec.block), false) {
@@ -272,6 +312,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     Exit::Nmi => {
                         host.nmi();
                         return Stop::Interrupted;
+                    },
+                    Exit::NestedFault { gpa, access } => {
+                        if !host.spurious(gpa, access) {
+                            return Stop::Exit(info);
+                        }
                     },
                     Exit::Hlt => {
                         complete(&mut rec.block, info.insn_len);
