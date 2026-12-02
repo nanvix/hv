@@ -249,6 +249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-hypercall"
+version = "0.1.0"
+dependencies = [
+ "hv-abi-verus",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
