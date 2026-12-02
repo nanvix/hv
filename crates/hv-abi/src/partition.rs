@@ -6,7 +6,8 @@
 //!
 //! A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its
 //! memory, and its VPs. [`CallCode::FINALIZE_PARTITION`] ends setup: from then on the child's VPs
-//! can run, and its properties, policy, and VP set are fixed.
+//! can run, its properties and policy are fixed, and no VP can be created; teardown still deletes
+//! its VPs.
 
 use super::hypercall::CallCode;
 
@@ -16,10 +17,10 @@ impl CallCode {
     pub const CREATE_PARTITION: Self = Self(0x0001);
     /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes a child that has no mapped guest pages
     /// and no VPs, and returns its metadata to hv's pool; so the call's work is bounded. Fails with
-    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARAMETER` (the child still has mapped
-    /// guest pages or VPs). hvdrv tears a child down with `UNMAP_GPA_PAGES` over its memory,
-    /// `DELETE_VP` for each VP, then `DELETE_PARTITION`, and then withdraws the pool frames that
-    /// the child's metadata freed.
+    /// `INVALID_PARTITION_ID` (not a child) or `OBJECT_IN_USE` (the child still has mapped guest
+    /// pages or VPs). hvdrv tears a child down with `UNMAP_GPA_PAGES` over its memory, `DELETE_VP`
+    /// for each VP, then `DELETE_PARTITION`, and then withdraws the pool frames that the child's
+    /// metadata freed.
     pub const DELETE_PARTITION: Self = Self(0x0002);
     /// Reads a property of any partition, the root included: [`GetPropertyInput`] to
     /// [`PropertyOutput`]. Fails with `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID`,
@@ -52,7 +53,9 @@ pub struct Property(pub u32);
 
 impl Property {
     /// The TSC offset: the child's TSC reads as the host's plus this value, modulo 2^64. The
-    /// default is 0. The root's is always 0, and only a child's can be written.
+    /// default is 0. The root's is always 0, and only a child's can be written: with
+    /// `SET_PARTITION_PROPERTY` in setup, or at any time by writing any of its VPs' `TSC`
+    /// register, which sets the one offset that all its VPs share, as in Hyper-V.
     pub const TSC_OFFSET: Self = Self(0x0001);
 }
 
