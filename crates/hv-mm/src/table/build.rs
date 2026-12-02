@@ -37,7 +37,7 @@ pub struct Range {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The memory map's regions are empty, unsorted, overlapping, or beyond the platform's
-    /// physical addresses, or those don't reach 4 GiB.
+    /// physical addresses, or those don't reach 4 GiB, or have more frames than a `usize` counts.
     Map,
     /// Memory that hv keeps for itself isn't all the root's RAM: the memory map doesn't list it
     /// as RAM, or it overlaps another of hv's ranges.
@@ -75,11 +75,14 @@ impl FrameTable {
                     &&& spec::hv_ranges(table@, hv@, hv@.len() as int)
                     &&& spec::hv_ranges(table@, kept@, kept@.len() as int)
                 },
-                Err(refusal) => refusal is Map ==> !(LOW_FRAMES <= limit
+                Err(refusal) => refusal is Map ==> !(LOW_FRAMES <= limit <= usize::MAX
                     && crate::region::spec::valid(regions@, limit as nat)),
             },
     {
-        if limit < LOW_FRAMES || !crate::region::check(regions, limit) {
+        if limit < LOW_FRAMES || usize::try_from(limit).is_err() || !crate::region::check(
+            regions,
+            limit,
+        ) {
             return Err(Refusal::Map);
         }
         let mut table = FrameTable::new(regions, limit);
@@ -186,7 +189,7 @@ impl FrameTable {
     pub fn new(regions: &[Region], limit: u64) -> (table: FrameTable)
         requires
             crate::region::spec::valid(regions@, limit as nat),
-            LOW_FRAMES <= limit,
+            LOW_FRAMES <= limit <= usize::MAX,
         ensures
             table.wf(),
             table.spec_frames() == limit,
