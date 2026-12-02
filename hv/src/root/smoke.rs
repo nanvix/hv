@@ -5,7 +5,7 @@
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX and
 //! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. It runs what
-//! else hv does on the CPU for it: INVD, which hv runs as WBINVD, and WBINVD; a write of
+//! else hv does on the CPU for it: INVD, which hv runs as WBINVD; a write of
 //! IA32_MISC_ENABLE's own value, which hv's MSR policy passes on; and, where the FADT lists PM1a's
 //! control register, a word read of it and word and doubleword writes of what it read, with SLP_EN
 //! clear, which hv's port policy forwards. Then it starts every root AP as Linux does, with INIT,
@@ -129,8 +129,8 @@ global_asm!(
     "cpuid",
     "cmp ebx, {signature}",
     "jne 4f",
-    // INVD and WBINVD; IA32_MISC_ENABLE written back; PM1a's control register read, then written
-    // back as a word and as a doubleword, with SLP_EN clear.
+    // INVD, then WBINVD, which hv doesn't intercept; IA32_MISC_ENABLE written back; PM1a's control
+    // register read, then written back as a word and as a doubleword, with SLP_EN clear.
     "invd",
     "wbinvd",
     "mov ecx, {misc_enable}",
