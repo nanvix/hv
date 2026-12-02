@@ -5,10 +5,11 @@
 //! hv-paging's verified builder, and the switch from the entry page tables to them, with the
 //! protections that their entries assume.
 //!
-//! The tables map hv's image at its link addresses, each part with its own rights; the boot pool,
-//! which holds the heap and the tables themselves, and the GOP framebuffer at their identity
-//! addresses, so that the pointers that hv made on the entry tables stay valid; and, in the direct
-//! map, RAM and the ACPI tables, except hv's image, whose code nothing may write.
+//! The tables map hv's image at its link addresses, each part with its own rights, except a guard
+//! page below the boot stack; the boot pool, which holds the heap and the tables themselves, and
+//! the GOP framebuffer at their identity addresses, so that the pointers that hv made on the entry
+//! tables stay valid; and, in the direct map, RAM and the ACPI tables, except hv's image, whose
+//! code nothing may write.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -37,6 +38,8 @@ unsafe extern "C" {
     static __hv_start: u8;
     static __rodata_start: u8;
     static __data_start: u8;
+    static __stack_guard: u8;
+    static __boot_stack: u8;
     static __hv_end: u8;
 }
 
@@ -112,13 +115,15 @@ fn caps() -> Caps {
     }
 }
 
-/// hv's image, by parts, at its link addresses; the pool and the framebuffer, at their identity
-/// addresses.
+/// hv's image, by parts, at its link addresses, with the page below the boot stack left unmapped;
+/// the pool and the framebuffer, at their identity addresses.
 fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
-    let (start, rodata, data, end) = (
+    let (start, rodata, data, guard, stack, end) = (
         &raw const __hv_start as u64,
         &raw const __rodata_start as u64,
         &raw const __data_start as u64,
+        &raw const __stack_guard as u64,
+        &raw const __boot_stack as u64,
         &raw const __hv_end as u64,
     );
     let image = |from: u64, to: u64, access| Segment {
@@ -132,7 +137,8 @@ fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
     let mut segments = vec![
         image(start, rodata, Access::ReadExecute),
         image(rodata, data, Access::Read),
-        image(data, end, Access::ReadWrite),
+        image(data, guard, Access::ReadWrite),
+        image(stack, end, Access::ReadWrite),
     ];
     segments.push(identity(layout.pool, Cache::WriteBack));
     let fb = boot.framebuffer.memory;
