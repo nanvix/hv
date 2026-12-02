@@ -195,4 +195,78 @@ pub fn exits(msr: u32, write: bool) -> (r: bool)
     !matches!(kind(msr, write), Native)
 }
 
+/// IA32_FEATURE_CONTROL: the lock (bit 0), and the bits the root never sees set: VMX inside and
+/// outside SMX (bits 1 and 2), the SENTER enables (bits 15:8), and SGX's launch control and global
+/// enables (bits 17 and 18).
+pub const FEATURE_CONTROL_LOCK: u64 = 1;
+
+pub const FEATURE_CONTROL_HIDDEN: u64 = 0x6_ff06;
+
+/// IA32_ARCH_CAPABILITIES[21], XAPIC_DISABLE: IA32_XAPIC_DISABLE_STATUS is enumerated.
+pub const XAPIC_DISABLE: u64 = 1 << 21;
+
+/// IA32_XAPIC_DISABLE_STATUS[0], LEGACY_XAPIC_DISABLED: the x2APIC is locked.
+pub const LEGACY_XAPIC_DISABLED: u64 = 1;
+
+/// IA32_APIC_BASE[8]: the processor is the BSP.
+pub const APIC_BASE_BSP: u64 = 1 << 8;
+
+/// IA32_DEBUGCTL's LBR (bit 0) and BTF (bit 1): the bits the root may set.
+pub const DEBUGCTL_ALLOWED: u64 = 0x3;
+
+/// The CPU's values that the handlers report or check, which hv reads on each CPU at boot.
+#[derive(Clone, Copy, Debug)]
+pub struct Env {
+    pub feature_control: u64,
+    /// IA32_ARCH_CAPABILITIES, or 0 if the CPU doesn't enumerate it.
+    pub arch_capabilities: u64,
+    /// IA32_APIC_BASE, with the x2APIC enabled.
+    pub apic_base: u64,
+    /// The IA32_XSS states that the root's CPUID view reports (CPUID.(EAX=0DH,ECX=1):EDX:ECX).
+    pub xss: u64,
+}
+
+/// What hv does with an MSR access of the root that exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// RDMSR returns this value.
+    Value(u64),
+    /// WRMSR completes and changes nothing.
+    Done,
+    /// WRMSR completes once hv writes this value to the guest's IA32_DEBUGCTL.
+    DebugCtl(u64),
+    /// WRMSR completes once hv writes this value to the MSR.
+    WriteMsr(u64),
+    /// The root's shadow MTRRs answer.
+    Mtrr,
+    /// hv's INIT and SIPI emulation answers.
+    Icr,
+    /// The access raises #GP.
+    Gp,
+}
+
+/// What hv does with the root's read (`value` is `None`) or write of `value` to MSR `msr`, an
+/// access that exits.
+pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
+    requires
+        spec::exits(msr, value is Some),
+    ensures
+        o == spec::handle(msr, value, *env),
+{
+    match (kind(msr, value.is_some()), value) {
+        (FeatureControl, _) => Outcome::Value(
+            (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
+        ),
+        (ArchCapabilities, _) => Outcome::Value(env.arch_capabilities | XAPIC_DISABLE),
+        (XapicDisableStatus, _) => Outcome::Value(LEGACY_XAPIC_DISABLED),
+        (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
+        (MicrocodeUpdate, _) => Outcome::Done,
+        (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (Xss, Some(v)) if v & !env.xss == 0 => Outcome::WriteMsr(v),
+        (Mtrr, _) => Outcome::Mtrr,
+        (Icr, _) => Outcome::Icr,
+        _ => Outcome::Gp,
+    }
+}
+
 } // verus!
