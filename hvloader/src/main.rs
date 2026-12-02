@@ -33,6 +33,11 @@ const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 /// The highest address that the AP startup pages may include.
 const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
 
+/// The highest address that hv's reserve should include. A VT-d unit ignores address bits at or
+/// above its host address width (HAW, from the DMAR), and hv's VT-d queues and status words come
+/// from the reserve, so it goes below 2^39, the narrowest HAW of real hardware.
+const RESERVE_LIMIT: u64 = (1 << 39) - 1;
+
 #[entry]
 fn main() -> Status {
     let Err(error) = run();
@@ -72,7 +77,13 @@ fn run() -> Result<Infallible> {
         cmdline: cmdline(&mut handover, &config.root.cmdline)?,
     };
     drop(volume);
-    let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
+    let reserve = u64::from(config.hv.reserve_mib) << 20;
+    // Without room below the limit, the reserve goes anywhere: hv then refuses a VT-d unit whose
+    // width can't reach it, rather than this loader refusing the machine.
+    let pool = Pages::allocate_below(reserve, Some(RESERVE_LIMIT)).or_else(|_| {
+        println!("hvloader: no room for hv's reserve below 512 GiB; it goes anywhere");
+        Pages::allocate(reserve)
+    })?;
     // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
     let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
