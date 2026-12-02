@@ -19,6 +19,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod access;
+pub mod fetch;
 pub mod ia32e;
 pub mod memory;
 pub mod pae;
