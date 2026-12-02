@@ -160,6 +160,14 @@ name = "hv-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hv-abi-verus"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "vstd",
+]
+
+[[package]]
 name = "hv-acpi"
 version = "0.1.0"
 dependencies = [
