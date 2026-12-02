@@ -1,0 +1,351 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's run loop, written against the traits alone, on the mock backend.
+
+mod mock;
+
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
+use hv_virt::event::{Injection, plan};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, route};
+use hv_virt::filter::FilterPolicy;
+use hv_virt::flush::Flush;
+use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::nested::Rights;
+use hv_virt::processor::Processor;
+
+use mock::{Block, Cpu, Filter, IF, Run};
+
+/// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md), with or without a halted
+/// state.
+fn caps(halt_state: bool) -> Caps {
+    let none = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: false,
+        mwait: false,
+        monitor: false,
+        pause: false,
+        wbinvd: false,
+        exceptions: 0,
+    };
+    let forced = Intercepts {
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        ..none
+    };
+    Caps {
+        forced,
+        available: Intercepts {
+            external_interrupt: true,
+            nmi: true,
+            pause: true,
+            exceptions: u32::MAX,
+            ..forced
+        },
+        time_bound: TimeBound::ExternalInterrupt,
+        halt_state,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+        },
+        apic_virtualization: false,
+        posted_interrupts: false,
+        shadowing: false,
+        dirty_logging: false,
+    }
+}
+
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
+fn child(id: u64) -> Block {
+    Block::new(id, caps(true).forced.for_child())
+}
+
+#[derive(Debug, PartialEq)]
+enum Stop {
+    /// An exit that hv doesn't handle itself, with the delivery left to redo, if any.
+    Exit(ExitInfo),
+    /// The VP waits in hv: its activity isn't enterable.
+    Idle,
+    /// The block fails the entry checks.
+    Invalid,
+}
+
+/// hv's loop on `cpu` for the VP of `block`, which is current there: it plans the VP's events,
+/// checks the block, enters it, and handles the exits that hv handles itself, until one needs
+/// more. `interrupt` is the VP's pending interrupt, and `interrupted` a delivery that an earlier
+/// exit interrupted.
+fn run<P: Processor>(
+    cpu: &mut P,
+    block: &mut P::Block,
+    interrupt: &mut Option<u8>,
+    mut interrupted: Option<Injection>,
+    root: bool,
+) -> Stop {
+    loop {
+        let p = plan(interrupted, false, *interrupt, block.interruptibility());
+        if interrupted.is_none() && matches!(p.inject, Some(Injection::Interrupt { .. })) {
+            *interrupt = None;
+        }
+        let held = if p.inject.is_none() {
+            interrupted
+        } else {
+            None
+        };
+        block.set_plan(p);
+        if !block.activity().enterable(cpu.capabilities()) {
+            return Stop::Idle;
+        }
+        if !cpu.check(block) {
+            return Stop::Invalid;
+        }
+        let info = cpu.enter(block);
+        interrupted = info.interrupted.or(held);
+        match route(info.exit, root, false, false) {
+            Disposition::Deliver => {}
+            Disposition::Handle => complete(block, info),
+            _ => {
+                return Stop::Exit(ExitInfo {
+                    interrupted,
+                    ..info
+                });
+            }
+        }
+    }
+}
+
+/// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, HLT halts
+/// the VP, and the VP continues after the instruction, out of any interrupt shadow.
+fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
+    match info.exit {
+        Exit::Cpuid => {
+            for (gpr, v) in [(0, 0x1f), (1, 0), (2, 0), (3, 0)] {
+                block.set_reg(Reg::Gpr(gpr), v);
+            }
+        }
+        Exit::Hlt => block.set_activity(Activity::Halted),
+        _ => {}
+    }
+    let rip = block.reg(Reg::Rip);
+    block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
+    let nmi_blocked = block.interruptibility().nmi_blocked;
+    block.set_blocking(false, nmi_blocked);
+}
+
+fn stop(exit: Exit, insn_len: u8) -> Stop {
+    Stop::Exit(Run::exit(exit, insn_len).exit)
+}
+
+/// A root policy: writes to IA32_APIC_BASE (1Bh) and COM1's ports exit.
+struct RootPolicy;
+
+impl FilterPolicy for RootPolicy {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        msr == 0x1b && write
+    }
+
+    fn port_exits(&self, port: u16) -> bool {
+        (0x3f8..0x400).contains(&port)
+    }
+}
+
+#[test]
+fn the_filter_and_cr_ownership_decide_which_accesses_exit() {
+    let filter = Filter::build(&RootPolicy);
+    assert!(filter.msr(0x1b, true) && !filter.msr(0x1b, false));
+    assert!(
+        filter.msr(0x4000_0000, false),
+        "an uncovered MSR always exits"
+    );
+    assert!(filter.port_io(0x3f6, 4) && !filter.port_io(0x3f0, 4));
+    assert!(filter.port_io(0xffff, 2), "port I/O that wraps exits");
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = Block::new(0x1000, caps(true).forced);
+    root.set_filter(&filter);
+    let vmxe = Owned {
+        mask: 1 << 13,
+        shadow: 0,
+    };
+    root.set_cr_ownership(Owned { mask: 0, shadow: 0 }, vmxe);
+    cpu.load(&mut root);
+    let apic_base = Exit::Msr {
+        msr: 0x1b,
+        write: true,
+    };
+    let com1 = Exit::PortIo {
+        port: 0x3fe,
+        size: 4,
+        write: false,
+        string: false,
+        rep: false,
+    };
+    let cr4 = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 0 },
+    };
+    cpu.script([apic_base, com1, cr4, Exit::Hypercall].map(|e| Run::exit(e, 2)));
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        stop(Exit::Hypercall, 2)
+    );
+    assert_eq!(root.reg(Reg::Rip), 6);
+}
+
+#[test]
+fn a_block_moves_to_another_cpu_once_cleared() {
+    let (mut cpu0, mut cpu1) = (Cpu::new(0, caps(true)), Cpu::new(1, caps(true)));
+    let mut vp = child(0x1000);
+    cpu0.load(&mut vp);
+    cpu0.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        run(&mut cpu0, &mut vp, &mut None, None, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert!(vp.launched);
+    cpu0.clear(&mut vp);
+    assert_eq!((vp.cpu, vp.launched, cpu0.current), (None, false, None));
+    cpu1.load(&mut vp);
+    cpu1.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        run(&mut cpu1, &mut vp, &mut None, None, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        (vp.cpu, vp.launched, cpu1.current),
+        (Some(1), true, Some(0x1000))
+    );
+}
+
+#[test]
+fn hv_handles_cpuid_and_forwards_port_io() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rip, 0x1000);
+    cpu.load(&mut vp);
+    let io = Exit::PortIo {
+        port: 0x3f8,
+        size: 1,
+        write: true,
+        string: false,
+        rep: false,
+    };
+    let ac = Exit::Exception {
+        vector: 17,
+        error_code: Some(0),
+    };
+    cpu.script([
+        Run::exit(Exit::Cpuid, 2),
+        Run::exit(ac, 0),
+        Run::exit(io, 1),
+    ]);
+    assert_eq!(run(&mut cpu, &mut vp, &mut None, None, false), stop(io, 1));
+    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+}
+
+#[test]
+fn a_blocked_interrupt_waits_for_its_window() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, 2);
+    cpu.load(&mut vp);
+    let window = Run {
+        writes: vec![(Reg::Rflags, IF | 2)],
+        ..Run::exit(Exit::InterruptWindow, 0)
+    };
+    cpu.script([window, Run::exit(Exit::Hlt, 1)]);
+    let mut interrupt = Some(0x30);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut interrupt, None, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(interrupt, None);
+    assert_eq!(vp.injected, [Injection::Interrupt { vector: 0x30 }]);
+}
+
+#[test]
+fn an_interrupted_delivery_is_injected_again() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let mut fault = Run::exit(
+        Exit::NestedFault {
+            gpa: 0x7000,
+            access: Rights {
+                read: false,
+                write: true,
+                execute: false,
+            },
+        },
+        0,
+    );
+    fault.exit.interrupted = Some(interrupt);
+    cpu.script([fault, Run::exit(Exit::Hlt, 1)]);
+    let Stop::Exit(info) = run(&mut cpu, &mut vp, &mut Some(0x30), None, false) else {
+        panic!("the fault goes to the VMM");
+    };
+    assert_eq!(info.interrupted, Some(interrupt));
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut None, info.interrupted, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(vp.injected, [interrupt, interrupt]);
+}
+
+#[test]
+fn flushes_drop_the_tags_they_name() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let (mut a, mut b) = (child(0x1000), child(0x2000));
+    a.set_translation(0xa000, 1);
+    b.set_translation(0xb000, 2);
+    for vp in [&mut a, &mut b] {
+        cpu.load(vp);
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        run(&mut cpu, vp, &mut None, None, false);
+    }
+    assert_eq!(cpu.cached, [0xa000, 0xb000]);
+    cpu.flush(Flush::Vp(1));
+    assert_eq!(cpu.cached, [0xa000, 0xb000]);
+    cpu.flush(Flush::Partition(0xa000));
+    assert_eq!(cpu.cached, [0xb000]);
+    cpu.flush(Flush::All);
+    assert!(cpu.cached.is_empty());
+}
+
+#[test]
+fn hv_enters_only_blocks_that_pass_the_check() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rip, 0x8000_0000_0000);
+    cpu.load(&mut vp);
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut None, None, false),
+        Stop::Invalid
+    );
+    assert_eq!((vp.launched, cpu.left()), (false, 1));
+}
+
+#[test]
+fn a_halted_root_resumes_halted_where_the_backend_can() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = Block::new(0x1000, caps(true).forced);
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Hlt, 1), Run::exit(Exit::Hypercall, 3)]);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        stop(Exit::Hypercall, 3)
+    );
+    assert_eq!(root.entered, [Activity::Active, Activity::Halted]);
+
+    let mut cpu = Cpu::new(0, caps(false));
+    let mut root = Block::new(0x1000, caps(false).forced);
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(run(&mut cpu, &mut root, &mut None, None, true), Stop::Idle);
+    assert_eq!(root.activity(), Activity::Halted);
+}
