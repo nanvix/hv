@@ -9,7 +9,7 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::*;
-use crate::format::encodable;
+use crate::format::{encodable, page_size};
 
 verus! {
 
@@ -20,6 +20,49 @@ pub(super) proof fn lemma_index(va: u64, level: nat)
 {
     let shift = hv_hwspec::table::level_shift(level);
     assert((va >> shift) & 0x1ff < 512) by (bit_vector);
+}
+
+/// A walk from a table at `level` finds pages at `level` or below.
+pub(super) proof fn lemma_walk_level<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+)
+    requires
+        level <= 5,
+        walk::<F>(mem, table, level, va) is Some,
+    ensures
+        1 <= walk::<F>(mem, table, level, va)->0.level <= level,
+    decreases level,
+{
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+        lemma_walk_level::<F>(mem, addr, (level - 1) as nat, va);
+    }
+}
+
+/// The 512 pages one level down that cover an aligned page are aligned, and they lie in it.
+pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
+    requires
+        2 <= level <= 3,
+        addr % page_size(level) == 0,
+        0 <= j < 512,
+    ensures
+        (addr + j * page_size((level - 1) as nat)) % (page_size((level - 1) as nat) as int) == 0,
+        addr + j * page_size((level - 1) as nat) + page_size((level - 1) as nat) <= addr
+            + page_size(level),
+{
+    if level == 2 {
+        assert((addr + j * 0x1000) % 0x1000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x20_0000 == 0,
+        ;
+    } else {
+        assert((addr + j * 0x20_0000) % 0x20_0000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x4000_0000 == 0,
+        ;
+    }
 }
 
 /// A table with one table, the root, whose entries are all absent, is a tree that maps nothing.

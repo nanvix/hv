@@ -238,3 +238,55 @@ fn map_works_in_the_root() {
     assert_eq!(t.lookup(0x4000_0000), leaf(0x8000_0000, 3, 9));
     assert_eq!(t.lookup(0x8000_0000), None);
 }
+
+#[test]
+fn unmap_removes_one_page() {
+    let (mut t, mut a) = table(4);
+    t.map(&mut a, 0x1000, 1, 0x5000, 0).unwrap();
+    t.map(&mut a, 0x2000, 1, 0x6000, 0).unwrap();
+    t.map(&mut a, 0x40_0000, 2, 0x20_0000, 0).unwrap();
+    t.unmap(0x1fff, 1);
+    t.unmap(0x5f_f000, 2);
+    assert_eq!(t.lookup(0x1000), None);
+    assert_eq!(t.lookup(0x2000), leaf(0x6000, 1, 0));
+    assert_eq!(t.lookup(0x40_0000), None);
+    t.map(&mut a, 0x1000, 1, 0x7000, 4).unwrap();
+    assert_eq!(t.lookup(0x1000), leaf(0x7000, 1, 4));
+}
+
+#[test]
+fn protect_changes_only_the_attributes() {
+    let (mut t, mut a) = table(4);
+    t.map(&mut a, 0x20_0000, 2, 0x60_0000, 1).unwrap();
+    t.map(&mut a, 0x40_0000, 2, 0x80_0000, 1).unwrap();
+    t.protect(0x2f_0000, 2, 6);
+    assert_eq!(t.lookup(0x20_0000), leaf(0x60_0000, 2, 6));
+    assert_eq!(t.lookup(0x40_0000), leaf(0x80_0000, 2, 1));
+}
+
+#[test]
+fn split_keeps_every_translation() {
+    let (mut t, mut a) = table(5);
+    t.map(&mut a, 0x4000_0000, 3, 0xc000_0000, 3).unwrap();
+    t.split(&mut a, 0x4123_4567, 3).unwrap();
+    assert_eq!(t.lookup(0x4000_0000), leaf(0xc000_0000, 2, 3));
+    assert_eq!(t.lookup(0x4123_4567), leaf(0xc120_0000, 2, 3));
+    assert_eq!(t.lookup(0x7fff_ffff), leaf(0xffe0_0000, 2, 3));
+    t.split(&mut a, 0x4123_4567, 2).unwrap();
+    assert_eq!(t.lookup(0x4123_4567), leaf(0xc123_4000, 1, 3));
+    assert_eq!(t.lookup(0x4120_0000), leaf(0xc120_0000, 1, 3));
+    assert_eq!(t.lookup(0x413f_ffff), leaf(0xc13f_f000, 1, 3));
+    t.unmap(0x4123_4000, 1);
+    assert_eq!(t.lookup(0x4123_4000), None);
+    assert_eq!(t.lookup(0x4123_5000), leaf(0xc123_5000, 1, 3));
+    assert_eq!(t.lookup(0x4140_0000), leaf(0xc140_0000, 2, 3));
+    assert_eq!(t.lookup(0x8000_0000), None);
+}
+
+#[test]
+fn split_fails_without_a_table_and_changes_nothing() {
+    let (mut t, mut a) = table(2);
+    t.map(&mut a, 0x4000_0000, 3, 0xc000_0000, 3).unwrap();
+    assert_eq!(t.split(&mut a, 0x4000_0000, 3), Err(Error::OutOfMemory));
+    assert_eq!(t.lookup(0x7fff_ffff), leaf(0xc000_0000, 3, 3));
+}
