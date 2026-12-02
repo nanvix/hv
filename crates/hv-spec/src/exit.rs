@@ -245,6 +245,7 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
             reg(PENDING_INTERRUPTION) => 0,
             reg(INTERRUPT_STATE) => 0,
             reg(PENDING_EVENT0) => 0,
+            reg(PENDING_EVENT1) => 0,
         ],
     )
 }
