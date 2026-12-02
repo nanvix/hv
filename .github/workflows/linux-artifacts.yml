@@ -10,6 +10,7 @@ on:
       - docker/**
       - packaging/**
       - images/**
+      - root/hvdrv/**
       - crates/hv-abi/**
       - tools/versions.toml
       - .github/workflows/linux-artifacts.yml
@@ -121,7 +122,7 @@ jobs:
           rpms=true
           # on.pull_request.paths without crates/hv-abi/**. git diff --quiet exits with 0 only when none
           # of them changed; when it can't diff, it fails, and the RPMs get built.
-          others=(docker packaging images tools/versions.toml .github/workflows/linux-artifacts.yml)
+          others=(docker packaging images root/hvdrv tools/versions.toml .github/workflows/linux-artifacts.yml)
           if [[ $EVENT == pull_request && $HIT != true ]] &&
             git diff --quiet HEAD^1 HEAD -- "${others[@]}"; then
             echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi here, so it skips the RPMs."
