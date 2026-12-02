@@ -210,7 +210,9 @@ codes, input and output layouts, status codes, the run-page layout with its exit
   it (T7).
 - Verified crates use it through `hv-abi-verus`, which gives Verus specifications of its types and verified copies of
   its constants, each checked against hv-abi's at compile time.
-- ABI v0 is tagged once it's frozen, and discovery reports the version.
+- ABI v0 is frozen and tagged `abi-v0`. Later changes only clarify its specification, or go into a later version,
+  which adds calls, fields, or message types without changing what v0's encodings mean, and which discovery reports
+  ([ABI](../abi.md#versioning)).
 
 ## Design rationale
 
@@ -228,7 +230,8 @@ specification that matches exactly what hv implements. Within it, hv follows the
 - **The TLFS's large-page flag** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses), on the map, unmap, and
   protect calls: a map call holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the
   flag a child's RAM would never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no
-  split and no memory.
+  split and no memory. On CPUs affected by iTLB multihit, hv backs a large page with 4 KiB entries
+  ([memory](memory.md#child-ram-pinning-and-mapping)): there, the flag saves reps, but not TLB reach.
 
 ## Open points
 
