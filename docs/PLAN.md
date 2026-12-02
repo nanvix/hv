@@ -822,7 +822,8 @@ the source of truth.
     weaker. That's fine for local tests.
   - QEMU's x86 emulator can't emulate MMX/SSE/AVX accesses to MMIO, so hv and test payloads must use scalar
     MMIO accesses.
-  - `-kernel` boots a PVH ELF directly, without firmware: a quick path for early hv tests (`docs/verification.md`).
+  - `-kernel` boots a PVH ELF directly, without OVMF or hvloader: a quick path for early hv tests
+    (`docs/verification.md`). QEMU's PVH option ROM still runs under its default BIOS.
 - **Illustrative command** (`cargo xtask qemu` generates it; the probe fixes the exact flags):
 
 ```powershell
