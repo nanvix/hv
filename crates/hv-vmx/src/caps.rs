@@ -100,8 +100,15 @@ pub const PROC2_USED: u64 = 0xa2;
 /// The secondary controls that let guests execute instructions natively, which would raise #UD
 /// in VMX non-root operation without them (Table 27-7): enable RDTSCP (bit 3), enable INVPCID
 /// (12), enable XSAVES/XRSTORS (20), and enable user wait and pause (26). hv's VMCSs set the ones
-/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`).
+/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`), but a
+/// child's VMCS leaves user wait and pause off (`PROC2_USER_WAIT`).
 pub const PROC2_NATIVE: u64 = 0x0410_1008;
+
+/// Enable user wait and pause (bit 26), which a child's VMCS leaves off, so that TPAUSE, UMONITOR,
+/// and UMWAIT raise #UD in a child, as on a processor without them: they would run against the
+/// CPU's IA32_UMWAIT_CONTROL, which hv doesn't switch, and UMWAIT and TPAUSE report in CF whether
+/// its time limit ended the wait.
+pub const PROC2_USER_WAIT: u64 = 0x0400_0000;
 
 /// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
 /// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
