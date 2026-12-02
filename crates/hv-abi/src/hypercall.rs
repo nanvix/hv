@@ -149,8 +149,10 @@ impl Status {
     pub const UNKNOWN_PROPERTY: Self = Self(0x0009);
     /// The value is invalid for the property.
     pub const PROPERTY_VALUE_OUT_OF_RANGE: Self = Self(0x000a);
-    /// hv's pool can't hold the metadata that the call needs: the root deposits more memory and
-    /// calls again.
+    /// hv's pool can't hold the metadata that the call needs. The root deposits memory and calls
+    /// again, from the first rep that didn't complete. A deposit that fails with this status means
+    /// that the pool is at the capacity that hv fixed at boot: depositing more can't help, so the
+    /// root fails the request (hvdrv returns `ENOMEM`) until deletions free metadata.
     pub const INSUFFICIENT_MEMORY: Self = Self(0x000b);
     /// The partition doesn't exist, or the call doesn't apply to it (such as the root for a
     /// child-only call).

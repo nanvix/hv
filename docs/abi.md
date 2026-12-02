@@ -10,8 +10,9 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
   `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
   documentation states each call's inputs, outputs, and failures.
-- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module ties
-  the encodings to those transitions.
+- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
+  review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
+  constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
 - [OpenVMM integration](openvmm-integration.md) records what OpenVMM needs; [below](#what-openvmm-needs) maps each
   requirement to the ABI. The [hypercall interface](architecture/hypercall-interface.md) page has the architecture.
 
@@ -107,7 +108,9 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
+that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
+retrying, until deletions free metadata.
 
 ## Calls
 
@@ -253,8 +256,9 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
-interrupts, its own injection windows, and VMX instructions (#UD) without an exit for the VMM. An intercept that
-interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
+interrupts, its own injection windows, VMX instructions (#UD), and MONITOR and MWAIT, which the VP's CPUID hides
+under nested VMX and which raise #UD there, without an exit for the VMM. An intercept that interrupted an event
+delivery can't be emulated, and OpenVMM treats it as fatal.
 
 ## The run loop
 
