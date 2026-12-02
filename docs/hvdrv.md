@@ -22,8 +22,8 @@ the hypercalls that it makes, and [root-side software](architecture/root-softwar
 
 `cargo xtask rpms` builds the `hvdrv-kmod` package after `kernel-hv`, in the build container (`docker/README.md`).
 The build fails on a formatting difference, on any compiler warning or lint of the kernel's clippy configuration,
-and on a failed host test. CI's Linux-artifact job runs it when `root/hvdrv`, `crates/hv-abi`, or the packaging
-changes, and nightly.
+and on a failed host test. CI's Linux-artifact job runs it when `root/hvdrv` or the packaging changes, when
+`crates/hv-abi` changes and the job has `kernel-hv` cached, and nightly.
 
 ## Packaging and loading
 

@@ -9,7 +9,7 @@ checks run on a development machine.
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
-| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/`, `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -58,14 +58,20 @@ It gives `main` a result when GitHub drops the event of a push, as it does durin
 and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
 (`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
 
-`linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image` and the
-RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)), and uploads `target/images/` as the
-`linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the `kernel-hv` RPMs. A cold
-`kernel-hv` build takes 2 to 2.5 hours on the runner's 4 CPUs, so the job's timeout is 4 hours, and the built RPMs
-are cached under a key that covers what `rpms.sh` rebuilds for: the source RPM, the image's packages, and
-`packaging/rpm/kernel-hv`. A run whose inputs match an earlier one's restores its RPMs and skips the build. The
-packages float with the Azure Linux repositories, so expect a cold build when they publish updates. The images join
-the artifact later.
+`linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
+`hv-abi` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
+`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
+`kernel-hv` RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
+three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
+rebuilds for: the source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier
+one's restores its RPMs and skips the build. The packages float with the Azure Linux repositories, so expect a cold
+build when they publish updates. The images join the artifact later.
+
+`hvdrv` builds `hv-abi`'s modules into the kernel with the kernel's rustc (1.94.1), in edition 2021 and with warnings
+as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
+to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pull request skips the RPMs unless it
+also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
+take an hour. Its artifact then holds only the package list.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
