@@ -53,8 +53,8 @@ const CR4_MCE: u64 = 1 << 6;
 /// and calibrates the TSC from the ACPI tables, builds its frame table and the root's EPT, brings
 /// VT-d up, starts the pool that the root deposits frames into, moves to its own page tables, logs
 /// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs
-/// the DMA faults that VT-d recorded, and shares what the root's vCPUs need. Then it stops, since
-/// nothing loads the root kernel yet.
+/// the DMA faults that VT-d recorded, and shares what the root's vCPUs need. Then it runs the
+/// root's bootstrap vCPU, or stops while nothing loads the root kernel.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -96,6 +96,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     };
     let table = frames::table(&regions, &layout, &dmar);
     let ept = root::build(&table, &regions);
+    #[cfg(feature = "test-root")]
+    root::smoke::reserve(&table);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
@@ -156,6 +158,10 @@ extern "C" fn main(boot_info: u64) -> ! {
             tsc_hz: tsc::hz(),
         },
     );
+    // The root kernel's loader gives the bootstrap processor's root vCPU its start state
+    // (linux-direct-boot); until then, only the test guest runs as the root.
+    #[cfg(feature = "test-root")]
+    root::run(cpu, Some(&root::smoke::start));
     stop::done()
 }
 

@@ -19,6 +19,8 @@
 mod ept;
 mod platform;
 mod policy;
+#[cfg(feature = "test-root")]
+pub mod smoke;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
