@@ -3,6 +3,7 @@
 
 extern crate std;
 
+use core::cell::RefCell;
 use std::vec::Vec;
 
 use hv_virt::block::ControlBlock;
@@ -11,6 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
+use super::latch::{Latch, Wait, park};
 use super::{Local, Next, Pending, apply};
 
 const SIGNATURE: u32 = 0x000b_06a3;
@@ -251,4 +253,49 @@ fn the_latch_keeps_the_last_init_and_the_first_sipi_after_it() {
         }
     );
     assert_eq!(latch(&[]), Pending::NONE);
+}
+
+/// Senders that latch one signal each time the parked CPU waits.
+struct Senders(RefCell<Vec<ApSignal>>);
+
+impl Wait for Senders {
+    fn wait(&self, latch: &Latch) {
+        latch.signal(self.0.borrow_mut().remove(0));
+    }
+}
+
+#[test]
+fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
+    let mut block = running();
+    let mut local = Resets::default();
+    let latch = Latch::new();
+    latch.signal(INIT);
+    let senders = Senders(RefCell::new([INIT, sipi(0x9a)].into()));
+    assert_eq!(
+        park(&latch, &mut block, &mut local, false, SIGNATURE, &senders),
+        Next::Enter
+    );
+    assert!(senders.0.borrow().is_empty());
+    assert_eq!(cs(&block), (0x9a00, 0x9_a000));
+    assert_eq!(local.0, 2);
+    assert!(latch.is_empty());
+}
+
+#[test]
+fn init_at_a_parked_bsp_resets_the_platform() {
+    let mut block = running();
+    let latch = Latch::new();
+    latch.signal(INIT);
+    let senders = Senders(RefCell::new(Vec::new()));
+    assert_eq!(
+        park(
+            &latch,
+            &mut block,
+            &mut Resets::default(),
+            true,
+            SIGNATURE,
+            &senders
+        ),
+        Next::Reset
+    );
 }

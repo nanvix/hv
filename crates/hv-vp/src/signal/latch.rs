@@ -1,19 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A CPU's latch of the INIT and SIPI signals for its root vCPU. Any CPU latches a signal, and
-//! the CPU itself takes the signals at its next safe point. One atomic word holds a `Pending`:
-//! bit 9 for an INIT, bit 8 for a SIPI, and the SIPI's vector in bits 7:0. Latching is a
-//! compare-and-swap loop, so the signals that reach a CPU are summarized in the order in which
-//! the swaps succeed.
+//! A CPU's latch of the INIT and SIPI signals for its root vCPU, and the loop in which a CPU parks
+//! while its root vCPU waits for a SIPI. Any CPU latches a signal, and the CPU itself takes the
+//! signals at its next safe point. One atomic word holds a `Pending`: bit 9 for an INIT, bit 8
+//! for a SIPI, and the SIPI's vector in bits 7:0. Latching is a compare-and-swap loop, so the
+//! signals that reach a CPU are summarized in the order in which the swaps succeed.
 
 use vstd::atomic_ghost::AtomicU32;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 
+use hv_virt::block::ControlBlock;
 use hv_virt::signal::ApSignal;
 
-use super::Pending;
+use super::{Local, Next, Pending, apply};
 
 #[cfg(test)]
 mod tests;
@@ -136,11 +137,60 @@ impl Latch {
         let word = atomic_with_ghost!(&self.word => swap(0); ghost g => {});
         Pending::from_word(word)
     }
+
+    /// Whether the latch holds no signals now.
+    pub fn is_empty(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.word => load(); ghost g => {}) == 0
+    }
 }
 
 impl Default for Latch {
     fn default() -> Latch {
         Latch::new()
+    }
+}
+
+/// How a parked CPU waits for signals: by spinning on its latch, or by halting until hv's NMI
+/// kick wakes it.
+pub trait Wait {
+    /// Returns once `latch` may hold signals, or earlier.
+    fn wait(&self, latch: &Latch);
+}
+
+/// Parks this CPU while its root vCPU waits for a SIPI: it applies the signals that its latch
+/// gets to the root vCPU's control block `block` and to `local`, the rest of the vCPU's state,
+/// and waits for more, until the vCPU can run (`Next::Enter`) or INIT reaches the BSP's vCPU
+/// (`Next::Reset`). A CPU also calls it when its root vCPU starts out waiting for a SIPI, as root
+/// APs do.
+#[verifier::exec_allows_no_decreases_clause]
+pub fn park<B: ControlBlock, L: Local, W: Wait>(
+    latch: &Latch,
+    block: &mut B,
+    local: &mut L,
+    bsp: bool,
+    signature: u32,
+    wait: &W,
+) -> (next: Next)
+    ensures
+        next is Enter ==> !(final(block).guest().activity is WaitForSipi),
+        next is Reset ==> bsp,
+        !(next is Park),
+        final(block).placement() == old(block).placement(),
+{
+    let ghost placement = block.placement();
+    loop
+        invariant
+            block.placement() == placement,
+            placement == old(block).placement(),
+    {
+        let next = apply(block, local, bsp, latch.take(), signature);
+        match next {
+            Next::Park => wait.wait(latch),
+            _ => return next,
+        }
     }
 }
 
