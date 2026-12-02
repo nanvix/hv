@@ -223,7 +223,7 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
     let (host, _) = vmx.host();
     // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier, and
     // no other block uses it.
-    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &filter) };
+    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &filter, false) };
     block.set_translation(page(EPT_PML4), 1 + u64::from(index));
     block.set_intercepts(Intercepts {
         nmi: true,
