@@ -30,6 +30,9 @@ pub const MAX_PARTITION: u16 = 0xfffe;
 /// The bit of a partition's generation word that marks it closed.
 pub const CLOSED: u64 = 0x8000_0000_0000_0000;
 
+/// Where the identifier field of a CPU's word starts: the word's upper 16 bits hold it.
+pub const ID_SHIFT: u64 = 48;
+
 /// The word that a CPU publishes when it dispatches partition `p`, which it last flushed at
 /// generation `flushed`.
 pub fn cpu_word(p: u16, flushed: u64) -> (w: u64)
@@ -42,7 +45,7 @@ pub fn cpu_word(p: u16, flushed: u64) -> (w: u64)
     proof {
         proofs::lemma_cpu_word((p as u64 + 1) as u64, flushed);
     }
-    ((p as u64 + 1) << 48) | flushed
+    ((p as u64 + 1) << ID_SHIFT) | flushed
 }
 
 /// A partition's generation word: generation `g`, and closed if `closed`.
@@ -69,7 +72,7 @@ pub fn partition_of(w: u64) -> (p: Option<u16>)
         p matches Some(p) ==> word_of(w).partition == Some(p as nat),
         p is None ==> word_of(w).partition is None,
 {
-    let id = w >> 48;
+    let id = w >> ID_SHIFT;
     proof {
         proofs::lemma_id(w);
     }
@@ -107,7 +110,7 @@ pub fn read_generation(w: u64) -> (r: (u64, bool))
 
 /// What CPU word `w` shows.
 pub open spec fn word_of(w: u64) -> Word {
-    let id = w >> 48;
+    let id = w >> ID_SHIFT;
     Word {
         partition: if id == 0 {
             None
