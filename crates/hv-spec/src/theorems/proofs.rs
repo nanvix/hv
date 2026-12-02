@@ -138,6 +138,22 @@ pub proof fn lemma_inv_t3(s: State)
     }
 }
 
+pub proof fn lemma_inv_t4(s: State)
+    requires
+        inv(s),
+    ensures
+        t4_tlb_safety(s),
+{
+}
+
+pub proof fn lemma_inv_t5(s: State)
+    requires
+        inv(s),
+    ensures
+        t5_interrupt_isolation(s),
+{
+}
+
 pub proof fn lemma_inv_t10(s: State)
     requires
         inv(s),
