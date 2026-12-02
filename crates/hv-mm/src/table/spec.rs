@@ -52,6 +52,11 @@ pub(super) open spec fn state_of(code: u16) -> FrameState {
     }
 }
 
+/// A state that frames move among at run time: the root's, shared, and pool frames.
+pub open spec fn dynamic(st: FrameState) -> bool {
+    st is Root || st is Shared || st is HvPool
+}
+
 /// `m` with frames `start..end` mapped to `v`.
 pub open spec fn with_range<V>(m: Map<Frame, V>, start: nat, end: nat, v: V) -> Map<Frame, V> {
     Map::new(

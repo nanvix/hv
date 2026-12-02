@@ -6,8 +6,27 @@ use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 use super::*;
+use crate::table::Error;
 
 verus! {
+
+/// `after` is `before` with `frame` moved from owner `from` to owner `to` when `result` is `Ok`,
+/// which is exactly when `frame` has owner `from`. Otherwise the move fails with `Invalid`, and
+/// changes nothing.
+pub open spec fn moved(
+    before: Map<Frame, FrameState>,
+    after: Map<Frame, FrameState>,
+    frame: Frame,
+    from: FrameState,
+    to: FrameState,
+    result: Result<(), Error>,
+) -> bool {
+    let owned = before.contains_key(frame) && before[frame] == from;
+    match result {
+        Ok(()) => owned && after == before.insert(frame, to),
+        Err(error) => !owned && error is Invalid && after == before,
+    }
+}
 
 impl Frames {
     /// The invariant: the frames are those below the table's limit, and the table is well
