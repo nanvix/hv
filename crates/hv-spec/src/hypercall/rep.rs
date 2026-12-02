@@ -48,11 +48,13 @@ pub open spec fn rep_ok(s: State, r: Rep, out: Output) -> bool {
     }
 }
 
-/// The reps that may need hv metadata. Unmapping and protecting never do, so unmapping whole
-/// mappings never fails, as OpenVMM requires: hv never splits a large page, since a 4 KiB unmap
-/// or protect inside one fails.
+/// The reps that may need hv metadata. Withdrawing never does: the root-EPT and identity-domain
+/// tables that the frame's deposit split stay, so returning it allocates nothing, and the root
+/// never deposits frames in order to withdraw some. Unmapping and protecting never do either, so
+/// unmapping whole mappings never fails, as OpenVMM requires: hv never splits a large page, since
+/// a 4 KiB unmap or protect inside one fails.
 pub open spec fn rep_needs_memory(r: Rep) -> bool {
-    r is Deposit || r is Withdraw || r is MapGpa
+    r is Deposit || r is MapGpa
 }
 
 /// The effect of rep `r` on `s`, where it succeeded with output `out`.
