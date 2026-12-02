@@ -95,7 +95,10 @@ pub fn enter(root: u64) {
     // nothing hv uses at a user address. Clearing CR4.PGE first drops every cached translation of
     // the entry tables, global ones included. The PAT value and EFER.NXE are what the entries'
     // memory types and no-execute bits assume, hv never writes to its read-only pages, and it has
-    // no user pages, which SMEP and SMAP would guard.
+    // no user pages, which SMEP and SMAP would guard. The entry tables map everything through PAT
+    // entry 0, and so do hv's, which this PAT makes write-back: the MTRRs decide every page's
+    // memory type, so a page that may hold dirty cache lines (write-back) stays write-back, and
+    // no cache needs flushing (SDM Vol. 3A §14.12.4).
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
         msr::write(IA32_PAT, hv::PAT);
@@ -140,7 +143,7 @@ fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
         image(data, guard, Access::ReadWrite),
         image(stack, end, Access::ReadWrite),
     ];
-    segments.push(identity(layout.pool, Cache::WriteBack));
+    segments.push(identity(layout.pool));
     let fb = boot.framebuffer.memory;
     if fb.size != 0 {
         let first = fb.base / PAGE_SIZE;
@@ -149,19 +152,22 @@ fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
             start: first,
             end: last,
         };
-        segments.push(identity(frames, Cache::Uncacheable));
+        // Through PAT entry 0, as on the entry tables, the framebuffer keeps the memory type that
+        // the MTRRs give it: the one that the firmware and the GOP console have used so far.
+        segments.push(identity(frames));
     }
     segments
 }
 
-/// The read-write, never executable mapping of `frames` at their identity addresses.
-fn identity(frames: Frames, cache: Cache) -> Segment {
+/// The read-write, never executable mapping of `frames` at their identity addresses, through PAT
+/// entry 0, as every mapping of the entry tables is.
+fn identity(frames: Frames) -> Segment {
     Segment {
         virt: frames.start * PAGE_SIZE,
         phys: frames.start * PAGE_SIZE,
         pages: frames.end - frames.start,
         access: Access::ReadWrite,
-        cache,
+        cache: Cache::WriteBack,
         global: true,
     }
 }
