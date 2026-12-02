@@ -17,3 +17,4 @@
 //! can pass.
 
 pub mod caps;
+pub mod controls;
