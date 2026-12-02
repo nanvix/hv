@@ -39,7 +39,9 @@ flowchart LR
 **Identity EPT.** Guest-physical equals host-physical over all RAM except hv-owned frames (`Hv` and `HvPool` in the
 [frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers. Child RAM is root memory,
 so it stays mapped in the root while a child uses it. The identity EPT changes rarely, only for deposits,
-withdrawals, and MTRR updates; those changes are batched and invalidated on every CPU.
+withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
+runs the root again: a deposit kicks the CPUs that run the root, and the others flush when they return to it
+([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it needs none.
 
 ## The LAPIC contract
 
@@ -67,10 +69,16 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
 
 hv's cross-CPU requests use **generation-numbered mailboxes with acks and retries**. The **kick** is an NMI, sent
 only to CPUs that must act *now*:
-- for a child unmap, the CPUs currently running that child;
-- for root-EPT changes (deposits, MTRR updates), all CPUs. These changes are rare and batched.
+- for a child unmap, or a narrowing of a child page's rights, the CPUs currently running that child;
+- for a deposit, which removes pages from the root's EPT, the CPUs that run the root; a CPU that runs a child
+  flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
+- for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
+  tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
+- for an MTRR update, every CPU, in a rendezvous ([below](#memory-types-and-mtrr-virtualization));
+- for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
-Everything else is invalidated lazily: each CPU compares EPT generations at dispatch.
+These events are rare, and the invalidations among them are batched. Every other invalidation is lazy: each CPU
+compares EPT generations at dispatch.
 
 ```mermaid
 sequenceDiagram
