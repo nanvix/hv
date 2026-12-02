@@ -22,7 +22,7 @@ use crate::{
         message::{MessageHeader, MessageType},
         run_page::{ControlPage, RegisterPage},
     },
-    hvcall::vp_stats,
+    hvcall::{get_rip, vp_stats},
     open,
     partitions::{create, delete, finalize},
     state::{XSAVE, state},
@@ -151,6 +151,7 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
                     return Err("the run stopped by itself".into());
                 }
                 fails(delete_vp(file, id, 0), EBUSY, "deleting a running VP")?;
+                fails(get_rip(file, id, 0).0, EBUSY, "a running VP's registers")?;
                 let mut buffer = [0; 2 * uapi::PAGE_SIZE];
                 let get = state(file, id, 0, XSAVE, &mut buffer, false).0;
                 fails(get, EBUSY, "the state of a running VP")?;

@@ -37,6 +37,7 @@ use crate::{
     run::Marks,
     state::STATE_MAX,
     uapi,
+    vp::Vp,
 };
 
 /// `/dev/hv`, and what its files share.
@@ -362,6 +363,15 @@ impl HvFile {
                 id => Some(self.partition(id)?),
             },
         };
+        // A call that needs an idle VP keeps it so: a VP runs on one thread at a time.
+        let vp = match (names, &partition) {
+            (Names::IdleVp, Some(partition)) => {
+                let index = VpIndex(pages.read_input(passthrough::VP_OFFSET)?);
+                Some(partition.vp(index).ok_or(ENOENT)?)
+            }
+            _ => None,
+        };
+        let _claim = vp.as_deref().map(Vp::claim).transpose()?;
         // Only calls on a child need metadata, which its deposits hold.
         let status = match &partition {
             Some(partition) => {

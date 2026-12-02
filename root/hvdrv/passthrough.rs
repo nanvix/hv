@@ -15,18 +15,25 @@ pub(crate) enum Names {
     Partition,
     /// One of the file's partitions, or the root: the call only reads.
     PartitionOrRoot,
+    /// One of the file's partitions, then one of its VPs, at [`VP_OFFSET`], which the call needs
+    /// idle: hvdrv claims it, so that no thread runs it meanwhile.
+    IdleVp,
 }
+
+/// Where the inputs that name a VP name it: after the partition.
+pub(crate) const VP_OFFSET: usize = 8;
 
 /// The calls, in `uapi::HVCALLS`' order.
 const CALLS: [(CallCode, Names); 11] = [
     (CallCode::GET_PARTITION_PROPERTY, Names::PartitionOrRoot),
     (CallCode::SET_PARTITION_PROPERTY, Names::Partition),
-    (CallCode::GET_VP_REGISTERS, Names::Partition),
-    (CallCode::SET_VP_REGISTERS, Names::Partition),
-    (CallCode::TRANSLATE_GVA, Names::Partition),
+    (CallCode::GET_VP_REGISTERS, Names::IdleVp),
+    (CallCode::SET_VP_REGISTERS, Names::IdleVp),
+    (CallCode::TRANSLATE_GVA, Names::IdleVp),
+    // hv asserts an interrupt for a VP in any state, a running one included.
     (CallCode::ASSERT_INTERRUPT, Names::Partition),
     (CallCode::GET_SUPPORTED_CPUID, Names::Nothing),
-    (CallCode::SET_VP_CPUID, Names::Partition),
+    (CallCode::SET_VP_CPUID, Names::IdleVp),
     (CallCode::SET_MSR_POLICY, Names::Partition),
     (CallCode::LOG_READ, Names::Nothing),
     (CallCode::STATS, Names::PartitionOrRoot),

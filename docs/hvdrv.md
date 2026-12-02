@@ -143,9 +143,11 @@ hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). 
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
-call, and copies the start of its output page back. The calls that pass root frames, or that hvdrv must track
-(deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own ioctls, and hv's
-`QueryGpaPages` and `ProtectGpaPages` aren't available.
+call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
+CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
+with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too. The calls that pass root frames,
+or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
+ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
 **Errors.** An ioctl that makes hypercalls writes the status of the one that failed to its argument's `status`, and
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
