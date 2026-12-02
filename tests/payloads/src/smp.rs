@@ -365,7 +365,8 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     let go = loop {
         match STATES[index].load(Ordering::Acquire) {
             GO => break true,
-            PARK => break false,
+            // The BSP may move a parked AP on to LISTEN before the AP has seen PARK.
+            PARK | LISTEN => break false,
             _ => hint::spin_loop(),
         }
     };
