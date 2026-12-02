@@ -18,8 +18,9 @@ const IA32_MTRRCAP: u32 = 0xfe;
 const IA32_MTRR_PHYSBASE0: u32 = 0x200;
 const IA32_MTRR_FIX64K_00000: u32 = 0x250;
 const IA32_MTRR_DEF_TYPE: u32 = 0x2ff;
-/// IA32_MTRRCAP's count of variable MTRRs.
+/// IA32_MTRRCAP's count of variable MTRRs, and its flag for the fixed-range ones.
 const VCNT: u64 = 0xff;
+const FIX: u64 = 1 << 8;
 /// IA32_MTRR_DEF_TYPE's enables: the MTRRs, and the fixed-range ones.
 const ENABLES: u64 = 1 << 11 | 1 << 10;
 /// IA32_MTRR_PHYSMASKn's valid flag.
@@ -41,7 +42,8 @@ pub fn run(h: &mut Harness) {
         h.skip("MTRRs", "the processor has none");
         return;
     }
-    let count = catch::rdmsr(IA32_MTRRCAP).map_or(0, |cap| cap & VCNT) as u32;
+    let cap = catch::rdmsr(IA32_MTRRCAP).unwrap_or_default();
+    let count = (cap & VCNT) as u32;
     h.check("IA32_MTRRCAP counts variable MTRRs", count > 0);
     h.check(
         "IA32_MTRR_DEF_TYPE keeps its value",
@@ -49,10 +51,12 @@ pub fn run(h: &mut Harness) {
     );
     // The first 64 KiB, between UC and WB: the payload doesn't use them.
     let first = |value: u64| value & !0xff | if value & 0xff == UC { WB } else { UC };
-    h.check(
-        "a fixed-range MTRR keeps a value",
-        keeps(IA32_MTRR_FIX64K_00000, first),
-    );
+    if cap & FIX == 0 {
+        h.skip("a fixed-range MTRR", "IA32_MTRRCAP has none");
+    } else {
+        let kept = keeps(IA32_MTRR_FIX64K_00000, first);
+        h.check("a fixed-range MTRR keeps a value", kept);
+    }
     let readable =
         (0..count).all(|n| catch::rdmsr(base(n)).is_ok() && catch::rdmsr(mask(n)).is_ok());
     h.check("the variable MTRRs read", readable);
@@ -69,15 +73,22 @@ pub fn run(h: &mut Harness) {
     );
     // SAFETY: while the mask is valid, the MTRR covers a range that is UC already.
     let covered = unsafe { write(base(n), BASE | UC) }.is_ok() && keeps(mask(n), |_| range | VALID);
-    h.check("a variable MTRR's mask keeps a value", covered);
+    // With its mask still valid, the MTRR's old base could cover memory in use.
+    let freed = catch::rdmsr(mask(n)).is_ok_and(|mask| mask & VALID == 0);
     // SAFETY: the free MTRR gets its base back.
-    let _ = unsafe { write(base(n), original) };
+    let restored = freed && unsafe { write(base(n), original) }.is_ok();
+    let restored = restored && catch::rdmsr(base(n)) == Ok(original);
+    h.check("a variable MTRR's mask keeps a value", covered && restored);
+    if !restored {
+        return;
+    }
     h.check_under_hv("a reserved memory type raises #GP", || {
         // SAFETY: the write should fault. The MTRR stays free either way, and gets its base back.
         let result = unsafe { write(base(n), BASE | RESERVED) };
         // SAFETY: as above.
         let _ = unsafe { write(base(n), original) };
-        result.is_err_and(|exception| exception.vector == GP)
+        let restored = catch::rdmsr(base(n)) == Ok(original);
+        result.is_err_and(|exception| exception.vector == GP) && restored
     });
 }
 
@@ -90,7 +101,8 @@ fn mask(n: u32) -> u32 {
     base(n) + 1
 }
 
-/// Whether the MTRR `msr` reads back `change(value)` once written with it. `value` is restored.
+/// Whether the MTRR `msr` reads back `change(value)` once written with it, and `value` once
+/// restored.
 fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let Ok(value) = catch::rdmsr(msr) else {
         return false;
@@ -100,8 +112,8 @@ fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     // use, or that is UC already, and get undone.
     let kept = unsafe { write(msr, changed) }.is_ok() && catch::rdmsr(msr) == Ok(changed);
     // SAFETY: the MTRR gets back the value it had.
-    let _ = unsafe { write(msr, value) };
-    kept
+    let restored = unsafe { write(msr, value) }.is_ok() && catch::rdmsr(msr) == Ok(value);
+    kept && restored
 }
 
 /// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
