@@ -21,6 +21,7 @@ use spec::{in_use, names_of, refreshed, reg_value, regs_of, state_out};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod regs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

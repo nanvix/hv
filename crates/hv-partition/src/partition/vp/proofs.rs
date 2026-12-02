@@ -11,7 +11,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{names_of, refreshed, regs_of};
+use super::spec::{last, names_of, refreshed, regs_of};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -354,6 +354,104 @@ pub(super) proof fn lemma_regs_of_last(pairs: Seq<(u32, u128)>, k: int, n: RegId
         }
         lemma_regs_of_last(rest, k, n);
     }
+}
+
+/// A register that `regs_of` gives has a last pair that names it, `k`, which gives its value.
+pub(super) proof fn lemma_regs_of_present(pairs: Seq<(u32, u128)>, n: RegId) -> (k: int)
+    requires
+        regs_of(pairs).contains_key(n),
+    ensures
+        0 <= k < pairs.len(),
+        pairs[k].0 as nat == n,
+        last(pairs, k),
+        regs_of(pairs)[n] == pairs[k].1 as int,
+    decreases pairs.len(),
+{
+    let rest = pairs.drop_last();
+    assert(pairs.last() == pairs[pairs.len() - 1]);
+    if pairs.last().0 as nat == n {
+        (pairs.len() - 1) as int
+    } else {
+        let k = lemma_regs_of_present(rest, n);
+        assert(rest[k] == pairs[k]);
+        assert forall|j: int| #![trigger pairs[j]] k < j < pairs.len() implies pairs[j].0
+            != pairs[k].0 by {
+            if j < pairs.len() - 1 {
+                assert(rest[j] == pairs[j]);
+            }
+        }
+        k
+    }
+}
+
+/// `regs_of` gives every register that a pair names.
+pub(super) proof fn lemma_regs_of_named(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs).contains_key(pairs[k].0 as nat),
+    decreases pairs.len(),
+{
+    let rest = pairs.drop_last();
+    if k < pairs.len() - 1 {
+        assert(rest[k] == pairs[k]);
+        lemma_regs_of_named(rest, k);
+    }
+}
+
+/// `regs_of` of a list with pair `x` first: `x`'s register, below the others.
+pub(super) proof fn lemma_regs_of_first(x: (u32, u128), rest: Seq<(u32, u128)>)
+    ensures
+        regs_of(seq![x] + rest) == Map::<RegId, int>::empty().insert(
+            x.0 as nat,
+            x.1 as int,
+        ).union_prefer_right(regs_of(rest)),
+    decreases rest.len(),
+{
+    let first = Map::<RegId, int>::empty().insert(x.0 as nat, x.1 as int);
+    if rest.len() == 0 {
+        let s = seq![x] + rest;
+        assert(s =~= seq![x]);
+        assert(s.drop_last() =~= Seq::<(u32, u128)>::empty());
+        assert(s.last() == x);
+        assert(regs_of(s.drop_last()) == Map::<RegId, int>::empty());
+        assert(regs_of(rest) == Map::<RegId, int>::empty());
+        assert(regs_of(s) =~= first.union_prefer_right(regs_of(rest)));
+    } else {
+        let s = seq![x] + rest;
+        assert(s.drop_last() =~= seq![x] + rest.drop_last());
+        assert(s.last() == rest.last());
+        lemma_regs_of_first(x, rest.drop_last());
+        assert(regs_of(s) =~= first.union_prefer_right(regs_of(rest)));
+    }
+}
+
+/// `regs_of` of the pairs from `k` on: pair `k`'s register, below the later pairs'.
+pub(super) proof fn lemma_regs_of_skip(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs.skip(k)) == Map::<RegId, int>::empty().insert(
+            pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ).union_prefer_right(regs_of(pairs.skip(k + 1))),
+{
+    assert(pairs.skip(k) =~= seq![pairs[k]] + pairs.skip(k + 1));
+    lemma_regs_of_first(pairs[k], pairs.skip(k + 1));
+}
+
+/// `regs_of` of the first `k + 1` pairs: the first `k` pairs', with pair `k`'s over them.
+pub(super) proof fn lemma_regs_of_take(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs.take(k + 1)) == regs_of(pairs.take(k)).insert(
+            pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ),
+{
+    assert(pairs.take(k + 1).drop_last() =~= pairs.take(k));
+    assert(pairs.take(k + 1).last() == pairs[k]);
 }
 
 /// A state is itself with any of its VPs refreshed to what it was.
