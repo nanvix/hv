@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The System Resource Affinity Table (ACPI 6.5 §5.2.16): which proximity domain (NUMA node) each
 //! processor and memory range belongs to.
 #[cfg(verus_keep_ghost)]

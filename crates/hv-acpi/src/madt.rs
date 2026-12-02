@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Multiple APIC Description Table (ACPI 6.5 §5.2.12): the processors' local APICs, the I/O
 //! APICs, and how legacy interrupts and NMIs are wired.
 #[cfg(verus_keep_ghost)]

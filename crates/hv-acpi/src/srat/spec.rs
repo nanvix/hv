@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The SRAT layout (ACPI 6.5 Tables 5.66 to 5.71).
 use super::*;
 use crate::bytes::spec::*;
