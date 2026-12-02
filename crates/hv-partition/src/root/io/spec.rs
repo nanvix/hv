@@ -49,7 +49,10 @@ pub open spec fn refused(
 }
 
 /// All ones in an access of `size` bytes.
-pub open spec fn ones(size: u32) -> u32 {
+pub open spec fn ones(size: u32) -> u32
+    recommends
+        size == 1 || size == 2 || size == 4,
+{
     if size == 1 {
         0xff
     } else if size == 2 {
@@ -70,7 +73,10 @@ pub open spec fn handle(
     write: Option<u32>,
     string: bool,
     c: Config,
-) -> Outcome {
+) -> Outcome
+    recommends
+        size == 1 || size == 2 || size == 4,
+{
     let (typa, typb) = match c.s5 {
         Some(s5) => (Some(s5.0), Some(s5.1)),
         None => (None, None),

@@ -71,7 +71,8 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
 }
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
-/// an OUT of `write` otherwise, which exits.
+/// an OUT of `write` otherwise: for an access that touches a port hv owns or polices, which exits,
+/// what the policy says; for any other, `Forward`.
 pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &Config) -> (o:
     Outcome)
     requires
