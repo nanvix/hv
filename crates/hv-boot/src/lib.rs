@@ -6,10 +6,4 @@
 
 #![no_std]
 
-use vstd::prelude::*;
-
-verus! {
-
-global size_of usize == 8;
-
-} // verus!
+pub mod bytes;
