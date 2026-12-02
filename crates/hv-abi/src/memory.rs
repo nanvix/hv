@@ -71,7 +71,9 @@ pub struct WithdrawHeader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpaPagesHeader {
     pub partition: PartitionId,
-    /// The first guest page number.
+    /// The first guest page number. Rep `i` covers page `first + i`. Every rep's page must be
+    /// below 2^52, the pages of 64-bit addresses, or the call fails with `INVALID_PARAMETER`
+    /// before it runs a rep.
     pub first: u64,
     /// [`Access`] rights for `MAP_GPA_PAGES` and `PROTECT_GPA_PAGES`; zero for the others.
     pub flags: u64,
