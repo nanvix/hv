@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The DMA Remapping Reporting table (VT-d specification 4.1, chapter 8): the remapping hardware
 //! units, the memory regions that devices keep using for DMA, and the root ports that support ATS.
 #[cfg(verus_keep_ghost)]
@@ -27,7 +30,9 @@ pub const INTR_REMAP: u8 = 1 << 0;
 /// `Flags`: firmware asks the OS not to enable x2APIC mode.
 pub const X2APIC_OPT_OUT: u8 = 1 << 1;
 
-/// `Flags`: firmware kept DMA remapping enabled for the platform's devices.
+/// `Flags` (`DMA_CTRL_PLATFORM_OPT_IN_FLAG`): firmware reports that, when it hands control to the
+/// OS, platform-initiated DMA is restricted to the RMRR regions. The flag doesn't say that DMA
+/// remapping is enabled, so it's no evidence that VT-d already protects memory.
 pub const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 
 /// A remapping structure's `Type`.
