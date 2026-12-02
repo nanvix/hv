@@ -150,7 +150,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     }
     vtd::log_faults(&mut vtd);
     root::share(
-        ept,
+        ept.as_ref().map(root::RootSpace::root),
         root::Facts {
             io,
             tsc_hz: tsc::hz(),

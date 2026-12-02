@@ -21,6 +21,7 @@ use hv_ept::root::{Caps, GPA_END, RootEpt, Run};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
+use hv_partition::ports::{self, NoMemory};
 use hv_partition::root::mtrr::{
     CAP_FIX, CAP_VCNT, DEF_TYPE, FIX4K_C0000, FIX16K_80000, FIX16K_A0000, FIX64K_00000,
     MAX_VARIABLE, MTRRCAP, Mtrrs, PHYSBASE0,
@@ -36,6 +37,22 @@ const CPUID_MTRR: u32 = 1 << 12;
 const EPT_2M: u64 = 1 << 16;
 const EPT_1G: u64 = 1 << 17;
 
+/// The fixed-range MTRRs in address order: IA32_MTRR_FIX64K_00000, IA32_MTRR_FIX16K_80000 and
+/// _A0000, and IA32_MTRR_FIX4K_C0000 to _F8000.
+const FIXED: [u32; 11] = [
+    FIX64K_00000,
+    FIX16K_80000,
+    FIX16K_A0000,
+    FIX4K_C0000,
+    FIX4K_C0000 + 1,
+    FIX4K_C0000 + 2,
+    FIX4K_C0000 + 3,
+    FIX4K_C0000 + 4,
+    FIX4K_C0000 + 5,
+    FIX4K_C0000 + 6,
+    FIX4K_C0000 + 7,
+];
+
 /// The bootstrap processor's MTRRs: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed ranges, and the
 /// variable ranges as IA32_MTRR_PHYSBASEn and IA32_MTRR_PHYSMASKn by MSR order, up to
 /// `MAX_VARIABLE` of them, which is as many as the root has.
@@ -46,11 +63,82 @@ struct BootMtrrs {
     variable: [u64; 32],
 }
 
+/// The root's EPT as the partition table holds it (`hv_partition::ports::RootEpt`): hv-ept's
+/// verified identity EPT, the root's MTRR values, which the memory types of its translations
+/// follow, and the spans of frames that the root reaches, by what they are, which those values
+/// type. Hiding a frame, and splitting pages for new memory types, take tables from the boot pool,
+/// which hv never frees: a revealed frame goes back into the slot that its hide left.
+pub struct RootSpace {
+    ept: RootEpt<DirectMem>,
+    mtrrs: Mtrrs,
+    spans: Vec<Region>,
+    maxphyaddr: u64,
+}
+
+impl RootSpace {
+    /// The address of the EPT's root table, which the root's EPT pointer names.
+    pub fn root(&self) -> u64 {
+        self.ept.root()
+    }
+}
+
+impl ports::RootEpt for RootSpace {
+    type Mtrrs = Mtrrs;
+
+    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        self.ept
+            .hide(&mut vtd::PoolFrames, frame * PAGE_SIZE)
+            .map_err(|_| NoMemory)
+    }
+
+    fn reveal(&mut self, frame: u64) {
+        let pa = frame * PAGE_SIZE;
+        let i = self
+            .spans
+            .partition_point(|s| s.start + s.pages * PAGE_SIZE <= pa);
+        let memtype = with_values(&self.mtrrs, self.maxphyaddr, |values| {
+            mtrr::run_at(values, &self.spans[i], pa).memtype
+        });
+        self.ept.reveal(pa, memtype);
+    }
+
+    fn current_mtrrs(&self) -> &Mtrrs {
+        &self.mtrrs
+    }
+
+    /// Splits the pages that cross an end of a run of the memory types that `new` gives. If the
+    /// boot pool runs out, the pages that it split stay split, with their types.
+    fn split_mtrrs(&mut self, new: &Mtrrs) -> Result<bool, NoMemory> {
+        let mut split = false;
+        for run in typed(&self.spans, new, self.maxphyaddr) {
+            for b in [run.start, run.start + run.pages * PAGE_SIZE] {
+                if b < GPA_END {
+                    split |= self
+                        .ept
+                        .split_at(&mut vtd::PoolFrames, b)
+                        .map_err(|_| NoMemory)?;
+                }
+            }
+        }
+        Ok(split)
+    }
+
+    fn retype_mtrrs(&mut self, new: &Mtrrs) -> bool {
+        let runs = typed(&self.spans, new, self.maxphyaddr);
+        let changed = typed(&self.spans, &self.mtrrs, self.maxphyaddr) != runs;
+        for run in runs {
+            self.ept.retype_within(run);
+        }
+        self.mtrrs = *new;
+        changed
+    }
+}
+
 /// Builds the root's identity EPT over the frames below the frame `table`'s limit, with the
-/// memory map's `regions`, and the root's MTRRs. Returns `None` if the processor lacks what hv
-/// needs from VMX, which leaves hv no root to run, and stops hv if the boot pool can't hold the
-/// EPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootEpt<DirectMem>, Mtrrs)> {
+/// memory map's `regions`, and the root's MTRRs, which start out as this processor's. Returns the
+/// EPT and a copy of the MTRRs, or `None` if the processor lacks what hv needs from VMX, which
+/// leaves hv no root to run, and stops hv if the boot pool can't hold the EPT's tables.
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootSpace, Mtrrs)> {
     let raw = hv_vmx::cpu::read_raw();
     if let Err(missing) = hv_vmx::caps::discover(&raw) {
         info!("root EPT: none, VMX lacks {missing:?}");
@@ -72,16 +160,9 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootEpt<Direc
     ) else {
         stop::fatal(|| error!("hv refuses to start: MAXPHYADDR is {maxphyaddr} bits"));
     };
-    let pairs: Vec<(u64, u64)> = boot.variable.chunks(2).map(|p| (p[0], p[1])).collect();
-    let count = (boot.cap & CAP_VCNT).min(MAX_VARIABLE) as usize;
-    let values = MtrrValues {
-        def_type: boot.def_type,
-        fixed: boot.fixed,
-        variable: &pairs[..count],
-        maxphyaddr,
-    };
     let end = (1u64 << maxphyaddr.min(48)).min(GPA_END) / PAGE_SIZE;
-    let runs = runs(table, regions, &values, table.frames().min(end));
+    let spans = spans(table, regions, table.frames().min(end));
+    let runs = typed(&spans, &mtrrs, maxphyaddr);
     // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
     // which its page tables keep at their identity addresses for good.
     let mem = unsafe { DirectMem::new(0) };
@@ -92,7 +173,13 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootEpt<Direc
                 runs.len(),
                 ept.root()
             );
-            Some((ept, mtrrs))
+            let space = RootSpace {
+                ept,
+                mtrrs,
+                spans,
+                maxphyaddr,
+            };
+            Some((space, mtrrs))
         }
         Err(e) => stop::fatal(|| error!("hv refuses to start: the root's EPT: {e:?}")),
     }
@@ -110,16 +197,13 @@ fn read_mtrrs() -> BootMtrrs {
     if cpu::cpuid(1, 0).edx & CPUID_MTRR == 0 {
         return boot;
     }
-    let fixed = [FIX64K_00000, FIX16K_80000, FIX16K_A0000]
-        .into_iter()
-        .chain((0..8).map(|i| FIX4K_C0000 + i));
     // SAFETY: CPUID enumerates the MTRRs, IA32_MTRRCAP enumerates the fixed and variable ranges
     // read below, and reading MTRRs has no side effect.
     unsafe {
         boot.cap = msr::read(MTRRCAP);
         boot.def_type = msr::read(DEF_TYPE);
         if boot.cap & CAP_FIX != 0 {
-            for (slot, index) in boot.fixed.iter_mut().zip(fixed) {
+            for (slot, index) in boot.fixed.iter_mut().zip(FIXED) {
                 *slot = msr::read(index);
             }
         }
@@ -131,12 +215,11 @@ fn read_mtrrs() -> BootMtrrs {
     boot
 }
 
-/// The runs of frames below `end` that the root reaches, by address, each with the memory type
-/// that `mtrrs` gives its frames, as hv-ept's physical-type map applies it to what the frame
-/// table and the memory map's `regions` say the frames are. Runs of one type that touch become
-/// one, so the EPT can map them with pages as large as their alignment allows.
-fn runs(table: &FrameTable, regions: &[MapRegion], mtrrs: &MtrrValues, end: u64) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
+/// The spans of frames below `end` that the root reaches, by address, each with what the frame
+/// table and the memory map's `regions` say its frames are. Spans of one kind that touch become
+/// one.
+fn spans(table: &FrameTable, regions: &[MapRegion], end: u64) -> Vec<Region> {
+    let mut spans: Vec<Region> = Vec::new();
     let mut frame = 0;
     while frame < end {
         let (owner, next) = table.run(frame);
@@ -148,14 +231,35 @@ fn runs(table: &FrameTable, regions: &[MapRegion], mtrrs: &MtrrValues, end: u64)
                 _ => (Kind::Ram, next),
             };
             let until = until.min(next);
-            let region = Region {
-                start: frame * PAGE_SIZE,
-                pages: until - frame,
-                kind,
-            };
-            let mut start = region.start;
-            while start < until * PAGE_SIZE {
-                let run = mtrr::run_at(mtrrs, &region, start);
+            let start = frame * PAGE_SIZE;
+            match spans.last_mut() {
+                Some(last) if last.kind == kind && last.start + last.pages * PAGE_SIZE == start => {
+                    last.pages += until - frame;
+                }
+                _ => spans.push(Region {
+                    start,
+                    pages: until - frame,
+                    kind,
+                }),
+            }
+            frame = until;
+        }
+        frame = next;
+    }
+    spans
+}
+
+/// The runs of the frames of `spans`, each with the memory type that the MTRR values `mtrrs`
+/// give its frames, as hv-ept's physical-type map applies it to what the frames are. Runs of one
+/// type that touch become one, so the EPT can map them with pages as large as their alignment
+/// allows.
+fn typed(spans: &[Region], mtrrs: &Mtrrs, maxphyaddr: u64) -> Vec<Run> {
+    with_values(mtrrs, maxphyaddr, |values| {
+        let mut runs: Vec<Run> = Vec::new();
+        for span in spans {
+            let mut start = span.start;
+            while start < span.start + span.pages * PAGE_SIZE {
+                let run = mtrr::run_at(values, span, start);
                 start = run.start + run.pages * PAGE_SIZE;
                 match runs.last_mut() {
                     Some(last)
@@ -167,11 +271,29 @@ fn runs(table: &FrameTable, regions: &[MapRegion], mtrrs: &MtrrValues, end: u64)
                     _ => runs.push(run),
                 }
             }
-            frame = until;
         }
-        frame = next;
+        runs
+    })
+}
+
+/// Runs `f` with the values of the MTRRs `mtrrs` as hv-ept's physical-type map reads them, for a
+/// processor with MAXPHYADDR `maxphyaddr`.
+fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) -> R) -> R {
+    let read = |msr| mtrrs.read(msr).unwrap_or(0);
+    let mut fixed = [0; 11];
+    for (slot, msr) in fixed.iter_mut().zip(FIXED) {
+        *slot = read(msr);
     }
-    runs
+    let count = (read(MTRRCAP) & CAP_VCNT).min(MAX_VARIABLE) as u32;
+    let variable: Vec<(u64, u64)> = (0..count)
+        .map(|i| (read(PHYSBASE0 + 2 * i), read(PHYSBASE0 + 2 * i + 1)))
+        .collect();
+    f(&MtrrValues {
+        def_type: read(DEF_TYPE),
+        fixed,
+        variable: &variable,
+        maxphyaddr,
+    })
 }
 
 /// What the reserved frame `frame` is, and where that ends: firmware memory up to the end of the
