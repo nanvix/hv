@@ -316,4 +316,28 @@ pub proof fn lemma_pool_moves_run(a: State, b: State) -> (steps: Seq<Step>)
     }
 }
 
+/// The caches as the model's steps leave them have settled.
+pub proof fn lemma_caches_settle_refl(s: State)
+    requires
+        inv(s),
+    ensures
+        caches_settle(s, s),
+{
+}
+
+/// Settled caches preserve the invariant.
+pub proof fn lemma_caches_settle_inv(pre: State, post: State)
+    requires
+        inv(pre),
+        caches_settle(pre, post),
+    ensures
+        inv(post),
+{
+    // Only these clauses read the CPUs or the IOTLBs; `caches_settle` gives the last.
+    assert(inv_platform(post));
+    assert(inv_root(post));
+    assert(inv_vps(post));
+    assert(inv_tlbs(post));
+}
+
 } // verus!
