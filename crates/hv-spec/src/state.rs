@@ -11,6 +11,9 @@ use crate::prim::*;
 mod spec;
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+#[cfg(verus_keep_ghost)]
 pub use spec::*;
 
 verus! {
