@@ -21,6 +21,7 @@ mod console;
 mod exit;
 mod harness;
 mod idt;
+mod time;
 mod x86;
 
 use core::panic::PanicInfo;
