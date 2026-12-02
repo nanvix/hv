@@ -1,0 +1,227 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What one execution of the root's VMCALL did, in hv-spec's terms, and how hv returns to the
+//! root.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::register::register_name;
+use hv_spec::abi;
+use hv_spec::env::pool_moves;
+use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
+use hv_spec::hypercall::{
+    Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
+};
+use hv_spec::prim::Regs;
+use hv_spec::state::State;
+
+use super::{Return, VmcallRegs};
+use crate::control::{Decoded, Form};
+
+verus! {
+
+/// Hypercall `hc` ran from `pre` with `outcome`, leaving `post` before hv returns to the root:
+/// hv-spec's `hypercall::hypercall`, without the conditions on the calling CPU and without the
+/// root's registers, which the return changes (`proofs::lemma_hypercall`). DispatchVp is the world
+/// switch's.
+pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -> bool {
+    let out = outcome.out;
+    match hc {
+        Hypercall::Simple { call } => {
+            &&& !(call is DispatchVp)
+            &&& outcome.reps == 0
+            &&& match outcome.status {
+                Some(Status::Success) => {
+                    &&& valid(pre, call)
+                    &&& out.len() == 1
+                    &&& output(pre, call, out[0])
+                    &&& post == effect(pre, 0, call, out[0])
+                },
+                Some(Status::Invalid { code }) => {
+                    &&& !valid(pre, call)
+                    &&& explains(pre, call, code)
+                    &&& out.len() == 0
+                    &&& post == pre
+                },
+                Some(Status::InsufficientMemory) => {
+                    &&& valid(pre, call)
+                    &&& needs_memory(call)
+                    &&& out.len() == 0
+                    &&& post == pre
+                },
+                None => false,
+            }
+        },
+        Hypercall::Rep { reps, start } => {
+            let end = outcome.reps;
+            &&& start + out.len() == end
+            &&& reps_succeed(pre, reps, out, start, end)
+            &&& post == after_reps(pre, reps, out, start, end)
+            &&& match outcome.status {
+                None => start < end < reps.len(),
+                Some(Status::Success) => end == reps.len(),
+                Some(Status::Invalid { code }) => {
+                    &&& end < reps.len()
+                    &&& !rep_valid(post, reps[end as int])
+                    &&& rep_explains(post, reps[end as int], code)
+                },
+                Some(Status::InsufficientMemory) => {
+                    &&& end < reps.len()
+                    &&& rep_valid(post, reps[end as int])
+                    &&& rep_needs_memory(reps[end as int])
+                },
+            }
+        },
+        Hypercall::Malformed { start, code } => {
+            &&& outcome.status == Some(Status::Invalid { code })
+            &&& outcome.reps == start
+            &&& out.len() == 0
+            &&& post == pre
+        },
+    }
+}
+
+/// `ret` encodes `outcome` of the VMCALL with control word `rcx`: the result value in RAX once the
+/// call completes, or the control word with the new rep start index in RCX if it continues
+/// (`hv_spec::abi::vmcall_return`).
+pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
+    match ret {
+        Return::Complete { rax, fast_out: None } => outcome.status matches Some(st) && rax
+            == abi::result_value(st, outcome.reps),
+        Return::Continue { rcx: next } => outcome.status is None && next == abi::control_word(
+            abi::code(rcx as nat),
+            abi::fast(rcx as nat),
+            abi::rep_count(rcx as nat),
+            outcome.reps,
+        ),
+        _ => false,
+    }
+}
+
+/// The root's VMCALL with registers `regs` ran from `pre`, leaving `post`, with `page` as hv's copy
+/// of its input page, and hv returns `ret`: with the run-page and state-page bytes that the call's
+/// own component copied, if any, the call ran as hv-spec decodes it, to a state `mid` that `post`
+/// is up to the pool moves of the components, and `ret` encodes its outcome.
+pub open spec fn handled(
+    pre: State,
+    post: State,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    ret: Return,
+) -> bool {
+    exists|i: abi::decode::Inputs, outcome: Outcome, mid: State|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+            &&& #[trigger] ran(pre, mid, abi::decode::decode(pre, i), outcome)
+            &&& pool_moves(mid, post)
+            &&& encodes(ret, regs.rcx, outcome)
+        }
+}
+
+/// The root's DispatchVp passes the generic checks with RDX `rdx` and R8 `r8`: the world switch
+/// decodes and runs it from there.
+pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
+    &&& abi::code(rcx as nat) == hv_abi_verus::vp::call_code::DISPATCH_VP.0
+    &&& forall|i: abi::decode::Inputs|
+        i.rcx == rcx && i.rdx == rdx && i.r8 == r8 ==> #[trigger] abi::decode::generic_failure(
+            pre,
+            i,
+        ) is None
+}
+
+/// The root exit loop's registers once it applies `ret`: RAX and RIP past the VMCALL for a
+/// completed call, RCX alone for a continued one.
+pub open spec fn applied(regs: Regs, ret: Return) -> Regs {
+    match ret {
+        Return::Complete { rax, .. } => abi::past_vmcall(regs).insert(
+            abi::reg(register_name::RAX),
+            rax as int,
+        ),
+        Return::Continue { rcx } => regs.insert(abi::reg(register_name::RCX), rcx as int),
+        _ => regs,
+    }
+}
+
+/// `d` is what the control word's decoding gives for `regs`, and the VMCALL passes all the
+/// generic checks, its frames' included.
+pub open spec fn checked(pre: State, regs: VmcallRegs, d: Decoded) -> bool {
+    let rcx = regs.rcx as nat;
+    &&& abi::control_wf(rcx)
+    &&& abi::decode::form(abi::code(rcx)) == Some(d.form@)
+    &&& d.code as nat == abi::code(rcx)
+    &&& d.count as nat == abi::rep_count(rcx)
+    &&& d.start as nat == abi::rep_start(rcx)
+    &&& d.count <= hv_abi_verus::hypercall::control::MAX_REPS
+    &&& !(d.form is Rep) ==> d.count == 0 && d.start == 0
+    &&& d.form matches Form::Rep { max, .. } ==> d.start < d.count <= max
+    &&& forall|i: abi::decode::Inputs|
+        i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            ==> #[trigger] abi::decode::generic_failure(pre, i) is None
+}
+
+/// The state in hv-spec's model after simple or malformed call `hc` returned `s` with output
+/// `out`: the call's effect if it succeeded, and `pre` otherwise.
+pub open spec fn simple_mid(
+    pre: State,
+    hc: Hypercall,
+    s: hv_abi_verus::hypercall::Status,
+    out: Output,
+) -> State {
+    if hc is Simple && s.0 == hv_abi_verus::hypercall::status::SUCCESS.0 {
+        effect(pre, 0, hc->call, out)
+    } else {
+        pre
+    }
+}
+
+/// The outcome of a simple call that returned `s` and, on success, output `out`.
+pub open spec fn simple_outcome(s: hv_abi_verus::hypercall::Status, out: Output) -> Outcome {
+    Outcome {
+        status: Some(crate::result::spec::status(s)),
+        reps: 0,
+        out: if s.0 == hv_abi_verus::hypercall::status::SUCCESS.0 {
+            seq![out]
+        } else {
+            seq![]
+        },
+    }
+}
+
+/// What the decoding of the VMCALL with registers `regs` and input page `page` reads, with no
+/// other page: the calls that the dispatcher decodes itself read no other.
+pub open spec fn inputs(regs: VmcallRegs, page: Seq<u8>) -> abi::decode::Inputs {
+    abi::decode::Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+    }
+}
+
+/// The outcome of a call that fails with `s` after `reps` reps, before doing anything.
+pub open spec fn failed(s: hv_abi_verus::hypercall::Status, reps: u16) -> Outcome {
+    Outcome { status: Some(crate::result::spec::status(s)), reps: reps as nat, out: seq![] }
+}
+
+/// The outcome of a rep call's execution that completed `end` reps with outputs `outs`, and
+/// ended with `status`, or continues if `None`.
+pub open spec fn rep_outcome(
+    end: u16,
+    status: Option<hv_abi_verus::hypercall::Status>,
+    outs: Seq<Output>,
+) -> Outcome {
+    Outcome {
+        status: match status {
+            Some(s) => Some(crate::result::spec::status(s)),
+            None => None,
+        },
+        reps: end as nat,
+        out: outs,
+    }
+}
+
+} // verus!

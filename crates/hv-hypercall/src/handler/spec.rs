@@ -87,6 +87,14 @@ pub open spec fn mapping(m: Option<(u64, Access)>) -> Option<Mapping> {
     }
 }
 
+/// Control word `rcx` names a VP call but DispatchVp, or a translation and event call, or a
+/// policy call (classes 2 to 4).
+pub open spec fn vp_class(rcx: u64) -> bool {
+    let code = hv_spec::abi::code(rcx as nat);
+    &&& 2 <= code / 0x100 <= 4
+    &&& code != hv_abi_verus::vp::call_code::DISPATCH_VP.0
+}
+
 /// A read of hv's log `log` (its kept bytes and the number of bytes ever logged) from stream
 /// position `position` into `before[at..]` returned `r` (the next position, the bytes lost, and
 /// the length) and left `after`: the bytes from `position` clamped to the kept ones, as many as
