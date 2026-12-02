@@ -25,6 +25,17 @@ impl Caps {
     pub open(crate) spec fn inv(&self) -> bool {
         requirements_met(self.vmx)
     }
+
+    /// Another hypervisor runs hv (`hypervisor`).
+    pub open(crate) spec fn spec_hypervisor(&self) -> bool {
+        self.hypervisor
+    }
+}
+
+/// Whether the processor that `raw` was read on reports that a hypervisor runs the software on
+/// it (CPUID.01H:ECX[31]), so that its VMX is another hypervisor's nested VMX.
+pub open spec fn hypervisor(raw: Raw) -> bool {
+    bit(raw.cpuid_1_ecx as u64, 31)
 }
 
 /// The `VmxCaps` that discovery fills from `raw`: the TRUE control-capability MSRs where

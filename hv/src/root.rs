@@ -247,11 +247,6 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let caps = record.caps;
     vmx.share(caps);
     vmx.set_gate(&GATES[index]);
-    // A halted vCPU enters in the HLT activity state where the CPU has it, or else as active, and
-    // retries its HLT. Under a hypervisor, it always enters as active: WHPX's nested VMX fails
-    // VM entries in the HLT activity state although IA32_VMX_MISC enumerates it
-    // (docs/nested-probe.md, finding 4).
-    let halt_state = caps.halt_state && !nested();
     let policy = policy::new(cpu, &record.facts, &caps);
     let mut block = block(index, vmx, &record);
     let mut ids = [None; MAX_CPUS];
@@ -301,7 +296,10 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
-        if block.activity() == Activity::Halted && !halt_state {
+        // A halted vCPU enters in the HLT activity state where the CPUs offer it, or else as
+        // active, and retries its HLT: hv-vmx offers no HLT state under a hypervisor, whose nested
+        // VMX may fail entries in it (docs/nested-probe.md, finding 4).
+        if block.activity() == Activity::Halted && !caps.halt_state {
             block.set_activity(Activity::Active);
         }
         let plan = event::plan(interrupted, local.nmi, None, block.interruptibility());
@@ -411,9 +409,4 @@ fn started(index: usize, block: &Block) {
         "root vCPU {index}: SIPI to {:04X}:0000",
         block.reg(Reg::Selector(Segment::Cs))
     );
-}
-
-/// Whether hv runs under a hypervisor (CPUID.01H:ECX\[31\]), as in the QEMU runs.
-fn nested() -> bool {
-    hv_intrinsics::cpu::cpuid(1, 0).ecx & (1 << 31) != 0
 }
