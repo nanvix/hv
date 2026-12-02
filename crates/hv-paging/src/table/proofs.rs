@@ -9,17 +9,60 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::*;
-use crate::format::encodable;
+use crate::format::{encodable, page_size};
 
 verus! {
 
 /// Every index selects one of a table's 512 entries.
-pub(super) proof fn lemma_index(va: u64, level: nat)
+pub proof fn lemma_index(va: u64, level: nat)
     ensures
         table_index(va, level) < 512,
 {
     let shift = hv_hwspec::table::level_shift(level);
     assert((va >> shift) & 0x1ff < 512) by (bit_vector);
+}
+
+/// A walk from a table at `level` finds pages at `level` or below.
+pub(super) proof fn lemma_walk_level<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+)
+    requires
+        level <= 5,
+        walk::<F>(mem, table, level, va) is Some,
+    ensures
+        1 <= walk::<F>(mem, table, level, va)->0.level <= level,
+    decreases level,
+{
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+        lemma_walk_level::<F>(mem, addr, (level - 1) as nat, va);
+    }
+}
+
+/// The 512 pages one level down that cover an aligned page are aligned, and they lie in it.
+pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
+    requires
+        2 <= level <= 3,
+        addr % page_size(level) == 0,
+        0 <= j < 512,
+    ensures
+        (addr + j * page_size((level - 1) as nat)) % (page_size((level - 1) as nat) as int) == 0,
+        addr + j * page_size((level - 1) as nat) + page_size((level - 1) as nat) <= addr
+            + page_size(level),
+{
+    if level == 2 {
+        assert((addr + j * 0x1000) % 0x1000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x20_0000 == 0,
+        ;
+    } else {
+        assert((addr + j * 0x20_0000) % 0x20_0000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x4000_0000 == 0,
+        ;
+    }
 }
 
 /// A table with one table, the root, whose entries are all absent, is a tree that maps nothing.
@@ -60,6 +103,41 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             self.node_ok(t),
             self.entry_ok(t, i),
     {
+    }
+
+    /// The walk of `va` from table `t`, at `level`, reads only well-formed entries of tables in
+    /// the memory.
+    proof fn lemma_walk_wf_from(&self, t: u64, level: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(t, level),
+        ensures
+            walk_wf::<F>(self.contents(), t, level, va, self.max_leaf as nat, self.max_phys),
+        decreases level,
+    {
+        let i = table_index(va, level) as int;
+        lemma_index(va, level);
+        self.lemma_entry(t, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[t][i], level) {
+            self.lemma_walk_wf_from(addr, (level - 1) as nat, va);
+        }
+    }
+
+    /// The walk of every address reads only well-formed entries of tables in the memory.
+    pub proof fn lemma_walk_wf(&self, va: u64)
+        requires
+            self.wf(),
+        ensures
+            walk_wf::<F>(
+                self.contents(),
+                self.spec_root(),
+                self.spec_levels() as nat,
+                va,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        self.lemma_walk_wf_from(self.root, self.levels as nat, va);
     }
 
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at

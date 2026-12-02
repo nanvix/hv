@@ -35,10 +35,11 @@ sequenceDiagram
     Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
+    Note over B: own stack, GDT, TSS, and IDT<br/>serial console and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
-    Note over B: own page tables and IDT, consoles
+    Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
@@ -68,7 +69,7 @@ guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages t
 enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
 for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
 interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
-DMA-protected and build the structures it depends on: page tables, IDT, VMCSs.
+DMA-protected and build the structures it depends on: page tables, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -112,7 +113,8 @@ ABI crate, and carries:
   is at least 39 bits on real hardware;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
-  32-bit mode, so it must lie below 4 GiB;
+  32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
+  which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
@@ -143,6 +145,17 @@ tables with the same virtual layout, and later drop the identity map.
 
 A static executable needs no relocations, so the trusted loader applies none, and paging already decouples hv's
 physical placement from its addresses. The linker layout itself is part of the [trusted base](../TRUSTED.md).
+
+## hv's first steps
+
+Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
+that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts the serial
+console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+
+Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
+the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Root construction
 

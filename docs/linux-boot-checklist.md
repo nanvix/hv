@@ -83,6 +83,9 @@ the regions, and `linux::overlay` gives a range one type over the others.
   (`e820::write_zeropage` and `e820::write_ext`).
 - The root needs RAM below 1 MiB outside hv's AP trampoline: Linux allocates its real-mode trampoline there, and it
   panics without one. hv doesn't check this yet (*glue*).
+- The root reads the top 1 KiB of the 640 KiB of base memory, `0x9FC00` to `0xA0000`, whatever the map says:
+  Linux looks for an MP table there. hvloader keeps hv's AP trampoline below `0x9F000`, so those bytes are never
+  hv's, which the root's EPT doesn't map.
 
 ## The boot parameters
 
