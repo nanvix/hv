@@ -19,7 +19,9 @@ impl CallCode {
     /// Rep: [`DepositHeader`], then one root page number per rep. Moves root frames into hv's
     /// pool, out of the root's reach. Each must be root RAM that no child shares and no VP uses as
     /// its run page. Fails with `INVALID_PARAMETER` (reserved bits), `ACCESS_DENIED` (not root
-    /// RAM), `OBJECT_IN_USE` (shared, or a run page), or `INSUFFICIENT_MEMORY`.
+    /// RAM), `OBJECT_IN_USE` (shared, or a run page), or `INSUFFICIENT_MEMORY` (the pool is full,
+    /// or removing the frame from the root's mappings needs a table split that hv's boot-time
+    /// memory can't supply).
     pub const DEPOSIT_MEMORY: Self = Self(0x0101);
     /// Rep: [`WithdrawHeader`]; the output holds one root page number per rep. Returns free pool
     /// frames, of hv's choosing, to the root. Fails with `INVALID_PARAMETER` (reserved bits),
