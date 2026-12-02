@@ -200,10 +200,7 @@ Before the first root VM entry, hv builds:
 - a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
   DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
-- the **partition table**, without children, for as many partition identifiers as the boot configuration allows,
-  the root's included, with the EPT invalidation protocol and the VP directory for the same identifiers. It takes
-  over hv's frames and the deposit pool, the root's EPT, and the root identity domain, and the root's hypercalls
-  reach it behind v0's one lock;
+- the **partition table**, without children, for the partition identifiers that the boot configuration allows;
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
   the root RSDP's address, the framebuffer description for efifb, and hv's EFI system table, which leads the root
   to SMBIOS ([below](#the-linux-boot-protocol-contract));

@@ -59,7 +59,6 @@ static GLOBAL: Global = Global {
 /// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
 /// run on hv's CPUs, and returns it. The partition table's hookup calls it once, at boot, before
 /// the table starts. A second call, or a bound beyond the directory's, stops hv.
-#[allow(dead_code, reason = "the partition table's hookup calls it")]
 pub fn start(n: u64) -> &'static Vps {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
