@@ -52,9 +52,9 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
   view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
   Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
-- The root uses x2APIC physical destination mode: hv appends `x2apic_phys` to its command line
-  ([boot](boot.md#the-linux-boot-protocol-contract)), since Linux picks that mode by itself only under a hypervisor
-  it recognizes. Without interrupt remapping, a device interrupt (an MSI or an IOAPIC entry) carries only 8
+- The root uses x2APIC physical destination mode: hv appends `x2apic_phys` to the command line that it builds for
+  the root ([boot](boot.md#the-linux-boot-protocol-contract)), since Linux picks that mode by itself only under a
+  hypervisor it recognizes. Without interrupt remapping, a device interrupt (an MSI or an IOAPIC entry) carries only 8
   destination bits, so in Linux's default cluster mode it couldn't reach a CPU whose x2APIC ID is 8 or more. For the
   same reason, every root CPU's x2APIC ID must be below 255, Linux's limit without interrupt remapping: in physical
   mode, the 8-bit destination 255 is the broadcast, so no single CPU can have that ID. hv refuses to start on a

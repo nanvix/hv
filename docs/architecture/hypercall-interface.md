@@ -79,13 +79,14 @@ sequenceDiagram
 | Class | Calls |
 |---|---|
 | Partitions | Create, delete, get and set properties, finalize |
-| Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls). With the large-page flag, a map, unmap, or protect rep covers a 2 MiB page instead of a 4 KiB one |
+| Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls) |
 | VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE, APIC) |
 | Translation and events | `TranslateGva`; assert an interrupt or inject an event |
 | Policy | Set each VP's CPUID policy, and the partition's MSR policy |
 | Diagnostics | `LogRead`, `Stats` |
 
-All of them are root-only.
+All of them are root-only. With the large-page flag, a map, unmap, or protect rep covers a 2 MiB page instead of a
+4 KiB one ([memory](memory.md#child-ram-pinning-and-mapping)).
 
 ## Privilege model
 
@@ -176,8 +177,8 @@ flowchart TD
 
 ## Tearing down a child
 
-`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it's refused,
-without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
+`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it fails with
+`OBJECT_IN_USE`, without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
 
 ```mermaid
 sequenceDiagram
