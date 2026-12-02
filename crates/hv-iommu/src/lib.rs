@@ -17,6 +17,7 @@ pub mod caps;
 pub mod command;
 pub mod context;
 pub mod descriptor;
+pub mod domain;
 pub mod fault;
 pub mod mem;
 pub mod qi;

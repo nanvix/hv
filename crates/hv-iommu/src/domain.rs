@@ -1,0 +1,243 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's identity domain (docs/PLAN.md §4.2, §4.5): the second-stage tables that every
+//! device of the root uses on every unit. They map each frame that the root may reach to itself,
+//! for reading and writing, and nothing else, so DMA never reaches hv's frames. hv builds them on
+//! hv-paging's engine.
+
+use crate::second_stage::{Rights, SecondStage};
+use crate::tables::OutOfMemory;
+use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::PageTable;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::second_stage::proofs::lemma_walk;
+#[cfg(verus_only)]
+use hv_hwspec::addr::{Perms, PhysMem};
+#[cfg(verus_only)]
+use hv_hwspec::vtd::{VtdCaps, ss_walk_from};
+#[cfg(verus_only)]
+use hv_paging::table::spec::{agrees, low};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The identity domain's tables, in `table`, with frames for them from `alloc`.
+pub struct Domain<M: TableMem, A: FrameAlloc> {
+    table: PageTable<SecondStage, M>,
+    alloc: A,
+}
+
+/// The rights of every page of the domain.
+fn rw() -> (r: Rights)
+    ensures
+        r == spec::rw(),
+{
+    Rights { read: true, write: true }
+}
+
+impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+    /// The tables are well formed, with 4 levels and frames from the allocator, and every page
+    /// that they map translates its addresses to themselves, readably and writably.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.table.wf()
+        &&& self.table.spec_levels() == 4
+        &&& self.table.spec_max_phys() <= 0x1_0000_0000_0000
+        &&& self.alloc.inv()
+        &&& self.table.frames() <= self.alloc.used()
+        &&& forall|v: u64| #[trigger] spec::identity(self.table@(v), v)
+    }
+
+    /// The frames that the domain maps, each to itself.
+    pub closed spec fn mapped(&self) -> Set<nat> {
+        Set::<nat>::range(0, spec::FRAMES).filter(|f: nat| self.table@(spec::frame_addr(f)) is Some)
+    }
+
+    pub closed spec fn spec_root(&self) -> u64 {
+        self.table.spec_root()
+    }
+
+    pub closed spec fn spec_max_leaf(&self) -> u64 {
+        self.table.spec_max_leaf()
+    }
+
+    pub closed spec fn spec_max_phys(&self) -> u64 {
+        self.table.spec_max_phys()
+    }
+
+    /// The memory of the tables.
+    pub closed spec fn contents(&self) -> Map<u64, Seq<u64>> {
+        self.table.contents()
+    }
+
+    /// An empty domain whose tables live in `mem`, which holds no frame yet, with frames from
+    /// `alloc` below `max_phys`, and pages of up to `max_leaf` levels: 1 GiB pages at 3, 2 MiB
+    /// pages at 2, and 4 KiB pages only at 1.
+    pub fn new(mem: M, alloc: A, max_leaf: u64, max_phys: u64) -> (r: Result<Self, OutOfMemory>)
+        requires
+            mem.inv(),
+            mem.contents().dom() == Set::<u64>::empty(),
+            alloc.inv(),
+            1 <= max_leaf <= 3,
+            max_phys <= 0x1_0000_0000_0000,
+        ensures
+            r matches Ok(d) ==> {
+                &&& d.wf()
+                &&& d.mapped() == Set::<nat>::empty()
+                &&& d.spec_max_leaf() == max_leaf
+                &&& d.spec_max_phys() == max_phys
+            },
+    {
+        let mut alloc = alloc;
+        match PageTable::new(mem, &mut alloc, 4, max_leaf, max_phys) {
+            Ok(table) => {
+                let d = Domain { table, alloc };
+                proof {
+                    assert(d.mapped() =~= Set::<nat>::empty());
+                }
+                Ok(d)
+            },
+            Err(_) => Err(OutOfMemory),
+        }
+    }
+
+    /// The root of the tables, for the context entries.
+    pub fn root(&self) -> (root: u64)
+        ensures
+            root == self.spec_root(),
+    {
+        self.table.root()
+    }
+
+    /// Maps the `pages` frames from frame `start` on, at least one, which it doesn't map yet,
+    /// each to itself, with 1 GiB and 2 MiB pages where their alignment allows. If it runs out of
+    /// frames for tables, it may have mapped some of them, and the domain is unusable.
+    pub fn map(&mut self, start: u64, pages: u64) -> (r: Result<(), OutOfMemory>)
+        requires
+            old(self).wf(),
+            1 <= pages,
+            (start + pages) * 0x1000 <= old(self).spec_max_phys(),
+            forall|f: nat| start <= f < start + pages ==> !old(self).mapped().contains(f),
+        ensures
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).spec_max_leaf() == old(self).spec_max_leaf(),
+            final(self).spec_max_phys() == old(self).spec_max_phys(),
+            r is Ok ==> final(self).wf(),
+            r is Ok ==> final(self).mapped() == old(self).mapped() + spec::frames(
+                start as nat,
+                pages as nat,
+            ),
+    {
+        let va = start * 0x1000;
+        let ghost pre = self.table@;
+        proof {
+            assert(low(va) == va) by (bit_vector)
+                requires
+                    va < 0x1_0000_0000_0000u64,
+            ;
+            assert forall|v: u64|
+                low(va) <= #[trigger] low(v) < low(va) + pages * 0x1000 implies pre(v) is None by {
+                proofs::lemma_frame_of(v);
+                let f = low(v) / 0x1000;
+                proofs::lemma_walk_page(
+                    self.table.contents(),
+                    self.table.spec_root(),
+                    4,
+                    v,
+                    spec::frame_addr(f),
+                    1,
+                );
+                assert(start <= f < start + pages) by (nonlinear_arith)
+                    requires
+                        f == low(v) / 0x1000,
+                        start * 0x1000 <= low(v) < (start + pages) * 0x1000,
+                ;
+                assert(!self.mapped().contains(f));
+            }
+        }
+        let r = self.table.map_range(&mut self.alloc, va, va, pages, rw());
+        if r.is_err() {
+            return Err(OutOfMemory);
+        }
+        proof {
+            assert forall|v: u64| #[trigger] spec::identity(self.table@(v), v) by {
+                if !(low(va) <= low(v) < low(va) + pages * 0x1000) {
+                    assert(spec::identity(old(self).table@(v), v));
+                }
+            }
+            assert forall|f: nat| #[trigger]
+                self.mapped().contains(f) == (old(self).mapped() + spec::frames(
+                    start as nat,
+                    pages as nat,
+                )).contains(f) by {
+                if f < spec::FRAMES {
+                    proofs::lemma_frame_addr(f);
+                    let a = spec::frame_addr(f);
+                    assert((low(va) <= low(a) < low(va) + pages * 0x1000) == (start <= f < start
+                        + pages)) by (nonlinear_arith)
+                        requires
+                            low(va) == start * 0x1000,
+                            low(a) == f * 0x1000,
+                    ;
+                }
+            }
+            assert(self.mapped() =~= old(self).mapped() + spec::frames(start as nat, pages as nat));
+        }
+        Ok(())
+    }
+
+    /// A unit that reads the tables from physical memory `pm`, with capabilities `caps`, finds
+    /// for each address below 2^48 the translation to itself, with read and write permission, if
+    /// the domain maps its frame, and none otherwise (§3.7). Its pages are of sizes that the unit
+    /// supports, below 2^HAW.
+    pub proof fn lemma_hardware(&self, pm: PhysMem, caps: VtdCaps, addr: u64)
+        requires
+            self.wf(),
+            agrees(pm, self.contents()),
+            12 <= caps.haw <= 52,
+            self.spec_max_phys() <= 1u64 << caps.haw,
+            self.spec_max_leaf() >= 2 ==> caps.page_2m,
+            self.spec_max_leaf() >= 3 ==> caps.page_1g,
+            addr < 0x1_0000_0000_0000,
+        ensures
+            match ss_walk_from(pm, caps, addr, 4, self.spec_root() | 1, Perms::all()) {
+                None => !self.mapped().contains(addr as nat / 0x1000),
+                Some(t) => {
+                    &&& self.mapped().contains(addr as nat / 0x1000)
+                    &&& t.perms == (Perms { read: true, write: true, execute: false })
+                    &&& t.page | t.size.offset(addr) == addr
+                },
+            },
+    {
+        lemma_walk(&self.table, pm, caps, addr);
+        proofs::lemma_frame_of(addr);
+        let f = low(addr) / 0x1000;
+        assert(low(addr) == addr) by (bit_vector)
+            requires
+                addr < 0x1_0000_0000_0000u64,
+        ;
+        proofs::lemma_walk_page(
+            self.table.contents(),
+            self.table.spec_root(),
+            4,
+            addr,
+            spec::frame_addr(f),
+            1,
+        );
+        if let Some(leaf) = self.table@(addr) {
+            assert(spec::identity(self.table@(addr), addr));
+            proofs::lemma_walk_level(self.table.contents(), self.table.spec_root(), 4, addr);
+            proofs::lemma_page_offset(leaf.addr, addr, leaf.level as nat);
+        }
+    }
+}
+
+} // verus!
