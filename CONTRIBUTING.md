@@ -92,7 +92,7 @@ non-trivial reasoning into lemmas, so that executable signatures stay readable.
 - The tests you added or touched.
 
 `cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these, and CI runs them on every pull request
-([docs/ci.md](docs/ci.md)).
+that's ready for review ([docs/ci.md](docs/ci.md)).
 
 ## Never commit
 Secrets, disk images, ISOs, firmware, packages, archives, or build outputs.

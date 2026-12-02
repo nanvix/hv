@@ -10,6 +10,12 @@ checks run on a development machine.
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main` | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+
+Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
+ready for review runs them. `main` requires the six checks of `ci.yml` and resolved review conversations.
+`linux-artifacts` isn't required: its path filter keeps it from running on most pull requests, and a required check
+that never runs blocks the merge.
 
 The jobs of `ci.yml`:
 
@@ -20,9 +26,16 @@ The jobs of `ci.yml`:
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
 | `test` | `cargo xtask test` | The host tests pass |
-| `verify` | `cargo xtask verify` | Verus verifies every verified crate |
+| `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
-A new push to a pull request cancels the run that it supersedes; runs on `main` always complete.
+A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
+own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
+group would drop the runs of merges that land close together.
+
+`verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
+"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify` once with each of the Z3 seeds 1, 2,
+and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
+(`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image from `docker/` (see
 [docker/README.md](../docker/README.md)), and uploads `target/images/` as the `linux-artifacts` artifact, kept for 7
@@ -48,10 +61,13 @@ cargo xtask build
 cargo xtask test
 cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 ```
 
 CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, and `HV_QEMU_DIR`; set them to use other
 installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that `tools/versions.toml` pins.
+CI leaves Verus at one solver thread per CPU; on a shared machine, `HV_VERUS_THREADS=<n>` or `--threads <n>` limits
+it.
 
 The Linux-artifact job builds the image with the `docker build` command in `docker/README.md`; the xtask Docker
 commands (`cargo xtask rpms` and `cargo xtask images`) will drive it.
