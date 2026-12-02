@@ -25,7 +25,7 @@ fn block() -> Block {
     // SAFETY: the test never hands the filter or the block to a processor.
     unsafe {
         let filter = Filter::new(bitmaps, 0x30_0000);
-        Block::new(&caps, host(), 0x40_0000, &filter)
+        Block::new(&caps, host(), 0x40_0000, &filter, false)
     }
 }
 

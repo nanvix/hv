@@ -189,7 +189,7 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
     &&& new.filter == old.filter && new.timer == old.timer
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
-    &&& new.cpu == old.cpu && new.launched == old.launched
+    &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
 }
 
 impl Block {
@@ -263,6 +263,7 @@ impl Block {
                 None => None,
             },
             launched: self.launched,
+            child: self.child,
         }
     }
 }
