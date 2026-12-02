@@ -19,3 +19,4 @@ pub mod cr;
 pub mod msr;
 pub mod port;
 pub mod segment;
+pub mod vmx;
