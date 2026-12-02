@@ -43,6 +43,31 @@ pub fn read_tsc() -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// Reads the time-stamp counter in program order: after every earlier instruction has executed
+/// and every earlier load is globally visible, and before any later instruction starts (SDM Vol.
+/// 2B, RDTSC: `lfence` before and after it). It isn't `nomem`, so the compiler doesn't move memory
+/// accesses across it either.
+#[verifier::external_body]
+pub fn read_tsc_ordered() -> u64
+    opens_invariants none
+    no_unwind
+{
+    let (low, high): (u32, u32);
+    // SAFETY: `lfence` only orders the processor's instructions, and `rdtsc` only reads the
+    // time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            "lfence",
+            out("eax") low,
+            out("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
 /// Tells the processor that it's in a spin-wait loop. That saves power, lets a sibling hardware
 /// thread run, avoids the memory-order machine clear when the loop ends, and lets a hypervisor
 /// below hv see the spin (pause-loop exiting).
