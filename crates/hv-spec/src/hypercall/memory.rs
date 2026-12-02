@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Memory hypercalls (§4.5, §4.8), one frame at a time, as the reps of rep calls: deposit and
-//! withdraw a frame.
+//! Memory hypercalls (§4.5, §4.8), one frame or guest frame at a time, as the reps of rep calls:
+//! deposit and withdraw a frame, and map and unmap a guest frame.
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -62,6 +62,80 @@ pub open spec fn withdraw(s: State, f: Frame) -> State {
             },
         ),
         ..s
+    }
+}
+
+/// The guest frames that hv can map are below it: the guest-physical address width that hv
+/// supports. hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn max_gfn() -> nat {
+    arbitrary::<spec_fn(nat) -> nat>()(0)
+}
+
+/// Mapping guest frame `g` of child `p` to frame `f` with rights `perms`: `g` is a mappable
+/// guest frame that isn't mapped yet, and `f` is root-owned RAM (§4.5) and no run page.
+pub open spec fn map_valid(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms) -> bool {
+    &&& s.is_child(p)
+    &&& perms.wf()
+    &&& g < max_gfn()
+    &&& !s.aspace(p).contains_key(g)
+    &&& s.frames.contains_key(f)
+    &&& s.frames[f] is Root
+    &&& !s.in_run_page(f)
+}
+
+/// Mapping shares the frame with the child (§4.5). The root keeps its access to it, from its
+/// CPUs and its devices alike. Adding a translation needs no invalidation.
+pub open spec fn map(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms) -> State {
+    State {
+        frames: s.frames.insert(f, FrameState::Shared { child: p }),
+        ..s.with_partition(
+            p,
+            Partition {
+                aspace: s.aspace(p).insert(g, Mapping { frame: f, perms }),
+                ..s.partitions[p]
+            },
+        )
+    }
+}
+
+/// Guest frame `g` of child `p` is mapped, so it can be unmapped or protected.
+pub open spec fn unmap_valid(s: State, p: PartitionId, g: Gfn) -> bool {
+    s.is_child(p) && s.aspace(p).contains_key(g)
+}
+
+/// Device domain `d` belongs to partition `p`.
+pub open spec fn owned_by(s: State, d: DomainId, p: PartitionId) -> bool {
+    s.domains.contains_key(d) && s.domains[d].owner == p
+}
+
+/// The device domains after `update` applies to partition `p`'s domains.
+pub open spec fn update_domains(
+    s: State,
+    p: PartitionId,
+    update: spec_fn(Map<Gfn, Mapping>) -> Map<Gfn, Mapping>,
+) -> Map<DomainId, Domain> {
+    Map::new(
+        s.domains.dom(),
+        |d: DomainId|
+            if s.domains[d].owner == p {
+                Domain { map: update(s.domains[d].map), ..s.domains[d] }
+            } else {
+                s.domains[d]
+            },
+    )
+}
+
+/// Unmapping guest frame `g` from child `p` returns its frame to the root (§4.5, T4). Before it
+/// returns, hv removes the translation from the child's address space and device domains, gives
+/// the child the next generation, has every CPU running the child flush (the NMI kick and ack),
+/// and drains the IOTLBs. Other CPUs flush when they next dispatch the child.
+pub open spec fn unmap(s: State, p: PartitionId, g: Gfn) -> State {
+    State {
+        frames: s.frames.insert(s.aspace(p)[g].frame, FrameState::Root),
+        domains: update_domains(s, p, |m: Map<Gfn, Mapping>| m.remove(g)),
+        iotlb: s.iotlb.filter(|e: IotlbEntry| !(owned_by(s, e.domain, p) && e.gfn == g)),
+        ..s.shrunk(p, s.aspace(p).remove(g))
     }
 }
 
