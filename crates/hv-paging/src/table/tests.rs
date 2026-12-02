@@ -328,9 +328,7 @@ fn map_table_fails_without_a_table_and_changes_nothing() {
     let failed = Err(Error::OutOfMemory);
     assert_eq!(t.map_table(&mut a, 0x40_0000, 2, 0x40_0000, 0), failed);
     assert_eq!(t.lookup(0x40_0000), None);
-    t.prune(&mut a, 0x40_0000);
-    assert_eq!(t.mem.frames.len(), 1);
-    assert_eq!(a.released.len(), 2);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 2));
 }
 
 #[test]
@@ -445,11 +443,9 @@ fn prune_gives_back_the_tables_that_map_nothing() {
 }
 
 #[test]
-fn prune_undoes_a_failed_map() {
+fn a_map_that_fails_adds_no_table() {
     let (mut t, mut a) = table(3);
     assert_eq!(t.map(&mut a, 0x1000, 1, 0x1000, 0), Err(Error::OutOfMemory));
-    assert_eq!(t.mem.frames.len(), 3);
-    t.prune(&mut a, 0x1000);
     assert_eq!((t.mem.frames.len(), a.released.len()), (1, 2));
     t.map(&mut a, 0x20_0000, 2, 0x20_0000, 0).unwrap();
     assert_eq!(t.lookup(0x3f_ffff), leaf(0x20_0000, 2, 0));

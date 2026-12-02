@@ -317,4 +317,11 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     }
 }
 
+impl Reserve {
+    /// The frames that the reserve holds, in the order that it took them.
+    pub(super) open spec fn held(&self) -> Seq<u64> {
+        self.frames@.subrange(0, self.len as int)
+    }
+}
+
 } // verus!

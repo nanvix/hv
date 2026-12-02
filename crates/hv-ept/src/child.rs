@@ -356,9 +356,9 @@ impl<M: TableMem> ChildEpt<M> {
     }
 
     /// Maps guest frame `gfn`, which isn't mapped, to host frame `frame` with `rights`, which
-    /// include read. The tables that it adds come from `alloc`. It fails with `NoMemory`, and the
-    /// translations are unchanged, if `alloc` runs out, which gives back the tables that it
-    /// added, or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
+    /// include read. The tables that it adds come from `alloc`, which it takes them all from
+    /// before it links any. It fails with `NoMemory`, and changes nothing, if `alloc` runs out,
+    /// or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
     pub fn map<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -381,6 +381,9 @@ impl<M: TableMem> ChildEpt<M> {
                 Page { frame: frame as nat, rights },
             ),
             r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
             frame >= old(self).max_frame() ==> r is Err,
     {
         if frame >= self.table.max_phys() / 0x1000 {
@@ -392,7 +395,6 @@ impl<M: TableMem> ChildEpt<M> {
             proofs::lemma_gpa(gfn);
         }
         if self.table.map(alloc, gpa, 1, frame * 0x1000, a).is_err() {
-            self.table.prune(alloc, gpa);
             return Err(NoMemory);
         }
         self.pages = Ghost(self.pages@.insert(gfn as nat, Page { frame: frame as nat, rights }));
@@ -508,8 +510,8 @@ impl<M: TableMem> ChildEpt<M> {
     /// Maps the 512 guest frames from `gfn`, none of which is mapped, to the 512 host frames from
     /// `frame`, with `rights`, which include read, as one large page: `gfn` and `frame` are
     /// multiples of 512. The tables that it adds come from `alloc`, the one that holds the large
-    /// page's 4 KiB leaves included. It fails with `NoMemory`, and the translations are unchanged,
-    /// if `alloc` runs out, which gives back the tables that it added, or if the host frames reach
+    /// page's 4 KiB leaves included, which it takes them all from before it links any. It fails
+    /// with `NoMemory`, and changes nothing, if `alloc` runs out, or if the host frames reach
     /// 2^MAXPHYADDR, where the EPT can't reach them.
     pub fn map_large<A: FrameAlloc>(
         &mut self,
@@ -544,6 +546,9 @@ impl<M: TableMem> ChildEpt<M> {
             r is Err ==> final(self).view() == old(self).view() && final(self).large() == old(
                 self,
             ).large(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
             frame + 512 > old(self).max_frame() ==> r is Err,
     {
         let frames = self.table.max_phys() / 0x1000;
@@ -559,18 +564,48 @@ impl<M: TableMem> ChildEpt<M> {
         // No table is in the way, since the guest frames are unmapped and the tables pruned, so
         // the engine fails only when `alloc` runs out; its contract doesn't say so, and either
         // failure is reported as `NoMemory`.
-        let mapped = if self.large_leaves {
-            self.table.map(alloc, gpa, 2, frame * 0x1000, a)
+        let ghost pages = self.pages@.union_prefer_right(
+            spec::large_pages(gfn as nat, frame as nat, rights),
+        );
+        let ghost large = self.large@.insert(gfn as nat);
+        if self.large_leaves {
+            if self.table.map(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
         } else {
-            self.table.map_table(alloc, gpa, 2, frame * 0x1000, a)
-        };
-        if mapped.is_err() {
-            self.table.prune(alloc, gpa);
-            return Err(NoMemory);
+            if self.table.map_table(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_index_1(x);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
         }
-        let ghost pages = spec::large_pages(gfn as nat, frame as nat, rights);
-        self.pages = Ghost(self.pages@.union_prefer_right(pages));
-        self.large = Ghost(self.large@.insert(gfn as nat));
+        self.pages = Ghost(pages);
+        self.large = Ghost(large);
         proof {
             assert(!old(self).large@.contains(gfn as nat)) by {
                 assert(!old(self).view().contains_key(gfn as nat));
@@ -583,18 +618,6 @@ impl<M: TableMem> ChildEpt<M> {
             }) by {
                 proofs::lemma_large_base(g, gfn as nat);
                 proofs::lemma_large_base(spec::large_base(g), gfn as nat);
-            }
-            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
-                self.pages@,
-                self.large@,
-                self.large_leaves,
-                self.guest_pat,
-                x,
-            ) by {
-                proofs::lemma_same_large(x, gfn);
-                proofs::lemma_index_1(x);
-                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
-                proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
             }
         }
         Ok(())

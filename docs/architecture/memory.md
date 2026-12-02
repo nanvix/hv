@@ -99,15 +99,18 @@ Every page is write-back. The child's PAT combines with that type only on proces
 IPAT is set and every access is write-back, because a child's uncached alias of the root's write-back mapping
 wouldn't stay coherent ([ABI](../abi.md), "Memory").
 
-The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
-unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
-space that maps nothing holds only its root table, which deleting the partition returns, and no call does more
-than a fixed amount of work. What's verified: the address space's view, guest frame to host frame and rights,
-changes exactly as each call says; no table but the root is ever empty between calls; and the pool's accounting
-changes only by the tables that come and go. Both forms of a large page translate every guest-physical address
-alike through hardware's walk, to the same host address with the same rights and memory type; only the size of
-what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what processors
-cache: the partition's generation and the shootdown do (below).
+The tables are child metadata in hv's pool. A mapping takes every table that it needs from the pool before it
+links any, so a mapping that runs out of pool frames changes nothing, and an unmapping gives back the tables
+that it leaves empty. A table thus leaves the EPT only in an unmapping, and the hypercall that unmaps
+invalidates the partition's translations (below) before the pool can hand the frame out again: processors may
+cache a pointer to a table even when none of its entries is present. So an address space that maps nothing holds
+only its root table, which deleting the partition returns, and no call does more than a fixed amount of work.
+What's verified: the address space's view, guest frame to host frame and rights, changes exactly as each call
+says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
+accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
+address alike through hardware's walk, to the same host address with the same rights and memory type; only the
+size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what
+processors cache: the partition's generation and the shootdown do (below).
 
 A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
 `hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
