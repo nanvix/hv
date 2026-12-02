@@ -201,23 +201,27 @@ pub open spec fn ss_walk_from(
     }
 }
 
+/// The input-address width of second-stage translation with context entry `ctx`:
+/// min(MGAW, AGAW), where the adjusted guest address width AGAW is 30 + 9 * AW (§3.7, §9.3).
+pub open spec fn input_width(caps: VtdCaps, ctx: ContextEntry) -> u64 {
+    let agaw = (30 + 9 * context_aw(ctx)) as u64;
+    if caps.mgaw < agaw {
+        caps.mgaw
+    } else {
+        agaw
+    }
+}
+
 /// The translation of an untranslated request to `addr` from a device with context entry
 /// `ctx`, or `None` if the request is blocked (§3.7, §3.9; Table 30: LGN.1.1, LGN.1.3, LSS.2).
 /// Pass-through maps each address below 2^HAW to itself. Otherwise the address must be below
-/// 2^min(MGAW, AGAW), and translation starts at the second-stage pointer with AW + 2 levels.
+/// 2^input_width, and translation starts at the second-stage pointer with AW + 2 levels.
 pub open spec fn ss_translate(
     mem: PhysMem,
     caps: VtdCaps,
     ctx: ContextEntry,
     addr: DmaAddr,
 ) -> Option<SsTranslation> {
-    let aw = context_aw(ctx);
-    let agaw = (30 + 9 * aw) as u64;
-    let width = if caps.mgaw < agaw {
-        caps.mgaw
-    } else {
-        agaw
-    };
     let identity = Perms { read: true, write: true, execute: false };
     if context_tt(ctx) == 2 {
         if addr >> caps.haw == 0 {
@@ -231,10 +235,10 @@ pub open spec fn ss_translate(
         } else {
             None
         }
-    } else if addr >> width != 0 {
+    } else if addr >> input_width(caps, ctx) != 0 {
         None
     } else {
-        ss_walk_from(mem, caps, addr, (aw + 2) as nat, ctx.lo, Perms::all())
+        ss_walk_from(mem, caps, addr, (context_aw(ctx) + 2) as nat, ctx.lo, Perms::all())
     }
 }
 
