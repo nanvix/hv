@@ -87,4 +87,38 @@ pub open spec fn mapping(m: Option<(u64, Access)>) -> Option<Mapping> {
     }
 }
 
+/// A read of hv's log `log` (its kept bytes and the number of bytes ever logged) from stream
+/// position `position` into `before[at..]` returned `r` (the next position, the bytes lost, and
+/// the length) and left `after`: the bytes from `position` clamped to the kept ones, as many as
+/// fit (`hv_console::ring::LogRing::read`).
+pub open spec fn log_read(
+    log: (Seq<u8>, u64),
+    position: u64,
+    before: Seq<u8>,
+    at: nat,
+    after: Seq<u8>,
+    r: (u64, u64, usize),
+) -> bool {
+    let (kept, written) = log;
+    let oldest = written - kept.len();
+    let first = if position < oldest {
+        oldest
+    } else if position > written {
+        written as int
+    } else {
+        position as int
+    };
+    let (next, lost, length) = r;
+    &&& kept.len() <= written
+    &&& length == vstd::math::min(written - first, before.len() - at)
+    &&& next == first + length
+    &&& lost == if position < first {
+        first - position
+    } else {
+        0
+    }
+    &&& after == before.take(at as int) + kept.subrange(first - oldest, first - oldest + length)
+        + before.skip(at + length)
+}
+
 } // verus!

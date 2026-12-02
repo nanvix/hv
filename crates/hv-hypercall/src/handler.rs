@@ -13,13 +13,20 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
-use hv_spec::hypercall::{Call, Output, Rep};
+use hv_spec::hypercall::{Call, Output, Rep, StatsScope, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
 use hv_spec::state::State;
+
+use crate::page::Page;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -296,6 +303,64 @@ pub trait MemoryCalls: Model {
                         Output::Mapping { mapping: spec::mapping(m) },
                     ),
                     Err(status) => spec::rep_failed(pre@, pre@, rep, status),
+                }
+            }),
+    ;
+}
+
+/// The diagnostics calls' sources (class 5): hv's log, and its counters.
+pub trait DiagCalls: Model {
+    /// hv's log as the ring keeps it: its last bytes, oldest first, and the number of bytes ever
+    /// logged.
+    spec fn log(&self) -> (Seq<u8>, u64);
+
+    /// Reads the log into `out` from index `at` on, as many bytes as fit: from stream position
+    /// `position`, or from the oldest byte kept if the ring overwrote `position`, and nothing if
+    /// `position` is past the end. Returns the position after the bytes read, how many bytes the
+    /// ring overwrote from `position` on, and how many it read.
+    fn log_read(&self, position: u64, out: &mut Page, at: usize) -> (r: (u64, u64, usize))
+        requires
+            at <= PAGE_SIZE,
+        ensures
+            spec::log_read(self.log(), position, old(out)@, at as nat, final(out)@, r),
+    ;
+
+    /// hv's counters.
+    fn hv_stats(&self) -> HvStats;
+
+    /// The counters of child `partition`.
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<
+        PartitionStats,
+        Status,
+    >)
+        requires
+            self.refines(pre@),
+            inv(pre@),
+        ensures
+            ({
+                let call = Call::Stats {
+                    scope: StatsScope::Partition { partition: partition as nat },
+                };
+                match r {
+                    Ok(_) => valid(pre@, call),
+                    Err(status) => spec::simple_failed(pre@, pre@, call, status),
+                }
+            }),
+    ;
+
+    /// The counters of VP `vp` of child `partition`.
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> (r: Result<VpStats, Status>)
+        requires
+            self.refines(pre@),
+            inv(pre@),
+        ensures
+            ({
+                let scope = StatsScope::Vp {
+                    vp: VpRef { partition: partition as nat, index: vp as nat },
+                };
+                match r {
+                    Ok(_) => valid(pre@, Call::Stats { scope }),
+                    Err(status) => spec::simple_failed(pre@, pre@, Call::Stats { scope }, status),
                 }
             }),
     ;

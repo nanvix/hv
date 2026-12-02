@@ -11,6 +11,7 @@
 
 #![no_std]
 
+pub mod call;
 pub mod control;
 pub mod handler;
 pub mod page;
