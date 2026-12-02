@@ -77,6 +77,7 @@ pub unsafe fn info(zero_page: usize) -> Result<Info, &'static str> {
         // SAFETY: the loader passed a command line in mapped memory, or none.
         cmdline: unsafe { super::c_string(cmdline as usize) }?,
         memory,
+        module: None,
     })
 }
 
