@@ -56,7 +56,7 @@ the devices that hv drives, specified with `external_body`.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_iommu::regs::Mmio` | `crates/hv-iommu/src/regs.rs` | Volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps them uncached; outside `verus!` | Review against VT-d §11.2; QEMU scenarios once hv maps the units |
+| `hv_iommu::regs` | `crates/hv-iommu/src/regs.rs` | `Mmio`, the `Bus` that the wrappers below use on hardware, outside `verus!`: volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps them uncached | Review against VT-d §11.2; QEMU scenarios once hv maps the units |
 | `hv_iommu::regs::Regs::new` | `crates/hv-iommu/src/regs.rs` | Takes a unit over: assumes that firmware hands it over with no command in progress, and keeps GSTS_REG's enables for hv's commands to repeat | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
 | `hv_iommu::regs::Regs::ver` | `crates/hv-iommu/src/regs.rs` | Reads VER_REG, the model's version register | Review against VT-d §11.4.1; host tests |
 | `hv_iommu::regs::Regs::cap` | `crates/hv-iommu/src/regs.rs` | Reads CAP_REG, the model's capability register | Review against VT-d §11.4.2; host tests |
