@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The HPET table layout (IA-PC HPET Specification 1.0a Table 3).
 use super::Hpet;
 use crate::bytes::spec::*;

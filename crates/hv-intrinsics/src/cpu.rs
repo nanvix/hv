@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, and halting: `cpuid`, `rdtsc`, `pause`, and `hlt` (SDM
-//! Vol. 2).
+//! Processor identification, timing, spin-waiting, and halting: `cpuid`, `rdtsc`, `pause`, and
+//! `hlt` (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -43,8 +43,9 @@ pub fn read_tsc() -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// Tells the processor that it's in a spin-wait loop, which saves power and lets a sibling
-/// hardware thread run.
+/// Tells the processor that it's in a spin-wait loop. That saves power, lets a sibling hardware
+/// thread run, avoids the memory-order machine clear when the loop ends, and lets a hypervisor
+/// below hv see the spin (pause-loop exiting).
 #[verifier::external_body]
 pub fn pause()
     opens_invariants none
