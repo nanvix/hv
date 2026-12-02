@@ -9,6 +9,7 @@ mod acpi;
 mod boot;
 mod control;
 mod cpuid;
+mod dispatch;
 mod exceptions;
 mod ipi;
 mod msr;
@@ -45,6 +46,7 @@ pub const BSP: [&[Case]; 3] = [
         ("sipi", sipi::run),
         ("ipi", ipi::run),
         ("partitions", partitions::run),
+        ("dispatch", dispatch::run),
         ("sleep", sleep::run),
     ],
 ];
