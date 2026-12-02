@@ -3,7 +3,8 @@
 
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
-use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
+use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX};
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -13,7 +14,7 @@ use super::*;
 use crate::partition::TSC_OFFSET;
 use crate::ports::mock::{Cpus, Domain, RootMap, Space};
 use crate::ports::vps::MAX_VPS;
-use crate::ports::vps::mock::Directory;
+use crate::ports::vps::mock::{Directory, HIDDEN_LEAF};
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
@@ -103,6 +104,40 @@ fn msr_policy(p: u64, count: u32, reserved: u32, ranges: &[(u32, u32)]) -> Page 
     for (k, &(first, last)) in ranges.iter().enumerate() {
         put(&mut page, 16 + 8 * k, first.into(), 4);
         put(&mut page, 20 + 8 * k, last.into(), 4);
+    }
+    page
+}
+
+/// SET_VP_CPUID's input for VP `index` of child `p`: the count `count`, and `entries`, each a
+/// leaf, a subleaf, the flags, EAX, and the reserved field.
+fn vp_cpuid(p: u64, index: u32, count: u32, entries: &[(u32, u32, u32, u32, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, count.into(), 4);
+    for (k, &(leaf, subleaf, flags, eax, reserved)) in entries.iter().enumerate() {
+        for (off, value) in [
+            (0, leaf),
+            (4, subleaf),
+            (8, flags),
+            (12, eax),
+            (28, reserved),
+        ] {
+            put(&mut page, 16 + 32 * k + off, value.into(), 4);
+        }
+    }
+    page
+}
+
+/// GET_SUPPORTED_CPUID's input: the count `count`, the reserved field `reserved`, and `queries`,
+/// each a leaf and a subleaf.
+fn supported(count: u32, reserved: u32, queries: &[(u32, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, count.into(), 4);
+    put(&mut page, 4, reserved.into(), 4);
+    for (k, &(leaf, subleaf)) in queries.iter().enumerate() {
+        put(&mut page, 8 + 8 * k, leaf.into(), 4);
+        put(&mut page, 12 + 8 * k, subleaf.into(), 4);
     }
     page
 }
@@ -198,6 +233,94 @@ fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
         t.msr_policy_call(pre(), &msr_policy(1, 0, 0, &[])).0,
         code::INVALID_PARTITION_STATE
     );
+}
+
+#[test]
+fn set_vp_cpuid_refuses_malformed_or_duplicate_entries_and_features_that_hv_cannot_virtualize() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let ss = SUBLEAF_SIGNIFICANT;
+    let two = [(7, 0, ss, 0, 0), (7, 1, ss, 5, 0)];
+    let cases = [
+        (
+            vp_cpuid(1, 0, SET_CPUID_MAX + 1, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 0, 2, 0, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 0, 0, 0, 1)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 3, 0, 0, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 2, &[(7, 1, ss, 0, 0), (7, 1, ss, 5, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 2, &[(7, 0, 0, 0, 0), (7, 0, 0, 5, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(HIDDEN_LEAF, 0, 0, 0, 0)]),
+            code::CPUID_FEATURE_VALIDATION_ERROR,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(0xd, 0, ss, 1 << 17, 0)]),
+            code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+        ),
+        (vp_cpuid(2, 0, 0, &[]), code::INVALID_PARTITION_ID),
+        (vp_cpuid(1, 1, 0, &[]), code::INVALID_VP_INDEX),
+        // The VP's first table takes a pool frame, and the pool has none.
+        (vp_cpuid(1, 0, 2, &two), code::INSUFFICIENT_MEMORY),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.cpuid_call(pre(), &page).0, status);
+    }
+    MemoryCalls::begin_reps(&mut t, pre());
+    assert_eq!(MemoryCalls::deposit(&mut t, pre(), 0x50).0, Ok(()));
+    MemoryCalls::end_reps(&mut t, pre());
+    // Only as many entries as the count says are read.
+    let malformed_third = [two[0], two[1], (1, 3, 0, 0, 1)];
+    assert_eq!(
+        t.cpuid_call(pre(), &vp_cpuid(1, 0, 2, &malformed_third)).0,
+        code::SUCCESS
+    );
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    assert_eq!(
+        t.cpuid_call(pre(), &vp_cpuid(1, 0, 0, &[])).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
+
+#[test]
+fn get_supported_cpuid_writes_16_bytes_of_results_per_query() {
+    let t = table(1);
+    let mut out = [0xff; PAGE_SIZE];
+    for page in [
+        supported(1, 1, &[]),
+        supported(SUPPORTED_CPUID_MAX + 1, 0, &[]),
+    ] {
+        let (status, length, _) = t.supported_cpuid_call(pre(), &page, &mut out);
+        assert_eq!((status, length), (code::INVALID_PARAMETER, 0));
+    }
+    let page = supported(2, 0, &[(7, 1), (0x4000_0000, 0), (3, 3)]);
+    let (status, length, _) = t.supported_cpuid_call(pre(), &page, &mut out);
+    assert_eq!((status, length), (code::SUCCESS, 32));
+    // The double supports a leaf's own number and subleaf, and nothing in the hypervisor range.
+    assert_eq!(out[..16], [7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(out[16..32], [0; 16]);
+    assert_eq!(out[32], 0xff);
 }
 
 #[test]

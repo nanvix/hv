@@ -8,34 +8,50 @@
 //! do.
 
 use hv_abi_verus::event::interrupt_type;
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
-use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
 #[cfg(verus_only)]
 use hv_abi_verus::{
-    event::call_code::ASSERT_INTERRUPT, policy::call_code::SET_MSR_POLICY, vp::call_code::CREATE_VP,
+    event::call_code::ASSERT_INTERRUPT,
+    policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
+    vp::call_code::CREATE_VP,
 };
 #[cfg(verus_only)]
-use hv_hypercall::call::spec::simple_ran;
+use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::{Page, read_u32, read_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
+use hv_spec::abi::decode::policy::{cpuid_entry_wf, cpuid_key};
+#[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, value};
+#[cfg(verus_only)]
+use hv_spec::abi::encode::{cpuid_results, le_bytes};
+use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
-use hv_spec::hypercall::{Call, Output};
+use hv_spec::hypercall::vp::cpuid_allowed;
+#[cfg(verus_only)]
+use hv_spec::hypercall::{Call, supported_cpuid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
+#[cfg(verus_only)]
+use hv_spec::state::CpuidKey;
 use hv_spec::state::State;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{range_at, result_status};
+use super::spec::{entry_at, query_at, range_at, result_bytes, result_status};
 use super::status;
 use crate::partition::{Error, Partitions};
+#[cfg(verus_only)]
+use crate::ports::spec::cpuid_of;
+use crate::ports::vps::CpuidEntry;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
 #[cfg(verus_keep_ghost)]
@@ -51,6 +67,80 @@ fn status_of(r: Result<(), Error>) -> (st: Status)
     match r {
         Ok(()) => code::SUCCESS,
         Err(e) => status(e),
+    }
+}
+
+/// The CPUID entry at index `k` of a SET_VP_CPUID input page `input`, or `None` if it sets a
+/// reserved field or flag, or a subleaf that isn't significant.
+fn read_entry(input: &Page, k: usize) -> (r: Option<CpuidEntry>)
+    requires
+        k < SET_CPUID_MAX,
+    ensures
+        r is Some == cpuid_entry_wf(input@, 16 + 32 * k),
+        r matches Some(e) ==> e@ == entry_at(input@, k as int) && (e.significant || e.subleaf == 0),
+{
+    let off = 16 + 32 * k;
+    let (subleaf, flags) = (read_u32(input, off + 4), read_u32(input, off + 8));
+    let significant = flags & cpuid_entry::SUBLEAF_SIGNIFICANT != 0;
+    if read_u32(input, off + 28) != 0 || flags & cpuid_entry::RESERVED != 0 || !significant
+        && subleaf != 0 {
+        return None;
+    }
+    let result = [
+        read_u32(input, off + 12),
+        read_u32(input, off + 16),
+        read_u32(input, off + 20),
+        read_u32(input, off + 24),
+    ];
+    Some(CpuidEntry { leaf: read_u32(input, off), subleaf, significant, result })
+}
+
+/// CPUID entries `a` and `b`, which set no subleaf that isn't significant, have the same key.
+fn same_key(a: &CpuidEntry, b: &CpuidEntry) -> (r: bool)
+    requires
+        a.significant || a.subleaf == 0,
+        b.significant || b.subleaf == 0,
+    ensures
+        r == (a@.0 == b@.0),
+{
+    a.leaf == b.leaf && a.significant == b.significant && a.subleaf == b.subleaf
+}
+
+/// Writes `v`, little-endian, to `page[off..off + 4]`.
+fn write_u32(page: &mut Page, off: usize, v: u32)
+    requires
+        off + 4 <= PAGE_SIZE,
+    ensures
+        final(page)@ == old(page)@.take(off as int) + le_bytes(v as nat, 4) + old(page)@.skip(
+            off + 4,
+        ),
+{
+    page[off] = v as u8;
+    page[off + 1] = (v >> 8u32) as u8;
+    page[off + 2] = (v >> 16u32) as u8;
+    page[off + 3] = (v >> 24u32) as u8;
+    proof {
+        proofs::lemma_le_u32_bytes(v);
+        assert(page@ =~= old(page)@.take(off as int) + le_bytes(v as nat, 4) + old(page)@.skip(
+            off + 4,
+        ));
+    }
+}
+
+/// Writes CPUID results `r` to `page[off..off + 16]`: EAX, EBX, ECX, and EDX.
+fn write_result(page: &mut Page, off: usize, r: [u32; 4])
+    requires
+        off + 16 <= PAGE_SIZE,
+    ensures
+        final(page)@ == old(page)@.take(off as int) + result_bytes(r) + old(page)@.skip(off + 16),
+{
+    let ghost before = page@;
+    write_u32(page, off, r[0]);
+    write_u32(page, off + 4, r[1]);
+    write_u32(page, off + 8, r[2]);
+    write_u32(page, off + 12, r[3]);
+    proof {
+        assert(page@ =~= before.take(off as int) + result_bytes(r) + before.skip(off + 16));
     }
 }
 
@@ -203,6 +293,186 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_ran(pre@, post@, call, r);
         }
         (status_of(r), post)
+    }
+
+    /// SET_VP_CPUID from input page `input`: the VP that the header names, and as many CPUID
+    /// entries after the header as the count at 12 says, up to `SET_CPUID_MAX`. An entry sets no
+    /// reserved field or flag, and no subleaf that isn't significant, and no two entries have the
+    /// same key.
+    pub fn cpuid_call(&mut self, pre: Ghost<State>, input: &Page) -> (r: (Status, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
+        ensures
+            final(self).refines(r.1@),
+            forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(SET_VP_CPUID) ==> simple_ran(
+                    pre@,
+                    r.1@,
+                    #[trigger] decode::policy::decode(i),
+                    r.0,
+                    Output::None,
+                ),
+    {
+        let count = read_u32(input, 12);
+        if count > SET_CPUID_MAX {
+            return (code::INVALID_PARAMETER, pre);
+        }
+        let empty = CpuidEntry { leaf: 0, subleaf: 0, significant: false, result: [0;4] };
+        let mut entries = [empty;SET_CPUID_MAX as usize];
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                count == le_u32(input@, 12),
+                k <= count <= SET_CPUID_MAX,
+                entries@.len() == SET_CPUID_MAX,
+                forall|j: int|
+                    #![trigger entries@[j]]
+                    0 <= j < k ==> {
+                        &&& entries@[j]@ == entry_at(input@, j)
+                        &&& cpuid_entry_wf(input@, 16 + 32 * j)
+                        &&& entries@[j].significant || entries@[j].subleaf == 0
+                    },
+                forall|a: int, b: int|
+                    #![trigger entries@[a], entries@[b]]
+                    0 <= a < b < k ==> entries@[a]@.0 != entries@[b]@.0,
+            decreases count - k,
+        {
+            let entry = match read_entry(input, k) {
+                Some(entry) => entry,
+                None => return (code::INVALID_PARAMETER, pre),
+            };
+            let mut j: usize = 0;
+            while j < k
+                invariant
+                    self.refines(pre@),
+                    count == le_u32(input@, 12),
+                    j <= k < count <= SET_CPUID_MAX,
+                    entries@.len() == SET_CPUID_MAX,
+                    entry@ == entry_at(input@, k as int),
+                    entry.significant || entry.subleaf == 0,
+                    forall|a: int|
+                        #![trigger entries@[a]]
+                        0 <= a < k ==> {
+                            &&& entries@[a]@ == entry_at(input@, a)
+                            &&& cpuid_entry_wf(input@, 16 + 32 * a)
+                            &&& entries@[a].significant || entries@[a].subleaf == 0
+                        },
+                    forall|a: int, b: int|
+                        #![trigger entries@[a], entries@[b]]
+                        0 <= a < b < k ==> entries@[a]@.0 != entries@[b]@.0,
+                    forall|a: int|
+                        #![trigger entries@[a]]
+                        0 <= a < j ==> entries@[a]@.0 != entry@.0,
+                decreases k - j,
+            {
+                if same_key(&entries[j], &entry) {
+                    proof {
+                        assert(entries@[j as int]@ == entry_at(input@, j as int));
+                    }
+                    return (code::INVALID_PARAMETER, pre);
+                }
+                j += 1;
+            }
+            entries[k] = entry;
+            k += 1;
+        }
+        let all: &[CpuidEntry] = &entries;
+        let entries = &all[..count as usize];
+        proof {
+            proofs::lemma_cpuid_entries(input@, all@, count as nat);
+            assert forall|k: int| 0 <= k < count implies #[trigger] cpuid_entry_wf(
+                input@,
+                16 + 32 * k,
+            ) by {
+                assert(all@[k]@ == entry_at(input@, k));
+            }
+            assert forall|a: int, b: int| 0 <= a < b < count implies #[trigger] cpuid_key(
+                input@,
+                16 + 32 * a,
+            ) != #[trigger] cpuid_key(input@, 16 + 32 * b) by {
+                assert(all@[a]@ == entry_at(input@, a) && all@[b]@ == entry_at(input@, b));
+            }
+        }
+        let (r, post) = self.set_vp_cpuid(read_u64(input, 0), read_u32(input, 8), entries, pre);
+        proof {
+            let v = decode::header_vp(input@);
+            let table = cpuid_of(entries@);
+            assert(entries@ == all@.take(count as int));
+            proofs::lemma_cpuid_refused(pre@, v, table, r);
+            proofs::lemma_ran(pre@, post@, Call::SetVpCpuid { vp: v, entries: table }, r);
+        }
+        (status_of(r), post)
+    }
+
+    /// GET_SUPPORTED_CPUID from input page `input`, into `output`: what hv can virtualize for as
+    /// many queries after the header as the count at 0 says, up to `SUPPORTED_CPUID_MAX`, each a
+    /// leaf and a subleaf; the reserved field at 4 must be zero. The output holds the results, 16
+    /// bytes each, in order.
+    pub fn supported_cpuid_call(&self, _pre: Ghost<State>, input: &Page, output: &mut Page) -> (r: (
+        Status,
+        usize,
+        Ghost<Output>,
+    ))
+        requires
+            forall|q: (nat, nat)| #[trigger] V::supported(q) == supported_cpuid(q),
+        ensures
+            r.1 <= PAGE_SIZE,
+            forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(GET_SUPPORTED_CPUID) ==> {
+                    &&& simple_ran(_pre@, _pre@, #[trigger] decode::policy::decode(i), r.0, r.2@)
+                    &&& simple_wrote(
+                        _pre@,
+                        i,
+                        decode::policy::decode(i),
+                        r.0,
+                        r.2@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    {
+        let count = read_u32(input, 0);
+        if read_u32(input, 4) != 0 || count > SUPPORTED_CPUID_MAX {
+            return (code::INVALID_PARAMETER, 0, Ghost(Output::None));
+        }
+        let ghost queries = Seq::new(count as nat, |k: int| query_at(input@, k));
+        let ghost results = Seq::new(count as nat, |k: int| supported_cpuid(queries[k]));
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                k <= count <= SUPPORTED_CPUID_MAX,
+                queries == Seq::new(count as nat, |k: int| query_at(input@, k)),
+                results == Seq::new(count as nat, |k: int| supported_cpuid(queries[k])),
+                forall|q: (nat, nat)| #[trigger] V::supported(q) == supported_cpuid(q),
+                output@.take(16 * k) == cpuid_results(results.take(k as int)),
+            decreases count - k,
+        {
+            let mut result = [[0u32;4];1];
+            self.get_supported_cpuid(
+                &[(read_u32(input, 8 + 8 * k), read_u32(input, 12 + 8 * k))],
+                &mut result,
+            );
+            let ghost before = output@;
+            write_result(output, 16 * k, result[0]);
+            proof {
+                proofs::lemma_cpuid_results_step(results, k as int, before, output@, result[0]);
+            }
+            k += 1;
+        }
+        proof {
+            proofs::lemma_cpuid_results_len(results);
+            assert(results.take(count as int) =~= results);
+            assert(queries =~= Seq::new(
+                count as nat,
+                |k: int| (le_u32(input@, 8 + 8 * k) as nat, le_u32(input@, 12 + 8 * k) as nat),
+            ));
+            hv_spec::env::proofs::lemma_pool_moves_refl(_pre@);
+        }
+        (code::SUCCESS, 16 * count as usize, Ghost(Output::Cpuid { results }))
     }
 }
 

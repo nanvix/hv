@@ -2,22 +2,25 @@
 // Licensed under the MIT License.
 
 use hv_hypercall::call::spec::simple_ran;
-use hv_spec::abi::decode::policy::msr_ranges;
+use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
+use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
+use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::explain::in_use;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::hypercall::vp::max_vps;
+use hv_spec::hypercall::partition::in_setup;
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::prim::{Frame, VpRef};
-use hv_spec::state::State;
+use hv_spec::state::{CpuidKey, State};
 use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
-use super::super::spec::{range_at, refused, result_status};
+use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::{Error, Reason};
-use crate::ports::spec::msr_set;
-use crate::ports::vps::MAX_VPS;
+use crate::ports::spec::{cpuid_of, msr_set};
+use crate::ports::vps::{CpuidEntry, MAX_VPS};
 
 verus! {
 
@@ -103,6 +106,45 @@ pub(super) proof fn lemma_create_refused(
     }
 }
 
+/// SetVpCpuid's refusals, as the table reports them, are `refused`'s.
+pub(super) proof fn lemma_cpuid_refused(
+    s: State,
+    v: VpRef,
+    table: Map<CpuidKey, (nat, nat, nat, nat)>,
+    r: Result<(), Error>,
+)
+    requires
+        r matches Err(Error::Invalid(reason)) ==> match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::State => s.is_child(v.partition)
+                && s.partitions[v.partition].phase is Finalized,
+            Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
+            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
+            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd,
+            _ => false,
+        },
+    ensures
+        r matches Err(Error::Invalid(reason)) ==> refused(
+            s,
+            Call::SetVpCpuid { vp: v, entries: table },
+            reason,
+        ),
+{
+    if let Err(Error::Invalid(reason)) = r {
+        let call = Call::SetVpCpuid { vp: v, entries: table };
+        assert(call->entries == table);
+        if reason is Cpuid || reason is CpuidXsave {
+            let key = choose|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+                    <==> reason is CpuidXsave);
+            assert(call->entries.contains_key(key));
+        }
+        assert(refused(s, call, reason));
+    }
+}
+
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
 /// page `p`, are the MSRs of the page's first `n` ranges.
 pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
@@ -117,6 +159,83 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
         lemma_msr_ranges(p, ranges, (n - 1) as nat);
         assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
     }
+}
+
+/// The CPUID table of the first `n` entries of `entries`, which are the first `n` entries of
+/// SET_VP_CPUID input page `p`, is the one that the page's first `n` entries give.
+pub(super) proof fn lemma_cpuid_entries(p: Seq<u8>, entries: Seq<CpuidEntry>, n: nat)
+    requires
+        n <= entries.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] entries[j]@ == entry_at(p, j),
+    ensures
+        cpuid_of(entries.take(n as int)) == cpuid_entries(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_cpuid_entries(p, entries, (n - 1) as nat);
+        assert(entries.take(n as int).drop_last() =~= entries.take(n - 1));
+    }
+}
+
+/// The bytes of `v`, lowest first, are hv-spec's 4 little-endian bytes of `v`.
+pub(super) proof fn lemma_le_u32_bytes(v: u32)
+    ensures
+        seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] == le_bytes(
+            v as nat,
+            4,
+        ),
+{
+    reveal_with_fuel(le_bytes, 5);
+    assert(v as u8 == (v % 256) as u8) by (bit_vector);
+    assert((v >> 8u32) as u8 == (v / 256 % 256) as u8) by (bit_vector);
+    assert((v >> 16u32) as u8 == (v / 256 / 256 % 256) as u8) by (bit_vector);
+    assert((v >> 24u32) as u8 == (v / 256 / 256 / 256 % 256) as u8) by (bit_vector);
+    assert(seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] =~= le_bytes(
+        v as nat,
+        4,
+    ));
+}
+
+/// GET_SUPPORTED_CPUID's results take 16 bytes each.
+pub(super) proof fn lemma_cpuid_results_len(results: Seq<(nat, nat, nat, nat)>)
+    ensures
+        cpuid_results(results).len() == 16 * results.len(),
+    decreases results.len(),
+{
+    if results.len() > 0 {
+        let r = results.last();
+        lemma_cpuid_results_len(results.drop_last());
+        lemma_le_bytes_len(r.0, 4);
+        lemma_le_bytes_len(r.1, 4);
+        lemma_le_bytes_len(r.2, 4);
+        lemma_le_bytes_len(r.3, 4);
+    }
+}
+
+/// An output page that starts with the first `k` results, once the bytes of results `r`, which are
+/// the next ones, are written after them, starts with the first `k + 1`.
+pub(super) proof fn lemma_cpuid_results_step(
+    results: Seq<(nat, nat, nat, nat)>,
+    k: int,
+    before: Seq<u8>,
+    after: Seq<u8>,
+    r: [u32; 4],
+)
+    requires
+        0 <= k < results.len(),
+        16 * k + 16 <= before.len(),
+        before.take(16 * k) == cpuid_results(results.take(k)),
+        after == before.take(16 * k) + result_bytes(r) + before.skip(16 * k + 16),
+        results[k] == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+    ensures
+        after.take(16 * (k + 1)) == cpuid_results(results.take(k + 1)),
+{
+    lemma_le_bytes_len(r[0] as nat, 4);
+    lemma_le_bytes_len(r[1] as nat, 4);
+    lemma_le_bytes_len(r[2] as nat, 4);
+    lemma_le_bytes_len(r[3] as nat, 4);
+    assert(results.take(k + 1).drop_last() =~= results.take(k));
+    assert(after.take(16 * (k + 1)) =~= cpuid_results(results.take(k + 1)));
 }
 
 } // verus!
