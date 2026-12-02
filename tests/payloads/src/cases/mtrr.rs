@@ -72,11 +72,11 @@ pub fn run(h: &mut Harness) {
         keeps(base(n), |_| BASE | UC),
     );
     // SAFETY: while the mask is valid, the MTRR covers a range that is UC already.
-    let covered = unsafe { write(base(n), BASE | UC) }.is_ok() && keeps(mask(n), |_| range | VALID);
+    let covered = wrote(unsafe { write(base(n), BASE | UC) }) && keeps(mask(n), |_| range | VALID);
     // With its mask still valid, the MTRR's old base could cover memory in use.
     let freed = catch::rdmsr(mask(n)).is_ok_and(|mask| mask & VALID == 0);
     // SAFETY: the free MTRR gets its base back.
-    let restored = freed && unsafe { write(base(n), original) }.is_ok();
+    let restored = freed && wrote(unsafe { write(base(n), original) });
     let restored = restored && catch::rdmsr(base(n)) == Ok(original);
     h.check("a variable MTRR's mask keeps a value", covered && restored);
     if !restored {
@@ -88,7 +88,7 @@ pub fn run(h: &mut Harness) {
         // SAFETY: as above.
         let _ = unsafe { write(base(n), original) };
         let restored = catch::rdmsr(base(n)) == Ok(original);
-        result.is_err_and(|exception| exception.vector == GP) && restored
+        matches!(result, Ok(Err(exception)) if exception.vector == GP) && restored
     });
 }
 
@@ -110,22 +110,28 @@ fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let changed = change(value);
     // SAFETY: the callers' changes only touch memory types of memory that the payload doesn't
     // use, or that is UC already, and get undone.
-    let kept = unsafe { write(msr, changed) }.is_ok() && catch::rdmsr(msr) == Ok(changed);
+    let kept = wrote(unsafe { write(msr, changed) }) && catch::rdmsr(msr) == Ok(changed);
     // SAFETY: the MTRR gets back the value it had.
-    let restored = unsafe { write(msr, value) }.is_ok() && catch::rdmsr(msr) == Ok(value);
+    let restored = wrote(unsafe { write(msr, value) }) && catch::rdmsr(msr) == Ok(value);
     kept && restored
+}
+
+/// Whether a [`write`] went through, and the procedure around it too.
+fn wrote(result: Result<Result<(), Exception>, Exception>) -> bool {
+    matches!(result, Ok(Ok(())))
 }
 
 /// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
 /// the caches in no-fill mode and flushed, the TLBs flushed, and the MTRRs disabled around the
 /// write. Linux's `cache_disable` and `cache_enable` do the same. The payload runs with interrupts
-/// off, and the other CPUs don't touch the memory whose type changes. Fails if any of the three
-/// writes does, after the caches and the TLBs are back to normal.
+/// off, and the other CPUs don't touch the memory whose type changes. Returns the write's own
+/// outcome, or else the exception that reading IA32_MTRR_DEF_TYPE, or disabling or re-enabling
+/// the MTRRs, raised; the caches and the TLBs are back to normal either way.
 ///
 /// # Safety
 ///
 /// The write must only change the memory types of memory that the payload doesn't use.
-unsafe fn write(msr: u32, value: u64) -> Result<(), Exception> {
+unsafe fn write(msr: u32, value: u64) -> Result<Result<(), Exception>, Exception> {
     let def_type = catch::rdmsr(IA32_MTRR_DEF_TYPE)?;
     let cr0 = x86::cr0();
     // SAFETY: no-fill mode and the flushes keep memory as it is, and the MTRRs come back on as
@@ -135,15 +141,15 @@ unsafe fn write(msr: u32, value: u64) -> Result<(), Exception> {
         x86::wbinvd();
         x86::flush_tlb();
         let written = catch::wrmsr(IA32_MTRR_DEF_TYPE, def_type & !ENABLES)
-            .and_then(|()| catch::wrmsr(msr, value));
+            .map(|()| catch::wrmsr(msr, value));
         let enable = match written {
-            Ok(()) if msr == IA32_MTRR_DEF_TYPE => value,
+            Ok(Ok(())) if msr == IA32_MTRR_DEF_TYPE => value,
             _ => def_type,
         };
         let enabled = catch::wrmsr(IA32_MTRR_DEF_TYPE, enable);
         x86::wbinvd();
         x86::flush_tlb();
         x86::write_cr0(cr0);
-        written.and(enabled)
+        enabled.and(written)
     }
 }
