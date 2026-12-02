@@ -2,8 +2,10 @@
 
 Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-hardening` entries in §9.4.
 
-A child partition is an address space (its EPT), a set of VPs, and its policies: a CPUID policy for each VP and an
-MSR policy for the partition.
+A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
+policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
+or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
+every other VP's TSC moves with it, as in Hyper-V.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -17,6 +19,9 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
   interrupts. Signals, IPIs, and rescheduling work as they do with KVM.
+- A child can't keep a CPU away from the root, either: hv always intercepts #AC and #DB, whose delivery a child
+  could otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)), and it bounds how long a
+  dispatch stays in hv ([below](#ending-a-dispatch)).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
@@ -31,13 +36,16 @@ stateDiagram-v2
     [*] --> Configuring: create
     Configuring --> Configuring: properties, memory, VPs, policies
     Configuring --> Finalized: finalize
-    Finalized --> Finalized: dispatch VPs, change mappings
-    Configuring --> [*]: delete
-    Finalized --> [*]: delete
+    Finalized --> Finalized: dispatch VPs, change mappings, delete VPs
+    Configuring --> [*]: delete, once it has no mappings and no VPs
+    Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
-Deleting a partition requires all its VPs to be idle. Its memory leaves through the [unmap protocol](memory.md), and
-its metadata pages go back to hv's pool. ABI v0 fixes which calls are valid in which state.
+A partition is deleted only once it's empty: `DeletePartition` fails with `OBJECT_IN_USE` while the partition still
+has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
+deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
+to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
 
 ## The run loop
 
@@ -64,17 +72,37 @@ sequenceDiagram
         D->>H: DispatchVp
         Note over H: claim the VP, save the root,<br/>load the child, mitigations
         H->>C: VM entry
-        loop exits that hv handles itself
+        loop exits that hv handles itself, within its bound (below)
             C->>H: VM exit
             H->>C: VM entry
         end
-        C->>H: VMM-bound exit or physical interrupt
+        C->>H: an exit that ends the dispatch (below)
         Note over H: save the child, VMCLEAR, mitigations,<br/>restore the root, release the VP
         H-->>D: return to the root
         Note over D: clear the mark, enable interrupts<br/>(a pending interrupt is taken here),<br/>enable preemption
     end
     D-->>V: exit message in the run page
 ```
+
+## Ending a dispatch
+
+hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. It also returns in two
+more cases, so that a child can never keep a physical CPU in hv:
+- **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
+  IDT-vectoring information reports. hv combines the two as the processor would
+  ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
+  child. An exception during a double fault's delivery combines into a triple fault, which goes to the VMM like any
+  other. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
+  the root at every turn, where Linux takes its pending interrupts and can reschedule.
+- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
+
+Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
+about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there.
+`DispatchVp` reports the return as `interrupted`, as after a physical interrupt, since it carries nothing for the
+VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop dispatches the VP again once it has taken any pending
+interrupt and checked for signals and rescheduling. The normal path costs nothing: an exception that the child
+raises outside an event's delivery, such as a single-step debug trap, is reflected, and hv re-enters the child at
+once.
 
 ## VP run ownership
 
