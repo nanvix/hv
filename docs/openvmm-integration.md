@@ -347,9 +347,8 @@ codes, and the input and output layouts.
   against `RFLAGS.IF`, wait for `DispatchVp`, which fails without entering the VP if they don't
   hold: `virt`'s `restore_all` sets `Registers` before `Activity`, so the state can be
   inconsistent between two calls.
-- hv's VP state is authoritative and the register page is a cache of it: before any
-  `Get/SetVpRegisters` or `Get/SetVpState`, hv applies the register page's dirty fields, and
-  afterwards it refreshes the page.
+- hv's VP state is authoritative, and the register page is a cache of it, whose dirty bits mark
+  the VMM's changes (§7 says how each VP call treats them).
 - State types: `Xsave`, the compacted format, sized from CPUID leaf 0Dh as `virt` computes it
   (`XsaveCapabilities::compact_len`); `Lapic` in stage B (§10).
 
@@ -408,8 +407,12 @@ registers, as in `virt_mshv`, so the injection field only carries interrupts and
 | CR0, CR3, CR4, CR8, EFER, DR7 | yes | no: use `SetVpRegisters` |
 | Pending interruption, interrupt state, emulation hints | yes | no |
 
-- At the next dispatch, hv applies the fields whose dirty bits are set, validates them as
-  `SetVpRegisters` would, and clears the dirty bits. It does the same before any VP state call.
+- The dirty fields are values that the VMM set but hv hasn't taken yet:
+  - the reads (`GetVpRegisters`, `GetVpState`, `TranslateGva`) see them in place of hv's copy,
+    without validating them or clearing their bits;
+  - `SetVpRegisters`, `SetVpState`, and `DispatchVp` set them too, before the call's own values,
+    which win. They validate them as `SetVpRegisters` would, and clear the bits on success;
+  - a reserved dirty bit fails every one of these calls with `INVALID_PARAMETER`.
 - The page holds what the VMM needs to complete most exits without a hypercall: the instruction
   emulator's general registers and segments, the paging state for its GVA walks (§10), the
   injection readiness inputs (§5), and the registers of the hypercall ABI, including XMM0–XMM5 for
