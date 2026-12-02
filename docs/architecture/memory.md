@@ -200,7 +200,9 @@ sequenceDiagram
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
-EPT and can't be used outside P, and EPT and VPID tags are reused only after every CPU has invalidated them (T4).
+EPT root (its EP4TA) and can't be used outside P, and an EPT root is reused only after the retire protocol has
+invalidated it on every CPU (T4). The VPID doesn't keep partitions apart: all children share one
+([world switch](partitions-and-world-switch.md#vmcs-migration)).
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
