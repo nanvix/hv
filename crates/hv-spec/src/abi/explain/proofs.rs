@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::hypercall::memory::map_large_valid;
 use crate::hypercall::partition::{in_setup, property_valid};
 use crate::hypercall::rep::rep_valid;
 use crate::hypercall::vp::{idle_child_vp, run_page_valid};
@@ -63,6 +64,29 @@ proof fn lemma_frame(s: State, f: Frame)
     ensures
         frame_unusable(s, f, frame_code(s, f)),
 {
+}
+
+/// The status that explains the invalid large map rep of guest page `g` of child `p`.
+proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms) -> (code: nat)
+    requires
+        s.is_child(p),
+        !map_large_valid(s, p, g, f, perms),
+    ensures
+        map_large_explains(s, p, g, f, perms, code),
+{
+    if !(perms.wf() && g % LARGE_PAGE_FRAMES == 0 && f % LARGE_PAGE_FRAMES == 0 && g
+        + LARGE_PAGE_FRAMES <= max_gfn()) {
+        status::INVALID_PARAMETER.0 as nat
+    } else if exists|x: Gfn| #[trigger] s.aspace(p).contains_key(x) && in_page(g, x) {
+        status::OBJECT_IN_USE.0 as nat
+    } else {
+        let h = choose|h: Frame| #[trigger]
+            in_page(f, h) && !(s.frames.contains_key(h) && s.frames[h] is Root && !s.in_run_page(
+                h,
+            ));
+        lemma_frame(s, h);
+        frame_code(s, h)
+    }
 }
 
 /// The status that explains the invalid partition call `call`.
@@ -230,8 +254,10 @@ pub proof fn lemma_rep_explains(s: State, r: Rep)
                 frame_code(s, frame)
             },
             Rep::Withdraw => status::NO_RESOURCES.0 as nat,
-            Rep::MapGpa { partition, gfn, frame, perms } => if !s.is_child(partition) {
+            Rep::MapGpa { partition, gfn, frame, perms, large } => if !s.is_child(partition) {
                 status::INVALID_PARTITION_ID.0 as nat
+            } else if large {
+                lemma_map_large(s, partition, gfn, frame, perms)
             } else if !(perms.wf() && gfn < max_gfn()) {
                 status::INVALID_PARAMETER.0 as nat
             } else if s.aspace(partition).contains_key(gfn) {
@@ -240,7 +266,9 @@ pub proof fn lemma_rep_explains(s: State, r: Rep)
                 lemma_frame(s, frame);
                 frame_code(s, frame)
             },
-            Rep::ProtectGpa { partition, gfn: _, perms: _ } => if !s.is_child(partition) {
+            Rep::UnmapGpa { partition, .. } | Rep::ProtectGpa { partition, .. } => if !s.is_child(
+                partition,
+            ) {
                 status::INVALID_PARTITION_ID.0 as nat
             } else {
                 status::INVALID_PARAMETER.0 as nat

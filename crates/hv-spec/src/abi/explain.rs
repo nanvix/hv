@@ -13,7 +13,7 @@ use hv_abi_verus::partition::property;
 
 use super::U64_RANGE;
 use super::decode::root_ram;
-use crate::hypercall::memory::{max_gfn, withdraw_valid};
+use crate::hypercall::memory::{in_large, in_page, max_gfn, withdraw_valid};
 use crate::hypercall::partition::handleable_msrs;
 use crate::hypercall::vp::{cpuid_allowed, max_vps, state_valid, values_valid};
 use crate::hypercall::{Call, Rep, StatsScope};
@@ -180,25 +180,69 @@ pub open spec fn call_explains(s: State, call: Call, code: nat) -> bool {
     }
 }
 
+/// Status `code` says why the 4 KiB map rep of guest page `g` of `p` to frame `f` isn't valid.
+pub open spec fn map_explains(
+    s: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    code: nat,
+) -> bool {
+    ||| not_child(s, p, code)
+    ||| is(code, status::INVALID_PARAMETER) && !(perms.wf() && g < max_gfn())
+    ||| is(code, status::OBJECT_IN_USE) && s.is_child(p) && s.aspace(p).contains_key(g)
+    ||| frame_unusable(s, f, code)
+}
+
+/// Status `code` says why the large map rep of the large page at guest page `g` of `p` to the
+/// frames from `f` isn't valid: a misaligned or out-of-range page, a mapped guest page in it, or
+/// a frame of it that can't leave the root's hands.
+pub open spec fn map_large_explains(
+    s: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    code: nat,
+) -> bool {
+    ||| not_child(s, p, code)
+    ||| is(code, status::INVALID_PARAMETER) && !(perms.wf() && g % LARGE_PAGE_FRAMES == 0 && f
+        % LARGE_PAGE_FRAMES == 0 && g + LARGE_PAGE_FRAMES <= max_gfn())
+    ||| is(code, status::OBJECT_IN_USE) && s.is_child(p) && exists|x: Gfn| #[trigger]
+        s.aspace(p).contains_key(x) && in_page(g, x)
+    ||| exists|h: Frame| #[trigger] in_page(f, h) && frame_unusable(s, h, code)
+}
+
 /// Whether status `code` says why rep `r` isn't valid in `s` (`hypercall::rep_explains`). Only a
-/// withdraw rep's status looks at the pool: it fails when no pool frame is free.
+/// withdraw rep's status looks at the pool: it fails when no pool frame is free. A 4 KiB unmap or
+/// protect inside a large page fails with `INVALID_PARAMETER`, since it would split it, and so
+/// does a misaligned large rep.
 pub open spec fn rep_call_explains(s: State, r: Rep, code: nat) -> bool {
     match r {
         Rep::Deposit { frame } => frame_unusable(s, frame, code),
         Rep::Withdraw => is(code, status::NO_RESOURCES) && !exists|f: Frame| withdraw_valid(s, f),
-        Rep::MapGpa { partition, gfn, frame, perms } => {
-            ||| not_child(s, partition, code)
-            ||| is(code, status::INVALID_PARAMETER) && !(perms.wf() && gfn < max_gfn())
-            ||| is(code, status::OBJECT_IN_USE) && s.is_child(partition) && s.aspace(
-                partition,
-            ).contains_key(gfn)
-            ||| frame_unusable(s, frame, code)
+        Rep::MapGpa { partition, gfn, frame, perms, large } => if large {
+            map_large_explains(s, partition, gfn, frame, perms, code)
+        } else {
+            map_explains(s, partition, gfn, frame, perms, code)
         },
-        Rep::UnmapGpa { partition, gfn: _ } => not_child(s, partition, code),
-        Rep::ProtectGpa { partition, gfn, perms } => {
+        Rep::UnmapGpa { partition, gfn, large } => {
+            ||| not_child(s, partition, code)
+            ||| is(code, status::INVALID_PARAMETER) && s.is_child(partition) && if large {
+                gfn % LARGE_PAGE_FRAMES != 0
+            } else {
+                in_large(s, partition, gfn)
+            }
+        },
+        Rep::ProtectGpa { partition, gfn, perms, large } => {
             ||| not_child(s, partition, code)
             ||| is(code, status::INVALID_PARAMETER) && !(perms.wf() && (!s.is_child(partition)
-                || s.aspace(partition).contains_key(gfn)))
+                || if large {
+                s.partitions[partition].large.contains(gfn)
+            } else {
+                s.aspace(partition).contains_key(gfn) && !in_large(s, partition, gfn)
+            }))
         },
         Rep::QueryGpa { partition, gfn: _ } => {
             is(code, status::INVALID_PARTITION_ID) && !s.partitions.contains_key(partition)
