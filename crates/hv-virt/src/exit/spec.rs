@@ -39,9 +39,10 @@ impl ExitInfo {
 
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
 /// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR, and `insn`
-/// holds the instruction bytes that hv fetched for a child's nested fault. The other exits are no
-/// exit step: a window only leads to injections, hv drops a native INIT, the root's NMIs are
-/// mailbox work, its hypercalls are the dispatcher's steps, and a reset ends the system.
+/// holds the instruction bytes that hv fetched for a child's nested fault or string port I/O
+/// (other port I/O carries none). The other exits are no exit step: a window only leads to
+/// injections, hv drops a native INIT, the root's NMIs are mailbox work, its hypercalls are the
+/// dispatcher's steps, and a reset ends the system.
 pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: Seq<u8>) -> Option<
     model::Exit,
 > {
@@ -85,11 +86,17 @@ pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: 
                 model::Exit::Hlt
             },
         ),
-        Exit::PortIo { .. } => Some(
+        Exit::PortIo { string, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {
-                model::Exit::PortIo
+                model::Exit::PortIo {
+                    insn: if string {
+                        insn
+                    } else {
+                        Seq::empty()
+                    },
+                }
             },
         ),
         Exit::NestedFault { gpa, access } => Some(
