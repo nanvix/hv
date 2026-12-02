@@ -2,10 +2,20 @@
 // Licensed under the MIT License.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process;
 
-use super::{BUILD_ARGS, tag};
+use super::{BUILD_ARGS, checkout, configs, lock, tag};
+
+/// A fresh directory for `test` under the system's temporary directory.
+fn scratch(test: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!("hv-xtask-{test}-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 #[test]
 fn the_tag_digests_the_dockerfile_and_the_build_arguments() {
@@ -24,4 +34,42 @@ fn every_dockerfile_argument_has_a_pin() {
         .collect();
     let passed: BTreeSet<_> = BUILD_ARGS.iter().map(|(name, _)| *name).collect();
     assert_eq!(declared, passed);
+}
+
+#[test]
+fn the_configs_are_the_yaml_files_in_order() {
+    let dir = scratch("configs");
+    for file in ["root.yaml", "child.yaml", "notes.md", "root.yaml.orig"] {
+        fs::write(dir.join(file), "").unwrap();
+    }
+    fs::create_dir(dir.join("old.yaml")).unwrap();
+    assert_eq!(configs(&dir).unwrap(), ["child", "root"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_config_directory_without_yaml_files_is_an_error() {
+    let dir = scratch("no-configs");
+    fs::write(dir.join("README.md"), "").unwrap();
+    assert!(configs(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_checkout_name_is_the_directory_and_a_digest_of_its_path() {
+    // printf '/src/Azl Images_2' | sha256sum
+    assert_eq!(
+        checkout(Path::new("/src/Azl Images_2")),
+        "azl-images-2-bdd91928"
+    );
+}
+
+#[test]
+fn only_one_command_holds_the_checkout_lock() {
+    let root = scratch("lock");
+    let held = lock(&root).unwrap();
+    assert!(lock(&root).is_err());
+    drop(held);
+    assert!(lock(&root).is_ok());
+    fs::remove_dir_all(&root).unwrap();
 }
