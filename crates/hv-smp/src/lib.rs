@@ -11,4 +11,5 @@
 
 pub mod lock;
 pub mod mailbox;
+pub mod tsc;
 pub mod x2apic;
