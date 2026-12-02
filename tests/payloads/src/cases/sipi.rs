@@ -21,7 +21,7 @@ use crate::{apic, nmi, time, x86};
 const ONLINE_US: u64 = 1_000_000;
 /// How long a start that shouldn't happen would take to show, in microseconds.
 const QUIET_US: u64 = 10_000;
-/// What INIT leaves (SDM Vol. 3A, table 10-1): EFLAGS, CR0's ET (and, under hv, NE, which hv
+/// What INIT leaves (SDM Vol. 3A, Table 12-1): EFLAGS, CR0's ET (and, under hv, NE, which hv
 /// keeps set), DR6, and DR7. INIT keeps CR0's CD and NW.
 const EFLAGS: u32 = 0x2;
 const CR0_ET: u32 = 1 << 4;
