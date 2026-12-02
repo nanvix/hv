@@ -72,13 +72,15 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, and for the loads and stores through
-which hv reaches its page tables, specified with `external_body`.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its page
+tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
-boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
+callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
+column adds the boot step that runs each one in every QEMU scenario; until hv calls a wrapper, review is its only
+check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
