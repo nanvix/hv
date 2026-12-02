@@ -1,6 +1,8 @@
 //! The DMA Remapping Reporting table (VT-d specification 4.1, chapter 8): the remapping hardware
 //! units, the memory regions that devices keep using for DMA, and the root ports that support ATS.
 #[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -8,6 +10,7 @@ mod tests;
 use crate::Error;
 use crate::bytes::{read_u16, read_u64};
 use crate::entries::{self, Entries, EntryKind};
+use crate::records::{RecordKind, Records};
 use crate::sdt::{self, SdtHeader};
 use vstd::prelude::*;
 
@@ -33,7 +36,18 @@ pub const DRHD: u16 = 0;
 /// `Flags` of a DRHD: the unit covers every PCI device in its segment that no other unit lists.
 pub const INCLUDE_PCI_ALL: u8 = 1 << 0;
 
-/// A validated DMAR table: its remapping structures are well formed.
+/// A device scope's `Type`.
+pub const SCOPE_PCI_ENDPOINT: u8 = 1;
+
+pub const SCOPE_PCI_SUB_HIERARCHY: u8 = 2;
+
+pub const SCOPE_IOAPIC: u8 = 3;
+
+pub const SCOPE_MSI_CAPABLE_HPET: u8 = 4;
+
+pub const SCOPE_ACPI_NAMESPACE_DEVICE: u8 = 5;
+
+/// A validated DMAR table: its remapping structures and their device scopes are well formed.
 #[derive(Clone, Copy, Debug)]
 pub struct Dmar<'a> {
     bytes: &'a [u8],
@@ -97,21 +111,22 @@ impl<'a> Dmar<'a> {
 }
 
 /// A remapping structure (VT-d 4.1 §8.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RemappingStructure {
-    Drhd(Drhd),
+#[derive(Debug)]
+pub enum RemappingStructure<'a> {
+    Drhd(Drhd<'a>),
     /// A structure that hv doesn't interpret, such as an RHSA, ANDD, SATC, or SIDP.
     Other { kind: u16 },
 }
 
 /// A DMA Remapping Hardware Unit Definition (VT-d 4.1 §8.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Drhd {
+#[derive(Debug)]
+pub struct Drhd<'a> {
     pub flags: u8,
     /// Bits 3:0: the register set spans 2^N 4-KiB pages.
     pub size: u8,
     pub segment: u16,
     pub register_base: u64,
+    pub scopes: DeviceScopes<'a>,
 }
 
 /// The remapping structures of a DMAR table.
@@ -119,7 +134,7 @@ pub struct Drhd {
 pub struct RemappingKind;
 
 impl<'a> EntryKind<'a> for RemappingKind {
-    type Item = RemappingStructure;
+    type Item = RemappingStructure<'a>;
 
     open spec fn spec_wide() -> bool {
         true
@@ -134,14 +149,18 @@ impl<'a> EntryKind<'a> for RemappingKind {
     }
 
     fn valid(t: &[u8], start: usize, end: usize) -> (r: bool) {
-        read_u16(t, start) != DRHD || end - start >= 16
+        let scopes = match read_u16(t, start) {
+            DRHD => 16,
+            _ => return true,
+        };
+        end - start >= scopes && entries::validate::<ScopeKind>(t, start + scopes, end)
     }
 
-    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> RemappingStructure {
-        spec::structure(t@, start)
+    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> RemappingStructure<'a> {
+        spec::structure(t, start, end)
     }
 
-    fn decode(t: &'a [u8], start: usize, _end: usize) -> (r: RemappingStructure) {
+    fn decode(t: &'a [u8], start: usize, end: usize) -> (r: RemappingStructure<'a>) {
         match read_u16(t, start) {
             DRHD => RemappingStructure::Drhd(
                 Drhd {
@@ -149,10 +168,97 @@ impl<'a> EntryKind<'a> for RemappingKind {
                     size: t[start + 5],
                     segment: read_u16(t, start + 6),
                     register_base: read_u64(t, start + 8),
+                    scopes: Entries::new(t, start + 16, end),
                 },
             ),
             kind => RemappingStructure::Other { kind },
         }
+    }
+}
+
+pub type DeviceScopes<'a> = Entries<'a, ScopeKind>;
+
+/// A device scope (VT-d 4.1 §8.3.1): a device, or a PCI sub-hierarchy, that a remapping structure
+/// applies to.
+#[derive(Debug)]
+pub struct DeviceScope<'a> {
+    /// One of the `SCOPE_*` types.
+    pub kind: u8,
+    pub flags: u8,
+    /// The I/O APIC ID, the HPET number, or the ACPI device number.
+    pub enumeration_id: u8,
+    pub start_bus: u8,
+    /// The (device, function) hops from `start_bus` to the device.
+    pub path: Records<'a, PathKind>,
+}
+
+/// The device scopes of a remapping structure.
+#[derive(Debug)]
+pub struct ScopeKind;
+
+impl<'a> EntryKind<'a> for ScopeKind {
+    type Item = DeviceScope<'a>;
+
+    open spec fn spec_wide() -> bool {
+        false
+    }
+
+    fn wide() -> (r: bool) {
+        false
+    }
+
+    open spec fn spec_valid(t: Seq<u8>, start: int, end: int) -> bool {
+        end - start >= 6
+    }
+
+    fn valid(_t: &[u8], start: usize, end: usize) -> (r: bool) {
+        end - start >= 6
+    }
+
+    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> DeviceScope<'a> {
+        spec::scope(t, start, end)
+    }
+
+    fn decode(t: &'a [u8], start: usize, end: usize) -> (r: DeviceScope<'a>) {
+        proof { proofs::lemma_path_fits(start as int, end as int) }
+        DeviceScope {
+            kind: t[start],
+            flags: t[start + 2],
+            enumeration_id: t[start + 4],
+            start_bus: t[start + 5],
+            path: Records::new(t, start + 6, (end - start - 6) / 2),
+        }
+    }
+}
+
+/// One hop of a device-scope path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathEntry {
+    pub device: u8,
+    pub function: u8,
+}
+
+/// The hops of a device-scope path.
+#[derive(Debug)]
+pub struct PathKind;
+
+impl RecordKind for PathKind {
+    type Item = PathEntry;
+
+    open spec fn spec_size() -> nat {
+        2
+    }
+
+    fn size() -> (r: usize) {
+        2
+    }
+
+    open spec fn spec_decode(t: Seq<u8>, pos: int) -> PathEntry {
+        PathEntry { device: t[pos], function: t[pos + 1] }
+    }
+
+    fn decode(t: &[u8], pos: usize) -> (r: PathEntry) {
+        PathEntry { device: t[pos], function: t[pos + 1] }
     }
 }
 
