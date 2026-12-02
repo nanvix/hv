@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 
 //! hv's CPUID discovery leaves, from 4000_0000h. Only the root sees them: a child's hypervisor
-//! leaves are its VMM's (`policy`). They ignore the subleaf, and the leaves after [`LEAF_MAX`] in
-//! the hypervisor range, up to 4FFF_FFFFh, read as zeros. The registers that a leaf doesn't
-//! describe read as zero.
+//! leaves are its VMM's (`policy`). The root's CPUID keeps the hypervisor-present bit
+//! (CPUID.01H:ECX bit 31) clear, so the root probes [`LEAF_VENDOR`] directly and checks
+//! [`SIGNATURE`]. For the root, the leaves ignore the subleaf, the leaves after [`LEAF_MAX`] in the
+//! hypervisor range, up to 4FFF_FFFFh, read as zeros, and so do the registers that a leaf doesn't
+//! describe.
 
 use super::hypercall::CallCode;
 
@@ -55,7 +57,8 @@ impl Privileges {
     /// The root's in v0: every class, 0 to 5.
     pub const ROOT: Self = Self(0b11_1111);
 
-    /// The partition may make calls with `code`.
+    /// The partition may make calls of `code`'s class. This checks the class's bit only, not
+    /// that `code` names a call: an unknown code still fails with `INVALID_HYPERCALL_CODE`.
     pub const fn allows(self, code: CallCode) -> bool {
         let class = code.class() as u32;
         class < u32::BITS && self.0 & (1 << class) != 0
