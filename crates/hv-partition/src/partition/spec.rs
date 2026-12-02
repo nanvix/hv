@@ -3,11 +3,11 @@
 
 use hv_spec::hypercall::partition::{default_msrs, default_props};
 use hv_spec::prim::*;
-use hv_spec::state::{Partition, Policy, State};
+use hv_spec::state::{Cpu, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
-use crate::ports::spec::pool_of;
+use crate::ports::spec::{invalidated, pool_of};
 
 verus! {
 
@@ -90,17 +90,47 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         }
     }
 
-    /// The table refines `s`: it's well formed, and its parts are `s`'s.
+    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
+    /// invalidation is pending.
     pub open spec fn refines(&self, s: State) -> bool {
-        self.wf() && self.represents(s)
+        &&& self.wf()
+        &&& self.represents(s)
+        &&& s.cpus == self.cpus_now()
+        &&& self.quiet()
     }
 
-    /// The table's frames, children, and last generation, and the CPUs, are `s`'s, and `s` has
-    /// v0's shape. The root's address space, VPs, and properties are other components'.
+    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs are as they will
+    /// be once the invalidation that the reps left pending is done, which `end_reps` does before
+    /// the call returns.
+    pub open spec fn refines_reps(&self, s: State) -> bool {
+        &&& self.wf()
+        &&& self.represents(s)
+        &&& s.cpus == self.cpus_view()
+    }
+
+    /// The CPUs as they are.
+    pub open(super) spec fn cpus_now(&self) -> Map<CpuId, Cpu> {
+        self.cpus.cpus()
+    }
+
+    /// The CPUs once the pending invalidation is done.
+    pub open(super) spec fn cpus_view(&self) -> Map<CpuId, Cpu> {
+        match self.pending {
+            Some((p, generation)) => invalidated(self.cpus.cpus(), p as nat, generation as nat),
+            None => self.cpus.cpus(),
+        }
+    }
+
+    /// No invalidation is pending.
+    pub open(super) spec fn quiet(&self) -> bool {
+        self.pending is None
+    }
+
+    /// The table's frames, children, and last generation are `s`'s, and `s` has v0's shape. The
+    /// root's address space, VPs, and properties are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.generation as nat
-        &&& s.cpus == self.cpus.cpus()
         &&& s.partitions.contains_key(ROOT)
         &&& forall|p: PartitionId|
             p != ROOT ==> (#[trigger] s.partitions.contains_key(p) <==> self.live(p))
