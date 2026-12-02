@@ -119,7 +119,8 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     }
 }
 
-/// Once the pending invalidation is done, the table refines what it refined between reps.
+/// Once the pending invalidation and drain are done, the table refines what it refined between
+/// reps.
 pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     before: Partitions<A, S, E, I>,
     after: Partitions<A, S, E, I>,
@@ -129,10 +130,17 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         before.refines_reps(s),
         after.frames == before.frames,
         after.children == before.children,
-        after.root == before.root,
         after.generation == before.generation,
         after.cpus_now() == before.cpus_view(),
         after.pending is None,
+        after.root.ept == before.root.ept,
+        after.root.generation == before.root.generation,
+        after.root.iommu.wf(),
+        after.root.iommu.view() == before.root.iommu.view(),
+        after.root.iommu.hidden() == before.root.iommu.hidden(),
+        after.root.iommu.iotlb() == before.iotlb_view(),
+        !after.root.drain,
+        after.root.undrained@.is_empty(),
     ensures
         after.refines(s),
 {
@@ -171,7 +179,7 @@ proof fn lemma_invalidated_twice(m: Map<CpuId, Cpu>, p: PartitionId, g1: nat, g2
 }
 
 /// hv-spec's invalidation of partition `p` in `s` is `invalidated` with the next generation.
-proof fn lemma_invalidated_state(s: State, p: PartitionId)
+pub(in crate::partition) proof fn lemma_invalidated_state(s: State, p: PartitionId)
     ensures
         s.invalidated(p) == invalidated(s.cpus, p, s.last_gen + 1),
 {
@@ -180,7 +188,7 @@ proof fn lemma_invalidated_state(s: State, p: PartitionId)
 
 /// Leaving an invalidation of `p` pending, after carrying out one of another partition, gives
 /// the CPUs, once it's done, that invalidating `p` in the CPUs that were pending gives.
-proof fn lemma_pend<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+pub(in crate::partition) proof fn lemma_pend<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     mid: Partitions<A, S, E, I>,
     after: Partitions<A, S, E, I>,
     p: u16,

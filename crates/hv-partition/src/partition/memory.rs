@@ -14,7 +14,7 @@
 use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::{MAX_GFN, Rights};
+use crate::ports::{MAX_GFN, Rights, Timeout};
 #[cfg(verus_only)]
 use hv_spec::hypercall::memory::{map, max_gfn, protect, unmap};
 #[cfg(verus_only)]
@@ -25,7 +25,7 @@ use hv_spec::hypercall::{Output, Rep};
 use hv_spec::prim::Mapping;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -42,15 +42,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         ensures
             self.refines_reps(s),
     {
+        assert(self.iotlb_view() =~= self.iotlb_now());
     }
 
     /// Ends the reps of a VMCALL execution: every CPU that runs the partition whose
-    /// translations they removed or narrowed flushes it, and acks, before the call returns.
-    pub fn end_reps(&mut self)
+    /// translations they removed or narrowed flushes it, and acks, and if they deposited frames,
+    /// every IOMMU drops what it caches of them, before the call returns. If an IOMMU doesn't in
+    /// time, it fails, and hv must stop: DMA to the frames may not have ended, and they're in the
+    /// pool.
+    pub fn end_reps(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
         ensures
-            forall|s: State|
+            r is Ok ==> forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines_reps(s) ==> final(self).refines(s),
     {
@@ -59,18 +63,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             self.cpus.invalidate(p, generation);
             self.pending = None;
         }
+        if self.root.drain {
+            if self.root.iommu.drain(self.root.undrained).is_err() {
+                return Err(Timeout);
+            }
+            self.root.drain = false;
+            self.root.undrained = Ghost(Set::empty());
+        }
         proof {
+            assert(self.root.iommu.iotlb() =~= before.iotlb_view());
             assert forall|s: State|
                 #![trigger self.refines(s)]
                 before.refines_reps(s) implies self.refines(s) by {
                 proofs::lemma_ended(before, *self, s);
             }
         }
+        Ok(())
     }
 
     /// Leaves an invalidation of partition `p` at `generation` pending, after carrying out the one
     /// that another partition left, if any.
-    fn pend(&mut self, p: u16, generation: u64)
+    pub(super) fn pend(&mut self, p: u16, generation: u64)
         ensures
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,

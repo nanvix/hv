@@ -25,8 +25,9 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+use hv_spec::prim::Frame;
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, Perms, ROOT};
+use hv_spec::prim::{Perms, ROOT};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::root_identity;
@@ -101,12 +102,17 @@ pub struct Child<A> {
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
-/// and its EPT generation.
+/// its EPT generation, and the drain of the IOTLBs that the reps of the current VMCALL execution
+/// leave for its end.
 pub struct Root<E, I> {
     ept: E,
     iommu: I,
     /// The EPT generation, renewed whenever a translation of the root is removed.
     generation: u64,
+    /// Whether the reps deposited frames, whose translations the IOTLBs may still cache.
+    drain: bool,
+    /// The frames that the reps deposited.
+    undrained: Ghost<Set<Frame>>,
 }
 
 /// The partition table, with hv's frames, the root's memory, and the CPUs' view of the address
@@ -170,7 +176,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         {
             children.push(None);
         }
-        let root = Root { ept, iommu, generation: 0 };
+        let root = Root { ept, iommu, generation: 0, drain: false, undrained: Ghost(Set::empty()) };
         let table = Partitions { frames, children, root, generation: 0, cpus, pending: None };
         proof {
             assert forall|s: State|
