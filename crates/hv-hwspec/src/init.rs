@@ -5,13 +5,13 @@
 //! to what, which it keeps, and where a SIPI starts an application processor (SDM Vol. 3A §12.1,
 //! Table 12-1, and §11.4).
 //!
-//! INIT resets a processor much like RESET, but keeps its caches, MSRs, MTRRs, and x87 FPU and
-//! SIMD state, and invalidates its TLBs (§12.1). Afterwards the bootstrap processor (BSP)
-//! resumes at the reset vector, F000:FFF0 with CS base FFFF_0000H, while an application processor
-//! (AP) waits for a SIPI, which starts it in real mode at the page that the SIPI's vector names.
-//! INIT also resets the local APIC as power-up does, except its ID (§13.4.7.3), and keeps
-//! IA32_APIC_BASE, so a processor in x2APIC mode stays in it (§13.12.5.1); the APIC's registers
-//! aren't modeled here.
+//! INIT resets a processor much like RESET, but keeps its caches, its MTRRs, most of its MSRs,
+//! and its x87 FPU and SIMD state, and invalidates its TLBs (§12.1). Afterwards the bootstrap
+//! processor (BSP) resumes at the reset vector, F000:FFF0 with CS base FFFF_0000H, while an
+//! application processor (AP) waits for a SIPI, which starts it in real mode at the page that
+//! the SIPI's vector names. INIT also resets the local APIC as power-up does, except its ID
+//! (§13.4.7.3), and keeps IA32_APIC_BASE, so a processor in x2APIC mode stays in it (§13.12.5.1);
+//! the APIC's registers aren't modeled here.
 
 use vstd::prelude::*;
 
@@ -23,8 +23,8 @@ pub mod proofs;
 
 verus! {
 
-/// A register's value: 64 bits for most registers, and the parts of a segment or a
-/// descriptor-table register.
+/// A register's value: 64 bits for most registers, the parts of a segment or a descriptor-table
+/// register, or whether a state component is in its initial configuration.
 pub enum Value {
     Bits(u64),
     /// A segment register: its selector and its descriptor cache's base, limit, and attributes,
@@ -32,6 +32,9 @@ pub enum Value {
     Segment { selector: u16, base: u64, limit: u32, attributes: u32 },
     /// GDTR or IDTR.
     Table { base: u64, limit: u32 },
+    /// An XSAVE-managed state component, of which the model tells only whether it's in its
+    /// initial configuration (SDM Vol. 1 §13.6).
+    Component { initial: bool },
 }
 
 /// What INIT or a SIPI does to a register.
@@ -45,6 +48,8 @@ pub enum Effect {
     Segment { selector: u16, base: u64, limit: u32, attributes: Option<u32> },
     /// A descriptor-table register gets this base and limit.
     Table { base: u64, limit: u32 },
+    /// An XSAVE-managed state component returns to its initial configuration.
+    Initial,
     /// The SDM doesn't say.
     Unspecified,
 }
@@ -53,8 +58,11 @@ pub enum Effect {
 /// a read/write, accessed data segment (type 3) with S = 1 and DPL 0.
 pub spec const SEGMENT_ATTRIBUTES: u32 = 0x93;
 
-/// IA32_EFER without LMA (bit 10), the flag that shows IA-32e mode active.
-pub spec const EFER_KEPT: u64 = 0xffff_ffff_ffff_fbff;
+/// The XSAVE state components of MPX: BNDREGS, which holds BND0 to BND3, and BNDCSR, which holds
+/// BNDCFGU and BNDSTATUS (SDM Vol. 1 §13.1).
+pub spec const BNDREGS: u8 = 3;
+
+pub spec const BNDCSR: u8 = 4;
 
 /// The CET MSRs: IA32_U_CET (6A0H), IA32_S_CET (6A2H), IA32_PL0_SSP to IA32_PL3_SSP (6A4H to
 /// 6A7H), and IA32_INTERRUPT_SSP_TABLE_ADDR (6A8H).
@@ -74,10 +82,12 @@ pub open spec fn cet_msr(index: u32) -> bool {
 ///   base 0, each with limit FFFFH and `SEGMENT_ATTRIBUTES`. LDTR and TR get selector 0, base
 ///   0, and limit FFFFH; the SDM says "present, R/W" of their attributes, which names no system
 ///   segment type, so the type is left open. GDTR and IDTR get base 0 and limit FFFFH.
-/// - XCR0 and the XSAVE-managed state (x87, SSE, AVX, PKRU, and the others) are kept.
-/// - The MSRs are kept ("all other MSRs: unchanged"), except the FS and GS bases, which are the
-///   segments' bases, and IA32_EFER.LMA, which reads 0 since INIT turns paging off. The table
-///   lists no CET state, so the shadow-stack pointer and the CET MSRs are left open.
+/// - XCR0 and the XSAVE-managed state (x87, SSE, AVX, PKRU, and the others) are kept, except
+///   MPX's: BND0 to BND3 get 0, which is BNDREGS's initial configuration, and BNDCFGU gets 0. The
+///   table doesn't list BNDSTATUS, BNDCSR's other register, so BNDCSR is left open.
+/// - The MSRs are kept, as §12.1 says of INIT, except IA32_EFER, IA32_BNDCFGS, and the FS and GS
+///   bases, which are the segments' bases: they get 0. The table lists no CET state, so the
+///   shadow-stack pointer and the CET MSRs are left open.
 pub open spec fn after_init(r: Reg, signature: u32) -> Effect {
     match r {
         Reg::Gpr(2) => Effect::Bits { keep: 0, set: signature as u64 },
@@ -111,12 +121,18 @@ pub open spec fn after_init(r: Reg, signature: u32) -> Effect {
             },
         },
         Reg::Gdtr | Reg::Idtr => Effect::Table { base: 0, limit: 0xffff },
-        Reg::Xcr0 | Reg::Xstate(_) => Effect::Kept,
+        Reg::Xcr0 => Effect::Kept,
+        Reg::Xstate(c) => if c == BNDREGS {
+            Effect::Initial
+        } else if c == BNDCSR {
+            Effect::Unspecified
+        } else {
+            Effect::Kept
+        },
         Reg::Ssp => Effect::Unspecified,
-        Reg::Msr(index) => if index == IA32_FS_BASE || index == IA32_GS_BASE {
+        Reg::Msr(index) => if index == IA32_EFER || index == IA32_BNDCFGS || index == IA32_FS_BASE
+            || index == IA32_GS_BASE {
             Effect::Bits { keep: 0, set: 0 }
-        } else if index == IA32_EFER {
-            Effect::Bits { keep: EFER_KEPT, set: 0 }
         } else if cet_msr(index) {
             Effect::Unspecified
         } else {
@@ -166,6 +182,7 @@ pub open spec fn allows(e: Effect, pre: Value, post: Value) -> bool {
             _ => false,
         },
         Effect::Table { base, limit } => post == Value::Table { base, limit },
+        Effect::Initial => pre is Component && post == Value::Component { initial: true },
         Effect::Unspecified => true,
     }
 }
