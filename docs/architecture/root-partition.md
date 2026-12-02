@@ -132,16 +132,17 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | CR accesses | Bits that hv owns, such as CR4.VMXE | Shadowed |
 | XSETBV | XSAVE features must be supported and switched | Checked |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized and folded into EPT memory types |
+| `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Kept within LBR and BTF until the PMU and LBR work needs more |
 | `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
 | `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS` reads | The LAPIC contract | The x2APIC reported as locked |
-| x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI handled by hv; other IPIs sent as written |
+| x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI become hv's own signals to the target CPU ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)); other IPIs sent as written |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
 | ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
 | GETSEC | TXT/SMX state affects VMX | Handled per policy |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
-| INIT and SIPI exits | AP start, where the CPU offers wait-for-SIPI | The [INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine) |
+| Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
@@ -168,6 +169,8 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 - Whether the virtual MTRRs are per vCPU or partition-wide; Linux programs the same values on every CPU
   (`root-vmx`).
 - The GETSEC policy, and the `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
+- What a root `IA32_DEBUGCTL` write outside LBR and BTF does, such as bus-lock detection, and which CPUID features
+  hv hides with those bits (`root-vmx`).
 - How an unexplained NMI that arrives while a child runs reaches the root (`world-switch`).
 - hv-managed early microcode (not scheduled).
 
