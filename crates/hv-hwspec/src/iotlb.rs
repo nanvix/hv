@@ -20,6 +20,9 @@ use crate::bits::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// A context-cache entry (§6.2.2): the context entry for requests from `source_id`.
