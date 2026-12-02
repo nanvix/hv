@@ -1,5 +1,6 @@
-# hvloader loads everything that hv.toml names, exits boot services, and enters hv, which prints a
-# BootInfo summary on COM1 and reports success through isa-debug-exit (docs/PLAN.md section 8.2).
+# hvloader loads everything that hv.toml names, exits boot services, and enters hv, which brings
+# VT-d up on QEMU's intel-iommu, prints a BootInfo summary on COM1, and reports success through
+# isa-debug-exit (docs/PLAN.md section 8.2).
 # Until the root images exist, the kernel and the initramfs are placeholders: hvloader only loads them.
 timeout-secs = 120
 debug-exit = 0x10
@@ -12,6 +13,8 @@ debug-exit = 0x10
 [serial]
 com1 = [
     "hvloader: starting hv",
-    "hv: BootInfo v1",
+    "hv: VT-d: identity domain on every unit",
+    "hv: deposit pool: up to ",
+    "hv: BootInfo v2",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
 ]

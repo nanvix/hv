@@ -1,0 +1,239 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VT-d at boot (docs/architecture/boot.md, "VT-d first"): hv reads the remapping units and the
+//! memory that devices keep using for DMA from the DMAR, then brings every unit up, translating
+//! with the root identity domain, which maps every frame below its bound except hv's own.
+
+use alloc::vec::Vec;
+
+use hv_abi::boot::PAGE_SIZE;
+use hv_acpi::dmar::{self, RemappingStructure};
+use hv_iommu::boot::{self, Frames, Resources};
+use hv_iommu::domain::Domain;
+use hv_iommu::drhd::{self, Drhd};
+use hv_iommu::iommu::Iommu;
+use hv_iommu::mem::VtdMem;
+use hv_iommu::regs::{Mmio, Status};
+use hv_mm::table::{FrameTable, Owner};
+use hv_paging::hv::{Access, Cache, Segment};
+use hv_paging::mem::FrameAlloc;
+
+use crate::log::{error, info};
+use crate::{memory, stop};
+
+/// The most units that hv drives: their status words share a frame.
+const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
+
+/// The widest addresses, in bits, that the identity domain's 4-level tables translate.
+const DOMAIN_BITS: u64 = 48;
+
+/// The faults that hv takes from a unit's records at a time.
+const MAX_FAULTS: usize = 16;
+
+/// hv's VT-d units, translating with the root identity domain.
+pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
+
+/// What hv takes from the DMAR, copied out of the table, which hv's page tables don't map.
+pub struct Dmar {
+    /// The Host Address Width field: the platform's DMA address width, in bits, minus one.
+    pub haw: u8,
+    /// The remapping units, which `drhd::check` accepted.
+    pub units: Vec<Drhd>,
+    /// Each unit's register window: its base and its size in bytes.
+    pub windows: Vec<(u64, u64)>,
+    /// The memory that devices keep using for DMA (the RMRRs): bases and sizes in bytes.
+    pub reserved: Vec<(u64, u64)>,
+}
+
+/// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' register
+/// windows must lie below `identity_end`, on the entry identity map, where hv brings them up.
+/// Without a valid DMAR, hv refuses to start: VT-d is what keeps devices out of its memory.
+pub fn parse(table: Option<&[u8]>, identity_end: u64) -> Dmar {
+    let Some(bytes) = table else {
+        stop::fatal(|| error!("hv refuses to start: the firmware lists no DMAR"))
+    };
+    let table = match dmar::Dmar::parse(bytes) {
+        Ok(table) => table,
+        Err(error) => stop::fatal(|| error!("hv refuses to start: the DMAR: {error:?}")),
+    };
+    let mut dmar = Dmar {
+        haw: table.host_address_width(),
+        units: Vec::new(),
+        windows: Vec::new(),
+        reserved: Vec::new(),
+    };
+    for structure in table.structures() {
+        match structure {
+            RemappingStructure::Drhd(unit) => {
+                dmar.units.push(Drhd {
+                    base: unit.register_base,
+                    segment: unit.segment,
+                    flags: unit.flags,
+                });
+                dmar.windows
+                    .push((unit.register_base, PAGE_SIZE << (unit.size & 0xf)));
+            }
+            // The limit is the region's last byte.
+            RemappingStructure::Rmrr(region) => match region.limit.checked_add(1) {
+                Some(end) if end > region.base => {
+                    dmar.reserved.push((region.base, end - region.base))
+                }
+                _ => stop::fatal(|| {
+                    error!(
+                        "hv refuses to start: the DMAR's RMRR {:#x}..={:#x} is empty or wraps",
+                        region.base, region.limit
+                    )
+                }),
+            },
+            _ => {}
+        }
+    }
+    if let Err(invalid) = drhd::check(&dmar.units) {
+        stop::fatal(|| error!("hv refuses to start: the DMAR's units: {invalid:?}"));
+    }
+    if dmar.units.len() > MAX_UNITS {
+        stop::fatal(|| error!("hv refuses to start: more than {MAX_UNITS} VT-d units"));
+    }
+    for &(base, size) in &dmar.windows {
+        if base.checked_add(size).is_none_or(|end| end > identity_end) {
+            stop::fatal(|| {
+                error!(
+                    "hv refuses to start: the VT-d unit at {base:#x} lies beyond the entry \
+                     identity map"
+                )
+            });
+        }
+    }
+    for (unit, &(base, size)) in dmar.units.iter().zip(&dmar.windows) {
+        info!(
+            "VT-d unit at {base:#x}, {size:#x} bytes, segment {}, flags {:#x}",
+            unit.segment, unit.flags
+        );
+    }
+    for &(base, size) in &dmar.reserved {
+        info!("DMAR reserves {base:#x}..{:#x}", base + size);
+    }
+    dmar
+}
+
+/// The mappings of the units' registers in hv's page tables: each window at its identity address,
+/// read-write, never executable, uncached, and global.
+pub fn segments(dmar: &Dmar) -> Vec<Segment> {
+    dmar.windows
+        .iter()
+        .map(|&(base, size)| {
+            let start = base / PAGE_SIZE;
+            Segment {
+                virt: start * PAGE_SIZE,
+                phys: start * PAGE_SIZE,
+                pages: (base + size).div_ceil(PAGE_SIZE) - start,
+                access: Access::ReadWrite,
+                cache: Cache::Uncacheable,
+                global: true,
+            }
+        })
+        .collect()
+}
+
+/// Brings up every unit that `dmar` describes, translating with the root identity domain over
+/// the frames below the domain's bound that `table`, hv's frame table, doesn't give hv. The units'
+/// tables and queues come from the boot pool, the frames `pool`, which the units must reach.
+pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vtd {
+    let haw = u64::from(dmar.haw) + 1;
+    if haw < 12 || pool.end > 1 << (haw.min(52) - 12) {
+        stop::fatal(|| error!("hv refuses to start: the boot pool lies beyond VT-d's reach"));
+    }
+    let Some(words) = memory::alloc_frames(1) else {
+        stop::fatal(|| error!("the boot pool can't spare VT-d's status words"))
+    };
+    let mut units = Vec::new();
+    for (i, unit) in dmar.units.iter().enumerate() {
+        let Some(frame) = memory::alloc_frames(1) else {
+            stop::fatal(|| error!("the boot pool can't spare a VT-d queue"))
+        };
+        let word = words + 4 * i as u64;
+        units.push(Resources {
+            // SAFETY: the unit's registers are at its base, identity-mapped (`parse`) and
+            // uncached under the MTRRs on the entry tables, then by hv's own (`paging::build`),
+            // and only this unit's driver touches them.
+            bus: unsafe { Mmio::new(unit.base as usize) },
+            // SAFETY: the frames come from the boot pool, identity-mapped write-back for good, and
+            // only VT-d uses them. Flushing is right whether or not the units snoop.
+            mem: unsafe { VtdMem::new(0, true) },
+            frame,
+            // SAFETY: the word lies in the boot pool, hv's memory, which no partition reaches and
+            // which the identity domain leaves out, and only this unit's waits name it.
+            status: unsafe { Status::new(word as usize, word) },
+        });
+    }
+    let bound = table.frames().min(1 << (haw.min(DOMAIN_BITS) - 12));
+    let keep: Vec<Frames> = table
+        .runs(Owner::Hv, bound)
+        .iter()
+        .map(|run| Frames {
+            start: run.start,
+            end: run.start + run.pages,
+        })
+        .collect();
+    let max_leaf = boot::largest_pages(&units, dmar.haw);
+    // SAFETY: as for the queues.
+    let mem = unsafe { VtdMem::new(0, true) };
+    let Ok(domain) = Domain::new(mem, PoolFrames, max_leaf, bound * PAGE_SIZE) else {
+        stop::fatal(|| error!("the boot pool can't spare the identity domain's root"))
+    };
+    // SAFETY: as for the queues, and every unit's status word is its own.
+    let started = unsafe {
+        boot::start(
+            units,
+            dmar.haw,
+            domain,
+            VtdMem::new(0, true),
+            &mut PoolFrames,
+            &keep,
+            bound,
+        )
+    };
+    match started {
+        Ok(iommu) => {
+            info!(
+                "VT-d: identity domain on every unit ({}), over the frames below {bound:#x} but \
+                 hv's {} runs",
+                iommu.count(),
+                keep.len()
+            );
+            iommu
+        }
+        Err(error) => stop::fatal(|| error!("hv refuses to start: VT-d: {error:?}")),
+    }
+}
+
+/// Logs the DMA faults that the units recorded, and clears their records.
+pub fn log_faults(iommu: &mut Vtd) {
+    for unit in 0..iommu.count() {
+        for _ in 0..MAX_FAULTS {
+            let Some(fault) = iommu.take_fault(unit) else {
+                break;
+            };
+            error!(
+                "VT-d unit {unit}: DMA {} of page {:#x} by {:#06x} faulted, reason {:#x}",
+                if fault.read { "read" } else { "write" },
+                fault.page,
+                fault.source_id,
+                fault.reason
+            );
+        }
+    }
+}
+
+/// Frames for VT-d's tables, from the boot pool, one at a time: the pool hands each frame out
+/// once, 4-KByte-aligned, and never takes it back.
+pub struct PoolFrames;
+
+impl FrameAlloc for PoolFrames {
+    fn alloc(&mut self) -> Option<u64> {
+        memory::alloc_frames(1)
+    }
+
+    fn release(&mut self, _frame: u64) {}
+}

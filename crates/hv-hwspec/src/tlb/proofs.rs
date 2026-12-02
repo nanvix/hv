@@ -11,7 +11,7 @@ verus! {
 
 /// Addresses that agree in the bits that select entries at level `lo` and above agree in those
 /// at every higher level.
-proof fn lemma_prefix_above(x: u64, y: u64, lo: nat, hi: nat)
+pub proof fn lemma_prefix_above(x: u64, y: u64, lo: nat, hi: nat)
     requires
         1 <= lo <= hi <= 5,
         x >> level_shift(lo) == y >> level_shift(lo),

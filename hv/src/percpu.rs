@@ -48,6 +48,12 @@ pub struct PerCpu {
     pub role: Role,
     /// Whether the CPU runs hv and serves its mailbox.
     pub online: AtomicBool,
+    /// Whether a kick, an NMI that another CPU sent, is in flight to the CPU: the sender sets it,
+    /// and the CPU consumes it when it takes an NMI (`smp`).
+    pub kick: AtomicBool,
+    /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
+    /// holder included. Only the CPU itself touches it.
+    pub in_nmi: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
@@ -71,6 +77,8 @@ impl PerCpu {
             apic_id: 0,
             role: Role::Root,
             online: AtomicBool::new(false),
+            kick: AtomicBool::new(false),
+            in_nmi: AtomicBool::new(false),
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
