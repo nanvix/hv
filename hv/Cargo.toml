@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 hv-abi = { path = "../crates/hv-abi" }
+hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-smp = { path = "../crates/hv-smp" }

@@ -5,11 +5,53 @@
 use super::AcpiMemory;
 use super::spec::*;
 use crate::bytes::proofs::{lemma_u32_at, lemma_u64_at};
+use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
+use crate::sdt::spec::table_at;
 use crate::write::proofs::{lemma_le32, lemma_le64};
 use vstd::prelude::*;
 
 verus! {
+
+/// The first `len` bytes of `b`, where `len` is `b`'s `Length`, are a whole table.
+pub(super) proof fn lemma_whole(b: Seq<u8>, len: int)
+    requires
+        HEADER_LEN <= len <= b.len(),
+        len == spec_u32(b, 4),
+    ensures
+        table_at(b.subrange(0, len)) == Some(b.subrange(0, len)),
+{
+    let t = b.subrange(0, len);
+    assert forall|x: int| 0 <= x < len implies #[trigger] t[0 + x] == b[0 + x] by {}
+    lemma_u32_at(t, 0, b, 0, len, 4);
+    assert(t.subrange(0, len) =~= t);
+}
+
+/// Looking for `signature` from the entry at `pos` on either ends at that entry's table or goes on
+/// with the next entry.
+pub(super) proof fn lemma_find_step<M: AcpiMemory>(
+    mem: &M,
+    t: Seq<u8>,
+    pos: int,
+    wide: bool,
+    signature: Seq<u8>,
+)
+    requires
+        0 <= pos,
+        pos + width(wide) <= t.len(),
+    ensures
+        find_in(mem, listed(t, pos, wide), signature) == match table(mem, entry_at(t, pos, wide)) {
+            Some(found) => if found.subrange(0, 4) == signature {
+                Some(found)
+            } else {
+                find_in(mem, listed(t, pos + width(wide), wide), signature)
+            },
+            None => None,
+        },
+{
+    lemma_listed(mem, t, pos, wide);
+    assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + width(wide), wide));
+}
 
 /// The entry at `pos` comes first in the addresses that `t` lists from `pos` on, and they're all
 /// valid exactly when it is and the ones after it are.
