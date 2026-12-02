@@ -93,7 +93,7 @@ pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
     match call {
         Call::DeletePartition { partition } => {
             ||| not_child(s, partition, code)
-            ||| is(code, status::INVALID_PARAMETER) && s.is_child(partition) && !(s.aspace(
+            ||| is(code, status::OBJECT_IN_USE) && s.is_child(partition) && !(s.aspace(
                 partition,
             ).is_empty() && s.partitions[partition].vps.is_empty())
         },

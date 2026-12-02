@@ -79,7 +79,7 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
         Call::DeletePartition { partition } => if !s.is_child(partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else {
-            status::INVALID_PARAMETER.0 as nat
+            status::OBJECT_IN_USE.0 as nat
         },
         Call::GetProperty { partition, prop: _ } => if !s.partitions.contains_key(partition) {
             status::INVALID_PARTITION_ID.0 as nat
