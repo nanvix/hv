@@ -85,14 +85,16 @@ sequenceDiagram
 | Policy | Set each VP's CPUID policy, and the partition's MSR policy |
 | Diagnostics | `LogRead`, `Stats` |
 
-All of them are root-only.
+All of them are root-only. `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag, with which
+each rep covers a 2 MiB page instead of a 4 KiB one ([memory](memory.md#child-ram-pinning-and-mapping)).
 
 ## Privilege model
 
 - Only the root partition may call hv, and hv checks the caller on every call.
 - Within the root, only the kernel may: a VMCALL from root user mode (CPL 3) gets #UD, so every hypercall goes
   through `hvdrv`.
-- `/dev/hv` is root-only, and each open file manages only the partitions it created.
+- `/dev/hv` is root-only, and each open file manages only the partitions it created. Root frames never come from
+  user space: `hvdrv` names them itself ([root-side software](root-software.md#the-devhv-interface)).
 - A child's VMCALL is forwarded to its VMM; OpenVMM's `hv1` emulator handles Hyper-V-style hypercalls.
 
 ## Calls and their guarantees
@@ -124,9 +126,16 @@ sequenceDiagram
   re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
   returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
   EPT and one IOTLB drain for deposits.
-- Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: hv reserves, at
-  map time, every table that splitting a large page would later need. Unmapping also skips pages that aren't mapped,
-  so the root can always undo what it mapped.
+- In v0, one lock, hv's lock, serializes every partition, memory, and VP call but `DispatchVp`. It covers the
+  partition table, hv's pool, the root's EPT and VT-d domain, and the VPs of partitions in setup, and a call holds
+  it for a whole VMCALL execution, its shootdown and drain included. `DispatchVp` takes no lock, so other CPUs keep
+  running child VPs while a call holds it. Once its partition is finalized, a call that needs a VP idle also holds
+  that VP while it works: it waits while a dispatch is still checking the VP, which is bounded, and fails with
+  `INVALID_VP_STATE` if the VP is running ([world switch](partitions-and-world-switch.md#vp-run-ownership)). Not
+  every VP call needs the VP idle: `AssertInterrupt` posts its event in any state. Per-partition locks come later.
+- Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: neither splits
+  a 2 MiB large page, which is one whole mapping ([memory](memory.md#child-ram-pinning-and-mapping)), and unmapping
+  only frees tables. Unmapping also skips pages that aren't mapped, so the root can always undo what it mapped.
 - A call fails, with no effect, exactly when its inputs or the state don't allow it, with a status that says why. A
   call that they allow can still fail, but only for lack of hv memory (`INSUFFICIENT_MEMORY`), and the root then
   deposits pages and retries. For a rep call, both apply to each rep: the reps before a failed one keep their
@@ -173,8 +182,8 @@ flowchart TD
 
 ## Tearing down a child
 
-`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it fails as
-invalid, without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
+`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it fails with
+`OBJECT_IN_USE`, without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
 
 ```mermaid
 sequenceDiagram
@@ -190,7 +199,8 @@ sequenceDiagram
 ```
 
 Every step does bounded work, and hv has no "deleting" state: a partition exists, with everything it had, until
-the call that deletes it. Unmapping never fails, so the teardown can always finish.
+the call that deletes it. An unmap that covers each of its mappings whole, as `hvdrv`'s does, never fails, so the
+teardown can always finish.
 
 ## The ABI crate
 
@@ -205,7 +215,9 @@ codes, input and output layouts, status codes, the run-page layout with its exit
   it (T7).
 - Verified crates use it through `hv-abi-verus`, which gives Verus specifications of its types and verified copies of
   its constants, each checked against hv-abi's at compile time.
-- ABI v0 is tagged once it's frozen, and discovery reports the version.
+- ABI v0 is frozen and tagged `abi-v0`. Later changes only clarify its specification, or go into a later version,
+  which adds calls, fields, or message types without changing what v0's encodings mean, and which discovery reports
+  ([ABI](../abi.md#versioning)).
 
 ## Design rationale
 
@@ -220,6 +232,11 @@ specification that matches exactly what hv implements. Within it, hv follows the
 - **TLFS exit messages and register names,** rather than a native layout: `virt_hv` reuses the exit decoding of
   OpenVMM's MSHV backend and OpenVMM's register conversions unchanged. The cost is that the run page follows
   Hyper-V's formats, so hv's specification states which of their fields hv fills.
+- **The TLFS's large-page flag** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses), on the map, unmap, and
+  protect calls: a map call holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the
+  flag a child's RAM would never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no
+  split and no memory. On CPUs affected by iTLB multihit, hv backs a large page with 4 KiB entries
+  ([memory](memory.md#child-ram-pinning-and-mapping)): there, the flag saves reps, but not TLB reach.
 
 ## Open points
 

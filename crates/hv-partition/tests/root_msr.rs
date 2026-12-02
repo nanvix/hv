@@ -1,0 +1,213 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's MSR policy: the table's shape, what it says about the MSRs that matter, and what the
+//! handlers do.
+
+use hv_partition::root::msr::{Env, Kind, Outcome, TABLE, exits, handle, kind};
+
+#[test]
+fn table_is_sorted_and_disjoint() {
+    for (first, last, ..) in TABLE {
+        assert!(first <= last, "{first:#x}");
+    }
+    for pair in TABLE.windows(2) {
+        assert!(pair[0].1 < pair[1].0, "{:#x}", pair[1].0);
+    }
+}
+
+#[test]
+fn every_range_decides_its_msrs() {
+    for (first, last, read, write) in TABLE {
+        for msr in [first, last, first + (last - first) / 2] {
+            assert_eq!(
+                (kind(msr, false), kind(msr, true)),
+                (read, write),
+                "{msr:#x}"
+            );
+            assert_eq!(exits(msr, false), read != Kind::Native, "{msr:#x}");
+            assert_eq!(exits(msr, true), write != Kind::Native, "{msr:#x}");
+        }
+    }
+}
+
+#[test]
+fn unlisted_msrs_are_denied() {
+    for msr in [
+        0x0, 0x6, 0x11, 0x9b, 0x480, 0x493, 0x560, 0x570, 0x600, 0x3f1, 0x1d0, 0x17d0,
+    ] {
+        assert_eq!(
+            (kind(msr, false), kind(msr, true)),
+            (Kind::Gp, Kind::Gp),
+            "{msr:#x}"
+        );
+    }
+    for msr in [
+        0x2000,
+        0x4000_0000,
+        0xc000_0000,
+        0xc000_0104,
+        0xc001_0000,
+        u32::MAX,
+    ] {
+        assert!(exits(msr, false) && exits(msr, true), "{msr:#x}");
+    }
+}
+
+/// The root owns the PMU that IA32_PERF_CAPABILITIES describes, top-down metrics included.
+#[test]
+fn performance_monitoring_is_native() {
+    for msr in [0xc1, 0x186, 0x309, 0x30c, 0x329, 0x345, 0x38f] {
+        assert_eq!(
+            (kind(msr, false), kind(msr, true)),
+            (Kind::Native, Kind::Native),
+            "{msr:#x}"
+        );
+    }
+}
+
+#[test]
+fn virtualized_msrs_reach_their_handlers() {
+    let cases = [
+        (0x1b, Kind::Native, Kind::ApicBase),
+        (0x3a, Kind::FeatureControl, Kind::Gp),
+        (0x79, Kind::Native, Kind::MicrocodeUpdate),
+        (0xbd, Kind::XapicDisableStatus, Kind::Gp),
+        (0xfe, Kind::Mtrr, Kind::Gp),
+        (0x10a, Kind::ArchCapabilities, Kind::Gp),
+        (0x1d9, Kind::Native, Kind::DebugCtl),
+        (0x20f, Kind::Mtrr, Kind::Mtrr),
+        (0x2ff, Kind::Mtrr, Kind::Mtrr),
+        (0x830, Kind::Native, Kind::Icr),
+        (0x982, Kind::Native, Kind::Gp),
+        (0xda0, Kind::Native, Kind::Xss),
+    ];
+    for (msr, read, write) in cases {
+        assert_eq!(
+            (kind(msr, false), kind(msr, true)),
+            (read, write),
+            "{msr:#x}"
+        );
+    }
+}
+
+/// A CPU under nested VMX (docs/nested-probe.md): IA32_FEATURE_CONTROL locked with VMX outside
+/// SMX, no IA32_ARCH_CAPABILITIES or IA32_CORE_CAPABILITIES of its own, a typical IA32_MISC_ENABLE
+/// (fast strings, automatic thermal control, performance monitoring without BTS or PEBS, Enhanced
+/// SpeedStep, MONITOR, and xTPR messages off), the BSP's x2APIC at FEE0_0000H, and CET states in
+/// IA32_XSS.
+const NESTED: Env = Env {
+    feature_control: 0x5,
+    arch_capabilities: 0,
+    core_capabilities: None,
+    misc_enable: 0x85_1889,
+    apic_base: 0xfee0_0d00,
+    xss: Some(0x1800),
+};
+
+#[test]
+fn feature_control_and_the_x2apic_lock() {
+    assert_eq!(handle(0x3a, None, &NESTED), Outcome::Value(0x1));
+    let all = Env {
+        feature_control: !0,
+        ..NESTED
+    };
+    assert_eq!(handle(0x3a, None, &all), Outcome::Value(!0x6_ff06));
+    assert_eq!(handle(0x10a, None, &NESTED), Outcome::Value(1 << 21));
+    assert_eq!(handle(0xbd, None, &NESTED), Outcome::Value(1));
+    for msr in [0x3a, 0x10a, 0xbd] {
+        assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
+    }
+}
+
+/// The capability MSRs don't enumerate MSRs that the root can't use.
+#[test]
+fn capabilities_hide_denied_msrs() {
+    let all = Env {
+        arch_capabilities: !0,
+        core_capabilities: Some(!0),
+        ..NESTED
+    };
+    assert_eq!(handle(0x10a, None, &all), Outcome::Value(!0x81_0e00));
+    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x4));
+    assert_eq!(handle(0xcf, None, &NESTED), Outcome::Gp);
+    assert_eq!(handle(0xcf, Some(0), &all), Outcome::Gp);
+}
+
+/// IA32_MISC_ENABLE takes any write that keeps MONITOR, Limit CPUID Maxval, and XD Bit Disable.
+#[test]
+fn misc_enable_keeps_what_hv_depends_on() {
+    let boot = NESTED.misc_enable;
+    assert_eq!(handle(0x1a0, Some(boot), &NESTED), Outcome::WriteMsr(boot));
+    assert_eq!(
+        handle(0x1a0, Some(boot & !1), &NESTED),
+        Outcome::WriteMsr(boot & !1)
+    );
+    assert_eq!(
+        handle(0x1a0, Some(boot | 1 << 38), &NESTED),
+        Outcome::WriteMsr(boot | 1 << 38)
+    );
+    for bit in [18, 22, 34] {
+        let flipped = boot ^ 1 << bit;
+        assert_eq!(
+            handle(0x1a0, Some(flipped), &NESTED),
+            Outcome::Gp,
+            "bit {bit}"
+        );
+    }
+}
+
+#[test]
+fn apic_base_writes_keep_the_x2apic_in_place() {
+    assert_eq!(handle(0x1b, Some(0xfee0_0d00), &NESTED), Outcome::Done);
+    assert_eq!(handle(0x1b, Some(0xfee0_0c00), &NESTED), Outcome::Done);
+    for leave in [0xfee0_0900, 0xfee0_0100, 0xfec0_0d00, 0x1_fee0_0d00] {
+        assert_eq!(
+            handle(0x1b, Some(leave), &NESTED),
+            Outcome::Gp,
+            "{leave:#x}"
+        );
+    }
+}
+
+#[test]
+fn microcode_debugctl_and_xss() {
+    assert_eq!(handle(0x79, Some(0x1234_5000), &NESTED), Outcome::Done);
+    assert_eq!(handle(0x1d9, Some(0x3), &NESTED), Outcome::DebugCtl(0x3));
+    for bits in [0x4, 0x40, 0x80, 0x800, 0x4000] {
+        assert_eq!(handle(0x1d9, Some(bits), &NESTED), Outcome::Gp, "{bits:#x}");
+    }
+    assert_eq!(
+        handle(0xda0, Some(0x800), &NESTED),
+        Outcome::WriteMsr(0x800)
+    );
+    assert_eq!(handle(0xda0, Some(0x100), &NESTED), Outcome::Gp);
+}
+
+/// Without XSAVES in the root's view, IA32_XSS doesn't exist for it, even when written with no
+/// states; with XSAVES but no supervisor states, it takes zero only.
+#[test]
+fn xss_without_states() {
+    let absent = Env {
+        xss: None,
+        ..NESTED
+    };
+    assert_eq!(handle(0xda0, Some(0), &absent), Outcome::Gp);
+    let empty = Env {
+        xss: Some(0),
+        ..NESTED
+    };
+    assert_eq!(handle(0xda0, Some(0), &empty), Outcome::WriteMsr(0));
+    assert_eq!(handle(0xda0, Some(0x800), &empty), Outcome::Gp);
+}
+
+#[test]
+fn mtrrs_icr_and_denied_msrs() {
+    assert_eq!(handle(0x2ff, None, &NESTED), Outcome::Mtrr);
+    assert_eq!(handle(0x200, Some(6), &NESTED), Outcome::Mtrr);
+    assert_eq!(handle(0x830, Some(0xc4500), &NESTED), Outcome::Icr);
+    for msr in [0x480, 0x570, 0x600, 0x982] {
+        assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
+    }
+    assert_eq!(handle(0x480, None, &NESTED), Outcome::Gp);
+}
