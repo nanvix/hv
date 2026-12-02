@@ -96,6 +96,9 @@ fn the_counter_stops_at_the_last_generation() {
         ..
     } = crate::new(1, 2);
     counter.create(&mut slots[0], &generations[0]).unwrap();
+    // Issuing every generation takes 2^48 bumps, so the test sets the counter's last one. That
+    // leaves `wf`, which relates it to ghost state that plain builds erase, but the code that
+    // runs is the code that a real exhaustion runs.
     counter.last = MAX_GENERATION;
     assert_eq!(counter.bump(&mut slots[0], &generations[0]), Err(Exhausted));
     assert_eq!(
