@@ -3,6 +3,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod entry;
 mod exception;
 mod gdt;
@@ -11,6 +13,7 @@ mod hooks;
 mod idt;
 mod log;
 mod memory;
+mod paging;
 mod stop;
 mod validation;
 
@@ -27,8 +30,8 @@ use crate::log::{error, info};
 static mut BSP_TABLES: CpuTables = CpuTables::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, validates the BootInfo and logs a summary
-/// of it, and then stops.
+/// over the processor from the firmware, starts the log, validates the BootInfo, moves to its own
+/// page tables, logs a summary of the BootInfo, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -44,10 +47,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     info!("version {}", env!("CARGO_PKG_VERSION"));
     let layout = validation::validate(&boot, boot_info);
     memory::init(layout.pool);
+    let regions = validation::regions(&boot);
+    paging::enter(paging::build(&boot, &layout, &regions));
+    info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
-    // The first address past the entry identity map is mapped nowhere.
+    // The first address past the entry identity map is mapped nowhere, on the entry page tables
+    // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
     stop::done()

@@ -214,6 +214,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-paging",
  "hv-smp",
 ]
 

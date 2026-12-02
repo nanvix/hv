@@ -21,10 +21,12 @@ SECTIONS
     /* Each permission starts on a new page. The alignments are statements of their own, because the
        linker drops an output section without inputs, and its ALIGN() with it. */
     . = ALIGN(4K);
+    __rodata_start = .;
     .rodata : { *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :rodata
     .got : { *(.got .got.*) } :rodata
 
     . = ALIGN(4K);
+    __data_start = .;
     .data : { *(.data .data.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
