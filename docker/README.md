@@ -18,6 +18,7 @@ only inside this image, so every developer and CI job uses the same toolchains. 
 rustup's default toolchain is the kernel's (`system`, linked to `/usr`). Inside a tree with a
 `rust-toolchain.toml`, such as the repository at `/src`, rustup selects that file's toolchain, so
 `cargo build` there uses the hv toolchain while kernel builds elsewhere get the kernel's `rustc`.
+Kernel-side builds inside the repository tree (`hvdrv`) set `RUSTUP_TOOLCHAIN=system`.
 
 Every build argument is required and comes from `tools/versions.toml`:
 
@@ -63,3 +64,15 @@ docker run --rm --name hv-build-<command> -e HV_JOBS=8 `
   -v <repo>:/src:ro -v hv-cache-<checkout>:/cache -v <repo>\target\images:/out `
   hv-build:<hash> bash /src/docker/scripts/<command>.sh
 ```
+
+## `rpms`
+
+`rpms.sh` builds each package in `packaging/rpm/` with its `build.sh`, then publishes all the RPMs
+as a local repository in `/out/rpms` (`<repo>\target\images\rpms`). A package is rebuilt only when
+its directory, its pinned source, or the toolchain changes; delete `/cache/rpms/<package>` to force
+a rebuild. The rpmbuild trees stay in `/cache/rpmbuild`, including the debuginfo packages, which
+aren't published.
+
+| Package | Source | Outputs |
+|---|---|---|
+| `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |

@@ -48,8 +48,10 @@ rustup-init-sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d968
 # Image Customizer input (OCI artifact).
 base-image = "mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001"
 image-customizer = "mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3"
-# The exact kernel version comes from the Azure Linux 4 repository at build time.
+# kernel-hv rebuilds this Azure Linux 4 kernel source RPM (packaging/rpm/kernel-hv); it matches
+# the kernel in base-image.
 kernel-series = "6.18"
+kernel-srpm = "kernel-6.18.64-1.1.azl4"
 
 [openvmm]
 # The third_party/openvmm submodule: the nanvix/openvmm fork, where hv's work lands on hv/main
