@@ -104,14 +104,16 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
 memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
-and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume. If QEMU's q35 machine leaves the lock bits
-open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode
+(CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If QEMU's q35 machine leaves the lock
+bits open, an explicit, documented dev-only override lets hv start there, without that guarantee.
 
-**Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so T8 rests on one narrow trusted
-assumption: state that a VM exit saved passes the entry checks again, under the same controls. Wherever hv changes
-guest state, for example to emulate an instruction or inject an event, it checks the result against an executable
-refinement of the entry checks, and never enters with state that fails them. hv leaves every VMX control that the
-models don't cover turned off.
+**Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
+the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
+should a check fail, it puts back the state from before the entry and reports an unsupported exit, which stops a
+child's VP and resets the platform at the root. Wherever hv changes guest state, for example to emulate an
+instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
+leaves every VMX control that the models don't cover turned off.
 
 ## Verified and trusted
 
