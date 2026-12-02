@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
-use vstd::raw_ptr::{PointsTo, ptr_mut_ref};
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
@@ -317,6 +317,17 @@ impl<R, M: Records<R>> Claim<R, M> {
     /// The VP's record.
     pub closed spec fn record(&self) -> R {
         self.record@.value()
+    }
+
+    /// The VP's record.
+    pub fn get(&self) -> (r: &R)
+        requires
+            self.wf(),
+        ensures
+            *r == self.record(),
+    {
+        let ptr = M::exec_page::<R>(self.frame);
+        ptr_ref(ptr, Tracked(self.record.borrow()))
     }
 
     /// The VP's record, for changing it.

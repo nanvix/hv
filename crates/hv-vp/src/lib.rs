@@ -6,8 +6,9 @@
 //! exits that hv completes in place (`root`), the directory of the children's VPs, with their
 //! run-owner protocol (`directory`), their records (`record`), their runs (`child`),
 //! DispatchVp's hold, run, and park of one (`dispatch`), the state that hv switches between
-//! partitions (`switch`), the speculation mitigations that it applies then (`mitigation`), and
-//! the partition table's EPT generations over hv-shootdown's protocol (`shootdown`).
+//! partitions (`switch`), the speculation mitigations that it applies then (`mitigation`), the
+//! partition table's EPT generations over hv-shootdown's protocol (`shootdown`), and the partition
+//! table's port to the children's VPs (`vps`).
 
 #![no_std]
 
@@ -26,3 +27,4 @@ pub mod root;
 pub mod shootdown;
 pub mod signal;
 pub mod switch;
+pub mod vps;
