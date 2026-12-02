@@ -128,7 +128,9 @@ firmware data.
 
 The firmware needn't sort its memory map: OVMF lists the RAM above 4 GiB before the MMIO below it. Validation
 accepts the descriptors in any order as long as no two overlap, and then sorts them into the list of regions that
-hv's frame table starts from, each with the class of memory that it holds.
+hv's frame table starts from, each with the class of memory that it holds. Special-purpose memory (`EFI_MEMORY_SP`)
+is soft-reserved, not RAM, so hv's memory can't lie there; but since Linux's drivers can add it to the root's RAM,
+validation keeps the framebuffer out of it and the entry identity map over it, as it does for RAM.
 
 ## hv's load and link model
 

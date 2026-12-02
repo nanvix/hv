@@ -1,0 +1,144 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Lemmas about cached translation information.
+
+use vstd::prelude::*;
+
+use super::*;
+
+verus! {
+
+/// Addresses that agree in the bits that select entries at level `lo` and above agree in those
+/// at every higher level.
+proof fn lemma_prefix_above(x: u64, y: u64, lo: nat, hi: nat)
+    requires
+        1 <= lo <= hi <= 5,
+        x >> level_shift(lo) == y >> level_shift(lo),
+    ensures
+        x >> level_shift(hi) == y >> level_shift(hi),
+    decreases hi - lo,
+{
+    if lo < hi {
+        if lo == 1 {
+            assert(x >> 21u64 == y >> 21u64) by (bit_vector)
+                requires
+                    x >> 12u64 == y >> 12u64,
+            ;
+        } else if lo == 2 {
+            assert(x >> 30u64 == y >> 30u64) by (bit_vector)
+                requires
+                    x >> 21u64 == y >> 21u64,
+            ;
+        } else if lo == 3 {
+            assert(x >> 39u64 == y >> 39u64) by (bit_vector)
+                requires
+                    x >> 30u64 == y >> 30u64,
+            ;
+        } else {
+            assert(x >> 48u64 == y >> 48u64) by (bit_vector)
+                requires
+                    x >> 39u64 == y >> 39u64,
+            ;
+        }
+        lemma_prefix_above(x, y, (lo + 1) as nat, hi);
+    }
+}
+
+/// A walk that reaches cached mapping `c` starts at or above `c`'s level, and `c` covers the
+/// address it translates.
+pub proof fn lemma_reaches(
+    mem: PhysMem,
+    caps: EptCaps,
+    gpa: GuestPhysAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: GuestPhysCached,
+)
+    requires
+        ept_walk_reaches(mem, caps, gpa, level, table, perms, c),
+    ensures
+        1 <= c.level <= level,
+        c.prefix == gpa >> level_shift(c.level),
+    decreases level,
+{
+    if level > c.level {
+        let entry = mem(entry_addr(table, gpa, level));
+        let next = entry & mask(51, 12);
+        lemma_reaches(
+            mem,
+            caps,
+            gpa,
+            (level - 1) as nat,
+            next,
+            perms.and(ept_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A walk that reached cached mapping `c` for one address continues, for any other address
+/// that `c` covers, exactly as resuming from `c` does.
+pub proof fn lemma_walk_through_cached(
+    mem: PhysMem,
+    caps: EptCaps,
+    seen: GuestPhysAddr,
+    gpa: GuestPhysAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: GuestPhysCached,
+)
+    requires
+        ept_walk_reaches(mem, caps, seen, level, table, perms, c),
+        level <= 5,
+        c.level >= 1 ==> c.prefix == gpa >> level_shift(c.level),
+    ensures
+        ept_walk_from(mem, caps, gpa, level, table, perms) == resume_from(mem, caps, c, gpa),
+    decreases level,
+{
+    lemma_reaches(mem, caps, seen, level, table, perms, c);
+    lemma_prefix_above(seen, gpa, c.level, level);
+    assert(entry_addr(table, gpa, level) == entry_addr(table, seen, level));
+    if level > c.level {
+        let entry = mem(entry_addr(table, seen, level));
+        let next = entry & mask(51, 12);
+        let perms = perms.and(ept_entry_perms(entry));
+        lemma_walk_through_cached(mem, caps, seen, gpa, (level - 1) as nat, next, perms, c);
+    }
+}
+
+/// A cached mapping that a walk from the EPT root reaches in the current memory, that is, one
+/// that isn't stale, translates every address it covers as a walk of memory does.
+pub proof fn lemma_fresh_cached_mapping(
+    mem: PhysMem,
+    caps: EptCaps,
+    eptp: u64,
+    seen: GuestPhysAddr,
+    gpa: GuestPhysAddr,
+    c: GuestPhysCached,
+)
+    requires
+        ept_levels(eptp) == 4 || ept_levels(eptp) == 5,
+        ept_levels(eptp) == 5 || seen & mask(51, 48) == 0,
+        ept_walk_reaches(mem, caps, seen, ept_levels(eptp), eptp, Perms::all(), c),
+        usable_for(c, eptp, gpa),
+    ensures
+        resume_from(mem, caps, c, gpa) == ept_walk(mem, caps, eptp, gpa),
+{
+    let levels = ept_levels(eptp);
+    lemma_reaches(mem, caps, seen, levels, eptp, Perms::all(), c);
+    if levels == 4 {
+        lemma_prefix_above(seen, gpa, c.level, 4);
+        assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
+        assert(gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0) by (bit_vector)
+            requires
+                seen >> 39u64 == gpa >> 39u64,
+                seen & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
+        ;
+    }
+    lemma_walk_through_cached(mem, caps, seen, gpa, levels, eptp, Perms::all(), c);
+}
+
+} // verus!
