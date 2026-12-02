@@ -1,0 +1,64 @@
+name: Set up Verus
+description: >-
+  Installs the Verus and verusfmt Linux releases that tools/versions.toml pins, after checking
+  their SHA-256 digests.
+
+outputs:
+  verus-dir:
+    description: The directory with verus, cargo-verus, and z3, for HV_VERUS_DIR
+    value: ${{ steps.pins.outputs.verus-dir }}
+  verusfmt-dir:
+    description: The directory with verusfmt, for HV_VERUSFMT_DIR
+    value: ${{ steps.pins.outputs.verusfmt-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the pins
+      id: pins
+      shell: bash
+      run: |
+        python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+        import os
+        import tomllib
+        with open("tools/versions.toml", "rb") as f:
+            pins = tomllib.load(f)
+        verus, verusfmt = pins["verus"], pins["verusfmt"]
+        url = "https://github.com/verus-lang/{}/releases/download/{}/{}"
+        print("verus-url=" + url.format("verus", verus["release-tag"], verus["linux-asset"]))
+        print("verus-sha256=" + verus["linux-sha256"])
+        tag = "v" + verusfmt["version"]
+        print("verusfmt-url=" + url.format("verusfmt", tag, verusfmt["linux-asset"]))
+        print("verusfmt-sha256=" + verusfmt["linux-sha256"])
+        tools = os.path.expanduser("~/.cache/hv-tools")
+        print(f"tools={tools}")
+        print(f"verus-dir={tools}/verus-x86-linux")
+        print(f"verusfmt-dir={tools}/verusfmt")
+        EOF
+
+    - name: Restore the tools cache
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.tools }}
+        key: hv-tools-${{ runner.os }}-${{ steps.pins.outputs.verus-sha256 }}-${{ steps.pins.outputs.verusfmt-sha256 }}
+
+    - name: Download and check the releases
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERUS_URL: ${{ steps.pins.outputs.verus-url }}
+        VERUS_SHA256: ${{ steps.pins.outputs.verus-sha256 }}
+        VERUSFMT_URL: ${{ steps.pins.outputs.verusfmt-url }}
+        VERUSFMT_SHA256: ${{ steps.pins.outputs.verusfmt-sha256 }}
+        TOOLS: ${{ steps.pins.outputs.tools }}
+        VERUSFMT_DIR: ${{ steps.pins.outputs.verusfmt-dir }}
+      run: |
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --retry 3 -o verus.zip "$VERUS_URL"
+        curl --fail --silent --show-error --location --retry 3 -o verusfmt.tar.xz "$VERUSFMT_URL"
+        echo "$VERUS_SHA256  verus.zip" | sha256sum --check --strict
+        echo "$VERUSFMT_SHA256  verusfmt.tar.xz" | sha256sum --check --strict
+        mkdir -p "$VERUSFMT_DIR"
+        unzip -q verus.zip -d "$TOOLS"
+        tar -xJf verusfmt.tar.xz -C "$VERUSFMT_DIR" --strip-components=1
