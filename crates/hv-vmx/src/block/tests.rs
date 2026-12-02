@@ -202,6 +202,7 @@ fn plans_and_intercepts_set_their_controls() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 1 << 14,
     };
     block.set_intercepts(x);
@@ -230,6 +231,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     let x = asked.for_child();
@@ -240,7 +242,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
 }
 
 #[test]
-fn a_child_exits_on_cr8_and_rdpmc_whatever_its_intercepts() {
+fn a_child_exits_on_cr8_whatever_its_intercepts_and_on_rdpmc_with_them() {
     let (caps, mut child) = block_of(true);
     let (_, root) = translated();
     let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
@@ -261,9 +263,11 @@ fn a_child_exits_on_cr8_and_rdpmc_whatever_its_intercepts() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     child.set_intercepts(fewest.for_child());
-    assert_eq!(proc1(&child) & CHILD_EXITS, CHILD_EXITS);
+    // RDPMC exiting (bit 11) comes from hv-virt's child intercepts; CR8 exiting stays.
+    assert_eq!(proc1(&child) & (CHILD_EXITS | 0x800), CHILD_EXITS | 0x800);
     assert!(child.vmcs.check(&caps));
 }

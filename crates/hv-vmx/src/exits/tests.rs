@@ -61,6 +61,13 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     block.vmcs.checked.controls.proc1 &= !0x80;
     let unsupported = Exit::Unsupported { reason: 12 };
     assert_eq!(decode(&raw(12, 0), &block).exit, unsupported);
+    // RDPMC exits only once RDPMC exiting (primary bit 11) is on.
+    assert_eq!(
+        decode(&raw(15, 0), &block).exit,
+        Exit::Unsupported { reason: 15 }
+    );
+    block.vmcs.checked.controls.proc1 |= 0x800;
+    assert_eq!(decode(&raw(15, 0), &block).exit, Exit::Rdpmc);
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,

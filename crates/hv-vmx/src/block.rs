@@ -71,11 +71,10 @@ pub enum Part {
 }
 
 /// The primary processor-based controls that a child's VMCS always sets, beyond the exits that
-/// hv-virt asks for (Table 27-6): RDPMC exiting (bit 11), so that a child's kernel can't read the
-/// performance counters, which hv hides from children, and CR8-load and CR8-store exiting (19,
-/// 20), so that a child never touches the processor's task priority, which the root owns.
-/// `view::intercept_controls` keeps them.
-pub const CHILD_EXITS: u32 = 0x18_0800;
+/// hv-virt asks for (Table 27-6): CR8-load and CR8-store exiting (bits 19, 20), so that a child
+/// never touches the processor's task priority, which the root owns. `view::intercept_controls`
+/// and `view::window_controls` keep them.
+pub const CHILD_EXITS: u32 = 0x18_0000;
 
 impl Block {
     /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
@@ -98,6 +97,7 @@ impl Block {
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
             b.guest().timer is None,
+            b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
     {
         let pa = filter.pa();
@@ -252,19 +252,6 @@ impl Block {
             child == self.placement().child,
     {
         self.child
-    }
-
-    /// Sets what the guest's reads of the time-stamp counter add to it (`Unchecked::tsc_offset`),
-    /// from the next entry on. hv-virt's view of the block doesn't include it.
-    pub fn set_tsc_offset(&mut self, offset: u64)
-        ensures
-            final(self).guest() == old(self).guest(),
-            final(self).placement() == old(self).placement(),
-    {
-        self.vmcs.unchecked.tsc_offset = offset;
-        proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-        }
     }
 
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
@@ -707,6 +694,15 @@ impl ControlBlock for Block {
     /// one.
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
+    /// offsetting" is always on.
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.vmcs.unchecked.tsc_offset = offset;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }

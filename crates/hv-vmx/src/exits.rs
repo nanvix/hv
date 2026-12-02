@@ -36,6 +36,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        !(info.exit is Gated),
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
@@ -98,6 +99,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     // A failed VM entry (bit 31) runs no guest.
@@ -116,6 +118,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         11 => Exit::Getsec,
         12 => when(c.proc1 & 0x80 != 0, Exit::Hlt, unsupported),
         13 => Exit::Invd,
+        15 => when(c.proc1 & 0x800 != 0, Exit::Rdpmc, unsupported),
         18 => Exit::Hypercall,
         19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 50 | 53 => Exit::VirtInstruction,
         28 => cr_access(raw, block),
@@ -164,6 +167,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -217,6 +221,7 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -244,6 +249,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -281,6 +287,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {
