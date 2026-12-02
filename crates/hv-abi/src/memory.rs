@@ -30,14 +30,19 @@ impl CallCode {
     /// `OBJECT_IN_USE` (the guest page is mapped, or the frame is shared or a run page), or
     /// `INSUFFICIENT_MEMORY`.
     pub const MAP_GPA_PAGES: Self = Self(0x0103);
-    /// Rep: [`GpaPagesHeader`] with no flags. Rep `i` unmaps the child's guest page `first + i`
-    /// if it's mapped, and its frame is the root's alone again; a page that isn't mapped is
-    /// skipped and changes nothing, so a range with holes unmaps too. Fails with
-    /// `INVALID_PARAMETER` (reserved bits) or `INVALID_PARTITION_ID` (not a child).
+    /// Rep: [`GpaPagesHeader`] with no flags, for up to [`Control::MAX_REPS`] reps. Rep `i` unmaps
+    /// the child's guest page `first + i` if it's mapped, and its frame is the root's alone again;
+    /// a page that isn't mapped is skipped and changes nothing, so a range with holes unmaps too.
+    /// Fails with `INVALID_PARAMETER` (reserved bits) or `INVALID_PARTITION_ID` (not a child).
+    ///
+    /// [`Control::MAX_REPS`]: super::hypercall::Control::MAX_REPS
     pub const UNMAP_GPA_PAGES: Self = Self(0x0104);
-    /// Rep: [`GpaPagesHeader`] with the new [`Access`] rights. Rep `i` sets the rights of the
-    /// child's guest page `first + i`. Fails with `INVALID_PARAMETER` (reserved bits, invalid
-    /// rights, or the page isn't mapped) or `INVALID_PARTITION_ID` (not a child).
+    /// Rep: [`GpaPagesHeader`] with the new [`Access`] rights, for up to [`Control::MAX_REPS`]
+    /// reps. Rep `i` sets the rights of the child's guest page `first + i`. Fails with
+    /// `INVALID_PARAMETER` (reserved bits, invalid rights, or the page isn't mapped) or
+    /// `INVALID_PARTITION_ID` (not a child).
+    ///
+    /// [`Control::MAX_REPS`]: super::hypercall::Control::MAX_REPS
     pub const PROTECT_GPA_PAGES: Self = Self(0x0105);
     /// Rep: [`GpaPagesHeader`] with no flags; the output holds one [`GpaMapping`] per rep, for the
     /// partition's guest page `first + i`. Any partition, the root included. Fails with
