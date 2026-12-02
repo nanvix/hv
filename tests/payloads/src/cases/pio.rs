@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Port I/O. The root owns the devices and reaches their ports directly, except COM1, hv's
-//! console: under hv, its reads return 0xFF and its writes are dropped (docs/PLAN.md section 4.7).
-//! hv doesn't emulate string I/O, so INS and OUTS on COM1 raise #GP there (`root-vmx`).
+//! console: under hv, its reads return all ones and its writes are dropped (docs/PLAN.md section
+//! 4.7). hv doesn't emulate string I/O, so INS and OUTS on COM1 raise #GP there (`root-vmx`).
 
 use crate::catch::{self, GP};
 use crate::cmdline::Env;
@@ -34,6 +34,9 @@ pub fn run(h: &mut Harness) {
             // SAFETY: under hv, COM1's ports reach no device.
             let all = (0..REGISTERS).all(|port| unsafe { x86::inb(COM1 + port) } == 0xff);
             h.check("COM1's ports read 0xFF", all);
+            // SAFETY: as above.
+            let wide = [0, 4].map(|port| unsafe { x86::inl(COM1 + port) }) == [u32::MAX; 2];
+            h.check("COM1's ports read all ones as doublewords too", wide);
             // Whether a write reaches the UART shows only in hv's log, which this can't read.
             h.check("COM1's scratch register doesn't keep a value", !keeps(COM1));
             let ins = (0..REGISTERS).all(|port| {
