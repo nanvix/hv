@@ -156,14 +156,23 @@ const N: u8 = match 0 { 0 => { 0u8 }.wrapping_add({ fn receiver() {} 0 }), _ => 
 const _: () = match stringify! { _ => { fn example() {} } } { _ => () };
 const BORROWED: fn() = *(&mut || ());
 const CHECK: bool = if let | 0 | 1 = 0 { true } else { false };
+struct H { #[cfg(test)] t: (), f: fn() }
+const FIELDS: H = H { #[cfg(test)] t: (), f: || () };
+const BOUND: Option<fn()> = { let f: Option<fn()> = Some(|| ()); f };
+const MASK: u8 = { 1 | 2 };
+unsafe extern "C" { fn generic_ffi() -> Buf<{ 4 }>; }
 "#;
-    // An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
+    // A test-only field exempts itself alone, and a `let`'s type ends at its `=` even after a `>`.
+    // A literal that starts a statement is an operand, and a foreign declaration's const generic
+    // braces aren't a body. An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
     // block too, but their types are read. `stringify!`'s braces hold no arms, and an `if let`'s
     // pattern holds no closure.
     let expected = [
         "hv_x::hidden",
         "hv_x::unchecked",
         "hv_x::receiver",
+        "hv_x::{closure}",
+        "hv_x::{closure}",
         "hv_x::{closure}",
     ];
     assert_eq!(unverified(source), expected);

@@ -6,7 +6,7 @@
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow};
-use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
 
 use super::scan::{impl_type, item};
 
@@ -169,12 +169,15 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
         if i >= tokens.len() {
             break;
         }
-        // Past the qualifiers, such as `pub(crate)`, `unsafe`, and `extern "C"`.
+        // Past the qualifiers, such as `pub(crate)`, `unsafe`, and `extern "C"`: a literal is one
+        // only as an ABI, after `extern`, not as the operand that starts a statement.
         let mut k = i;
         while matches!(
             text(k).as_str(),
             "pub" | "unsafe" | "async" | "extern" | "default" | "crate"
-        ) || matches!(tokens.get(k), Some(TokenTree::Literal(_)))
+        ) || (k > i
+            && text(k - 1) == "extern"
+            && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
             || matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis && k > i)
         {
             k += 1;
@@ -197,7 +200,13 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                 ),
         );
         if test {
-            i = end;
+            // In braces that hold fields or variants, a test-only one ends at its comma: it
+            // can't exempt the ones after it.
+            let comma = (scope == Scope::Block)
+                .then(|| outside_generics(tokens, k, |c| is_punct(tokens, c, ',')))
+                .flatten()
+                .filter(|&comma| comma < end);
+            i = comma.map_or(end, |comma| comma + 1);
             continue;
         }
         let path = &place.path;
@@ -315,11 +324,14 @@ fn pattern(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
 /// Scans `tokens` as [`code`] says, counting a `|` as a closure only if `closures` holds.
 fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closures: bool) {
     let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
-    // Whether braces come before the next `;` from `from` on, as an item's body does.
+    // Whether braces come before the next `;` from `from` on, as an item's body does, outside
+    // generic arguments, as `end()` reads them.
     let body = |from: usize| {
-        (from..tokens.len())
-            .take_while(|&b| !is_punct(tokens, b, ';'))
-            .any(|b| matches!(&tokens[b], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace))
+        let end = end(tokens, from, false, true);
+        matches!(tokens.get(end.saturating_sub(1)), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace)
+            || (is_punct(tokens, end.saturating_sub(1), ';')
+                && end >= 2
+                && matches!(&tokens[end - 2], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace))
     };
     let mut j = 0;
     while j < tokens.len() {
@@ -417,13 +429,17 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
 }
 
 /// Whether the token at `e` in `tokens` is the `=` of an assignment or a `let`, rather than part
-/// of `==`, `!=`, `<=`, `>=`, `=>`, or `..=`.
+/// of `==`, `!=`, `<=`, `>=`, `=>`, `..=`, or a compound assignment, whose characters are joint.
+/// The `>` that closes a type's generic arguments, as in `let f: Option<fn()> = ...`, isn't.
 fn assignment(tokens: &[TokenTree], e: usize) -> bool {
-    let before = |c: char| e > 0 && is_punct(tokens, e - 1, c);
-    is_punct(tokens, e, '=')
-        && !is_punct(tokens, e + 1, '=')
-        && !is_punct(tokens, e + 1, '>')
-        && !['=', '!', '<', '>', '.'].into_iter().any(before)
+    let Some(TokenTree::Punct(eq)) = tokens.get(e) else {
+        return false;
+    };
+    let joined_before = e > 0
+        && matches!(&tokens[e - 1], TokenTree::Punct(before) if before.spacing() == Spacing::Joint);
+    let joined_after = eq.spacing() == Spacing::Joint
+        && (is_punct(tokens, e + 1, '=') || is_punct(tokens, e + 1, '>'));
+    eq.as_char() == '=' && !joined_before && !joined_after
 }
 
 /// Scans the arms of a `match`, `tokens`, for code: each one's pattern, which holds no closure,
