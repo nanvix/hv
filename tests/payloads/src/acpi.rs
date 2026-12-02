@@ -149,12 +149,11 @@ pub fn sleep_type(dsdt: &[u8], state: &[u8; 4]) -> Option<u8> {
     let named =
         |at: usize| aml[..at].ends_with(&[NAME_OP]) || aml[..at].ends_with(&[NAME_OP, ROOT_PREFIX]);
     let at = (1..aml.len()).find(|&at| aml[at..].starts_with(state) && named(at))?;
-    // PackageOp, then PkgLength, whose first byte's bits 7:6 count the bytes that follow it, then
-    // NumElements, and the elements.
-    let [PACKAGE_OP, lead, ..] = *aml.get(at + 4..)? else {
+    let [PACKAGE_OP, ..] = *aml.get(at + 4..)? else {
         return None;
     };
-    let [count, ref elements @ ..] = *aml.get(at + 6 + usize::from(lead >> 6)..)? else {
+    // NumElements, then the elements, all inside the package.
+    let [count, ref elements @ ..] = *package(aml, at + 5)? else {
         return None;
     };
     let value = match *elements {
@@ -165,6 +164,27 @@ pub fn sleep_type(dsdt: &[u8], state: &[u8; 4]) -> Option<u8> {
         _ => return None,
     };
     (value <= SLEEP_TYPE_MAX).then_some(value)
+}
+
+/// The rest of the package whose PkgLength starts at `aml[start]`, past the PkgLength, which counts
+/// itself too (ACPI 6.5, section 20.2.4). Bits 7:6 of its lead byte count the bytes that follow
+/// it. Without any, bits 5:0 are the length; else bits 3:0 are its low nibble, and the bytes that
+/// follow, least significant first, the rest.
+fn package(aml: &[u8], start: usize) -> Option<&[u8]> {
+    let lead = *aml.get(start)?;
+    let follow = usize::from(lead >> 6);
+    let rest = aml.get(start + 1..start + 1 + follow)?;
+    let length = match follow {
+        0 => usize::from(lead & 0x3f),
+        _ => {
+            let high = rest
+                .iter()
+                .rev()
+                .fold(0, |high, &byte| high << 8 | usize::from(byte));
+            high << 4 | usize::from(lead & 0xf)
+        }
+    };
+    aml.get(start + 1 + follow..start.checked_add(length)?)
 }
 
 /// The x2APIC IDs of the processors that the MADT lists as enabled, in its order.
