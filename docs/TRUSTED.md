@@ -52,7 +52,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
 | hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §11.12; boot-smoke's kick round trip |
