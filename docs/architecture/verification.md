@@ -30,6 +30,58 @@ flowchart TB
    - **freedom from panics, overflow, and undefined behavior**;
    - **concurrency safety**, for the protocols below.
 
+## The abstract model
+
+`hv-spec` describes the whole system as one abstract state, and every hypercall, exit, and hardware step as a
+transition of that state. The implementation crates refine it: their tables, read through `hv-hwspec`, equal its
+maps, and each of their handlers is one of its transitions.
+
+```mermaid
+flowchart LR
+    subgraph S["Abstract state"]
+        F["Frame table<br/>Hv · HvPool · Root · Shared(child) · Reserved"]
+        P["Partitions<br/>address space · VPs · EPT generation"]
+        D["Device domains<br/>DMA translations · devices · interrupt routes"]
+        C["CPUs<br/>root or child VP · flushed generations · ghost TLB"]
+        I["IOTLBs"]
+        B["Platform<br/>lock bits · SMT · cores"]
+    end
+    H["Hypercalls from the root kernel:<br/>simple calls and single reps"] --> S
+    X["Exits and event injection"] --> S
+    E["Hardware steps: guest execution,<br/>TLB fills, interrupts, NMIs"] --> S
+```
+
+- **Frames.** Every frame of RAM and MMIO has one owner: hv (`Hv`); hv's pool of deposited frames (`HvPool`, free
+  or holding one partition's metadata); the root (`Root`); the root, with the frame also mapped into exactly one
+  child (`Shared`); or the root through passthrough (`Reserved`: the root-accessible ACPI and RMRR ranges, and
+  device MMIO). Frames are never shared between children. VP run pages, where hv writes exit messages, are always
+  `Root`.
+- **Address spaces.** The root's is the identity map over the frames it may access. A child's translates only to
+  frames shared with it, each from a single guest frame.
+- **Device domains.** A domain translates DMA for its devices, never beyond its owner's address space. The root's
+  identity domain covers the same frames as its address space, child memory included: children trust the root, so
+  its devices are kept only from hv's frames and its pool.
+- **Run ownership.** A child VP runs on at most one CPU, and each CPU runs its root VP or the one child VP that root
+  VP dispatched.
+- **Invalidation.** CPUs cache translations under their partition's tag. A call that removes translations or rights
+  renews the partition's EPT generation: CPUs running the partition flush at once, the others when they next enter
+  it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
+  tag is reused only after every CPU has dropped its entries.
+- **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
+  partition's VPs. hv injects an event only once the VP can take it.
+- **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
+  goes to its VMM. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
+  preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
+  the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
+  A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
+  call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
+
+The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
+the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
+enabled explicitly. Operations that later todos design, such as the register effects of exits, VP-state
+validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
+whatever they turn out to be.
+
 ## The theorems and where they're proven
 
 | # | Theorem | Main components |
@@ -120,7 +172,6 @@ page-table work.
 
 ## Open points
 
-- The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
 - How verified code uses the plain-Rust ABI types (`verus-toolchain-spike`, `hv-abi-v0`).
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
