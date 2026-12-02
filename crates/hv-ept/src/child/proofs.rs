@@ -52,6 +52,64 @@ pub proof fn lemma_same_gfn(gpa: u64, gfn: u64)
     lemma_same_frame(gpa, (gfn * 0x1000) as u64);
 }
 
+/// The large page that would hold guest frame `g` starts at a multiple of 512, at most 511
+/// frames before `g`, and below `MAX_GFN` exactly when `g` is. It's the large page from `base`, a
+/// multiple of 512, exactly when `g` lies in its 512 frames.
+pub proof fn lemma_large_base(g: nat, base: nat)
+    requires
+        base % 512 == 0,
+    ensures
+        large_base(g) % 512 == 0,
+        large_base(g) <= g < large_base(g) + 512,
+        g - large_base(g) == g % 512,
+        g < MAX_GFN <==> large_base(g) < MAX_GFN,
+        large_base(g) == base <==> base <= g < base + 512,
+{
+}
+
+/// Below `GPA_END`, an address lies in the large page from guest frame `gfn`, a multiple of 512,
+/// exactly when its walk selects the same entries as the page's address down to level 2.
+pub proof fn lemma_same_large(gpa: u64, gfn: u64)
+    requires
+        gpa < GPA_END,
+        gfn < MAX_GFN,
+        gfn % 512 == 0,
+    ensures
+        same_page(gpa, (gfn * 0x1000) as u64, 2, 4) <==> large_base(spec::gfn(gpa)) == gfn,
+{
+    lemma_gpa(gfn);
+    let x = (gfn * 0x1000) as u64;
+    lemma_large_base(spec::gfn(gpa), gfn as nat);
+    let (i2, i3, i4) = (
+        table_index(gpa, 2) == table_index(x, 2),
+        table_index(gpa, 3) == table_index(x, 3),
+        table_index(gpa, 4) == table_index(x, 4),
+    );
+    assert((i2 && i3 && i4) == (gpa / 0x20_0000 == x / 0x20_0000)) by (bit_vector)
+        requires
+            i2 == ((gpa >> 21u64) & 0x1ff == (x >> 21u64) & 0x1ff),
+            i3 == ((gpa >> 30u64) & 0x1ff == (x >> 30u64) & 0x1ff),
+            i4 == ((gpa >> 39u64) & 0x1ff == (x >> 39u64) & 0x1ff),
+            gpa < 0x1_0000_0000_0000,
+            x < 0x1_0000_0000_0000,
+    ;
+    assert(x / 0x20_0000 == gfn / 512);
+    assert(gpa / 0x20_0000 == (gpa / 0x1000) / 512);
+    if i2 && i3 && i4 {
+        assert forall|l: nat| 2 <= l <= 4 implies #[trigger] table_index(gpa, l) == table_index(
+            x,
+            l,
+        ) by {
+            assert(l == 2 || l == 3 || l == 4);
+        }
+    }
+    if same_page(gpa, x, 2, 4) {
+        assert(table_index(gpa, 2) == table_index(x, 2));
+        assert(table_index(gpa, 3) == table_index(x, 3));
+        assert(table_index(gpa, 4) == table_index(x, 4));
+    }
+}
+
 /// The walk of `va` in a 4-level table selects the same entries as that of its low 48 bits.
 proof fn lemma_low_page(va: u64)
     ensures
@@ -83,7 +141,7 @@ impl<M: TableMem> ChildEpt<M> {
         requires
             self.wf(),
         ensures
-            (forall|va: u64| #[trigger] self.table@(va) is None) == self.pages@.is_empty(),
+            (forall|va: u64| #[trigger] self.table@(va) is None) == self.view().is_empty(),
     {
         if self.pages@.is_empty() {
             assert forall|va: u64| #[trigger] self.table@(va) is None by {
@@ -92,6 +150,7 @@ impl<M: TableMem> ChildEpt<M> {
                 if self.table@(va) is Some {
                     self.table.lemma_leaf(va);
                     self.table.lemma_same_leaf(va, x);
+                    assert(!self.large@.contains(large_base(gfn(x))));
                     assert(self.table@(x) is None);
                 }
             }
@@ -100,6 +159,25 @@ impl<M: TableMem> ChildEpt<M> {
             assert(self.pages@.contains_key(g));
             lemma_gpa(g as u64);
             assert(self.table@((g * 0x1000) as u64) is Some);
+        }
+    }
+
+    /// An address space that translates nothing holds only its root table, which `destroy` gives
+    /// back.
+    pub proof fn lemma_empty(&self)
+        requires
+            self.wf(),
+            self.view().is_empty(),
+        ensures
+            self.tables() == Set::<u64>::empty().insert(self.spec_root()),
+            self.large().is_empty(),
+    {
+        self.lemma_view_empty();
+        self.table.lemma_empty();
+        assert forall|b: nat| !#[trigger] self.large().contains(b) by {
+            if self.large@.contains(b) {
+                assert(self.pages@.contains_key(b));
+            }
         }
     }
 }
