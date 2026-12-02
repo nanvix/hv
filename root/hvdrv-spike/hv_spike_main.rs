@@ -8,7 +8,7 @@
 use kernel::{
     bindings, c_str,
     fs::File,
-    ioctl::{_IOC_SIZE, _IOR},
+    ioctl::_IOR,
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
     mm::virt::{VmaNew, flags},
     page::{PAGE_SIZE, Page},
@@ -27,12 +27,13 @@ mod shim;
 mod uapi;
 mod vmcall;
 
-// The interface's plain-Rust encodings match the kernel's.
+// The interface's plain-Rust encodings match the kernel's, and its structs have no padding.
 const _: () = {
     let ty = b'h' as u32;
     assert!(uapi::PAGE_SIZE == PAGE_SIZE);
     assert!(uapi::RUN_PAGE == _IOR::<u64>(ty, 0x03));
     assert!(uapi::VMCALL == _IOR::<uapi::Vmcall>(ty, 0x04));
+    assert!(size_of::<uapi::Vmcall>() == 3 * 4 + 4 + 8);
 };
 
 module! {
@@ -103,19 +104,21 @@ impl MiscDevice for SpikeFile {
     }
 
     fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
-        let user = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
+        // The argument of a known `cmd`, whose size the interface fixes.
+        let user = |size| UserSlice::new(UserPtr::from_addr(arg), size);
         match cmd {
             uapi::RUN_PAGE => {
                 // SAFETY: The page is valid, and the word is within it.
                 let word = unsafe { shim::read_word(me.run_page[1].as_ptr(), 0) };
-                user.writer().write(&word)?;
+                user(size_of::<u64>()).writer().write(&word)?;
                 Ok(0)
             }
-            uapi::VMCALL => vmcall::probe(user.writer()),
+            uapi::VMCALL => vmcall::probe(user(size_of::<uapi::Vmcall>()).writer()),
             _ => Err(ENOTTY),
         }
     }
 }
 
-// SAFETY: `Vmcall` is `repr(C)`, and its fields leave no padding: 12 bytes, 4, and 8.
+// SAFETY: `Vmcall` is `repr(C)`, and its fields leave no padding (checked above): 12 bytes, 4,
+// and 8.
 unsafe impl AsBytes for uapi::Vmcall {}
