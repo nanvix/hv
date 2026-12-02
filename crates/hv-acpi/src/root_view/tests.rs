@@ -1,6 +1,6 @@
 use super::*;
 use crate::rsdt::Rsdt;
-use crate::testing::{fix_checksum, table as build};
+use crate::testing::{fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
 
 /// Tables at their physical addresses, each in an ACPI region of its own.
@@ -17,7 +17,7 @@ impl AcpiMemory for Memory {
 
 #[test]
 fn finds_a_table_anywhere_in_a_region() {
-    let ssdt = build(b"SSDT", 1, &[0; 8]);
+    let ssdt = new_table(b"SSDT", 1, &[0; 8]);
     let region = [&[0xaa; 16][..], &ssdt, &[0xbb; 5]].concat();
     let memory = Memory(vec![(0x1000, region)]);
     assert_eq!(table(&memory, 0x1010), Ok(&ssdt[..]));
@@ -25,7 +25,7 @@ fn finds_a_table_anywhere_in_a_region() {
 
 #[test]
 fn rejects_tables_that_leave_their_region_or_dont_sum_to_zero() {
-    let ssdt = build(b"SSDT", 1, &[0; 8]);
+    let ssdt = new_table(b"SSDT", 1, &[0; 8]);
     let mut long = ssdt.clone();
     long[4] += 1;
     fix_checksum(&mut long, 9);
@@ -55,7 +55,7 @@ fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 4]) {
     let tables = [b"FACP", b"APIC", b"DMAR", b"HPET"]
         .into_iter()
         .zip(addresses)
-        .map(|(signature, address)| (address, build(signature, 1, &[0; 8])))
+        .map(|(signature, address)| (address, new_table(signature, 1, &[0; 8])))
         .collect();
     (tables, addresses)
 }
@@ -64,7 +64,7 @@ fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 4]) {
 fn xsdt_copy_hides_the_dmar_and_lists_the_madt_copy() {
     let (mut tables, addresses) = tables();
     let entries: Vec<u8> = addresses.iter().flat_map(|a| a.to_le_bytes()).collect();
-    let xsdt = build(b"XSDT", 1, &entries);
+    let xsdt = new_table(b"XSDT", 1, &entries);
     tables.push((0x5000, xsdt.clone()));
     let mut out = vec![0xcc; 8 + xsdt.len()];
     let n = copy_root(&Memory(tables), 0x5000, true, MADT_COPY, &mut out, 8).unwrap();
@@ -92,7 +92,7 @@ fn rsdt_copy_drops_a_trailing_partial_entry() {
         .flat_map(|&a| u32::try_from(a).unwrap().to_le_bytes())
         .collect();
     entries.extend_from_slice(&[0xee, 0xee]);
-    tables.push((0x5000, build(b"RSDT", 1, &entries)));
+    tables.push((0x5000, new_table(b"RSDT", 1, &entries)));
     let mut out = vec![0; 64];
     let n = copy_root(&Memory(tables), 0x5000, false, MADT_COPY, &mut out, 0).unwrap();
     assert_eq!(n, 36 + 3 * 4);
@@ -109,8 +109,8 @@ fn rsdt_copy_drops_a_trailing_partial_entry() {
 fn root_copy_fails_on_an_invalid_table_or_too_little_memory() {
     let (mut tables, addresses) = tables();
     let entries = [addresses[0], 0x8000].map(u64::to_le_bytes).concat();
-    tables.push((0x5000, build(b"XSDT", 1, &entries)));
-    tables.push((0x6000, build(b"XSDT", 1, &addresses[0].to_le_bytes())));
+    tables.push((0x5000, new_table(b"XSDT", 1, &entries)));
+    tables.push((0x6000, new_table(b"XSDT", 1, &addresses[0].to_le_bytes())));
     let memory = Memory(tables);
     let mut out = vec![0; 64];
     let copy = |root, wide, out: &mut [u8]| copy_root(&memory, root, wide, MADT_COPY, out, 0);
@@ -118,4 +118,49 @@ fn root_copy_fails_on_an_invalid_table_or_too_little_memory() {
     assert_eq!(copy(0x6000, false, &mut out), Err(Error::Signature));
     assert_eq!(copy(0x6000, true, &mut out[..43]), Err(Error::Space));
     assert_eq!(copy(0x6000, true, &mut out[..44]), Ok(44));
+}
+
+const RSDP: u64 = 0xe000;
+
+/// `tables()` with a MADT of 4 processors, an XSDT and an RSDT that list the tables, and an RSDP
+/// of `revision` that leads to those.
+fn firmware(revision: u8) -> Memory {
+    let (mut tables, addresses) = tables();
+    let processors: Vec<u8> = (0..4).flat_map(|id| [0, 8, id, id, 1, 0, 0, 0]).collect();
+    let madt = [
+        &0xfee0_0000u32.to_le_bytes()[..],
+        &[1, 0, 0, 0],
+        &processors,
+    ]
+    .concat();
+    tables[1].1 = new_table(b"APIC", 5, &madt);
+    let xsdt = addresses.map(u64::to_le_bytes).concat();
+    let rsdt = addresses
+        .map(|a| u32::try_from(a).unwrap().to_le_bytes())
+        .concat();
+    tables.push((0x5000, new_table(b"XSDT", 1, &xsdt)));
+    tables.push((0x6000, new_table(b"RSDT", 1, &rsdt)));
+    let mut rsdp = [
+        &b"RSD PTR \0HVTEST"[..],
+        &[revision],
+        &0x6000u32.to_le_bytes(),
+        &36u32.to_le_bytes(),
+        &0x5000u64.to_le_bytes(),
+        &[0; 4],
+    ]
+    .concat();
+    fix_checksum(&mut rsdp[..20], 8);
+    fix_checksum(&mut rsdp, 32);
+    tables.push((RSDP, rsdp));
+    Memory(tables)
+}
+
+#[test]
+fn finds_a_table_by_signature_in_the_xsdt_or_the_rsdt() {
+    for revision in [0, 2] {
+        let memory = firmware(revision);
+        let rsdp = Rsdp::parse(memory.bytes_at(RSDP).unwrap()).unwrap();
+        assert_eq!(find(&memory, &rsdp, b"HPET"), Ok(&memory.0[3].1[..]));
+        assert_eq!(find(&memory, &rsdp, b"SSDT"), Err(Error::Missing));
+    }
 }
