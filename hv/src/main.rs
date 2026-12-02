@@ -54,7 +54,7 @@ const CR4_MCE: u64 = 1 << 6;
 /// VT-d up, starts the pool that the root deposits frames into, moves to its own page tables, logs
 /// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU and that
 /// the root's INIT and SIPI start and restart the vCPUs of its APs, logs the DMA faults that VT-d
-/// recorded, and then stops.
+/// recorded, shares what the root's vCPUs need, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -84,17 +84,18 @@ extern "C" fn main(boot_info: u64) -> ! {
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let dmar = {
+    let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
         survey(&tables);
-        vtd::parse(tables.dmar, boot.entry.identity_end)
+        let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
+        (vtd::parse(tables.dmar, boot.entry.identity_end), io)
     };
     let table = frames::table(&regions, &layout, &dmar);
-    root::build(&table, &regions);
+    let ept = root::build(&table, &regions);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
@@ -148,6 +149,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     }
     sipi::smoke();
     vtd::log_faults(&mut vtd);
+    root::share(
+        ept,
+        root::Facts {
+            io,
+            tsc_hz: tsc::hz(),
+        },
+    );
     stop::done()
 }
 

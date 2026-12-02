@@ -53,6 +53,11 @@ pub fn calibrate(fadt: Option<&Fadt>, hpet: Option<&Hpet>) -> Option<(u64, Sourc
     Some((hz, source))
 }
 
+/// The TSC's frequency in Hz, once calibrated (`calibrate`), else 0.
+pub fn hz() -> u64 {
+    HZ.load(Ordering::Relaxed)
+}
+
 /// Waits until `done` holds, for at most `microseconds`. Returns whether `done` held.
 pub fn wait(microseconds: u64, mut done: impl FnMut() -> bool) -> bool {
     let limit = ticks(HZ.load(Ordering::Relaxed), microseconds);

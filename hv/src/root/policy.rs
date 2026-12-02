@@ -1,0 +1,209 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's policies on each CPU (`hv_vp::root::Policy`): the configuration of its CPUID view,
+//! the CPU's MSR values that its MSR policy reports or keeps, its port policy, the XCR0 states
+//! that its CPUID view reports, and hv's discovery leaves (docs/architecture/root-partition.md).
+//! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
+//! own values as it starts its root vCPU.
+
+use hv_abi::discovery::{LEAF_MAX, Privileges, SIGNATURE, VERSION};
+use hv_acpi::fadt::{self, Fadt};
+use hv_acpi::gas::{self, GenericAddress};
+use hv_acpi::root_view::AcpiMemory;
+use hv_acpi::sdt;
+use hv_acpi::sleep::{self, S5};
+use hv_intrinsics::{cpu, msr};
+use hv_partition::root::cpuid::{self, Regs};
+use hv_partition::root::io::{self, Pm1};
+use hv_partition::root::msr::Env;
+use hv_virt::caps::Caps;
+use hv_vp::root::Policy;
+
+use crate::log::error;
+use crate::percpu::{self, PerCpu, Role};
+use crate::stop;
+
+/// The most VPs that a partition can have, and the width of a child's guest-physical addresses,
+/// which the limits leaf reports: hv-abi's `discovery::MAX_VPS` and `GUEST_WIDTH`.
+const MAX_VPS: u32 = 256;
+const GUEST_WIDTH: u32 = 48;
+
+/// The MSRs that the root's MSR policy reports or keeps.
+const IA32_APIC_BASE: u32 = 0x1b;
+const IA32_FEATURE_CONTROL: u32 = 0x3a;
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+const IA32_CORE_CAPABILITIES: u32 = 0xcf;
+const IA32_MISC_ENABLE: u32 = 0x1a0;
+
+/// CPUID.(EAX=07H,ECX=0):EDX's bits that enumerate IA32_ARCH_CAPABILITIES and
+/// IA32_CORE_CAPABILITIES, and CPUID.(EAX=0DH,ECX=1):EAX's that enumerates XSAVES.
+const ARCH_CAPABILITIES: u32 = 1 << 29;
+const CORE_CAPABILITIES: u32 = 1 << 30;
+const XSAVES: u32 = 1 << 3;
+
+/// What the root's policies need of the platform, which the bootstrap processor finds at boot.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    /// The root's port policy: COM1 while hv's console is there, and the ACPI sleep controls.
+    pub io: io::Config,
+    /// The TSC's frequency in Hz, which the discovery leaves report.
+    pub tsc_hz: u64,
+}
+
+/// The root's port policy, for hv's console on port `serial_port` and the FADT `fadt`, whose
+/// DSDT `memory` holds. Stops hv if a PM1 control register is shorter than ACPI allows: the policy
+/// couldn't police the byte that requests a sleep state then.
+pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
+    let mut config = io::Config {
+        com1: serial_port == io::COM1,
+        pm1a: None,
+        pm1b: None,
+        s5: None,
+    };
+    let Some(fadt) = fadt.filter(|f| f.flags & fadt::HW_REDUCED_ACPI == 0) else {
+        return config;
+    };
+    let len = u16::from(fadt.pm1_cnt_len);
+    config.pm1a = pm1(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, len);
+    config.pm1b = pm1(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, len);
+    if (config.pm1a.is_some() || config.pm1b.is_some()) && len < 2 {
+        stop::fatal(|| error!("hv refuses to start: PM1_CNT_LEN is {len}"));
+    }
+    let dsdt = match fadt.x_dsdt {
+        Some(address) if address != 0 => address,
+        _ => u64::from(fadt.dsdt),
+    };
+    let table = memory
+        .bytes_at(dsdt)
+        .and_then(|bytes| sdt::validate(bytes, *b"DSDT", sdt::HEADER_LEN).ok());
+    if let Some(table) = table
+        && let S5::Types { a, b } = sleep::s5(&table[sdt::HEADER_LEN..])
+    {
+        config.s5 = Some((a, b));
+    }
+    config
+}
+
+/// A PM1 control register of `len` bytes, at the I/O port that the FADT's extended field
+/// `extended` gives, or else its legacy field `legacy`: none if neither names an I/O port.
+fn pm1(legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
+    let port = match extended {
+        Some(block) if block.address != 0 => {
+            if block.space_id != gas::SYSTEM_IO {
+                return None;
+            }
+            block.address
+        }
+        _ => u64::from(legacy),
+    };
+    let port = u16::try_from(port).ok().filter(|&port| port != 0)?;
+    Some(Pm1 { port, len })
+}
+
+/// The root's policies on this CPU, `cpu`, with the platform's `facts` and the capabilities
+/// `caps` that the CPUs share.
+pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
+    let config = cpuid::Config {
+        hide_monitor: caps.forced.mwait || caps.forced.monitor,
+        rdtscp: caps.native.rdtscp,
+        invpcid: caps.native.invpcid,
+        xsaves: caps.native.xsaves,
+        user_wait: caps.native.user_wait,
+        topology: topology(cpu),
+    };
+    let max = cpu::cpuid(0, 0).eax;
+    let view = |leaf: u32, subleaf: u32| {
+        let native = if leaf <= max {
+            let r = cpu::cpuid(leaf, subleaf);
+            Regs {
+                eax: r.eax,
+                ebx: r.ebx,
+                ecx: r.ecx,
+                edx: r.edx,
+            }
+        } else {
+            Regs {
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            }
+        };
+        cpuid::view(leaf, subleaf, native, 0, config)
+    };
+    let states = view(0xd, 0);
+    let supervisor = view(0xd, 1);
+    let xss = (supervisor.eax & XSAVES != 0)
+        .then(|| (u64::from(supervisor.edx) << 32) | u64::from(supervisor.ecx));
+    let leaf7 = view(7, 0).edx;
+    // SAFETY: every processor with VMX has IA32_FEATURE_CONTROL, IA32_MISC_ENABLE, and
+    // IA32_APIC_BASE, CPUID enumerates the capability MSRs read here, and reading them has no side
+    // effect.
+    let msr = unsafe {
+        Env {
+            feature_control: msr::read(IA32_FEATURE_CONTROL),
+            arch_capabilities: if cpu::cpuid(7, 0).edx & ARCH_CAPABILITIES != 0 && max >= 7 {
+                msr::read(IA32_ARCH_CAPABILITIES)
+            } else {
+                0
+            },
+            core_capabilities: (leaf7 & CORE_CAPABILITIES != 0 && max >= 7)
+                .then(|| msr::read(IA32_CORE_CAPABILITIES)),
+            misc_enable: msr::read(IA32_MISC_ENABLE),
+            apic_base: msr::read(IA32_APIC_BASE),
+            xss,
+        }
+    };
+    Policy {
+        cpuid: config,
+        msr,
+        io: facts.io,
+        xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
+        discovery: discovery(facts.tsc_hz),
+    }
+}
+
+/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz (hv-abi's
+/// `discovery`): v0 offers no features, and the root may make every call.
+fn discovery(tsc_hz: u64) -> [Regs; 6] {
+    let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
+    [
+        regs(LEAF_MAX, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
+        regs(VERSION, 0, 0, 0),
+        regs(0, 0, 0, 0),
+        regs(Privileges::ROOT.0, 0, 0, 0),
+        regs(MAX_VPS, GUEST_WIDTH, 0, 0),
+        regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
+    ]
+}
+
+/// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
+/// lists, the number of the root's logical processors in `cpu`'s domain at that level: the root's
+/// CPUs whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the others keeps the
+/// CPU's own counts.
+fn topology(cpu: &PerCpu) -> [u16; 6] {
+    let mut counts = [0; 6];
+    let max = cpu::cpuid(0, 0).eax;
+    let leaf = match max {
+        0x1f.. => 0x1f,
+        0xb.. => 0xb,
+        _ => return counts,
+    };
+    for subleaf in 0..u32::from(u8::MAX) {
+        let r = cpu::cpuid(leaf, subleaf);
+        let level = (r.ecx >> 8) & 0xff;
+        if level == 0 {
+            break;
+        }
+        let shift = r.eax & 0x1f;
+        if (1..=6).contains(&level) {
+            let peers = percpu::cpus()
+                .iter()
+                .filter(|c| c.role == Role::Root && c.apic_id >> shift == cpu.apic_id >> shift)
+                .count();
+            counts[(level - 1) as usize] = peers as u16;
+        }
+    }
+    counts
+}
