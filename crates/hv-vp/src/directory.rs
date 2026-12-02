@@ -4,8 +4,9 @@
 //! The directory of the child partitions' VPs, which DispatchVp reads without the lock that the
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
-//! A VP's slot word holds the physical address of the VP's record, a frame from hv's pool, and the
-//! VP's run-owner status:
+//! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
+//! partition's phase and its TSC offset, and a slot per VP index (`slot`). A slot's word holds the
+//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -22,12 +23,39 @@
 //! finds the VP held waits for the dispatch's checks, which are bounded, and a dispatch that finds
 //! it held waits for the call.
 
+use alloc::vec::Vec;
+use vstd::atomic_ghost::AtomicU64;
+use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 
 pub mod protocol;
 pub mod slot;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+use slot::Slot;
+#[cfg(verus_only)]
+use spec::key;
 
 verus! {
+
+/// The most VPs that a partition has: their indices are below it (hv-abi's
+/// `discovery::MAX_VPS`).
+pub const MAX_VPS: u64 = 256;
+
+/// The most partition identifiers that a directory has entries for.
+pub const MAX_PARTITIONS: u64 = 0x1_0000;
+
+/// A partition entry's phase word when no partition holds the identifier.
+pub const PHASE_NONE: u64 = 0;
+
+/// The phase word of a partition in setup.
+pub const PHASE_SETUP: u64 = 1;
+
+/// The phase word of a finalized partition.
+pub const PHASE_FINALIZED: u64 = 2;
 
 /// Where hv reaches VP records, and what an idle VP's record satisfies. The hv glue implements
 /// it.
@@ -42,6 +70,158 @@ pub trait Records<R> {
         ensures
             p == Self::address(frame as nat),
     ;
+}
+
+/// A partition identifier's phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// No partition holds the identifier.
+    None,
+    Setup,
+    Finalized,
+}
+
+struct_with_invariants! {
+    /// The entry of a partition identifier.
+    pub struct Entry {
+        phase: AtomicU64<_, (), _>,
+        tsc_offset: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on phase is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on tsc_offset is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+/// The directory, of records of type `R` that `M` locates.
+pub struct Directory<R, M: Records<R>> {
+    entries: Vec<Entry>,
+    /// VP `i` of partition `p` has slot `p * MAX_VPS + i`.
+    slots: Vec<Slot<R, M>>,
+}
+
+impl<R, M: Records<R>> Directory<R, M> {
+    /// Each partition identifier has a slot per VP index.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.slots.len() == self.entries.len() * MAX_VPS
+        &&& forall|k: int| 0 <= k < self.slots.len() ==> #[trigger] self.slots[k].key() == k
+    }
+
+    /// The number of partition identifiers.
+    pub closed spec fn len(&self) -> nat {
+        self.entries.len() as nat
+    }
+
+    /// A directory for the partition identifiers below `n`, without partitions or VPs.
+    pub fn new(n: u64) -> (d: Self)
+        requires
+            n <= MAX_PARTITIONS,
+        ensures
+            d.wf(),
+            d.len() == n,
+    {
+        let slots = slot::slots(n * MAX_VPS);
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut p: u64 = 0;
+        while p < n
+            invariant
+                p <= n,
+                entries.len() == p,
+            decreases n - p,
+        {
+            let phase = AtomicU64::new(Ghost(()), PHASE_NONE, Tracked(()));
+            let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset });
+            p += 1;
+        }
+        Directory { entries, slots }
+    }
+
+    /// The slot of VP `i` of partition `p`.
+    pub fn slot(&self, p: u64, i: u64) -> (s: &Slot<R, M>)
+        requires
+            self.wf(),
+            p < self.len(),
+            i < MAX_VPS,
+        ensures
+            s.key() == key(p as nat, i as nat),
+    {
+        proof {
+            assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
+                requires
+                    p < self.entries.len(),
+                    i < MAX_VPS,
+            ;
+        }
+        &self.slots[(p * MAX_VPS + i) as usize]
+    }
+
+    /// Partition `p`'s phase.
+    pub fn phase(&self, p: u64) -> Phase
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        let v = atomic_with_ghost!(&entry.phase => load(); ghost g => {});
+        if v == PHASE_SETUP {
+            Phase::Setup
+        } else if v == PHASE_FINALIZED {
+            Phase::Finalized
+        } else {
+            Phase::None
+        }
+    }
+
+    /// Sets partition `p`'s phase.
+    pub fn set_phase(&self, p: u64, phase: Phase)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        let v = match phase {
+            Phase::None => PHASE_NONE,
+            Phase::Setup => PHASE_SETUP,
+            Phase::Finalized => PHASE_FINALIZED,
+        };
+        atomic_with_ghost!(&entry.phase => store(v); ghost g => {});
+    }
+
+    /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks.
+    pub fn tsc_offset(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.tsc_offset => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s TSC offset.
+    pub fn set_tsc_offset(&self, p: u64, offset: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+    }
 }
 
 } // verus!
