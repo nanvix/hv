@@ -2,8 +2,10 @@
 
 Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-hardening` entries in §9.4.
 
-A child partition is an address space (its EPT), a set of VPs, and its policies: a CPUID policy for each VP and an
-MSR policy for the partition.
+A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
+policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
+or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
+every other VP's TSC moves with it, as in Hyper-V.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -17,8 +19,12 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
   interrupts. Signals, IPIs, and rescheduling work as they do with KVM.
-- A child can't keep a CPU from exiting, either: hv always intercepts #AC and #DB, whose delivery a child could
-  otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)).
+- A child can't keep a CPU away from the root, either: hv always intercepts #AC and #DB, whose delivery a child
+  could otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)), and it bounds how long a
+  dispatch stays in hv ([below](#ending-a-dispatch)).
+- Whatever its VMM asks for, a child runs with the intercepts that keep hv in control of the CPU: physical
+  interrupts, NMIs (hv's cross-CPU kicks are NMIs), #AC and #DB, CR8 accesses (a child's task priority is
+  virtual, and the root owns the physical one), and RDPMC (the PMU stays hidden from children).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
@@ -38,11 +44,11 @@ stateDiagram-v2
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
-A partition is deleted only once it's empty: `DeletePartition` fails as invalid while the partition still has a GPA
-mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and deletes
-its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back to hv's
-pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step is a
-bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
+A partition is deleted only once it's empty: `DeletePartition` fails with `OBJECT_IN_USE` while the partition still
+has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
+deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
+to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
 
 ## The run loop
 
@@ -69,11 +75,11 @@ sequenceDiagram
         D->>H: DispatchVp
         Note over H: claim the VP, save the root,<br/>load the child, mitigations
         H->>C: VM entry
-        loop exits that hv handles itself
+        loop exits that hv handles itself, within its bound (below)
             C->>H: VM exit
             H->>C: VM entry
         end
-        C->>H: VMM-bound exit or physical interrupt
+        C->>H: an exit that ends the dispatch (below)
         Note over H: save the child, VMCLEAR, mitigations,<br/>restore the root, release the VP
         H-->>D: return to the root
         Note over D: clear the mark, enable interrupts<br/>(a pending interrupt is taken here),<br/>enable preemption
@@ -81,22 +87,61 @@ sequenceDiagram
     D-->>V: exit message in the run page
 ```
 
+## Ending a dispatch
+
+hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. An NMI ends a dispatch
+too: hv serves the cross-CPU requests that its kicks carry, and an NMI that no request explains becomes a pending
+virtual NMI of the root, which takes it when hv enters it again. So does a kick that arrives just before an entry:
+hv's entry gate holds the entry back, and hv returns without having run the child. hv also returns in two more
+cases, so that a child can never keep a physical CPU in hv:
+- **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
+  IDT-vectoring information reports. hv combines the two as the processor would
+  ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
+  child. An exception during a double fault's delivery combines into a triple fault, which goes to the VMM like any
+  other. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
+  the root at every turn, where Linux takes its pending interrupts and can reschedule.
+- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
+
+Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
+about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same
+holds after an NMI or a held-back entry. `DispatchVp` reports all of these returns as `interrupted`, as after a
+physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
+dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
+normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
+debug trap, is reflected, and hv re-enters the child at once.
+
 ## VP run ownership
 
-A verified, atomic state machine guarantees that a VP never runs on two CPUs at once:
+`DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
+which an unmap holds while it waits for other CPUs, so a verified, atomic state machine decides who owns a VP's
+state. Each VP has a word in a directory that hv allocates at boot and never frees, with an entry per partition
+identifier, and `DispatchVp` reads it without the lock:
 
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Idle: VP created
-    Idle --> Running: DispatchVp on CPU c claims it
-    Running --> Idle: return to the root on CPU c
-    Idle --> [*]: VP deleted
-    note right of Running
-        Running records CPU c. A concurrent
-        DispatchVp for the same VP is refused.
-    end note
+    [*] --> Setup: CreateVp
+    Setup --> Idle: FinalizePartition
+    Setup --> [*]: DeleteVp
+    Idle --> Held: a call holds it, or a dispatch checks it
+    Held --> Idle: the call is done, or the checks fail
+    Held --> Running: the checks pass, on CPU c
+    Running --> Idle: return to the root, after VMCLEAR on CPU c
+    Held --> [*]: DeleteVp
 ```
+
+- One owner at a time holds a VP's state: the partition calls while its partition is in setup or while they hold
+  it, or the CPU that runs it. So a VP never runs on two CPUs at once, nor while a call reads or writes its state.
+- A dispatch holds the VP while it checks it, and runs it only if the checks pass, so no call sees a VP running
+  whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
+  it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
+  running.
+- `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
+  events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
+  injects it at a later entry, once the VP can take it.
+- An idle VP's state is parked: its VMCS is clear, so any CPU may load it ([below](#vmcs-migration)).
+- The directory's words outlive the VPs, whose state lives in pool frames that `DeleteVp` releases, so a racing
+  dispatch never touches a freed frame.
 
 ## State-switch obligations
 
@@ -104,8 +149,7 @@ On every world switch, hv saves the outgoing partition's state and loads the inc
 generated from the same CPUID/MSR allowlist that defines what a child may see:
 - general registers, FS and GS bases, `KERNEL_GS_BASE`, the syscall MSRs, PAT, `DEBUGCTL`, the debug registers,
   CR2, `TSC_AUX`, and `SPEC_CTRL`;
-- XSAVE and XSAVES state, including `IA32_XSS` and PKRU; XFD and `XFD_ERR`; PKRS;
-- CET: the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+- XSAVE and XSAVES state, including `IA32_XSS` and PKRU.
 
 VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
@@ -113,33 +157,39 @@ them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches
 so hv always runs with its own. hv switches the rest that a child can reach in software: the other general
 registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
 and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
-Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, CR0's cache
-controls, which hv owns, and, in v0, AMX (with XFD), PKS, CET, and the user waits (WAITPKG). The proof checks the
-split against the hardware model of VM transitions (T6).
+Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
+below. The proof checks the split against the hardware model of VM transitions (T6).
 
-A feature stays masked until every register, VMCS field, reset value, and migration rule for it is implemented and
-tested. PT, LBR, and the PMU stay hidden from children until then. XSAVE areas are sized for the maximum over all
-supported features, never from the size for the current XCR0, which changes at run time (and which QEMU 11.1 under
-WHPX misreports).
+**The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
+migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
+CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
+switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
+switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
+`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+
+XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
+changes at run time (and which QEMU 11.1 under WHPX misreports).
 
 ## Speculation mitigations
 
-Every partition change applies IBPB, VERW where needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the
-BHI mitigation. Each CPU chooses them from its own CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core
-types enumerate differently:
+Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
+IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
+needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. Each CPU chooses them from its own
+CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently:
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
-| IBPB | Wherever it has IBPB | Before entering a child after the root, and the root after a child: the root runs as a guest too, and enhanced IBRS doesn't separate one guest from another |
+| IBPB | Wherever it has IBPB | Before entering a child after the root, and the root after a child |
 | L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
 | VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
 | RSB fill | Always | After every exit from a child, before hv's first return |
 | BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where the CPU has it; else a branch-history clear after every exit from a child |
 
-SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling
-after starting it once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit
-opt-in, and then isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the
-root's configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
+SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
+once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
+isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the root's
+configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
@@ -160,10 +210,26 @@ stateDiagram-v2
 - hv starts with a VMCLEAR on every return to the root, so every dispatch begins in `Clear` and the VMCS may load
   on any CPU.
 - Launch state (VMLAUNCH versus VMRESUME) is tracked per VMCS. A VMCS may only be loaded on a new CPU after the
-  old CPU acknowledges its VMCLEAR.
-- A VPID is reused only after every CPU has invalidated it (T4); an explicit INVVPID policy implements that.
+  old CPU acknowledges its VMCLEAR: the old CPU parks the VP, making it idle again, only after its VMCLEAR, and the
+  next owner takes it from there.
+- All children's VPs share one VPID, apart from the root's (owner decision). It never passes to another owner, so
+  T4's rule for reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the
+  translations that it cached itself, so hv keeps each CPU's combined translations under that VPID to one VP: a
+  dispatch invalidates the VPID on its CPU (INVVPID, which drops combined translations and needn't touch
+  guest-physical ones) unless the VP was the last child to run on this CPU and, since then, hasn't run elsewhere
+  nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for example)
+  without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate either. So
+  no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and created again
+  counts as a new one. The proofs keep, for each CPU, the VP that its translations under the children's VPID
+  belong to, and show that a dispatch to any other VP, or to one whose translations went stale, invalidates them
+  first.
+- Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
+  EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
+  only after the retire protocol has invalidated it on every CPU (T4). So a bug in the VPID's flush rule could
+  only confuse one partition's VPs, never let one partition use another's translations.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
-  the old CPU's mailbox; the acknowledgment rule stays the same.
+  the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
+  reuse rule then covers.
 
 The root's VMCS on each CPU never moves.
 
@@ -177,8 +243,6 @@ The root's VMCS on each CPU never moves.
 ## Open points
 
 - Which partition calls are valid in which lifecycle state (`hv-abi-v0`).
-- VPID allocation and the INVVPID policy (`world-switch`; `perf-hardening` tunes VPID use).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
-- How a root NMI that arrives while a child runs reaches the root (`world-switch`).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).

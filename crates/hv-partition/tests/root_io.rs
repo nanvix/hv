@@ -67,6 +67,17 @@ fn sleep_requests_other_than_s5_are_dropped() {
 }
 
 #[test]
+fn string_io_that_wraps_past_ffffh_raises_gp() {
+    // Every filter intercepts an access that wraps around to port 0, and hv emulates no INS or
+    // OUTS, so the root gets #GP instead of an exit that hv would leave unhandled.
+    assert_eq!(handle(0xffff, 2, None, true, &Q35), Outcome::Gp);
+    assert_eq!(handle(0xfffd, 4, Some(0), true, &Q35), Outcome::Gp);
+    assert_eq!(handle(0xfffc, 4, None, true, &Q35), Outcome::Forward);
+    // Plain IN and OUT that wrap are hv's to perform: the CPU wraps them as the root would.
+    assert_eq!(handle(0xffff, 2, None, false, &Q35), Outcome::Forward);
+}
+
+#[test]
 fn without_s5_every_sleep_request_is_dropped() {
     let unknown = Config { s5: None, ..Q35 };
     assert_eq!(
