@@ -30,7 +30,7 @@ use crate::volume::Volume;
 /// hvloader's configuration, on the boot volume.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
-/// The highest address that the AP trampoline page may include.
+/// The highest address that the AP startup pages may include.
 const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
 
 #[entry]
@@ -73,7 +73,8 @@ fn run() -> Result<Infallible> {
     };
     drop(volume);
     let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
-    let trampoline = Pages::allocate_below(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
+    // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
+    let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
         image,
         pool: handover.add(pool),
