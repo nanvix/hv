@@ -30,8 +30,10 @@ commits", which is what a future upstreaming proposal needs.
   `vmm_core/virt_hv`) plus small registration hunks in `openvmm/hypervisor_resources`,
   `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features.
   This keeps upstream syncs free of conflicts.
-- New files carry hv's copyright header. OpenVMM's `xtask fmt` license check accepts non-Microsoft
-  headers in Rust files but not in `Cargo.toml` files; that is settled if `virt_hv` is upstreamed.
+- New Rust files carry the Nanvix copyright header (`Copyright(c) The Maintainers of Nanvix.` and
+  `Licensed under the MIT License.`), which OpenVMM's `xtask fmt` license check leaves alone. New
+  `Cargo.toml` files carry Microsoft's header, because that check requires it in every manifest
+  (owner decision, 2026-12-01).
 - Upstream's pull-request workflows run only for `main` and `release/*`, so pull requests against
   `hv/main` don't start OpenVMM's CI. hv's CI builds the submodule (the fork is public, so the
   checkout needs no token).
@@ -79,20 +81,23 @@ plus `Inspect + Send + Sync`.
 | VP state | KVM ioctls | TLFS register names | WHP register names | TLFS register names |
 
 So `virt_hv` takes the run page and the kick from `virt_kvm`, the message and register-page
-formats from `virt_mshv`, and the user-mode APIC and HV#1 emulation from `virt_whp`. Making hv's
-formats TLFS-compatible lets `virt_hv` reuse `virt_mshv`'s exit decoding and `virt`'s
-`HvRegisterState` conversions unchanged.
+formats from `virt_mshv`, and the user-mode APIC and HV#1 emulation from `virt_whp`. hv's exit
+messages, register page, and register names use the TLFS layouts (owner decision, 2026-12-01),
+so `virt_hv` reuses `virt_mshv`'s exit decoding and `virt`'s `HvRegisterState` conversions
+unchanged. Only the formats are shared: hv's call codes and semantics are its own, and hv doesn't
+implement the Microsoft Hypervisor's ABI (PLAN §2.2).
 
 ### The skeleton
 
 The spike's skeleton is on the fork's
-[`hv/virt-hv-spike`](https://github.com/nanvix/openvmm/tree/hv/virt-hv-spike) branch, which isn't
-proposed for `hv/main`: a `libhv` stub (`vm/libhv`) with the API that this document proposes, a `virt_hv`
-crate (`vmm_core/virt_hv`), and the registration hunks (an `openvmm` feature `virt_hv`, and a
-probe and resource named `hv`). OpenVMM builds with it for `x86_64-unknown-linux-gnu` in an Azure
-Linux 4 container (§3), so `virt_hv` meets `openvmm_core`'s backend bounds, and
-`openvmm --hypervisor hv` selects it (and fails cleanly without `/dev/hv`). It's spike code:
-`openvmm-virt-hv` rebuilds `virt_hv` on hv's real `libhv` once `hv-abi-v0` exists.
+[`hv/virt-hv-spike`](https://github.com/nanvix/openvmm/tree/hv/virt-hv-spike) branch: a `libhv`
+stub (`vm/libhv`) with the API that this document proposes, a `virt_hv` crate
+(`vmm_core/virt_hv`), and the registration hunks (an `openvmm` feature `virt_hv`, and a probe and
+resource named `hv`). OpenVMM builds with it for `x86_64-unknown-linux-gnu` in an Azure Linux 4
+container (§3), so `virt_hv` meets `openvmm_core`'s backend bounds, and `openvmm --hypervisor hv`
+selects it (and fails cleanly without `/dev/hv`). It's spike code, and it stays on that branch as
+a reference (owner decision, 2026-12-01): `openvmm-virt-hv` (M5) rebuilds `virt_hv` on hv's real
+`libhv` and lands it on `hv/main` in reviewed pull requests.
 
 ## 3. Build requirements
 
