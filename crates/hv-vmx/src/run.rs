@@ -10,8 +10,10 @@
 //! After the exit it reads the guest state back, so the shadow stays the VMCS that the processor
 //! holds, and the next entry checks it again.
 
+use core::sync::atomic::AtomicU32;
+
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Gprs, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, VmFail};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
@@ -26,6 +28,8 @@ pub enum NotRun {
     Invalid,
     /// A VMX instruction failed.
     Failed(VmFail),
+    /// The CPU's gate kept hv from entering the guest: hv has work for the CPU first.
+    Gated,
 }
 
 /// What a VM exit reports (§30.2).
@@ -306,16 +310,20 @@ fn read_exit() -> Result<Exit, VmFail> {
 }
 
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
-/// VMRESUME while it's launched, if it passes the VM-entry checks; then returns the guest's next
-/// exit, with the guest's state read back into `vmcs`. A VM entry that fails after the checks
-/// leaves the launch state as it was (§29.8).
+/// VMRESUME while it's launched, if it passes the VM-entry checks and `gate` holds 0 at the entry
+/// (`None` for no gate, `vmx::vmlaunch`); then returns the guest's next exit, with the guest's
+/// state read back into `vmcs`. A VM entry that fails after the checks leaves the launch state as
+/// it was (§29.8).
 ///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
 /// what it may use.
-pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
+pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, gate: Option<&AtomicU32>) -> (r: Result<
+    Exit,
+    NotRun,
+>)
     ensures
         kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
@@ -338,13 +346,15 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs)
+            vmx::vmresume(&mut gprs, gate)
         } else {
-            vmx::vmlaunch(&mut gprs)
+            vmx::vmlaunch(&mut gprs, gate)
         }
     };
-    if let Err(failed) = entered {
-        return Err(NotRun::Failed(failed));
+    match entered {
+        Ok(Entry::Exited) => {},
+        Ok(Entry::Gated) => return Err(NotRun::Gated),
+        Err(failed) => return Err(NotRun::Failed(failed)),
     }
     vmcs.gprs = gprs.regs;
     let exit = match read_exit() {
