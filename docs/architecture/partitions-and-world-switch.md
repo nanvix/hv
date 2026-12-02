@@ -95,11 +95,12 @@ more cases, so that a child can never keep a physical CPU in hv:
   the root at every turn, where Linux takes its pending interrupts and can reschedule.
 - **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
 
-Either way, hv returns with the child's state exactly as it would have re-entered it, a reflected exception still
-pending, and the next dispatch continues from there. The return carries no exit for the VMM, so `hvdrv`'s run loop
-dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
-normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
-debug trap, is reflected, and hv re-enters the child at once.
+Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
+about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The
+return carries no exit for the VMM, so `hvdrv`'s run loop dispatches the VP again once it has taken any pending
+interrupt and checked for signals and rescheduling. The normal path costs nothing: an exception that the child
+raises outside an event's delivery, such as a single-step debug trap, is reflected, and hv re-enters the child at
+once.
 
 ## VP run ownership
 
