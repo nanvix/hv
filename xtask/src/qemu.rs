@@ -70,7 +70,14 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
     match &scenario.kernel {
-        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release, &dir)?,
+        Some(kernel) => boot_kernel(
+            &mut command,
+            workspace,
+            kernel,
+            &scenario.hv_features,
+            args.release,
+            &dir,
+        )?,
         None => boot_esp(
             &mut command,
             workspace,
@@ -180,15 +187,17 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
-/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note.
+/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
+/// if it's among the images, is built with the cargo features `hv_features`.
 fn boot_kernel(
     command: &mut Command,
     workspace: &Workspace,
     kernel: &Kernel,
+    hv_features: &[String],
     release: bool,
     dir: &Path,
 ) -> Result<()> {
-    let images = build::build(workspace, release)?;
+    let images = build::build(workspace, release, hv_features)?;
     let image = |package: &str| {
         images
             .get(package)
@@ -234,7 +243,7 @@ fn boot_esp(
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
 fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
-    let images = build::build(workspace, release)?;
+    let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
