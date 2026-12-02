@@ -78,7 +78,8 @@ impl Block {
     /// placeholder: every entry writes the entering processor's host state. `child` tells whether
     /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
     /// needs, and its VMCS keeps TPAUSE, UMONITOR, and UMWAIT from running natively
-    /// (`caps::PROC2_USER_WAIT`).
+    /// (`caps::PROC2_USER_WAIT`) and its XSAVES and XRSTORS from reaching the supervisor state
+    /// that IA32_XSS enables (`Unchecked::xss_exiting`).
     ///
     /// # Safety
     ///
@@ -124,6 +125,11 @@ impl Block {
             cr4_mask: 0,
             cr4_read_shadow: 0,
             tsc_offset: 0,
+            xss_exiting: if child {
+                0xffff_ffff_ffff_ffff
+            } else {
+                0
+            },
         };
         let mut b = Block {
             vmcs: Vmcs::new(region, checked, unchecked),
