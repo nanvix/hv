@@ -41,7 +41,7 @@ drivers.
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 
 ### hv wiring
 
