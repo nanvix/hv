@@ -1,3 +1,6 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 """Captures the ACPI tables of a QEMU machine through the UEFI shell of OVMF.
 
 Boots OVMF to its built-in shell with the serial console on a local TCP socket, takes the RSDP address
