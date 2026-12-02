@@ -13,15 +13,17 @@ use hv_abi_verus::hypercall::{Status as AbiStatus, status};
 use hv_abi_verus::register::register_name;
 use hv_spec::abi::decode::{self, Inputs, generic_failure};
 use hv_spec::abi::{self, reg};
-use hv_spec::env::pool_moves;
-use hv_spec::env::proofs::lemma_pool_moves_refl;
+use hv_spec::env::proofs::{lemma_pool_moves_refl, lemma_runs_settle_refl};
+use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
 use hv_spec::hypercall::{Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned};
+use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
 use hv_spec::state::State;
 
 use super::spec::{
-    applied, encodes, failed, handled, ran, rep_outcome, simple_mid, simple_outcome, wrote,
+    applied, encodes, failed, handled, handled_in, ran, rep_outcome, simple_mid, simple_outcome,
+    wrote,
 };
 use super::{Return, VmcallRegs};
 use crate::call::spec::{simple_ran, simple_wrote};
@@ -30,10 +32,10 @@ use decode::decode;
 
 verus! {
 
-/// What the dispatcher did is hv-spec's hypercall step once hv returns to the root, from a CPU
-/// that runs its root VP at CPL 0, followed by the pool moves of the components: T7's step and
-/// pool moves (`hv_spec::theorems::t7_hypercall_correctness`), after which the CPUs' caches settle
-/// (`hv_spec::env::caches_settle`).
+/// What the dispatcher did in the state `pre` that the call found is hv-spec's hypercall step once
+/// hv returns to the root, from a CPU that runs its root VP at CPL 0, followed by the pool moves of
+/// the components: T7's step and pool moves (`hv_spec::theorems::t7_hypercall_correctness`), as
+/// `lemma_t7` puts them for `handle`.
 pub proof fn lemma_hypercall(
     pre: State,
     mid: State,
@@ -58,6 +60,48 @@ pub proof fn lemma_hypercall(
         }
     }
     lemma_returned_pool_moves(mid, post, cpu, outcome);
+}
+
+/// What `handle` did from `pre`, the state under hv's lock, is the start of T7's conclusion
+/// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root, from a CPU that
+/// runs its root VP at CPL 0: in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's
+/// hypercall step with an outcome that `ret` encodes, followed by the pool moves of the components
+/// to `post` as the root returns.
+pub proof fn lemma_t7(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        handled(pre, post, cpu, regs, page, out_page, ret),
+        pre.cpus.contains_key(cpu),
+        pre.cpus[cpu].mode is Root,
+        cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
+    ensures
+        exists|lin: State, hc: Hypercall, outcome: Outcome, mid: State|
+            {
+                &&& runs_settle(pre, lin, cpu)
+                &&& #[trigger] hypercall(lin, returned(mid, cpu, outcome), cpu, hc, outcome)
+                &&& pool_moves(returned(mid, cpu, outcome), returned(post, cpu, outcome))
+                &&& encodes(ret, regs.rcx, outcome)
+            },
+{
+    let lin = choose|lin: State|
+        runs_settle(pre, lin, cpu) && #[trigger] handled_in(lin, post, regs, page, out_page, ret);
+    let (i, outcome, mid) = choose|i: Inputs, outcome: Outcome, mid: State|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+            &&& #[trigger] ran(lin, mid, decode(lin, i), outcome)
+            &&& pool_moves(mid, post)
+            &&& wrote(lin, i, decode(lin, i), outcome, out_page)
+            &&& encodes(ret, regs.rcx, outcome)
+        };
+    assert(lin.cpus.contains_key(cpu));
+    lemma_hypercall(lin, mid, post, cpu, decode(lin, i), outcome);
 }
 
 /// The root's CPL, which hv-spec reads from SS's attributes in the TLFS segment format at bit 112
@@ -97,10 +141,11 @@ pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome)
 {
 }
 
-/// A VMCALL that ran with inputs `i` to `outcome`, which `ret` encodes, to model state `mid`,
-/// which is `post` up to pool moves, and wrote its outputs to `out_page`, was handled with `ret`.
+/// A VMCALL that ran in state `s` with inputs `i` to `outcome`, which `ret` encodes, to model state
+/// `mid`, which is `post` up to pool moves, and wrote its outputs to `out_page`, was handled in `s`
+/// with `ret`.
 pub(super) proof fn lemma_handled(
-    pre: State,
+    s: State,
     mid: State,
     post: State,
     regs: VmcallRegs,
@@ -113,16 +158,59 @@ pub(super) proof fn lemma_handled(
         i.rcx == regs.rcx,
         i.rdx == regs.rdx,
         i.r8 == regs.r8,
-        ran(pre, mid, decode(pre, i), outcome),
+        ran(s, mid, decode(s, i), outcome),
         pool_moves(mid, post),
-        wrote(pre, i, decode(pre, i), outcome, out_page),
+        wrote(s, i, decode(s, i), outcome, out_page),
         encodes(ret, regs.rcx, outcome),
     ensures
-        handled(pre, post, regs, i.page, out_page, ret),
+        handled_in(s, post, regs, i.page, out_page, ret),
 {
     hide(decode);
     hide(ran);
     hide(wrote);
+}
+
+/// A VMCALL from CPU `cpu` that was handled in the state `lin` that it found, which other CPUs'
+/// runs reached from `pre`, was handled from `pre`.
+pub(super) proof fn lemma_settled(
+    pre: State,
+    lin: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        runs_settle(pre, lin, cpu),
+        handled_in(lin, post, regs, page, out_page, ret),
+    ensures
+        handled(pre, post, cpu, regs, page, out_page, ret),
+{
+    hide(runs_settle);
+    hide(handled_in);
+}
+
+/// A VMCALL from CPU `cpu` that was handled in `pre` itself, as the calls that read no VP are,
+/// was handled from `pre`.
+pub(super) proof fn lemma_still(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+)
+    requires
+        inv(pre),
+        handled_in(pre, post, regs, page, out_page, ret),
+    ensures
+        handled(pre, post, cpu, regs, page, out_page, ret),
+{
+    lemma_runs_settle_refl(pre, cpu);
+    lemma_settled(pre, pre, post, cpu, regs, page, out_page, ret);
 }
 
 /// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool

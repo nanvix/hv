@@ -9,12 +9,12 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
 use hv_spec::abi::encode::{output_page, rep_element};
-use hv_spec::env::pool_moves;
+use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
 };
-use hv_spec::prim::Regs;
+use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::State;
 
 use super::{Return, VmcallRegs};
@@ -125,13 +125,13 @@ pub open spec fn wrote(
     }
 }
 
-/// The root's VMCALL with registers `regs` ran from `pre`, leaving `post`, with `page` as hv's copy
-/// of its input page and `out_page` as its output buffer, and hv returns `ret`: with the run-page
-/// and state-page bytes that the call's own component copied, if any, the call ran as hv-spec
-/// decodes it, to a state `mid` that `post` is up to the pool moves of the components, `out_page`
-/// holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
-pub open spec fn handled(
-    pre: State,
+/// The root's VMCALL with registers `regs` ran in state `s`, leaving `post`, with `page` as hv's
+/// copy of its input page and `out_page` as its output buffer, and hv returns `ret`: with the
+/// run-page and state-page bytes that the call's own component copied, if any, the call ran as
+/// hv-spec decodes it in `s`, to a state `mid` that `post` is up to the pool moves of the
+/// components, `out_page` holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
+pub open spec fn handled_in(
+    s: State,
     post: State,
     regs: VmcallRegs,
     page: Seq<u8>,
@@ -141,11 +141,28 @@ pub open spec fn handled(
     exists|i: abi::decode::Inputs, outcome: Outcome, mid: State|
         {
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
-            &&& #[trigger] ran(pre, mid, abi::decode::decode(pre, i), outcome)
+            &&& #[trigger] ran(s, mid, abi::decode::decode(s, i), outcome)
             &&& pool_moves(mid, post)
-            &&& wrote(pre, i, abi::decode::decode(pre, i), outcome, out_page)
+            &&& wrote(s, i, abi::decode::decode(s, i), outcome, out_page)
             &&& encodes(ret, regs.rcx, outcome)
         }
+}
+
+/// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
+/// lock, as `handled_in` says, in the state that the call found: `pre` with the VPs that other CPUs
+/// ran meanwhile as they were then (`hv_spec::env::runs_settle`). The calls that read no VP find
+/// `pre` itself.
+pub open spec fn handled(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+) -> bool {
+    exists|lin: State|
+        runs_settle(pre, lin, cpu) && #[trigger] handled_in(lin, post, regs, page, out_page, ret)
 }
 
 /// The root's DispatchVp passes the generic checks with RDX `rdx` and R8 `r8`: the world switch
