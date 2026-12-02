@@ -312,6 +312,16 @@ tokenized_state_machine! {
             }
         }
 
+        // A partition that's live or in an unmap isn't closed.
+        property! {
+            open(p: nat) {
+                have ops >= [p => let op];
+                require op is Live || op is Unmap;
+                have closed >= [p => let c];
+                assert(!c);
+            }
+        }
+
         /// The CPUs have words, purges, and states, and the identifiers that aren't free have
         /// generations and closed marks.
         #[invariant]
