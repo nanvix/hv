@@ -167,6 +167,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-paging"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
 
