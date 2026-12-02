@@ -194,11 +194,17 @@ pub open spec fn area(e: u64, regs: Regs) -> Seq<u8> {
     )
 }
 
+/// CPUID.(0Dh, 1):EAX[4]: XFD, which v0 hides from children (an owner decision): hv neither
+/// switches IA32_XFD for them nor intercepts it.
+pub spec const XFD: u64 = 0x10;
+
 /// Whether CPUID entry `result` for leaf 0Dh and subleaf `key` keeps the XSAVE area's layout the
 /// CPU's and its components a child's: subleaf 0 enables only components that a child may enable
 /// and the CPU supports, and none in XCR0's upper half; subleaf 1 reports only the CPU's XSAVE
-/// instructions and no supervisor component, since IA32_XSS is 0; and every other subleaf, a
-/// component's size and alignment, is the CPU's. An entry for every subleaf is refused.
+/// instructions but XFD, and no supervisor component, since IA32_XSS is 0; the subleaf of a
+/// component that a child may enable, its size and alignment, is the CPU's; and every other
+/// subleaf is zeros, as `cpu_support` reports it, since a child can't enable that component. An
+/// entry for every subleaf is refused.
 pub open spec fn leaf_0d_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     match key.subleaf {
         Some(subleaf) => {
@@ -207,11 +213,13 @@ pub open spec fn leaf_0d_supported(key: CpuidKey, result: (nat, nat, nat, nat)) 
                 &&& result.0 as u64 & !(CHILD_XSTATE & cpu.0 as u64) == 0
                 &&& result.3 == 0
             } else if subleaf == 1 {
-                &&& result.0 as u64 & !(cpu.0 as u64) == 0
+                &&& result.0 as u64 & !(cpu.0 as u64 & !XFD) == 0
                 &&& result.2 == 0
                 &&& result.3 == 0
-            } else {
+            } else if subleaf <= LAST_COMPONENT && has(CHILD_XSTATE, subleaf) {
                 result == cpu
+            } else {
+                result == (0nat, 0nat, 0nat, 0nat)
             }
         },
         None => false,

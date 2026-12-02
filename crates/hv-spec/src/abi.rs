@@ -236,7 +236,8 @@ pub proof fn lemma_max_gfn()
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
 /// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// hypercall-core defines it, against hv-hwspec.
+/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros
+/// (`xsave::leaf_0d_supported`). hypercall-core defines it, against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
