@@ -4,18 +4,22 @@
 //! A Linux boot-protocol loader, for native runs. It boots the payload's own flat image, which
 //! QEMU passes as the PVH module, the way hv's root loader would (docs/PLAN.md section 4.2,
 //! `linux-direct-boot`), at an address other than the image's preferred one: with a zero page that
-//! holds the image's setup header, the command line, and the memory map, on the identity-mapped
-//! boot page tables, with CS = 0x10 and DS = ES = SS = 0x18 of a flat GDT, interrupts off, no IDT,
-//! and RSI pointing at the zero page. That runs the Linux entry natively, as hv will run it.
+//! holds the image's setup header, the command line, the memory map, and the RSDP, on the
+//! identity-mapped boot page tables, with CS = 0x10 and DS = ES = SS = 0x18 of a flat GDT,
+//! interrupts off, no IDT, and RSI pointing at the zero page. That runs the Linux entry natively,
+//! as hv will run it.
 
 use core::arch::asm;
 use core::slice;
 
+use crate::acpi;
 use crate::boot::{self, Info};
 use crate::console::println;
 
 /// Where the image goes: 2 MiB-aligned, as its kernel_alignment asks, and away from the payload.
 const LOAD: u64 = 0x100_0000;
+/// The 64-bit entry, this far into the protected-mode part.
+const ENTRY: usize = 0x200;
 /// The boot block: the zero page, the command line, and the GDT, each in its own page.
 const BLOCK: u64 = 0xf0_0000;
 const BLOCK_SIZE: u64 = 0x3000;
@@ -33,6 +37,8 @@ const TYPE_OF_LOADER: usize = 0x210;
 const CMD_LINE_PTR: usize = 0x228;
 const XLOADFLAGS: usize = 0x236;
 const INIT_SIZE: usize = 0x260;
+/// The zero page's ACPI RSDP address.
+const ACPI_RSDP_ADDR: usize = 0x070;
 /// The header's end can't lie past this.
 const HEADER_MAX: usize = 0x290;
 /// The zero page's memory map: its entry count, and its 20-byte entries.
@@ -70,7 +76,18 @@ pub fn boot(info: &Info) -> &'static str {
         return "the bzImage has no 64-bit entry";
     }
     let offset = (field(SETUP_SECTS, 1) as usize + 1) * 512;
-    let len = (field(SYSSIZE, 4) as usize * 16).min(image.len().saturating_sub(offset));
+    let Some(available) = image.len().checked_sub(offset) else {
+        return "the bzImage has no protected-mode part";
+    };
+    // syssize counts 16-byte paragraphs, so the file can end up to 15 bytes into the last one.
+    let expected = field(SYSSIZE, 4) as usize * 16;
+    if expected > available + 15 {
+        return "the bzImage is truncated";
+    }
+    let len = expected.min(available);
+    if len <= ENTRY {
+        return "the bzImage ends before its 64-bit entry";
+    }
     let init_size = field(INIT_SIZE, 4).max(len as u64);
     let cmdline = (info.cmdline.as_ptr() as u64, info.cmdline.len() as u64 + 1);
     let used = [
@@ -94,6 +111,8 @@ pub fn boot(info: &Info) -> &'static str {
     block.fill(0);
     block[SETUP_SECTS..header_end].copy_from_slice(&image[SETUP_SECTS..header_end]);
     block[TYPE_OF_LOADER] = 0xff;
+    let rsdp = acpi::rsdp(info.rsdp);
+    block[ACPI_RSDP_ADDR..ACPI_RSDP_ADDR + 8].copy_from_slice(&rsdp.to_le_bytes());
     let cmdline_ptr = (BLOCK as usize + CMDLINE) as u32;
     block[CMD_LINE_PTR..CMD_LINE_PTR + 4].copy_from_slice(&cmdline_ptr.to_le_bytes());
     let regions = &info.memory.regions()[..info.memory.regions().len().min(E820_MAX)];
@@ -114,8 +133,8 @@ pub fn boot(info: &Info) -> &'static str {
     let load = unsafe { slice::from_raw_parts_mut(LOAD as *mut u8, len) };
     load.copy_from_slice(&image[offset..offset + len]);
     println!("payloads: booting the module through the Linux boot protocol at {LOAD:#x}");
-    // SAFETY: the image's 64-bit entry is 0x200 bytes in, and its zero page is ready.
-    unsafe { enter(LOAD + 0x200, BLOCK) }
+    // SAFETY: the image's 64-bit entry lies in the copied bytes, and its zero page is ready.
+    unsafe { enter(LOAD + ENTRY as u64, BLOCK) }
 }
 
 /// Enters the 64-bit entry `entry` the way hv's root loader does: on the boot block's GDT, with
