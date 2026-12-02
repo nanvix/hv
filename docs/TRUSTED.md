@@ -7,8 +7,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
-  layout, and the components listed below.
+  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
+  hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -32,10 +32,19 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
-it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
+of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
+drivers.
 
 ### Assembly entry, exit, and trampolines
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+
+### hv wiring
+
+Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
+exception dispatch, and the boot sequence that composes the verified components.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -47,7 +56,7 @@ the devices that hv drives, specified with `external_body`.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_iommu::regs::Mmio` | `crates/hv-iommu/src/regs.rs` | Volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps their first 4-KByte page (`WINDOW`) uncached; outside `verus!` | Review against VT-d §8.3 and §11.2; QEMU scenarios once hv maps the units |
+| `hv_iommu::regs` | `crates/hv-iommu/src/regs.rs` | `Mmio`, the `Bus` that the wrappers below use on hardware, outside `verus!`: volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps their first 4-KByte page (`WINDOW`) uncached | Review against VT-d §8.3 and §11.2; QEMU scenarios once hv maps the units |
 | `hv_iommu::regs::Regs::new` | `crates/hv-iommu/src/regs.rs` | Takes a unit over: assumes that firmware hands it over with no command in progress, and keeps GSTS_REG's enables for hv's commands to repeat | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
 | `hv_iommu::regs::Regs::ver` | `crates/hv-iommu/src/regs.rs` | Reads VER_REG, the model's version register | Review against VT-d §11.4.1; host tests |
 | `hv_iommu::regs::Regs::cap` | `crates/hv-iommu/src/regs.rs` | Reads CAP_REG, the model's capability register | Review against VT-d §11.4.2; host tests |
@@ -64,13 +73,18 @@ the devices that hv drives, specified with `external_body`.
 | `hv_iommu::regs::Regs::set_qie` | `crates/hv-iommu/src/regs.rs` | Writes 0 to IQT_REG, then GCMD_REG with QIE set and the other enables unchanged, with no command in progress and queued invalidation off: the unit starts at slot 0 with nothing submitted | Review against VT-d §6.5.2, §11.4.4, and §11.4.9; host tests with a simulated unit |
 | `hv_iommu::regs::Regs::submit` | `crates/hv-iommu/src/regs.rs` | A fence, which makes hv's earlier memory writes visible to the unit, then a write of the new tail to IQT_REG: the unit takes the descriptors that the queue's frame holds in the slots up to the new tail (the queue's `TableMem` makes its writes visible to the unit, flushing them from the CPU caches if the unit doesn't snoop), and hv overwrites no slot that the unit may still fetch (`fits`) | Review against VT-d §6.5.2 and §11.4.9.2; host tests with a simulated unit |
 | `hv_iommu::regs::Regs::wait_status` | `crates/hv-iommu/src/regs.rs` | Reads a status word while the unit may progress: `Status::new` zeroed the word, and the caller vouches (an `unsafe fn`) that no wait names it but those submitted to this unit, so a value other than 0 is the data of one of the unit's completed waits | Review against VT-d §6.5.2.8; host tests with a simulated unit |
-| `hv_iommu::regs::Status::new`, `Status::read` | `crates/hv-iommu/src/regs.rs` | Volatile 32-bit accesses to a status word at a virtual address that maps its physical address: `new` zeroes it and `read` reads it. The caller of `new` vouches that the word is in an hv frame that no device and no partition writes (until translation with hv's tables is on, that relies on firmware's DMA protection, or on devices staying idle after `ExitBootServices`) | Review against VT-d §6.5.2.8; host tests with a simulated unit |
-| `hv_iommu::mem::VtdMem` | `crates/hv-iommu/src/mem.rs` | The memory of hv's VT-d tables and queues: volatile 8-byte accesses to frames at their physical address plus an offset and, after each write, if any unit doesn't snoop its table walks (ECAP_REG.C = 0), a CLFLUSH of the written line, which is ordered before hv's later register writes. So the units read what `contents` says. `adopt` and `forget` change only the view; `new`'s caller vouches for the mapping, for hv's exclusive use of each frame, and for `flush` | Review against VT-d §11.4.3 and SDM Vol. 2A (CLFLUSH); host tests |
+| `hv_iommu::regs::Status::new` | `crates/hv-iommu/src/regs.rs` | Zeroes a status word with a volatile 32-bit write, at a virtual address that maps its physical address. The caller vouches that the word is in an hv frame that no device and no partition writes (until translation with hv's tables is on, that relies on firmware's DMA protection, or on devices staying idle after `ExitBootServices`) | Review against VT-d §6.5.2.8; host tests with a simulated unit |
+| `hv_iommu::regs::Status::read` | `crates/hv-iommu/src/regs.rs` | Reads the status word that `new` zeroed, with a volatile 32-bit read | Review against VT-d §6.5.2.8; host tests with a simulated unit |
+| `hv_iommu::mem::VtdMem::new` | `crates/hv-iommu/src/mem.rs` | An `unsafe fn`: an empty memory for hv's VT-d tables and queues, which reaches each frame at its physical address plus an offset. The caller vouches for that mapping, for hv's exclusive use of each frame that the memory adopts, and for `flush`, which must be set unless every unit snoops its table walks (ECAP_REG.C = 1) | Review against VT-d §11.4.3; host tests |
+| `hv_iommu::mem::VtdMem::read` | `crates/hv-iommu/src/mem.rs` | A volatile 8-byte load of an entry of a table that the memory holds: assumes that it returns the entry that `contents` holds | Review; host tests |
+| `hv_iommu::mem::VtdMem::write` | `crates/hv-iommu/src/mem.rs` | A volatile 8-byte store of an entry, so that a unit's walk sees the old entry or the new one, then, with `flush`, a CLFLUSH of the written line, which is ordered before hv's later register writes: assumes that the units then read what `contents` says | Review against VT-d §11.4.3 and SDM Vol. 2A (CLFLUSH); host tests |
+| `hv_iommu::mem::VtdMem::adopt` | `crates/hv-iommu/src/mem.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are | Review |
 
 ### hvloader (the UEFI phase)
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review; `hvloader-core`'s host tests; and `boot-smoke`, in which hvloader loads the files that `hv.toml` names and enters hv, which gets a BootInfo of the expected version and reads the command line back through it (of the other payloads, it reports only the addresses and sizes) |
 
 ### Output-only console drivers
 
@@ -108,7 +122,7 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review, and a check of the linked image's ELF headers: an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
@@ -121,5 +135,22 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 
 `assume_specification` entries for Rust `core` and `alloc` items, and external type specifications.
 
+hv-abi is plain Rust, so `hv-abi-verus` specifies its types for Verus (see that crate's docs). The specifications are
+transparent: Verus sees a type's fields, and accepts such a specification only if they're all public, so it assumes
+nothing about the type beyond what safe Rust allows on it.
+
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hv_abi_verus::boot::spec::ExBootInfo` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::BootInfo` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExPhysRange` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::PhysRange` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExConsole` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::Console` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExLogLevel` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::LogLevel` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExMemoryMap` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryMap` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExMemoryDescriptor` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryDescriptor` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExMemoryType` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExFirmwareTables` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::FirmwareTables` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExFramebuffer` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::Framebuffer` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExPixelFormat` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::PixelFormat` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExHvMemory` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::HvMemory` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExEntryState` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::EntryState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::boot::spec::ExRootPayloads` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::RootPayloads` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
