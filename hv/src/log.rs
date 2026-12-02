@@ -41,7 +41,8 @@ static mut RING: LogRing = LogRing::empty();
 static mut GOP: Option<Gop> = None;
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Starts the consoles that `boot` configures.
+/// Starts the serial console and the log level that `boot` configures. The GOP console waits for
+/// [`start_gop`].
 pub fn init(boot: &BootInfo) {
     let console = &boot.console;
     if console.serial_port != 0 {
@@ -51,8 +52,16 @@ pub fn init(boot: &BootInfo) {
     }
     SERIAL_PORT.store(console.serial_port, Ordering::Relaxed);
     LEVEL.store(console.log_level.0, Ordering::Relaxed);
+}
+
+/// Starts the GOP console on `boot`'s framebuffer, which the console clears at once. BootInfo
+/// validation must have accepted the framebuffer first: it lies outside the memory that may
+/// become RAM, so drawing on it can't overwrite hv's memory. The records before it appear only
+/// on the serial console and in the log ring.
+pub fn start_gop(boot: &BootInfo) {
     let gop = gop(&boot.framebuffer, boot.entry.identity_end);
-    // SAFETY: no record is being written yet, so nothing else references the GOP console.
+    // SAFETY: hv logs only from the bootstrap processor, which calls this between records, so
+    // nothing else references the GOP console.
     unsafe { GOP = gop };
 }
 
@@ -69,8 +78,9 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
     if fb.memory.size == 0 || !fb.memory.base.is_multiple_of(4) || end > identity_end {
         return None;
     }
-    // SAFETY: the entry page tables identity-map the framebuffer, which hvloader found through
-    // GOP; after ExitBootServices, only hv uses it, and only through the log.
+    // SAFETY: BootInfo validation checked that the framebuffer holds no memory that may become
+    // RAM, and the entry page tables identity-map it; after ExitBootServices, only hv uses it, and
+    // only through the log.
     unsafe {
         Gop::new(
             fb.memory.base as *mut u32,
