@@ -89,9 +89,10 @@ sequenceDiagram
 hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. It also returns in two
 more cases, so that a child can never keep a physical CPU in hv:
 - **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
-  IDT-vectoring information reports. hv leaves the reflected exception pending, combined with the interrupted event
-  as the processor would ([exits](exits-and-interrupts.md#exit-routing)), and returns instead of re-entering the
-  child. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
+  IDT-vectoring information reports. hv combines the two as the processor would
+  ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
+  child. An exception during a double fault's delivery combines into a triple fault, which goes to the VMM like any
+  other. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
   the root at every turn, where Linux takes its pending interrupts and can reschedule.
 - **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
 
