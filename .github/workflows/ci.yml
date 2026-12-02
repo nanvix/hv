@@ -21,6 +21,10 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # A pull request's lint, build, test, and verify cover only the packages that its changes can
+  # affect, and their dependents (docs/ci.md). Its checkout is the merge commit, whose first parent
+  # is the base branch; checking out two commits keeps that parent. Pushes to main check everything.
+  AFFECTED: ${{ github.event_name == 'pull_request' && '--affected HEAD^1' || '' }}
 
 defaults:
   run:
@@ -47,10 +51,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
       - uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask lint
+      - run: cargo xtask lint $AFFECTED
         env:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
@@ -62,8 +67,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
-      - run: cargo xtask build
+      - run: cargo xtask build $AFFECTED
 
   # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
   # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
@@ -110,8 +116,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
-      - run: cargo xtask test
+      - run: cargo xtask test $AFFECTED
 
   verify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -121,9 +128,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
       - uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask verify
+      - run: cargo xtask verify $AFFECTED
         env:
           HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}
