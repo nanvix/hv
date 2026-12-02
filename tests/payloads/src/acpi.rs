@@ -57,7 +57,8 @@ pub struct Acpi {
 }
 
 impl Acpi {
-    /// Checks the RSDP at `rsdp`, and the XSDT, or the RSDT, that it points at.
+    /// Checks the RSDP at `rsdp`, and the XSDT, or the RSDT before revision 2, that it points at:
+    /// their signatures and checksums, the RSDP's extended one over its Length.
     ///
     /// # Safety
     ///
@@ -68,18 +69,27 @@ impl Acpi {
         if &v1[..8] != RSDP_SIGNATURE || !sums_to_zero(v1) {
             return Err("the RSDP has a bad signature or checksum");
         }
-        let (root, entry_size) = if v1[15] >= 2 {
+        let (root, entry_size, signature) = if v1[15] >= 2 {
             // SAFETY: a revision 2 RSDP is 36 bytes long, at least.
             let v2 = unsafe { bytes(rsdp, RSDP_V2_SIZE) }.ok_or("the RSDP crosses 4 GiB")?;
-            if !sums_to_zero(v2) {
+            let length = le(&v2[20..24]);
+            if length < RSDP_V2_SIZE {
+                return Err("the RSDP is shorter than revision 2's");
+            }
+            // SAFETY: the RSDP is as long as its Length says.
+            let whole = unsafe { bytes(rsdp, length) }.ok_or("the RSDP crosses 4 GiB")?;
+            if !sums_to_zero(whole) {
                 return Err("the RSDP has a bad extended checksum");
             }
-            (le(&v2[24..32]), 8)
+            (le(&v2[24..32]), 8, b"XSDT")
         } else {
-            (le(&v1[16..20]), 4)
+            (le(&v1[16..20]), 4, b"RSDT")
         };
         // SAFETY: the RSDP points at its root table, in RAM.
         let root = unsafe { table(root) }.ok_or("the root table isn't below 4 GiB")?;
+        if &root[..4] != signature {
+            return Err("the RSDP's root table isn't an XSDT, or an RSDT before revision 2");
+        }
         if !sums_to_zero(root) {
             return Err("the root table has a bad checksum");
         }
