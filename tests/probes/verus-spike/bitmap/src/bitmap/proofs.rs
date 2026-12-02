@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Lemmas for the bitmap frame allocator.
 
 use vstd::prelude::*;
