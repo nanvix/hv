@@ -63,9 +63,10 @@ refuses to start if a lock bit is open. It also refuses to start unless every un
 flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or later always drains, and an older one
 must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
 reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
-cache non-present entries, and units without queued invalidation or 4-level second-stage tables. It then enables
-VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled for
-pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
+cache non-present entries, units without queued invalidation or 4-level second-stage tables, and units whose maximum
+guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It then
+enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
+for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
 interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
 DMA-protected and build the structures it depends on: page tables, IDT, VMCSs.
 
