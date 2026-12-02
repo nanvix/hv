@@ -21,6 +21,12 @@ const TRUSTED: &str = "\
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | AP trampoline | `hv/src/trampoline.S` | Real-mode code | QEMU scenarios |
+
+### Without outer pipes, with alignment and an escaped pipe
+
+Item | Location | Why it's trusted | How it's validated
+:---|---|---|---:
+`hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O \\| polling | Scenarios
 ";
 
 #[test]
@@ -34,6 +40,10 @@ fn entries_come_from_tables_with_item_and_location_columns() {
                 "crates/hv-intrinsics/src/msr.rs"
             ),
             entry("AP trampoline", "hv/src/trampoline.S"),
+            entry(
+                "hv_console::serial::write",
+                "crates/hv-console/src/serial.rs"
+            ),
         ]
     );
 }

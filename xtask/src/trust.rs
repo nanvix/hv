@@ -4,6 +4,8 @@
 mod scan;
 
 use std::fs;
+use std::io;
+use std::mem;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -14,8 +16,15 @@ use crate::workspace::{self, Package, Workspace};
 pub fn run(workspace: &Workspace) -> Result<()> {
     let findings = inventory(workspace)?;
     let trusted = workspace.root.join("docs").join("TRUSTED.md");
-    // Until the file exists, nothing is listed.
-    let entries = fs::read_to_string(trusted).map_or_else(|_| Vec::new(), |text| entries(&text));
+    // Until the file exists, nothing is listed. A file that exists but can't be read is an error:
+    // the stale-entry check depends on it.
+    let entries = match fs::read_to_string(&trusted) {
+        Ok(text) => entries(&text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", trusted.display()));
+        }
+    };
     let (mut calls, mut unlisted) = (0, 0);
     for (location, Finding { kind, item, line }) in &findings {
         let status = if matches!(*kind, "assume" | "admit") {
@@ -117,23 +126,23 @@ fn entries(markdown: &str) -> Vec<(String, String)> {
     // Inside a table: the Item and Location columns, if it has them.
     let mut table = None;
     for line in markdown.lines() {
-        let Some(row) = line.trim().strip_prefix('|') else {
+        let Some(cells) = cells(line) else {
             table = None;
             continue;
         };
-        let cells: Vec<_> = (row.trim_end_matches('|').split('|'))
-            .map(|cell| cell.trim().replace('`', ""))
-            .collect();
         let column = |name: &str| {
             cells
                 .iter()
                 .position(|cell| cell.eq_ignore_ascii_case(name))
         };
+        // The delimiter row under the header, such as `---|:---:`.
+        let delimiter =
+            |cell: &str| !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':'));
         match table {
             None => table = Some(column("item").zip(column("location"))),
             Some(Some((item, location))) => {
                 if let (Some(item), Some(location)) = (cells.get(item), cells.get(location))
-                    && !item.starts_with("---")
+                    && !delimiter(item)
                 {
                     entries.push((item.clone(), location.clone()));
                 }
@@ -142,6 +151,39 @@ fn entries(markdown: &str) -> Vec<(String, String)> {
         }
     }
     entries
+}
+
+/// The cells of `line` if it's a table row, without backticks: a row contains a `|`, its outer pipes
+/// are optional, and `\|` is a pipe inside a cell.
+fn cells(line: &str) -> Option<Vec<String>> {
+    let line = line.trim();
+    if !line.contains('|') {
+        return None;
+    }
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = (line.strip_suffix('|'))
+        .filter(|rest| !rest.ends_with('\\'))
+        .unwrap_or(line);
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.as_str().starts_with('|') => {
+                chars.next();
+                cell.push('|');
+            }
+            '|' => cells.push(mem::take(&mut cell)),
+            c => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    Some(
+        cells
+            .iter()
+            .map(|cell| cell.trim().replace('`', ""))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
