@@ -15,5 +15,7 @@
 #![no_std]
 
 pub mod cpu;
+pub mod cr;
 pub mod msr;
 pub mod port;
+pub mod segment;
