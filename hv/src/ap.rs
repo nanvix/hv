@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Starting the APs (docs/architecture/boot.md). The bootstrap processor starts each listed AP in
-//! turn with INIT, a start-up IPI, and another one (SDM Vol. 3A §9.4.4.1), through the trampoline,
+//! turn with INIT, a start-up IPI, and another one (SDM Vol. 3A §11.4.4.1), through the trampoline,
 //! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
 //! checks enabled, since the trampoline takes CR4 over from the bootstrap processor: a broadcast
 //! machine check that finds CR4.MCE clear on any thread shuts the machine down. Then it parks.
@@ -21,7 +21,7 @@ use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::trampoline::Trampoline;
 use crate::{apic, idt, tsc};
 
-/// The delays after INIT and after each start-up IPI (SDM Vol. 3A §9.4.4.1), and how long an AP
+/// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
 const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;

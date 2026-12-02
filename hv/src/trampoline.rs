@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The AP startup trampoline (SDM Vol. 3A §9.4.4, §10.8.5). A start-up IPI starts an AP in real
+//! The AP startup trampoline (SDM Vol. 3A §11.4.4, §12.8.5). A start-up IPI starts an AP in real
 //! mode at the start of a page below 1 MiB, and the bootstrap processor copies the code below and
 //! its parameters there. The code loads a temporary GDT, enters protected mode, enables paging on
 //! the bootstrap processor's page tables, which identity-map the page, and so enters 64-bit mode.
