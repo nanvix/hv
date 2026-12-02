@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The PVH entry point of the `x86_64-unknown-none` build. QEMU's `-kernel` loads this ELF and
 //! enters `pvh_start` in 32-bit protected mode with paging off (the Xen PVH boot ABI). The
 //! trampoline identity-maps the first GiB with 2 MiB pages, switches to long mode, and calls
