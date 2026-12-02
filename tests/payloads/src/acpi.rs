@@ -185,18 +185,30 @@ fn package(aml: &[u8], start: usize) -> Option<&[u8]> {
     aml.get(start + 1 + follow..start.checked_add(length)?)
 }
 
-/// The x2APIC IDs of the processors that the MADT lists as enabled, in its order.
+/// The x2APIC IDs of the processors that the MADT lists, in its order.
 pub struct Cpus {
     ids: [u32; CPUS_MAX],
     len: usize,
+    complete: bool,
 }
 
 impl Cpus {
-    /// The processors in `madt`, up to [`CPUS_MAX`].
+    /// The processors that `madt` lists as enabled, up to [`CPUS_MAX`].
     pub fn new(madt: &[u8]) -> Self {
+        Self::with_flags(madt, ENABLED)
+    }
+
+    /// Every processor that `madt` lists, enabled or not, up to [`CPUS_MAX`].
+    pub fn listed(madt: &[u8]) -> Self {
+        Self::with_flags(madt, 0)
+    }
+
+    /// The processors in `madt` whose entries have every flag in `flags`.
+    fn with_flags(madt: &[u8], flags: u32) -> Self {
         let mut cpus = Self {
             ids: [0; CPUS_MAX],
             len: 0,
+            complete: true,
         };
         let mut rest = madt.get(MADT_ENTRIES..).unwrap_or_default();
         while let [kind, length, ..] = *rest {
@@ -205,16 +217,21 @@ impl Cpus {
             };
             let id = match (kind, entry.len()) {
                 (LOCAL_APIC, 8) => {
-                    (le(&entry[4..8]) as u32 & ENABLED != 0).then(|| entry[3].into())
+                    (le(&entry[4..8]) as u32 & flags == flags).then(|| entry[3].into())
                 }
                 (LOCAL_X2APIC, 16) => {
-                    (le(&entry[8..12]) as u32 & ENABLED != 0).then(|| le(&entry[4..8]) as u32)
+                    (le(&entry[8..12]) as u32 & flags == flags).then(|| le(&entry[4..8]) as u32)
                 }
                 _ => None,
             };
-            if let (Some(id), Some(slot)) = (id, cpus.ids.get_mut(cpus.len)) {
-                *slot = id;
-                cpus.len += 1;
+            if let Some(id) = id {
+                match cpus.ids.get_mut(cpus.len) {
+                    Some(slot) => {
+                        *slot = id;
+                        cpus.len += 1;
+                    }
+                    None => cpus.complete = false,
+                }
             }
             rest = &rest[entry.len()..];
         }
@@ -223,6 +240,11 @@ impl Cpus {
 
     pub fn ids(&self) -> &[u32] {
         &self.ids[..self.len]
+    }
+
+    /// Whether these are all the processors, none past [`CPUS_MAX`] left out.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 }
 
