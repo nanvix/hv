@@ -12,3 +12,4 @@
 pub mod lock;
 pub mod mailbox;
 pub mod topology;
+pub mod x2apic;
