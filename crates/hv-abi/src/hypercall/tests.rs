@@ -12,11 +12,18 @@ fn control_fields_round_trip() {
         (CallCode(0x0103), 509, 0)
     );
     assert!(!control.is_fast() && Control::fast(CallCode(0x0203)).is_fast());
-    assert_eq!(
-        Control(control.0 | 100 << Control::REP_START_SHIFT).rep_start(),
-        100
-    );
+    let resumed = control.with_rep_start(100).unwrap();
+    assert_eq!(resumed.0, 0x0064_01fd_0000_0103);
+    assert_eq!(resumed.with_rep_start(7).unwrap().rep_start(), 7);
+}
+
+#[test]
+fn rep_calls_need_a_count_above_their_start() {
+    assert_eq!(Control::rep(CallCode(0x0101), 0), None);
     assert_eq!(Control::rep(CallCode(0x0101), Control::MAX_REPS + 1), None);
+    let control = Control::rep(CallCode(0x0101), 3).unwrap();
+    assert_eq!(control.with_rep_start(3), None);
+    assert_eq!(control.with_rep_start(2).unwrap().rep_count(), 3);
 }
 
 #[test]
