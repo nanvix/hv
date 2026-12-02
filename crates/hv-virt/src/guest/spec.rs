@@ -35,8 +35,9 @@ pub struct Guest {
     pub timer: Option<u64>,
     /// What the guest's TSC adds to the CPU's, modulo 2^64 (VMX: TSC offsetting; SVM:
     /// TSC_OFFSET): RDTSC, RDTSCP, and reads of IA32_TIME_STAMP_COUNTER that don't exit return the
-    /// CPU's TSC plus the offset. Writes aren't offset (VMX: one that doesn't exit sets the CPU's
-    /// TSC), so filters intercept them. A child's offset is its partition's, and the root's is 0.
+    /// CPU's TSC plus the offset. A child's offset is its partition's, and the root's is 0. Writes
+    /// aren't offset (VMX: one that doesn't exit sets the CPU's TSC), so a child's filter
+    /// intercepts them.
     pub tsc_offset: u64,
     /// The physical address of the root of the partition's nested tables, which is also the tag
     /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
