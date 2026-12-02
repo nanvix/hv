@@ -8,6 +8,8 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -20,21 +22,6 @@ pub struct Bump {
 }
 
 impl Bump {
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool {
-        self.next <= self.end
-    }
-
-    /// The first address that isn't handed out yet.
-    pub closed spec fn next(self) -> nat {
-        self.next as nat
-    }
-
-    /// The end of the range.
-    pub closed spec fn end(self) -> nat {
-        self.end as nat
-    }
-
     /// An allocator over the addresses `start..end`.
     pub const fn new(start: u64, end: u64) -> (bump: Self)
         requires

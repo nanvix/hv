@@ -6,7 +6,7 @@
 
 use core::fmt::{self, Write};
 use core::hint;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use crate::x86;
 
@@ -24,6 +24,10 @@ const LINE_STATUS: u16 = 5;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
 
 static BASE: AtomicU16 = AtomicU16::new(DEFAULT);
+/// Keeps the CPUs' lines whole. A CPU that waits for it too long prints anyway, so that a CPU that
+/// stops while it prints can't silence the others.
+static LOCK: AtomicBool = AtomicBool::new(false);
+const LOCK_SPINS: u32 = 10_000_000;
 
 /// Makes the UART at `base` the console, programmed for 115200 baud, 8N1, and no interrupts.
 pub fn init(base: u16) {
@@ -42,8 +46,16 @@ pub fn init(base: u16) {
 
 /// Prints `args` on the console.
 pub fn print(args: fmt::Arguments) {
+    let locked = (0..LOCK_SPINS).any(|_| {
+        let free = LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed);
+        hint::spin_loop();
+        free.is_ok()
+    });
     // The UART never fails.
     let _ = Uart(BASE.load(Ordering::Relaxed)).write_fmt(args);
+    if locked {
+        LOCK.store(false, Ordering::Release);
+    }
 }
 
 /// Prints a line on the console.
