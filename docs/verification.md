@@ -108,8 +108,9 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
 - **Mutable references** use this release's syntax: `requires` clauses name the entry value (`*x` or
   `*old(x)`), and `ensures` clauses say `old(x)` or `final(x)`, for example `final(self)@`.
 - **`global layout usize is size == 8;`** lets proofs assume a 64-bit `usize`, and plain builds check it
-  with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
-  whose proofs need it.
+  with a static assertion. But `cargo xtask verify` rejects it in a crate without trusted items, which it
+  verifies with `--no-cheating`, and its expansion trips `unused_braces` in plain builds, so keep widths
+  explicit instead (see [Budgets and proof stability](#budgets-and-proof-stability)).
 
 ### Pitfalls
 
@@ -267,6 +268,14 @@ selects: erased for plain builds, and through the Verus driver for verification,
   `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
   (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
   items, which VerusSync's own soundness argument covers, as part of Verus.
+- **No `global` layout directives:** `--no-cheating` also rejects Verus's `global layout usize is size == 8;`
+  and `global size_of usize == 8;`, as "`external_body`/`assume_specification` not allowed": the verifier
+  takes the layout as an assumption, which only the static assertion checks. Keep widths explicit instead.
+  Use `u64` for addresses, sizes, and counts. Where Rust needs a `usize`, as for an index, convert with a
+  check that the value fits: test `x <= usize::MAX as u64` before the `as usize`, or take the bound from a
+  spec that states it. Then no proof depends on `usize`'s width. A directive also changes how Verus
+  encodes `usize` arithmetic for the whole crate: added to the bitmap spike, it made an unrelated lemma's
+  postcondition fail.
 - **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
