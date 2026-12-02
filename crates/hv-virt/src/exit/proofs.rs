@@ -3,6 +3,7 @@
 
 use vstd::prelude::*;
 
+use hv_spec::exit as model;
 use hv_spec::exit::ExitInfo as ModelInfo;
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::State;
@@ -47,6 +48,26 @@ pub proof fn lemma_route(
                 info,
             )
         }),
+{
+}
+
+/// hv's return of a child's CPU to the root right after it handled an exit is hv-spec's
+/// `Exit::Yield` step, from the state that handling the exit left (`after_handled`), whatever exit
+/// that was. So it covers both of the owner's rules against exception-delivery loops: the return
+/// after an exception that interrupted a delivery (`reflect::reflection`'s `to_root`), and the
+/// return after `HANDLED_LIMIT` handled exits.
+pub proof fn lemma_yield(s: State, cpu: CpuId, x: Option<model::Exit>, info: ModelInfo)
+    requires
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        model::exit(
+            after_handled(s, cpu, x, info),
+            yielded(s, cpu, x, info),
+            cpu,
+            model::Exit::Yield,
+            info,
+        ),
 {
 }
 

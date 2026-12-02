@@ -70,13 +70,20 @@ pub enum Part {
     Attributes,
 }
 
+/// The primary processor-based controls that a child's VMCS always sets, beyond the exits that
+/// hv-virt asks for (Table 27-6): CR8-load and CR8-store exiting (bits 19, 20), so that a child
+/// never touches the processor's task priority, which the root owns. `view::intercept_controls`
+/// and `view::window_controls` keep them.
+pub const CHILD_EXITS: u32 = 0x18_0000;
+
 impl Block {
     /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
-    /// its other registers 0, and no injection, window, timer, or translation. Its EPT pointer and
-    /// VPID are 0, which fail the entry checks until `set_translation`. `host` is a placeholder:
-    /// every entry writes the entering processor's host state. `child` tells whether the VP is a
-    /// child's, for good: hv-virt then enters it only with the exits that every child needs.
+    /// its other registers 0, and no injection, window, timer, translation, or TSC offset. Its EPT
+    /// pointer and VPID are 0, which fail the entry checks until `set_translation`. `host` is a
+    /// placeholder: every entry writes the entering processor's host state. `child` tells whether
+    /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
+    /// needs, and its controls also have `CHILD_EXITS`.
     ///
     /// # Safety
     ///
@@ -90,6 +97,7 @@ impl Block {
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
             b.guest().timer is None,
+            b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
     {
         let pa = filter.pa();
@@ -103,11 +111,11 @@ impl Block {
             io_bitmap_b: pa + 0x1000,
             msr_bitmap: pa + 0x2000,
         };
-        let checked = Checked {
-            controls: vmcs::controls(caps, &choice),
-            host,
-            guest: vmcs::real_mode_guest(caps, 0, 0),
-        };
+        let mut controls = vmcs::controls(caps, &choice);
+        if child {
+            controls.proc1 |= CHILD_EXITS;
+        }
+        let checked = Checked { controls, host, guest: vmcs::real_mode_guest(caps, 0, 0) };
         let unchecked = Unchecked {
             rsp: 0,
             guest_sysenter_cs: 0,
@@ -119,6 +127,7 @@ impl Block {
             cr0_read_shadow: 0,
             cr4_mask: 0,
             cr4_read_shadow: 0,
+            tsc_offset: 0,
         };
         let mut b = Block {
             vmcs: Vmcs::new(region, checked, unchecked),
@@ -685,6 +694,15 @@ impl ControlBlock for Block {
     /// one.
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
+    /// offsetting" is always on.
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.vmcs.unchecked.tsc_offset = offset;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
