@@ -8,7 +8,10 @@
 //! role runs its root vCPU for good (`run`): a VMCS of its own with the root's policies, entered
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
-//! Root APs start as INIT leaves them, parked until the root's SIPI starts them.
+//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
+//! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
+//! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
+//! does INIT.
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -29,7 +32,7 @@ use hv_boot::regions::Region as MapRegion;
 use hv_ept::root::RootEpt;
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::root::cr::{CR4_OWNED, CR4_SHADOW};
+use hv_partition::root::cr::{CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -38,6 +41,7 @@ use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
 use hv_virt::exit::Exit;
 use hv_virt::filter::FilterPolicy;
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -267,12 +271,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     }
     vmx.load(&mut block);
     let mut interrupted: Option<Injection> = None;
+    let mut shadow = 0;
     loop {
         GATES[index].swap(0, Ordering::SeqCst);
         let pending = latch.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
             interrupted = None;
+            // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
+            vmx.flush(Flush::Vp(VPID));
         }
         let waiting = block.activity() == Activity::WaitForSipi;
         match signal::apply(&mut block, &mut local, bsp, pending, signature) {
@@ -307,6 +314,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             local.nmi = false;
         }
         block.set_plan(plan);
+        // The read shadow of the CR0 bits that hv owns follows the vCPU's own, which INIT, the
+        // boot loader, and hv's emulated writes change.
+        let owned = cr0_shadow(block.reg(Reg::Cr0));
+        if owned != shadow {
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            shadow = owned;
+        }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
@@ -318,6 +332,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (next, _) = exits::handle(&mut block, info, &policy, &mut platform::Native);
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
+            Next::Flush => vmx.flush(Flush::Vp(VPID)),
             Next::Hypercall => interrupted = Some(hypercall()),
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
@@ -347,7 +362,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
 
 /// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
 /// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks, and those
-/// that the CPU forces), hv's CR4 bits, and the root's EPT.
+/// that the CPU forces), hv's CR0 and CR4 bits, and the root's EPT.
 fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
@@ -362,14 +377,26 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         nmi: true,
         ..vmx.capabilities().forced
     });
-    let cr0 = Owned { mask: 0, shadow: 0 };
-    let cr4 = Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
-    };
-    block.set_cr_ownership(cr0, cr4);
+    block.set_cr_ownership(cr0_owned(0), cr4_owned());
     block.set_translation(record.ept, VPID);
     block
+}
+
+/// hv's CR0 bits in the root, PE and PG, with read shadow `shadow`: the vCPU's own, so that only
+/// its writes that toggle one exit (`hv_partition::root::cr`).
+fn cr0_owned(shadow: u64) -> Owned {
+    Owned {
+        mask: CR0_OWNED,
+        shadow,
+    }
+}
+
+/// hv's CR4 bits in the root, which the root reads as clear.
+fn cr4_owned() -> Owned {
+    Owned {
+        mask: CR4_OWNED,
+        shadow: CR4_SHADOW,
+    }
 }
 
 /// The root's VMCALL, which no dispatcher serves yet: #UD, as on a processor without hv.
