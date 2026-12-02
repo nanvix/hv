@@ -19,9 +19,15 @@
 //! proofs hold whatever it turns out to be. (Verus's `uninterp` says the same, but
 //! `--no-cheating` rejects it, as it does `external_body`.) Placeholders of the same type read
 //! one arbitrary function at different tags, `arbitrary::<spec_fn(nat) -> T>()(tag)`, since a
-//! shared `arbitrary::<T>()` would make them equal once revealed.
+//! shared `arbitrary::<T>()` would make them equal once revealed. A placeholder that gets its
+//! definition, such as the ABI's encodings in `abi`, stays opaque, so the proofs that don't need
+//! the definition don't see it, and those that do reveal it.
+//!
+//! The ABI's values come from hv-abi, through hv-abi-verus.
 #![no_std]
 
+#[cfg(verus_keep_ghost)]
+pub mod abi;
 #[cfg(verus_keep_ghost)]
 pub mod env;
 pub mod exit;

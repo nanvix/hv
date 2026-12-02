@@ -1,0 +1,212 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
+//! and result, what CPL the root calls hv at, and hv's discovery leaves. hv-abi defines the
+//! encoding, and the definitions here use its values through hv-abi-verus, whose constants are
+//! checked against hv-abi at compile time.
+//!
+//! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
+//! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format.
+use vstd::arithmetic::power2::pow2;
+use vstd::prelude::*;
+
+use hv_abi_verus::discovery::{self, privileges};
+use hv_abi_verus::hypercall::{call_result, control, status};
+use hv_abi_verus::register::{RegisterName, register_name};
+use hv_abi_verus::vp::dispatch_outcome;
+
+use crate::exit::Exit;
+use crate::hypercall::vp::max_vps;
+use crate::hypercall::{Outcome, Status};
+use crate::prim::*;
+use crate::state::{CpuidKey, Vp};
+
+verus! {
+
+/// The model's name for register `name`.
+pub open spec fn reg(name: RegisterName) -> RegId {
+    name.0 as nat
+}
+
+/// The length of VMCALL, which RIP moves past when a call completes.
+pub spec const VMCALL_LENGTH: nat = 3;
+
+/// The values of a 64-bit register: below 2^64.
+pub spec const U64_RANGE: nat = 0x1_0000_0000_0000_0000;
+
+/// The value of the field of `word` that starts at bit `shift` and holds values below `range`.
+pub open spec fn field(word: nat, shift: nat, range: nat) -> nat {
+    (word / pow2(shift)) % range
+}
+
+/// The call code of control word `rcx`.
+pub open spec fn code(rcx: nat) -> nat {
+    field(rcx, 0, control::CODE as nat + 1)
+}
+
+/// Control word `rcx` makes a fast call.
+pub open spec fn fast(rcx: nat) -> bool {
+    (rcx / (control::FAST as nat)) % 2 == 1
+}
+
+/// The rep count of control word `rcx`.
+pub open spec fn rep_count(rcx: nat) -> nat {
+    field(rcx, control::REP_COUNT_SHIFT as nat, control::MAX_REPS as nat + 1)
+}
+
+/// The rep start index of control word `rcx`.
+pub open spec fn rep_start(rcx: nat) -> nat {
+    field(rcx, control::REP_START_SHIFT as nat, control::MAX_REPS as nat + 1)
+}
+
+/// The control word with call code `code`, the fast flag if `fast`, rep count `count`, and rep
+/// start index `start`, all in range.
+pub open spec fn control_word(code: nat, fast: bool, count: nat, start: nat) -> nat {
+    code + (if fast {
+        control::FAST as nat
+    } else {
+        0
+    }) + count * pow2(control::REP_COUNT_SHIFT as nat) + start * pow2(
+        control::REP_START_SHIFT as nat,
+    )
+}
+
+/// Control word `rcx` sets no reserved bit: it is exactly its fields.
+pub open spec fn control_wf(rcx: nat) -> bool {
+    rcx == control_word(code(rcx), fast(rcx), rep_count(rcx), rep_start(rcx))
+}
+
+/// The ABI status value of `st`.
+pub open spec fn status_value(st: Status) -> nat {
+    match st {
+        Status::Success => status::SUCCESS.0 as nat,
+        Status::Invalid { code } => code,
+        Status::InsufficientMemory => status::INSUFFICIENT_MEMORY.0 as nat,
+    }
+}
+
+/// The result value in RAX of a call that completes with `st` and `reps` reps completed.
+pub open spec fn result_value(st: Status, reps: nat) -> nat {
+    status_value(st) + reps * pow2(call_result::REPS_SHIFT as nat)
+}
+
+/// `regs` with RIP past the VMCALL.
+pub open spec fn past_vmcall(regs: Regs) -> Regs {
+    let rip = reg(register_name::RIP);
+    regs.insert(rip, (regs[rip] + VMCALL_LENGTH) % (U64_RANGE as int))
+}
+
+/// The root VP's registers once hv returns `outcome` from its VMCALL (`hypercall::vmcall_return`).
+/// A completed call returns the result value in RAX, past the VMCALL; none of the calls that
+/// complete this way has outputs in registers. A continued rep call changes only the start index
+/// in RCX, to the first rep left.
+pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
+    match outcome.status {
+        Some(st) => past_vmcall(regs).insert(
+            reg(register_name::RAX),
+            result_value(st, outcome.reps) as int,
+        ),
+        None => {
+            let rcx = regs[reg(register_name::RCX)] as nat;
+            let next = control_word(code(rcx), fast(rcx), rep_count(rcx), outcome.reps);
+            regs.insert(reg(register_name::RCX), next as int)
+        },
+    }
+}
+
+/// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
+/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, with its outcome in RDX. A
+/// physical interrupt or an NMI concerns hvdrv only (interrupted); every other exit is for the
+/// VMM (exit), whose message is in the run page, root memory, which the model leaves out.
+pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
+    let outcome = if exit is ExternalInterrupt || exit is Nmi {
+        dispatch_outcome::INTERRUPTED.0
+    } else {
+        dispatch_outcome::EXIT.0
+    };
+    past_vmcall(root).insert(
+        reg(register_name::RAX),
+        result_value(Status::Success, 0) as int,
+    ).insert(reg(register_name::RDX), outcome as int)
+}
+
+/// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
+/// which the TLFS segment format holds at bit 112.
+pub open spec fn cpl(regs: Regs) -> nat {
+    field(regs[reg(register_name::SS)] as nat, 117, 4)
+}
+
+/// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
+/// leaf reports it: hv's choice, below 2^32. hypercall-core defines it.
+#[verifier::opaque]
+pub open spec fn guest_width() -> nat {
+    arbitrary()
+}
+
+/// The TSC frequency, in Hz, as the TSC-frequency leaf reports it: the platform's, below 2^64.
+/// hypercall-core defines it, from hv's calibration at boot.
+#[verifier::opaque]
+pub open spec fn tsc_frequency() -> nat {
+    arbitrary::<spec_fn(nat) -> nat>()(2)
+}
+
+/// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
+/// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
+/// hypercall-core defines it, against hv-hwspec.
+#[verifier::opaque]
+pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
+    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+}
+
+/// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
+/// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
+/// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
+/// hypercall-core defines it, since which bits are features depends on the leaf.
+#[verifier::opaque]
+pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
+}
+
+/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
+/// internal activity state and the TSC deadline hold only zero; every other register takes the
+/// values that `register_value_valid` allows.
+pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
+    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE) {
+        value == 0
+    } else {
+        register_value_valid(v, id, value)
+    }
+}
+
+/// Whether register `id` of VP `v` may hold `value` on its own: it sets no reserved bit, and only
+/// features that the VP's CPUID table reports. world-switch defines it, against hv-hwspec.
+#[verifier::opaque]
+pub open spec fn register_value_valid(v: Vp, id: RegId, value: int) -> bool {
+    arbitrary::<spec_fn(Vp, RegId, int) -> bool>()(v, id, value)
+}
+
+/// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf.
+/// v0 offers no features, and the root may make every call.
+pub open spec fn discovery(leaf: nat) -> (nat, nat, nat, nat) {
+    if leaf == discovery::LEAF_VENDOR as nat {
+        (
+            discovery::LEAF_MAX as nat,
+            discovery::SIGNATURE@[0] as nat,
+            discovery::SIGNATURE@[1] as nat,
+            discovery::SIGNATURE@[2] as nat,
+        )
+    } else if leaf == discovery::LEAF_VERSION as nat {
+        (discovery::VERSION as nat, 0, 0, 0)
+    } else if leaf == discovery::LEAF_PRIVILEGES as nat {
+        (privileges::ROOT.0 as nat, 0, 0, 0)
+    } else if leaf == discovery::LEAF_LIMITS as nat {
+        (max_vps(), guest_width(), 0, 0)
+    } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
+        (tsc_frequency() % pow2(32), tsc_frequency() / pow2(32), 0, 0)
+    } else {
+        (0, 0, 0, 0)
+    }
+}
+
+} // verus!

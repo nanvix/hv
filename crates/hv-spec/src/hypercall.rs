@@ -135,20 +135,20 @@ pub struct Outcome {
 }
 
 /// The current privilege level of a VP with registers `regs`: its SS.DPL, as hv-hwspec's register
-/// model reads it. Only CPL 0 may call hv; hv-abi-v0 defines it.
+/// model reads it. Only CPL 0 may call hv. The ABI defines it (`abi::cpl`).
 #[verifier::opaque]
 pub open spec fn cpl(regs: Regs) -> nat {
-    arbitrary::<spec_fn(Regs) -> nat>()(regs)
+    crate::abi::cpl(regs)
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL; hv-abi-v0 defines them.
-/// When the call completes: the status and the reps completed in RAX, a fast call's outputs in
-/// their registers, and RIP past the VMCALL. When it continues: the new rep start index in RCX,
-/// and nothing else, so the root re-executes the same call from there. Other outputs go to the
-/// output page, root memory, which the model leaves out.
+/// The root VP's registers once hv returns `outcome` from its VMCALL; the ABI defines them
+/// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, a
+/// fast call's outputs in their registers, and RIP past the VMCALL. When it continues: the new rep
+/// start index in RCX, and nothing else, so the root re-executes the same call from there. Other
+/// outputs go to the output page, root memory, which the model leaves out.
 #[verifier::opaque]
 pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
-    arbitrary::<spec_fn(Regs, Outcome) -> Regs>()(regs, outcome)
+    crate::abi::vmcall_return(regs, outcome)
 }
 
 /// `s` once the root VP on `cpu` resumes from its VMCALL with `outcome`.
@@ -226,10 +226,15 @@ pub open spec fn rep_explains(s: State, r: Rep, code: nat) -> bool {
 }
 
 /// What hv can virtualize for CPUID leaf and subleaf `query`, from which the VMM builds its VPs'
-/// CPUID tables. hv-abi-v0 defines it.
+/// CPUID tables: nothing in the hypervisor range, which is the VMM's, and elsewhere what the CPU
+/// supports and hv can isolate (`abi::cpu_support`).
 #[verifier::opaque]
 pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
-    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+    if crate::exit::hypervisor_leaf(query.0) {
+        (0, 0, 0, 0)
+    } else {
+        crate::abi::cpu_support(query)
+    }
 }
 
 /// When simple call `call` is valid in `s`.
