@@ -170,7 +170,9 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 /// - the identifier `include`, raw or not, through which `include!` reads a file that the report
 ///   doesn't, and `macro_rules` other than in a definition: a macro can't make up an identifier,
 ///   so a macro that would build an `include!` or a `macro_rules!` from what it's given needs it
-///   written where this finds it;
+///   written where this finds it. A macro that gets `macro_rules` with a definition around it, to
+///   pass on as `$kw! name { ... }`, is found by that shape: an invocation has braces right after
+///   its `!`;
 /// - the keyword `mod` anywhere but among a module's items, such as in a function or a macro,
 ///   where the report can't follow a declaration to its file. The module's items are a file's, an
 ///   inline module's, and an outermost `verus!`'s among them, which the walk follows too.
@@ -203,6 +205,20 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                     } else if trusted_name(&name) || name.starts_with('$') {
                         add(found, format!("{name}!"), line);
                     }
+                }
+                // `$kw! name { ... }`: a definition whose `macro_rules` a macro passes on.
+                TokenTree::Punct(punct)
+                    if punct.as_char() == '$'
+                        && matches!(tokens.get(j + 1), Some(TokenTree::Ident(_)))
+                        && is_punct(tokens, j + 2, '!')
+                        && (matches!(tokens.get(j + 3), Some(TokenTree::Ident(_)))
+                            || is_punct(tokens, j + 3, '$')) =>
+                {
+                    add(
+                        found,
+                        format!("{}!", named(&text(j + 3), &text(j + 4))),
+                        line,
+                    );
                 }
                 TokenTree::Ident(ident) if unraw(&ident.to_string()) == "include" => {
                     add(found, format!("{ident}!"), line);

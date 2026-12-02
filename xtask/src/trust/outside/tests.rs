@@ -508,6 +508,8 @@ macro_rules! forward { ($($tree:tt)*) => { pub use $($tree)*; }; }
 forward!(crate::unchecked as verus);
 macro_rules! rename { ($kw:ident) => { pub use crate::unchecked $kw verus; }; }
 rename!(as);
+macro_rules! wrapped { ($kw:ident ! $unused:ident $body:tt) => { #[macro_export] $kw! verus { () => {} }; }; }
+wrapped!(macro_rules! harmless {});
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -533,12 +535,14 @@ include!("../macros.rs");
         "hv_abi::generated",
         "hv_abi::passed",
         "hv_abi::qualified",
+        "hv_abi::verus!",
         "hv_abi::macro_rules!",
         "hv_abi::faked",
         "hv_abi::nested_verus",
         "hv_abi::use",
         "hv_abi::verus!",
         "hv_abi::use",
+        "hv_abi::verus!",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);
