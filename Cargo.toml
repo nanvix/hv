@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
-repository = "https://github.com/ppenna/hv"
+repository = "https://github.com/nanvix/hv"
 publish = false
 
 [workspace.dependencies]
