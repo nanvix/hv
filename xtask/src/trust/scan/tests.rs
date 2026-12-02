@@ -76,3 +76,144 @@ fn gated() {}
         .collect();
     assert_eq!(found, expected);
 }
+
+#[test]
+fn finds_axioms_which_carry_no_attribute() {
+    let source = r#"
+verus! {
+pub uninterp spec fn f(x: int) -> int;
+
+pub axiom fn axiom_f_zero(x: int)
+    ensures
+        f(x) == 0,
+;
+
+pub broadcast axiom fn axiom_f_one(x: int)
+    ensures
+        #[trigger] f(x) == 1,
+;
+
+proof fn lemma() {}
+}
+"#;
+    let found: Vec<_> = (scan(source, &["hv_x".to_owned()]).unwrap().into_iter())
+        .map(|f| (f.kind, f.item, f.line))
+        .collect();
+    let expected = [
+        ("axiom", "hv_x::axiom_f_zero".to_owned(), 5),
+        ("axiom", "hv_x::axiom_f_one".to_owned(), 10),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// The (kind, item) pairs that `scan` finds in `source`, a file of the crate `hv_x`.
+fn kinds_and_items(source: &str) -> Vec<(&'static str, String)> {
+    (scan(source, &["hv_x".to_owned()]).unwrap().into_iter())
+        .map(|f| (f.kind, f.item))
+        .collect()
+}
+
+fn pairs(expected: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    (expected.iter())
+        .map(|&(kind, item)| (kind, item.to_owned()))
+        .collect()
+}
+
+#[test]
+fn an_attribute_names_the_item_it_annotates_whatever_its_kind() {
+    let source = r#"
+#[verifier::external]
+impl Device for Port {
+    fn reset() {}
+}
+
+#[verifier::external]
+mod raw {
+    pub fn helper() {}
+}
+
+#[verifier::external]
+const LIMIT: u64 = 1;
+
+#[verifier::external]
+static mut COUNTER: u64 = 0;
+
+#[verifier::external_body]
+#[inline]
+pub(crate) const unsafe extern "C" fn twice(x: u64) -> u64 { x * 2 }
+
+fn unrelated() {}
+"#;
+    let expected = [
+        ("external", "hv_x::Port"),
+        ("external", "hv_x::raw"),
+        ("external", "hv_x::LIMIT"),
+        ("external", "hv_x::COUNTER"),
+        ("external_body", "hv_x::twice"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn finds_inner_attributes_and_verus_verify() {
+    let source = r#"
+#![verifier::external]
+
+mod inner {
+    #![verifier::external]
+}
+
+#[verus_verify(external_body)]
+fn outside_verus() {}
+
+#[verus_verify(external_fn_specification, rlimit(20))]
+fn specified() {}
+
+#[verus_verify(rlimit(20))]
+fn verified() {}
+
+fn indexed() -> u8 { vec![1][0] }
+"#;
+    let expected = [
+        ("external", "hv_x"),
+        ("external", "hv_x::inner"),
+        ("external_body", "hv_x::outside_verus"),
+        ("external_fn_specification", "hv_x::specified"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn a_macro_body_trusts_as_the_macro() {
+    let source = r#"
+macro_rules! trusted {
+    ($name:ident) => {
+        #[verifier::external_body]
+        fn $name() {}
+        proof fn $name_lemma() { assume(false); }
+    };
+}
+
+trusted!(first);
+"#;
+    let expected = [
+        ("external_body", "hv_x::trusted!"),
+        ("assume", "hv_x::trusted!"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn assume_specification_keeps_the_spaces_between_words() {
+    let source = r#"
+verus! {
+pub assume_specification[ <u64 as Clone>::clone ](x: &u64) -> u64;
+pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T);
+}
+"#;
+    let expected = [
+        ("assume_specification", "<u64 as Clone>::clone"),
+        ("assume_specification", "core::mem::swap::<T>"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
