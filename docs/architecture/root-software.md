@@ -158,7 +158,7 @@ Upstreaming `virt_hv` will be decided later.
 
 ## Open points
 
-- The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
+- The manifest format (`libhv-hvctl`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
