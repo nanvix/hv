@@ -21,6 +21,12 @@ const IA32_MTRR_DEF_TYPE: u32 = 0x2ff;
 /// IA32_MTRRCAP's count of variable MTRRs, and its flag for the fixed-range ones.
 const VCNT: u64 = 0xff;
 const FIX: u64 = 1 << 8;
+/// IA32_MTRRCAP's WC support, and its SMRR and PRMRR, which hv hides along with all but 16 of the
+/// variable MTRRs at most.
+const WC_CAP: u64 = 1 << 10;
+const SMRR: u64 = 1 << 11;
+const PRMRR: u64 = 1 << 12;
+const VCNT_MAX: u64 = 16;
 /// IA32_MTRR_DEF_TYPE's enables: the MTRRs, and the fixed-range ones.
 const ENABLES: u64 = 1 << 11 | 1 << 10;
 /// IA32_MTRR_PHYSMASKn's valid flag.
@@ -28,8 +34,9 @@ const VALID: u64 = 1 << 11;
 /// CR0's cache disable and not-write-through.
 const CD: u64 = 1 << 30;
 const NW: u64 = 1 << 29;
-/// The memory types UC and WB, and 2, which is reserved.
+/// The memory types UC, WC, and WB, and 2, which is reserved.
 const UC: u64 = 0;
+const WC: u64 = 1;
 const WB: u64 = 6;
 const RESERVED: u64 = 2;
 /// The range that a free variable MTRR covers during the checks: 2 MiB of the MMIO hole, UC
@@ -45,6 +52,15 @@ pub fn run(h: &mut Harness) {
     let cap = catch::rdmsr(IA32_MTRRCAP).unwrap_or_default();
     let count = (cap & VCNT) as u32;
     h.check("IA32_MTRRCAP counts variable MTRRs", count > 0);
+    h.check_under_hv(
+        "IA32_MTRRCAP shows no SMRR or PRMRR, and 16 variable MTRRs at most",
+        || cap & (SMRR | PRMRR) == 0 && (cap & VCNT) <= VCNT_MAX,
+    );
+    h.check_under_hv("writing IA32_MTRRCAP raises #GP", || {
+        // SAFETY: IA32_MTRRCAP is read-only, and the write gives it its own value.
+        let write = unsafe { catch::wrmsr(IA32_MTRRCAP, cap) };
+        write.is_err_and(|exception| exception.vector == GP)
+    });
     h.check(
         "IA32_MTRR_DEF_TYPE keeps its value",
         keeps(IA32_MTRR_DEF_TYPE, |value| value),
@@ -82,14 +98,18 @@ pub fn run(h: &mut Harness) {
     if !restored {
         return;
     }
-    h.check_under_hv("a reserved memory type raises #GP", || {
+    let refuses = |memory_type: u64| {
         // SAFETY: the write should fault. The MTRR stays free either way, and gets its base back.
-        let result = unsafe { write(base(n), BASE | RESERVED) };
+        let result = unsafe { write(base(n), BASE | memory_type) };
         // SAFETY: as above.
         let _ = unsafe { write(base(n), original) };
         let restored = catch::rdmsr(base(n)) == Ok(original);
         matches!(result, Ok(Err(exception)) if exception.vector == GP) && restored
-    });
+    };
+    h.check_under_hv("a reserved memory type raises #GP", || refuses(RESERVED));
+    if cap & WC_CAP == 0 {
+        h.check_under_hv("WC raises #GP, which IA32_MTRRCAP lacks", || refuses(WC));
+    }
 }
 
 /// IA32_MTRR_PHYSBASEn and IA32_MTRR_PHYSMASKn.
@@ -121,7 +141,7 @@ fn wrote(result: Result<Result<(), Exception>, Exception>) -> bool {
     matches!(result, Ok(Ok(())))
 }
 
-/// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
+/// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 14.11.7.2):
 /// the caches in no-fill mode and flushed, the TLBs flushed, and the MTRRs disabled around the
 /// write. Linux's `cache_disable` and `cache_enable` do the same. The payload runs with interrupts
 /// off, and the other CPUs don't touch the memory whose type changes. Returns the write's own

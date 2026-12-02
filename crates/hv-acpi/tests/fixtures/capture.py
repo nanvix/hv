@@ -5,7 +5,8 @@
 
 Boots OVMF to its built-in shell with the serial console on a local TCP socket, takes the RSDP address
 from `dmem` (the EFI system table dump), and dumps the RSDP, the RSDT, the XSDT, and every table they
-list with `dmem <address> <length>`. Each table goes to <out>/<SIGNATURE>.dat. See README.md.
+list with `dmem <address> <length>`. Each table goes to <out>/<SIGNATURE>.dat, and a table file that an
+earlier capture left there is removed if this machine has no such table. See README.md.
 """
 
 import argparse
@@ -133,6 +134,13 @@ def main():
         with open(os.path.join(args.out, f"{signature}.dat"), "wb") as f:
             f.write(table)
         print(f"{signature}: {len(table)} bytes")
+    # The directory holds one machine's tables, so a table left by an earlier capture of another
+    # machine goes. Only names this script writes (a 4-character signature) are touched.
+    for name in sorted(os.listdir(args.out)):
+        stem, ext = os.path.splitext(name)
+        if ext == ".dat" and len(stem) == 4 and stem not in tables:
+            os.remove(os.path.join(args.out, name))
+            print(f"{stem}: removed, as this machine has no such table")
 
 
 if __name__ == "__main__":
