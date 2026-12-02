@@ -10,8 +10,9 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
   `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
   documentation states each call's inputs, outputs, and failures.
-- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module ties
-  the encodings to those transitions.
+- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
+  review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
+  constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
 - [OpenVMM integration](openvmm-integration.md) records what OpenVMM needs; [below](#what-openvmm-needs) maps each
   requirement to the ABI. The [hypercall interface](architecture/hypercall-interface.md) page has the architecture.
 
@@ -57,8 +58,8 @@ to its VMM.
 
 - **Control word:** bits 15:0 the call code, bit 16 the fast flag, bits 43:32 the rep count, bits 59:48 the rep
   start index; the other bits are zero. A malformed control word (a reserved bit, a fast flag that doesn't match
-  the call, a rep field in a simple call, a start index above the count, or a count above the call's limit) fails
-  with `INVALID_HYPERCALL_INPUT`.
+  the call, a rep field in a simple call, a rep call whose count isn't above its start index, so a count of zero
+  too, or a count above the call's limit) fails with `INVALID_HYPERCALL_INPUT`, as in the TLFS.
 - **Result value:** bits 15:0 the status, bits 43:32 the reps completed; the other bits are zero.
 - **Pages:** the input and output pages are page aligned (else `INVALID_ALIGNMENT`) and root RAM (else
   `ACCESS_DENIED`). A call without an output ignores R8. hv copies the input in once, before it checks it, and
@@ -107,7 +108,9 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
+that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
+retrying, until deletions free metadata.
 
 ## Calls
 
@@ -116,7 +119,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | Code | Call | Form | Input → output |
 |---|---|---|---|
 | `0001h` | `CreatePartition` | Simple | Flags (zero) → the new child's ID |
-| `0002h` | `DeletePartition` | Fast | RDX: a child |
+| `0002h` | `DeletePartition` | Fast | RDX: an empty child (no mapped guest pages, no VPs) |
 | `0003h` | `GetPartitionProperty` | Simple | Partition, property → value |
 | `0004h` | `SetPartitionProperty` | Simple | Child, property, value |
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
@@ -145,10 +148,13 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
-`DeletePartition` needs every VP idle; it deletes the VPs, unmaps the child's memory as `UnmapGpaPages` does, and
-returns the child's metadata to the pool. A child's ID isn't reused while a CPU may still hold translations tagged
-with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the host's plus the offset; it defaults to
-0, and the root's is always 0.
+`DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
+`UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
+and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
+may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
+host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
@@ -261,8 +267,9 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
-interrupts, its own injection windows, and VMX instructions (#UD) without an exit for the VMM. An intercept that
-interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
+interrupts, its own injection windows, VMX instructions (#UD), and MONITOR and MWAIT, which the VP's CPUID hides
+under nested VMX and which raise #UD there, without an exit for the VMM. An intercept that interrupted an event
+delivery can't be emulated, and OpenVMM treats it as fatal.
 
 ## The run loop
 
