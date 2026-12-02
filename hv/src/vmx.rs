@@ -29,21 +29,23 @@ static mut REGIONS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS]
 /// operation.
 static IMAGE_OFFSET: AtomicU64 = AtomicU64::new(0);
 
-/// The capabilities that the CPUs share: written once (`claimed`), then `published`.
+/// What the CPUs share: written once (`claimed`), then `published`.
 struct Shared {
     claimed: AtomicBool,
     published: AtomicBool,
     caps: UnsafeCell<Option<Caps>>,
+    large_leaves: UnsafeCell<Option<bool>>,
 }
 
-// SAFETY: only the call to `share` that claims the capabilities writes them, before it publishes
-// them, and `shared` reads them only once they're published.
+// SAFETY: only the call to `share` that claims the shared values writes them, before it publishes
+// them, and `shared` and `large_leaves` read them only once they're published.
 unsafe impl Sync for Shared {}
 
 static SHARED: Shared = Shared {
     claimed: AtomicBool::new(false),
     published: AtomicBool::new(false),
     caps: UnsafeCell::new(None),
+    large_leaves: UnsafeCell::new(None),
 };
 
 /// The physical address of `addr`, a linear address in hv's image.
@@ -112,7 +114,8 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// Logs how many of the online CPUs are in VMX root operation, and publishes the capabilities that
 /// they all share (`hv_vmx::offer::meet` over their offers), so that hv-virt's generic code sees
 /// the same capabilities on every CPU: each CPU adopts them (`Cpu::share`) before it runs a guest.
-/// Only the first call publishes.
+/// It also publishes, and logs, how children's large pages are backed (`large_leaves`). Only the
+/// first call publishes.
 ///
 /// # Safety
 ///
@@ -126,17 +129,28 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     let met = vmx()
         .map(|vmx| vmx.caps().offer())
         .reduce(|a, b| offer::meet(&a, &b));
+    let large_leaves = vmx()
+        .map(|vmx| vmx.caps().pschange_mc_no())
+        .reduce(|a, b| a && b);
     info!(
         "vmx: {} of {} online CPUs in VMX operation",
         vmx().count(),
         online().count()
     );
+    match large_leaves {
+        Some(true) => info!("vmx: children's large pages: 2 MiB EPT leaves"),
+        Some(false) => info!("vmx: children's large pages: 4 KiB EPT entries (iTLB multihit)"),
+        None => {}
+    }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
-    // SAFETY: only the call that claimed the capabilities writes them, before it publishes them,
+    // SAFETY: only the call that claimed the shared values writes them, before it publishes them,
     // and no CPU reads them before that.
-    unsafe { *SHARED.caps.get() = met };
+    unsafe {
+        *SHARED.caps.get() = met;
+        *SHARED.large_leaves.get() = large_leaves;
+    }
     SHARED.published.store(true, Ordering::Release);
 }
 
@@ -146,6 +160,22 @@ pub fn shared() -> Option<Caps> {
     if SHARED.published.load(Ordering::Acquire) {
         // SAFETY: the capabilities never change once published.
         unsafe { *SHARED.caps.get() }
+    } else {
+        None
+    }
+}
+
+/// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
+/// enumerates PSCHANGE_MC_NO (`hv_vmx::caps::Caps::pschange_mc_no`). If one doesn't, a guest
+/// could cause a machine check on it by executing from a page whose size its EPT changes (iTLB
+/// multihit, CVE-2018-12207), and a child's VPs may run on any CPU, so every child's large page is
+/// a table of 512 4-KiB entries instead (owner decision, 2026-12-02). `None` before the bootstrap
+/// processor publishes it (`share`), or if no CPU is in VMX operation.
+#[allow(dead_code, reason = "paging-ept's child address spaces need it")]
+pub fn large_leaves() -> Option<bool> {
+    if SHARED.published.load(Ordering::Acquire) {
+        // SAFETY: the shared values never change once published.
+        unsafe { *SHARED.large_leaves.get() }
     } else {
         None
     }
