@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The MADT layout (ACPI 6.5 Tables 5.19 to 5.24 and 5.32).
 use super::*;
 use crate::bytes::spec::*;
