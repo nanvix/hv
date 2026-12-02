@@ -3,8 +3,6 @@
 Everything that hv's verification assumes rather than proves is listed here. PLAN.md §6.3 and §6.4 define the
 policy, and the [verification architecture](architecture/verification.md) shows where the boundary lies.
 
-The inventory is empty: no trusted item has landed yet.
-
 ## Policy
 
 - No `assume` or `admit` on `main`.
@@ -46,8 +44,19 @@ it belongs to: for example, a `#[verifier::external]` routine of a console drive
 
 Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, specified with `external_body`.
 
+Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
+it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
+callers' obligations in their documentation. All of them are reviewed against the SDM, and hv's boot runs them
+in every QEMU scenario.
+
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
+| `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
+| `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
+| `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
+| `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
+| `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
 
 ### hvloader (the UEFI phase)
 
