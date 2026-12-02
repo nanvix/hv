@@ -149,10 +149,12 @@ physical placement from its addresses. The linker layout itself is part of the [
 
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
-whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
-(serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
-live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo;
-if the record is invalid, hv logs why and stops.
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
+console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
+record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
+once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
+hv draw over its own memory.
 
 Until hv runs partitions, every exception is fatal, but a #GP at one of the few instructions whose fault hv expects:
 a WRMSR that hv issues for the root, which the processor may refuse. hv lists those instructions in a fixup table
