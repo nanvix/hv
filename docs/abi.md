@@ -146,11 +146,12 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
 `DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
-the pool; otherwise it fails with `INVALID_PARAMETER`. So every call does bounded work, and hv has no "deleting"
-state: hvdrv tears a child down with `UnmapGpaPages` over its memory (rep calls, which continue as needed),
-`DeleteVp` for each VP, `DeletePartition`, and then `WithdrawMemory` for the pool frames that the child's metadata
-freed. A child's ID isn't reused while a CPU may still hold translations tagged with it. v0 has one property,
-`TSC_OFFSET` (1): the child's TSC reads as the host's plus the offset; it defaults to 0, and the root's is always 0.
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
+`UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
+and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
+may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
+host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
