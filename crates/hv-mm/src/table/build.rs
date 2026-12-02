@@ -1,0 +1,110 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Building the table at boot from the memory map (§4.2).
+
+use alloc::vec;
+
+use super::*;
+use crate::region::{Region, RegionKind};
+#[cfg(verus_only)]
+use crate::table::spec::{state_of, valid_code, with_range};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+verus! {
+
+/// The frames below 4 GiB, where platforms place the chipset's MMIO: the table always has codes
+/// for them.
+pub const LOW_FRAMES: u64 = 0x10_0000;
+
+impl FrameTable {
+    /// Builds the table from the memory map: RAM regions are the root's, hv's regions are hv's,
+    /// and every other frame below `limit`, the number of frames that the platform's physical
+    /// addresses reach, is reserved.
+    pub fn new(regions: &[Region], limit: u64) -> (table: FrameTable)
+        requires
+            crate::region::spec::valid(regions@, limit as nat),
+            LOW_FRAMES <= limit,
+        ensures
+            table.wf(),
+            table.spec_frames() == limit,
+            table@ == spec::initial(regions@, limit as nat),
+    {
+        let span = match regions.len() {
+            0 => LOW_FRAMES,
+            n => {
+                assert(regions@[n - 1].fits(limit as nat));
+                (regions[n - 1].start + regions[n - 1].pages).max(LOW_FRAMES)
+            },
+        };
+        let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit };
+        assert(table@ =~= spec::described(regions@, 0, limit as nat));
+        let mut i = 0;
+        while i < regions.len()
+            invariant
+                crate::region::spec::valid(regions@, limit as nat),
+                i <= regions@.len(),
+                table.inv(),
+                table.limit == limit,
+                table@ == spec::described(regions@, i as int, limit as nat),
+            decreases regions@.len() - i,
+        {
+            let region = regions[i];
+            assert(regions@[i as int].fits(limit as nat));
+            let code = match region.kind {
+                RegionKind::Ram => ROOT,
+                RegionKind::Hv => HV,
+                RegionKind::Reserved => RESERVED,
+            };
+            table.set_range(region.start, region.start + region.pages, code);
+            i += 1;
+        }
+        table
+    }
+
+    /// Gives frames `start..end` the owner that `code` stands for, extending the codes to them.
+    fn set_range(&mut self, start: u64, end: u64, code: u16)
+        requires
+            old(self).inv(),
+            start <= end <= old(self).limit,
+            valid_code(code),
+        ensures
+            final(self).inv(),
+            final(self).limit == old(self).limit,
+            final(self)@ == with_range(old(self)@, start as nat, end as nat, state_of(code)),
+    {
+        let ghost (initial, limit) = (self@, self.limit);
+        while (self.codes.len() as u64) < end
+            invariant
+                self.inv(),
+                end <= self.limit == limit,
+                self@ == initial,
+            decreases end - self.codes@.len(),
+        {
+            self.codes.push(RESERVED);
+            assert(self@ =~= initial);
+        }
+        let mut frame = start;
+        while frame < end
+            invariant
+                start <= frame <= end <= self.codes@.len() <= self.limit,
+                self.limit == limit,
+                self.inv(),
+                valid_code(code),
+                self@ == with_range(initial, start as nat, frame as nat, state_of(code)),
+            decreases end - frame,
+        {
+            let ghost before = *self;
+            self.codes[frame as usize] = code;
+            proof {
+                super::proofs::lemma_set(before, *self, frame as int, code);
+            }
+            frame += 1;
+            assert(self@ =~= with_range(initial, start as nat, frame as nat, state_of(code)));
+        }
+    }
+}
+
+} // verus!

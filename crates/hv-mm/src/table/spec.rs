@@ -52,6 +52,19 @@ pub(super) open spec fn state_of(code: u16) -> FrameState {
     }
 }
 
+/// `m` with frames `start..end` mapped to `v`.
+pub open spec fn with_range<V>(m: Map<Frame, V>, start: nat, end: nat, v: V) -> Map<Frame, V> {
+    Map::new(
+        m.dom(),
+        |f: Frame|
+            if start <= f < end {
+                v
+            } else {
+                m[f]
+            },
+    )
+}
+
 impl FrameTable {
     /// The number of frames the table covers.
     pub open(super) spec fn spec_frames(&self) -> nat {
