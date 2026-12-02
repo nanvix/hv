@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
+pub mod rsdp;
 pub mod sdt;
 #[cfg(test)]
 mod testing;
@@ -25,6 +26,12 @@ verus! {
 pub enum Error {
     /// The bytes end before the structure does.
     Truncated,
+    /// The signature isn't the expected one.
+    Signature,
+    /// The length field is smaller than the structure's fixed part.
+    Length,
+    /// The bytes don't sum to zero.
+    Checksum,
 }
 
 } // verus!

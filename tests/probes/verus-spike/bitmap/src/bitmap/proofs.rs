@@ -6,7 +6,7 @@
 use vstd::prelude::*;
 
 use super::FrameBitmap;
-use super::spec::bit_set;
+use super::spec::{bit_set, free_indicator, num_free};
 
 verus! {
 
@@ -54,6 +54,48 @@ proof fn lemma_clear_bit(word: u64, bit: u64, other: u64)
 {
 }
 
+/// Changing frame `i` to `allocated` updates the free count accordingly.
+proof fn lemma_num_free_update(frames: Seq<bool>, i: int, allocated: bool)
+    requires
+        0 <= i < frames.len(),
+    ensures
+        num_free(frames.update(i, allocated)) + free_indicator(frames[i]) == num_free(frames)
+            + free_indicator(allocated),
+    decreases frames.len(),
+{
+    let updated = frames.update(i, allocated);
+    if i == frames.len() - 1 {
+        assert(updated.drop_last() == frames.drop_last());
+    } else {
+        assert(updated.drop_last() == frames.drop_last().update(i, allocated));
+        lemma_num_free_update(frames.drop_last(), i, allocated);
+    }
+}
+
+/// There are at most as many free frames as frames.
+proof fn lemma_num_free_bounded(frames: Seq<bool>)
+    ensures
+        num_free(frames) <= frames.len(),
+    decreases frames.len(),
+{
+    if frames.len() > 0 {
+        lemma_num_free_bounded(frames.drop_last());
+    }
+}
+
+/// If every frame is `allocated`, there are no free frames, or only free ones.
+proof fn lemma_num_free_uniform(frames: Seq<bool>, allocated: bool)
+    requires
+        forall|i: int| 0 <= i < frames.len() ==> frames[i] == allocated,
+    ensures
+        num_free(frames) == frames.len() * free_indicator(allocated),
+    decreases frames.len(),
+{
+    if frames.len() > 0 {
+        lemma_num_free_uniform(frames.drop_last(), allocated);
+    }
+}
+
 /// Frame `frame` is bit `frame % 64` of word `frame / 64`.
 pub(super) proof fn lemma_frame_word(bitmap: FrameBitmap, frame: int)
     requires
@@ -69,6 +111,7 @@ pub(super) proof fn lemma_frame_word(bitmap: FrameBitmap, frame: int)
 pub(super) proof fn lemma_new(bitmap: FrameBitmap)
     requires
         bitmap.words@.len() == (bitmap.frames + 63) / 64,
+        bitmap.free == bitmap.frames,
         forall|w: int|
             0 <= w < bitmap.words@.len() ==> bitmap.words@[w] == if (w + 1) * 64 > bitmap.frames {
                 u64::MAX << (bitmap.frames % 64) as u64
@@ -78,6 +121,7 @@ pub(super) proof fn lemma_new(bitmap: FrameBitmap)
     ensures
         bitmap.wf(),
         bitmap@ == Seq::new(bitmap.frames as nat, |_i: int| false),
+        num_free(bitmap@) == bitmap.frames,
 {
     assert forall|w: int, bit: u64|
         0 <= w < bitmap.words@.len() && bit < 64 implies #[trigger] bit_set(bitmap.words@[w], bit)
@@ -86,6 +130,33 @@ pub(super) proof fn lemma_new(bitmap: FrameBitmap)
         lemma_uniform_bit(bit);
     }
     assert(bitmap@ == Seq::new(bitmap.frames as nat, |_i: int| false));
+    lemma_num_free_uniform(bitmap@, false);
+}
+
+/// An allocated frame means that not every frame is free.
+pub(super) proof fn lemma_allocated_frame(bitmap: FrameBitmap, frame: int)
+    requires
+        bitmap.wf(),
+        0 <= frame < bitmap@.len(),
+        bitmap@[frame],
+    ensures
+        bitmap.free < bitmap.frames,
+{
+    lemma_num_free_update(bitmap@, frame, false);
+    lemma_num_free_bounded(bitmap@.update(frame, false));
+}
+
+/// Without free frames, every frame is allocated.
+pub(super) proof fn lemma_none_free(bitmap: FrameBitmap)
+    requires
+        bitmap.wf(),
+        bitmap.free == 0,
+    ensures
+        forall|i: int| 0 <= i < bitmap@.len() ==> bitmap@[i],
+{
+    assert forall|i: int| 0 <= i < bitmap@.len() implies bitmap@[i] by {
+        lemma_num_free_update(bitmap@, i, true);
+    }
 }
 
 /// The lowest clear bit of a word that isn't full is a free frame.
@@ -97,12 +168,17 @@ pub(super) proof fn lemma_lowest_free_bit(bitmap: FrameBitmap, w: int)
     ensures
         ({
             let bit = bitmap.words@[w].trailing_ones() as u64;
-            bit < 64 && w * 64 + bit < bitmap.frames && !bitmap@[w * 64 + bit]
+            &&& bit < 64
+            &&& w * 64 + bit < bitmap.frames
+            &&& !bitmap@[w * 64 + bit]
+            &&& bitmap.free > 0
         }),
 {
     let word = bitmap.words@[w];
+    let bit = word.trailing_ones() as u64;
     vstd::std_specs::bits::axiom_u64_trailing_ones(word);
-    assert(!bit_set(word, word.trailing_ones() as u64));
+    assert(!bit_set(word, bit));
+    lemma_num_free_update(bitmap@, w * 64 + bit, true);
 }
 
 /// Setting the bit of frame `w * 64 + bit` allocates exactly that frame.
@@ -112,8 +188,10 @@ pub(super) proof fn lemma_alloc(old: FrameBitmap, new: FrameBitmap, w: int, bit:
         0 <= w < old.words@.len(),
         bit < 64,
         w * 64 + bit < old.frames,
+        !old@[w * 64 + bit],
         new.words@ == old.words@.update(w, old.words@[w] | (1u64 << bit)),
         new.frames == old.frames,
+        new.free == old.free - 1,
     ensures
         new.wf(),
         new@ == old@.update(w * 64 + bit, true),
@@ -124,6 +202,7 @@ pub(super) proof fn lemma_alloc(old: FrameBitmap, new: FrameBitmap, w: int, bit:
         lemma_set_bit(old.words@[v], bit, other);
     }
     assert(new@ == old@.update(w * 64 + bit, true));
+    lemma_num_free_update(old@, w * 64 + bit, true);
 }
 
 /// Clearing the bit of frame `frame` frees exactly that frame.
@@ -131,11 +210,13 @@ pub(super) proof fn lemma_free(old: FrameBitmap, new: FrameBitmap, frame: int)
     requires
         old.wf(),
         0 <= frame < old.frames,
+        old@[frame],
         new.words@ == old.words@.update(
             frame / 64,
             old.words@[frame / 64] & !(1u64 << (frame % 64) as u64),
         ),
         new.frames == old.frames,
+        new.free == old.free + 1,
     ensures
         new.wf(),
         new@ == old@.update(frame, false),
@@ -148,6 +229,7 @@ pub(super) proof fn lemma_free(old: FrameBitmap, new: FrameBitmap, frame: int)
         lemma_clear_bit(old.words@[v], bit, other);
     }
     assert(new@ == old@.update(frame, false));
+    lemma_num_free_update(old@, frame, false);
 }
 
 /// Every frame of a bitmap whose words are all full is allocated.
