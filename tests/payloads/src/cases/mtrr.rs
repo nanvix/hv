@@ -53,8 +53,11 @@ pub fn run(h: &mut Harness) {
         "a fixed-range MTRR keeps a value",
         keeps(IA32_MTRR_FIX64K_00000, first),
     );
+    let readable =
+        (0..count).all(|n| catch::rdmsr(base(n)).is_ok() && catch::rdmsr(mask(n)).is_ok());
+    h.check("the variable MTRRs read", readable);
     let free = (0..count).find(|&n| catch::rdmsr(mask(n)).is_ok_and(|mask| mask & VALID == 0));
-    let Some((n, original)) = free.and_then(|n| Some((n, catch::rdmsr(base(n)).ok()?))) else {
+    let Some((n, Ok(original))) = free.map(|n| (n, catch::rdmsr(base(n)))) else {
         h.skip("a variable MTRR", "none is free");
         return;
     };
@@ -70,8 +73,10 @@ pub fn run(h: &mut Harness) {
     // SAFETY: the free MTRR gets its base back.
     let _ = unsafe { write(base(n), original) };
     h.check_under_hv("a reserved memory type raises #GP", || {
-        // SAFETY: the write should fault; if it doesn't, the MTRR stays free.
+        // SAFETY: the write should fault. The MTRR stays free either way, and gets its base back.
         let result = unsafe { write(base(n), BASE | RESERVED) };
+        // SAFETY: as above.
+        let _ = unsafe { write(base(n), original) };
         result.is_err_and(|exception| exception.vector == GP)
     });
 }
@@ -102,7 +107,8 @@ fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
 /// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
 /// the caches in no-fill mode and flushed, the TLBs flushed, and the MTRRs disabled around the
 /// write. Linux's `cache_disable` and `cache_enable` do the same. The payload runs with interrupts
-/// off, and the other CPUs don't touch the memory whose type changes.
+/// off, and the other CPUs don't touch the memory whose type changes. Fails if any of the three
+/// writes does, after the caches and the TLBs are back to normal.
 ///
 /// # Safety
 ///
@@ -116,16 +122,16 @@ unsafe fn write(msr: u32, value: u64) -> Result<(), Exception> {
         x86::write_cr0(cr0 & !NW | CD);
         x86::wbinvd();
         x86::flush_tlb();
-        let _ = catch::wrmsr(IA32_MTRR_DEF_TYPE, def_type & !ENABLES);
-        let written = catch::wrmsr(msr, value);
+        let written = catch::wrmsr(IA32_MTRR_DEF_TYPE, def_type & !ENABLES)
+            .and_then(|()| catch::wrmsr(msr, value));
         let enable = match written {
             Ok(()) if msr == IA32_MTRR_DEF_TYPE => value,
             _ => def_type,
         };
-        let _ = catch::wrmsr(IA32_MTRR_DEF_TYPE, enable);
+        let enabled = catch::wrmsr(IA32_MTRR_DEF_TYPE, enable);
         x86::wbinvd();
         x86::flush_tlb();
         x86::write_cr0(cr0);
-        written
+        written.and(enabled)
     }
 }
