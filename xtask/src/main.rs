@@ -48,7 +48,7 @@ enum Command {
     BuildImage,
     /// Build the RPMs in the build container (docker/scripts/rpms.sh)
     Rpms,
-    /// Build the Linux images in the build container (docker/scripts/images.sh)
+    /// Build the Linux images with docker/scripts/images.sh and the Image Customizer
     Images,
     /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
     Openvmm,
@@ -75,8 +75,8 @@ fn run(command: Command) -> Result<()> {
         Command::Qemu(args) => qemu::run(&workspace, &args),
         Command::TrustReport => trust::run(&workspace),
         Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
-        Command::Rpms => docker::run(&workspace, "rpms"),
-        Command::Images => docker::run(&workspace, "images"),
-        Command::Openvmm => docker::run(&workspace, "openvmm"),
+        Command::Rpms => docker::run(&workspace, "rpms", &[]),
+        Command::Images => docker::images(&workspace),
+        Command::Openvmm => docker::run(&workspace, "openvmm", &[]),
     }
 }
