@@ -6,8 +6,17 @@
 
 mod cpuid;
 mod exceptions;
+mod msr;
+mod mtrr;
+mod pio;
 
 use crate::harness::Case;
 
 /// Every case, in the order the payload runs them.
-pub const ALL: &[Case] = &[("cpuid", cpuid::run), ("exceptions", exceptions::run)];
+pub const ALL: &[Case] = &[
+    ("cpuid", cpuid::run),
+    ("exceptions", exceptions::run),
+    ("msr", msr::run),
+    ("pio", pio::run),
+    ("mtrr", mtrr::run),
+];
