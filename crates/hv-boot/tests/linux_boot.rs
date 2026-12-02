@@ -47,20 +47,30 @@ fn span(start: u64, size: u64) -> Span {
     }
 }
 
-/// A machine with 8 GiB of RAM, the legacy hole, hv's 256 MiB at 3 GiB, and the firmware's ACPI
-/// tables and MMIO below 4 GiB.
+/// A machine with RAM up to 9 GiB: the legacy hole; hv's 256 MiB at 3 GiB, above the payloads;
+/// then RAM, the firmware's ACPI tables, and MMIO below 4 GiB.
 fn machine() -> Vec<Region> {
     vec![
         region(0, 0x9_f000, Kind::Ram),
         region(0x9_f000, MIB, Kind::Reserved),
         region(MIB, 3 * GIB, Kind::Ram),
         region(3 * GIB, 3 * GIB + 256 * MIB, Kind::Reserved),
-        region(3 * GIB + 256 * MIB, 0xbf00_0000, Kind::Ram),
-        region(0xbf00_0000, 0xbf10_0000, Kind::Acpi),
-        region(0xbf10_0000, 0xbf20_0000, Kind::Nvs),
+        region(3 * GIB + 256 * MIB, 0xdf00_0000, Kind::Ram),
+        region(0xdf00_0000, 0xdf10_0000, Kind::Acpi),
+        region(0xdf10_0000, 0xdf20_0000, Kind::Nvs),
         region(0xe000_0000, 0xf000_0000, Kind::Reserved),
         region(4 * GIB, 9 * GIB, Kind::Ram),
     ]
+}
+
+/// `regions` are nonempty, sorted, and disjoint, as `e820::build` requires.
+fn assert_sorted(regions: &[Region]) {
+    for r in regions {
+        assert!(r.start < r.end, "{r:?}");
+    }
+    for pair in regions.windows(2) {
+        assert!(pair[0].end <= pair[1].start, "{pair:?}");
+    }
 }
 
 /// Payloads where UEFI's top-down allocator tends to put them.
@@ -85,6 +95,7 @@ struct Boot {
 /// view of at most `acpi` bytes, and the payloads `loaded`.
 fn boot(image: &[u8], machine: &[Region], acpi: u64, loaded: Loaded) -> Boot {
     let header = header::parse(image).unwrap();
+    assert_sorted(machine);
     let base = e820::build(machine);
     // The firmware block splits one RAM region into four at most.
     let most = base.len() + 3;
@@ -112,13 +123,14 @@ fn boot(image: &[u8], machine: &[Region], acpi: u64, loaded: Loaded) -> Boot {
         }
     }
     regions.retain(|r| r.start < r.end);
+    assert_sorted(&regions);
     let map = e820::build(&regions);
     assert!(map.len() <= most);
     let mut efi_tables = vec![0; efi::size(map.len())];
     let rsdp = layout.firmware.start;
     let t = Tables {
         acpi_rsdp: rsdp,
-        smbios3: 0xbf05_0000,
+        smbios3: 0xdf05_0000,
         smbios: 0,
     };
     let info = efi::write(&mut efi_tables, view, t, &map);
