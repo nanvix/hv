@@ -68,18 +68,19 @@ pub enum Error {
 
 /// Where the `SETUP_E820_EXT` node lies for a kernel whose `cmdline_size` is `max`: at the first
 /// multiple of 8 past the command line's `max + 1` bytes.
-pub fn ext(max: u64) -> (r: usize)
+pub fn ext(max: u64) -> (r: u64)
     requires
         max <= u32::MAX,
     ensures
         r == spec::ext(max as int),
 {
-    ((CMDLINE as u64 + max + 8) / 8 * 8) as usize
+    (CMDLINE as u64 + max + 8) / 8 * 8
 }
 
 /// The boot block's size, for a kernel whose `cmdline_size` is `max` and an e820 map of `entries`
-/// entries.
-pub fn size(max: u64, entries: usize) -> (r: usize)
+/// entries. It's a `u64`: a kernel may declare a command line too long for the block to fit in
+/// memory, and then hv's layout finds no room for it.
+pub fn size(max: u64, entries: usize) -> (r: u64)
     requires
         max <= u32::MAX,
         entries <= MAX_ENTRIES,
@@ -93,7 +94,7 @@ pub fn size(max: u64, entries: usize) -> (r: usize)
     proof {
         proofs::lemma_ext_size(entries as int);
     }
-    ext + SETUP_HEADER_SIZE + (entries - ZEROPAGE_ENTRIES) * ENTRY_SIZE
+    ext + (SETUP_HEADER_SIZE + (entries - ZEROPAGE_ENTRIES) * ENTRY_SIZE) as u64
 }
 
 /// `x` rounded up to a page boundary.
@@ -158,9 +159,13 @@ pub fn write(b: &mut [u8], base: u64, image: &[u8], user: &[u8], map: &[Region],
     let ghost tabled = b@;
     entry::write_gdt(b, GDT);
     let ext = ext(header.cmdline_size);
+    proof {
+        // The block holds the node, so its offset fits in a usize.
+        assert(ext <= b@.len());
+    }
     let setup_data = if map.len() > ZEROPAGE_ENTRIES {
-        e820::write_ext(b, ext, map);
-        base + ext as u64
+        e820::write_ext(b, ext as usize, map);
+        base + ext
     } else {
         0
     };
