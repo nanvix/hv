@@ -119,8 +119,9 @@ sequenceDiagram
   input again.
 - Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long: a simple call is one bounded
   operation, and a rep call stops at its time bound and continues when the root executes it again. The bound is a
-  TSC deadline, about 50 µs after the exit, which hv checks after each completed rep. An execution always completes
-  at least one rep, and it continues only if the deadline passed and reps remain. Batched work completes before hv
+  TSC deadline, about 50 µs after the exit, which hv checks after each completed rep. hv stops at the deadline, to
+  continue later, only while reps remain and only once the execution has completed at least one rep, so every
+  re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
   returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
   EPT and one IOTLB drain for deposits.
 - Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: hv reserves, at
@@ -143,27 +144,30 @@ flowchart TD
     C -- "no" --> UD["invalid-opcode fault, RIP unchanged"]
     C -- "yes" --> R{"Register checks"}
     R -- "fail" --> ST["status in RAX, no effect"]
-    R -- "pass" --> CP["copy the input page, once,<br/>into a per-CPU buffer"]
-    CP --> DV{"Decode and validate the copy"}
+    R -- "pass, a call with pages" --> CP["copy the input page, once,<br/>into a per-CPU buffer"]
+    R -- "pass, a fast call" --> DV
+    CP --> DV{"Decode and validate the inputs"}
     DV -- "fail" --> ST
     DV -- "pass" --> HD["the call class's handler:<br/>typed arguments, state preconditions, the work"]
-    HD --> OUT["write the outputs, once,<br/>after re-checking the output frame"]
+    HD --> OUT["write the outputs once: to the output page,<br/>after re-checking its frame, or to RDX and R8"]
     OUT --> RET["status and reps completed in RAX"]
 ```
 
 - **The register checks,** in order: reserved control-word bits, an unknown call code, the call's form (the fast
-  flag and the rep fields, with a rep count above the start index), the rep count limit, page alignment, distinct
-  input and output pages when the call uses both, and that both pages are root memory: `Root` or `Shared` frames,
-  never hv's, the pool's, `Reserved` ones, or MMIO.
-- **One copy in:** only then does hv copy the input page into a per-CPU buffer, and it decodes and validates only
-  that copy.
+  flag and the rep fields, with a rep count above the start index), and the rep count limit. For a call with pages,
+  they go on with the pages that the call uses: page alignment, distinct input and output pages when it uses both,
+  and that each page is root memory: a `Root` or `Shared` frame, never hv's, the pool's, a `Reserved` one, or MMIO.
+  A fast call passes its inputs in RDX and R8 instead, so there are no pages to check.
+- **One copy in:** only then does hv copy a call's input page into a per-CPU buffer, and it decodes and validates
+  only that copy.
 - **Handlers by class:** each call class's component (partitions, memory, and later VPs, events, and policy) gets
   typed arguments and checks the state's preconditions; the diagnostics calls, `LogRead` and `Stats`, are the
   dispatcher's own.
-- **One write out:** at the end of the execution, hv writes only the output elements of the reps that this
-  execution completed, so an earlier execution's elements stay. It re-checks the output frame's ownership when it
-  writes, so it never writes a frame that became hv's in the meantime: a root that deposits its own output page
-  during the call just loses the output.
+- **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
+  them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
+  that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the
+  frame's ownership when it writes, so it never writes a frame that became hv's in the meantime: a root that
+  deposits its own output page during the call just loses the output.
 - **`DispatchVp`:** the dispatcher decodes and checks it, then hands the VP to the world switch, which completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
 
