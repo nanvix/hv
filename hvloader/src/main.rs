@@ -30,8 +30,10 @@ use crate::volume::Volume;
 /// hvloader's configuration, on the boot volume.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
-/// The highest address that the AP startup pages may include.
-const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
+/// The highest address that the AP startup pages may include: below the top 1 KiB of the 640 KiB
+/// of base memory, which Linux reads when it looks for an MP table, and which the root can't read
+/// if hv keeps it.
+const TRAMPOLINE_LIMIT: u64 = 0x9_efff;
 
 /// The highest address that hv's reserve should include. A VT-d unit ignores address bits at or
 /// above its host address width (HAW, from the DMAR), and hv's VT-d queues and status words come
