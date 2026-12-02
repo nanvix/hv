@@ -178,6 +178,17 @@ fn queries_see_the_roots_identity_map_and_the_childrens_mappings() {
 }
 
 #[test]
+fn root_ram_is_the_roots_frames_and_the_shared_ones() {
+    let mut t = table();
+    map(&mut t, 1, 0x10, 0x20);
+    assert!(t.root_ram(0x30));
+    assert!(t.root_ram(0x20));
+    for frame in [0x80, 0x100, 0x200, 1 << 24, u64::MAX] {
+        assert!(!t.root_ram(frame));
+    }
+}
+
+#[test]
 fn mapping_shares_the_frame_with_the_child_and_takes_tables_from_the_pool() {
     let mut t = table();
     map(&mut t, 1, 0x10, 0x20);

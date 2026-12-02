@@ -374,6 +374,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             None => Err(Error::Invalid(Reason::Partition)),
         }
     }
+
+    /// Frame `frame` is RAM that the root reaches: its own, or shared with a child. The
+    /// dispatcher reads a call's input pages and writes its output pages only in such frames.
+    pub fn root_ram(&self, frame: u64) -> (ram: bool)
+        requires
+            self.wf(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines_reps(s)]
+                self.refines_reps(s) ==> (ram == (s.frames.contains_key(frame as nat) && (
+                s.frames[frame as nat] is Root || s.frames[frame as nat] is Shared))),
+    {
+        let table = self.frames.table();
+        frame < table.frames() && matches!(table.owner(frame), Owner::Root | Owner::Shared { .. })
+    }
 }
 
 } // verus!
