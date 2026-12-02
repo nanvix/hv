@@ -6,7 +6,10 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::paging::{Rights, Translation, WalkResult, leaf_translation};
+
 use super::*;
+use crate::table::Leaf;
 
 verus! {
 
@@ -98,6 +101,28 @@ pub open spec fn encoding(e: Entry<Attrs>, level: nat) -> u64 {
         Entry::Absent => 0,
         Entry::Table { addr } => addr | 0x27,
         Entry::Page { addr, attrs } => addr | page_flags(attrs, level),
+    }
+}
+
+/// The rights that a page with `attrs` grants (§5.6.1).
+pub open spec fn rights(attrs: Attrs) -> Rights {
+    Rights { writable: attrs.writable, user: attrs.user, execute_disable: attrs.no_execute }
+}
+
+/// What a processor caches for `leaf` (§5.10.2.2): the translation of hv's entry for it.
+pub open spec fn translation(leaf: Leaf<Attrs>) -> Translation {
+    leaf_translation(
+        encoding(Entry::Page { addr: leaf.addr, attrs: leaf.attrs }, leaf.level as nat),
+        leaf.level as nat,
+        rights(leaf.attrs),
+    )
+}
+
+/// What hardware's walk finds where the view finds `leaf`.
+pub open spec fn walk_result(leaf: Option<Leaf<Attrs>>) -> WalkResult {
+    match leaf {
+        Some(leaf) => WalkResult::Translated(translation(leaf)),
+        None => WalkResult::NotPresent,
     }
 }
 
