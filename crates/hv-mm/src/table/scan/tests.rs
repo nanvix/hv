@@ -71,3 +71,16 @@ fn runs_are_exactly_an_owners_frames() {
     assert_eq!(table.runs(Owner::Shared { child: 1 }, LIMIT), vec![]);
     assert_eq!(table.runs(Owner::Root, 0), vec![]);
 }
+
+#[test]
+fn count_is_the_number_of_an_owners_frames() {
+    let table = table();
+    assert_eq!(table.count(Owner::Root, LIMIT), 0xb0);
+    assert_eq!(table.count(Owner::Hv, LIMIT), 0x111);
+    assert_eq!(table.count(Owner::Hv, 0x180), 0x80);
+    // Every other frame is reserved, up to the limit.
+    assert_eq!(table.count(Owner::Reserved, LIMIT), LIMIT - 0xb0 - 0x111);
+    assert_eq!(table.count(Owner::Reserved, 0x100), 0x60);
+    assert_eq!(table.count(Owner::Shared { child: 1 }, LIMIT), 0);
+    assert_eq!(table.count(Owner::Root, 0), 0);
+}

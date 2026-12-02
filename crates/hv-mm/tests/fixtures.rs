@@ -152,7 +152,7 @@ fn the_table_gives_every_frame_its_regions_owner() {
 }
 
 #[test]
-fn the_runs_of_every_owner_tile_the_table() {
+fn the_runs_of_every_owner_tile_the_table_and_add_up_to_its_count() {
     for (name, map, _) in FIXTURES {
         let table = FrameTable::new(&regions(map), LIMIT);
         let mut runs: Vec<_> = [Owner::Hv, Owner::Root, Owner::Reserved]
@@ -166,6 +166,8 @@ fn the_runs_of_every_owner_tile_the_table() {
                         "{name}"
                     );
                 }
+                let pages: u64 = runs.iter().map(|run| run.pages).sum();
+                assert_eq!(table.count(owner, LIMIT), pages, "{name}");
                 runs
             })
             .collect();
