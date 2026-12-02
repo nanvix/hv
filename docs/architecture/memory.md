@@ -102,6 +102,13 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- With `MapGpaPages`'s large-page flag, each rep maps one 2 MiB-aligned, physically contiguous range of root
+  frames at a 2 MiB-aligned GPA, as one 2 MiB page of the child's EPT. `hvdrv` sets the flag where its pinned
+  memory is 2 MiB contiguous, and maps the rest with 4 KiB reps
+  ([hypercall interface](hypercall-interface.md#design-rationale)).
+- A large page is one whole mapping, so unmapping it never splits it, and unmapping never needs memory. What an
+  unmap or protect call does with a large page that it covers only in part is open (below).
+
 ## Unmap and TLB shootdown
 
 Unmapping (verified, T4) follows a protocol after which no CPU or IOTLB can use a stale translation:
@@ -116,7 +123,7 @@ sequenceDiagram
     D->>H: unmap a GPA range of P (a rep call)
     Note over H: take the lock that serializes<br/>the partition and memory calls
     loop each rep of this VMCALL execution
-        Note over H: clear the EPT entry, bump P's EPT generation,<br/>the frame returns to Root,<br/>emptied tables return to the pool
+        Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
     H->>R: mailbox request and NMI kick
     Note over R: leave the child, INVEPT for P
@@ -222,6 +229,8 @@ sequenceDiagram
 ## Open points
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
+- What an unmap or protect call does with a large page that it covers only in part, without splitting it
+  (`hv-abi-v0`).
 - The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
   (`hv-early`, `smp-bringup`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
