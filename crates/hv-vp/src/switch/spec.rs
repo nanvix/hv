@@ -17,20 +17,26 @@ pub open spec fn child_xstate(i: u8) -> bool {
 
 /// Whether a child's instructions use MSR `index` without an exit. Its filter lets it read and
 /// write the MSRs that VM transitions switch (the SYSENTER MSRs, the FS and GS bases, and, with
-/// hv's child controls, IA32_PAT and IA32_EFER) and `SWITCHED_MSRS` other than IA32_XSS, and read
-/// IA32_DEBUGCTL, whose writes exit. XSAVES and XRSTORS use IA32_XSS. Every other MSR access
-/// exits.
+/// hv's child controls, IA32_PAT and IA32_EFER), IA32_SPEC_CTRL, and `SWITCHED_MSRS` other than
+/// IA32_XSS, and read IA32_DEBUGCTL, whose writes exit. XSAVES and XRSTORS use IA32_XSS. Every
+/// other MSR access exits.
 pub open spec fn reachable_msr(index: u32) -> bool {
     ||| always_loaded_msr(index)
     ||| index == IA32_PAT || index == IA32_EFER || index == IA32_DEBUGCTL
+    ||| index == IA32_SPEC_CTRL
     ||| software_msr(index)
 }
 
 /// Whether hv switches MSR `index` in software (`SWITCHED_MSRS`).
 pub open spec fn software_msr(index: u32) -> bool {
     ||| index == IA32_STAR || index == IA32_LSTAR || index == IA32_CSTAR || index == IA32_FMASK
-    ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_SPEC_CTRL
-    ||| index == IA32_XSS
+    ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_XSS
+}
+
+/// Whether the backend switches register `r` at every entry and exit, beside the VM transitions:
+/// IA32_SPEC_CTRL (hv-vmx: in its entry and exit stub).
+pub open spec fn backend_switched(r: Reg) -> bool {
+    r == Reg::Msr(IA32_SPEC_CTRL)
 }
 
 /// Whether a child's instructions use register `r` without an exit. Accesses to CR8 exit, hv owns
@@ -76,11 +82,11 @@ pub open spec fn child_controls(c: VmcsControls) -> bool {
     &&& c.entry_load_efer() && c.save_efer() && c.exit_load_efer()
 }
 
-/// T6's obligation on a world switch, for register `r`: the VM transitions or hv's software switch
-/// it, so that neither a child's value reaches another partition nor another partition's value
-/// reaches the child.
+/// T6's obligation on a world switch, for register `r`: the VM transitions, the backend, or hv's
+/// software switch it, so that neither a child's value reaches another partition nor another
+/// partition's value reaches the child.
 pub open spec fn switched(c: VmcsControls, r: Reg) -> bool {
-    transitions_switch(c, r) || software_switched(r)
+    transitions_switch(c, r) || backend_switched(r) || software_switched(r)
 }
 
 } // verus!

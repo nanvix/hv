@@ -109,10 +109,11 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 
 VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
-them, DR7, `DEBUGCTL`, PAT, and EFER. hv switches the rest that a child can reach in software: the other general
+them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
+so hv always runs with its own. hv switches the rest that a child can reach in software: the other general
 registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
-and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, `SPEC_CTRL`, and `IA32_XSS`, which XSAVES and XRSTORS
-use. Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, CR0's cache
+and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, CR0's cache
 controls, which hv owns, and, in v0, AMX (with XFD), PKS, CET, and the user waits (WAITPKG). The proof checks the
 split against the hardware model of VM transitions (T6).
 
