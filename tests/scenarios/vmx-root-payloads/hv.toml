@@ -1,0 +1,10 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots the root test payloads as its root (vmx-root-payloads.toml).
+[hv]
+image = '\EFI\hv\hv.elf'
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+cmdline = "env=hv console=ttyS1"

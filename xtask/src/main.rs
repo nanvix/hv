@@ -1,6 +1,8 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod build;
+mod docker;
+mod elf;
 mod esp;
 mod image;
 mod lint;
@@ -40,9 +42,17 @@ enum Command {
     Image(build::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
-    /// List what the verified crates trust (external_body, assume_specification, ...), and fail on
-    /// assume and admit
+    /// List what the verified crates trust (external_body, assume_specification, ...), and check
+    /// it against docs/TRUSTED.md
     TrustReport,
+    /// Build the Linux build container (docker/Dockerfile) unless it exists, and print its tag
+    BuildImage,
+    /// Build the RPMs in the build container (docker/scripts/rpms.sh)
+    Rpms,
+    /// Build the Linux images in the build container (docker/scripts/images.sh)
+    Images,
+    /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
+    Openvmm,
 }
 
 fn main() -> ExitCode {
@@ -65,5 +75,9 @@ fn run(command: Command) -> Result<()> {
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
         Command::TrustReport => trust::run(&workspace),
+        Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
+        Command::Rpms => docker::run(&workspace, "rpms"),
+        Command::Images => docker::run(&workspace, "images"),
+        Command::Openvmm => docker::run(&workspace, "openvmm"),
     }
 }
