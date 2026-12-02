@@ -5,7 +5,7 @@
 # boots them (docs/PLAN.md sections 4.2 and 8.2): QEMU boots one through its PVH note, with the
 # payloads' flat image as its initrd, and `chain` has it boot that image at 16 MiB, not the
 # image's preferred 2 MiB, with a zero page, on a flat GDT with CS = 0x10 and DS = ES = SS = 0x18.
-# The image then runs the native baseline.
+# The image then runs the native baseline, on every CPU.
 timeout-secs = 120
 debug-exit = 0x20
 smp = 4
@@ -20,5 +20,8 @@ com2 = [
     "payloads: booted through PVH",
     "payloads: booting the module through the Linux boot protocol at 0x1000000",
     "payloads: booted through the Linux boot protocol at 0x1000000, env native",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
     "payloads: passed",
 ]
