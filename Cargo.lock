@@ -259,6 +259,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-ept"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -317,6 +325,7 @@ name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "vstd",
 ]
 
@@ -330,6 +339,10 @@ dependencies = [
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "hvdrv-uapi"
+version = "0.1.0"
 
 [[package]]
 name = "hvloader"
