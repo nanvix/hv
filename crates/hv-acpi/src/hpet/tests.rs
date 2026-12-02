@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use super::*;
 use crate::gas::SYSTEM_MEMORY;
 use crate::testing::table;
