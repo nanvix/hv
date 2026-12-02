@@ -71,13 +71,14 @@ fn reads_a_valid_header() {
 fn rejects_each_kind_of_bad_image() {
     let alignment =
         |a: u32| move |image: &mut Vec<u8>| put(image, KERNEL_ALIGNMENT, &a.to_le_bytes());
-    let cases: [(Edit, Error); 18] = [
+    let cases: [(Edit, Error); 19] = [
         (Box::new(|i| i.truncate(FIELDS_END - 1)), Error::Truncated),
         (
             Box::new(|i| i.truncate((SECTS + 1) * 512 - 1)),
             Error::Truncated,
         ),
         (Box::new(|i| i[SETUP_SECTS] = 255), Error::Truncated),
+        (Box::new(|i| i.truncate(i.len() - 1)), Error::Truncated),
         (Box::new(|i| i[BOOT_FLAG] = 0), Error::NotBzImage),
         (Box::new(|i| i[JUMP] = 0xe9), Error::NotBzImage),
         (Box::new(|i| i[HEADER + 3] = 0), Error::NotBzImage),
@@ -129,7 +130,7 @@ fn accepts_the_limits_of_each_check() {
 }
 
 #[test]
-fn copies_no_more_than_syssize_paragraphs() {
+fn takes_syssize_paragraphs_which_the_image_must_hold() {
     let syssize = |p: u32| move |i: &mut Vec<u8>| put(i, SYSSIZE, &p.to_le_bytes());
     assert_eq!(
         parse_with(|i| i.extend_from_slice(&[0; 100]))
@@ -139,11 +140,8 @@ fn copies_no_more_than_syssize_paragraphs() {
     );
     let paragraphs = (CODE / 16) as u32;
     assert_eq!(
-        parse_with(syssize(paragraphs + 1)).unwrap().code_size,
-        CODE as u64
-    );
-    assert_eq!(
         parse_with(syssize(paragraphs - 1)).unwrap().code_size,
         CODE as u64 - 16
     );
+    assert_eq!(parse_with(syssize(paragraphs + 1)), Err(Error::Truncated));
 }
