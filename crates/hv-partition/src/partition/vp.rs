@@ -8,7 +8,14 @@
 use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, TSC};
+use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, Running, TSC};
+use hv_hypercall::page::Page;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::{dirty, dirty_wf};
+#[cfg(verus_only)]
+use hv_spec::env::proofs::lemma_runs_settle_refl;
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -22,12 +29,16 @@ use hv_spec::prim::{RegId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
 #[cfg(verus_only)]
+use page::dirty_name;
+use page::{DIRTY_MAX, dirty_fields};
+#[cfg(verus_only)]
 use spec::{
-    in_use, lists, names_of, refreshed, reg_value, regs_of, set_registers, state_out, valid_all,
-    written,
+    hold_failed, in_use, lists, names_of, refreshed, reg_value, regs_of, set_registers, state_out,
+    valid_all, written,
 };
 
 pub mod cpuid;
+pub mod page;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod regs;
@@ -37,6 +48,10 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// A translation's result, as hv-abi's `TranslateResult`, and the guest-physical page if it
+/// succeeded.
+pub type Translation = (u32, u64);
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// CreateVp: VP `index` of child `p`, which is in setup and has no such VP, with the run page
@@ -143,11 +158,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// DeleteVp: VP `index` of child `p`, which is idle, goes away, and its records return to the
-    /// pool; its run page is the root's alone again. A VP that a dispatch runs can't be deleted:
-    /// the call then fails, and the lock holder's view, where every VP is idle, stays as it was,
-    /// while the state in which the call takes effect has the VP running.
-    pub fn delete_vp(&mut self, p: u64, index: u32, pre: Ghost<State>) -> (r: (
+    /// pool; its run page is the root's alone again. The index is a fast call's 64 bits: no VP's is
+    /// `MAX_VPS` or more. A VP that a dispatch runs can't be deleted: the call from CPU `me` then
+    /// fails, and the lock holder's view, where every VP is idle, stays as it was, `r.1`, while
+    /// the state in which the call takes effect, `r.2`, has the VP running on another CPU.
+    pub fn delete_vp(&mut self, p: u64, index: u64, me: u32, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
+        Ghost<State>,
         Ghost<State>,
     ))
         requires
@@ -155,22 +172,31 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::DeleteVp { vp: v };
                 match r.0 {
                     Ok(()) => {
+                        &&& r.2@ == pre@
                         &&& valid(pre@, call)
                         &&& pool_moves(model::delete(pre@, v), r.1@)
                     },
                     Err(e) => {
                         &&& r.1@ == pre@
                         &&& match e {
-                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
-                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
-                                && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
-                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Partition) => r.2@ == pre@ && !pre@.is_child(
+                                p as nat,
+                            ),
+                            Error::Invalid(Reason::VpIndex) => r.2@ == pre@ && pre@.is_child(
+                                p as nat,
+                            ) && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(
+                                pre@,
+                                r.2@,
+                                v,
+                                me as nat,
+                            ),
                             _ => false,
                         }
                     },
@@ -178,48 +204,67 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
         };
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
+        if index >= MAX_VPS as u64 {
+            proof {
+                assert(!self.vps.vps(p as nat).contains_key(index as nat));
+            }
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
+        }
+        let index = index as u32;
         if !self.vps.exists(i as u16, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
         }
         let ghost before = *self;
-        match self.vps.delete(&mut self.frames, i as u16, index) {
+        match self.vps.delete(&mut self.frames, i as u16, index, me) {
             Ok(()) => {
                 proof {
                     proofs::lemma_deleted(before, *self, pre@, v);
                 }
-                (Ok(()), Ghost(State { frames: self.frames@, ..model::delete(pre@, v) }))
+                (Ok(()), Ghost(State { frames: self.frames@, ..model::delete(pre@, v) }), pre)
             },
-            Err(_) => {
+            Err(Running { cpu: _cpu }) => {
                 proof {
                     proofs::lemma_kept(before, *self, pre@);
+                    proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                 }
-                (Err(Error::Invalid(Reason::VpState)), pre)
+                (
+                    Err(Error::Invalid(Reason::VpState)),
+                    pre,
+                    Ghost(model::dispatch(pre@, _cpu as nat, v)),
+                )
             },
         }
     }
 
     /// GetVpRegisters: the values of registers `names`, which v0 knows, of VP `index` of child
     /// `p`, into `values`, in order, as the VP's register page shows them: the fields that the VMM
-    /// changed there, `dirty`, by name and value, replace the VP's own. A register that the VP's
-    /// state doesn't hold reads as its reset value, and the TSC as the host's plus the child's TSC
-    /// offset. The call holds a finalized child's VP while it reads, and fails if a dispatch runs
-    /// it; the reads take effect where the VP is as the hold found it, `r.1`, with output `r.2`.
+    /// changed there, which the call reads from its copy of the page, `page`, replace the VP's own.
+    /// A page that sets a reserved dirty bit fails the call. A register that the VP's state doesn't
+    /// hold reads as its reset value, and the TSC as the host's plus the child's TSC offset. The call holds a finalized child's VP while it reads; the reads take effect where
+    /// the VP is as the hold found it, `r.2`, which is also the view after, `r.1`, with output
+    /// `r.3`. If a dispatch runs the VP, on a CPU other than `me`, the caller's, the call fails in a
+    /// state `r.2` where the VP runs, and the view stays `pre`.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, its output, its CPU, and its ghost state")]
     pub fn get_vp_registers(
         &mut self,
         p: u64,
         index: u32,
         names: &[u32],
-        dirty: &[(u32, u128)],
+        page: &mut Page,
         values: &mut [u128],
+        me: u32,
         pre: Ghost<State>,
-    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<Regs>))
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Regs>))
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -228,32 +273,49 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int| 0 <= k < names@.len() ==> V::known(#[trigger] names@[k] as nat),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             final(values)@.len() == old(values)@.len(),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let ids = names_of(names@);
-                let call = Call::GetVpState { vp: v, ids, dirty: regs_of(dirty@) };
+                let call = Call::GetVpState { vp: v, ids, dirty: dirty(final(page)@) };
                 match r.0 {
                     Ok(()) => {
+                        &&& r.2@ == r.1@
+                        &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, r.1@, v)
                         &&& inv(r.1@)
                         &&& valid(r.1@, call)
-                        &&& output(r.1@, call, Output::State { regs: r.2@ })
+                        &&& output(r.1@, call, Output::State { regs: r.3@ })
                         &&& forall|k: int|
                             #![trigger final(values)@[k]]
                             0 <= k < names@.len() ==> final(values)@[k] as int == reg_value::<V>(
-                                r.2@,
+                                r.3@,
                                 names@[k] as nat,
                             )
                     },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& r.2@ == r.1@
+                        &&& !dirty_wf(final(page)@)
+                        &&& refreshed(pre@, r.1@, v)
+                        &&& inv(r.1@)
+                    },
                     Err(e) => {
                         &&& r.1@ == pre@
+                        &&& final(page)@ == old(page)@
                         &&& match e {
-                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
-                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
-                                && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
-                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Partition) => r.2@ == pre@ && !pre@.is_child(
+                                p as nat,
+                            ),
+                            Error::Invalid(Reason::VpIndex) => r.2@ == pre@ && pre@.is_child(
+                                p as nat,
+                            ) && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(
+                                pre@,
+                                r.2@,
+                                v,
+                                me as nat,
+                            ),
                             _ => false,
                         }
                     },
@@ -261,45 +323,86 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre, Ghost(Map::empty())),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Map::empty())),
         };
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre, Ghost(Map::empty()));
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Map::empty()));
         }
         let ghost before = *self;
         let held = match self.child_at(i).phase {
             Phase::Setup => false,
             Phase::Finalized => {
-                if self.vps.hold(slot, index).is_err() {
+                if let Err(Running { cpu: _cpu }) = self.vps.hold(slot, index, me) {
                     proof {
                         assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
                             if q != p {
                             }
                         }
                         proofs::lemma_kept(before, *self, pre@);
+                        proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(Map::empty()));
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    return (
+                        Err(Error::Invalid(Reason::VpState)),
+                        pre,
+                        Ghost(lin),
+                        Ghost(Map::empty()),
+                    );
                 }
                 true
             },
         };
+        self.vps.copy_registers(slot, index, page);
+        let mut fields = [(0u32, 0u128);DIRTY_MAX];
+        let n = match dirty_fields(page, &mut fields) {
+            Some(n) => n,
+            None => {
+                if held {
+                    self.vps.release();
+                }
+                let ghost lin = pre@.with_vp(v, self.vps.vps(p as nat)[index as nat]);
+                proof {
+                    if held {
+                        proofs::lemma_refreshed(before, *self, pre@, v);
+                    } else {
+                        proofs::lemma_unrefreshed(pre@, v);
+                    }
+                    proofs::lemma_settles(pre@, lin, v, me as nat);
+                    assert(lin.partitions[p as nat] == self.child_view(p as nat));
+                }
+                return (
+                    Err(Error::Invalid(Reason::Parameter)),
+                    Ghost(lin),
+                    Ghost(lin),
+                    Ghost(Map::empty()),
+                );
+            },
+        };
+        let all: &[(u32, u128)] = &fields;
+        let changed = &all[..n];
         let offset = self.child_at(i).tsc_offset.unwrap_or(0);
         let tsc = self.vps.tsc().wrapping_add(offset);
         let ghost mid = *self;
         let ghost vp = self.vps.vps(p as nat)[index as nat];
-        let ghost d = regs_of(dirty@);
+        let ghost d = regs_of(changed@);
+        proof {
+            assert(changed@ == all@.take(n as int));
+        }
         let mut k: usize = 0;
         while k < names.len()
             invariant
                 *self == mid,
                 v == (VpRef { partition: p as nat, index: index as nat }),
-                d == regs_of(dirty@),
+                d == regs_of(changed@),
                 k <= names@.len() <= values@.len(),
                 values@.len() == old(values)@.len(),
                 slot as nat == p as nat,
@@ -322,7 +425,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             let value = if name == TSC {
                 tsc as u128
             } else {
-                match lookup(dirty, name) {
+                match lookup(changed, name) {
                     Some(value) => value,
                     None => self.vps.get(slot, index, name),
                 }
@@ -342,6 +445,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             } else {
                 proofs::lemma_unrefreshed(pre@, v);
             }
+            proofs::lemma_settles(pre@, lin, v, me as nat);
             assert(lin.vp(v) == vp);
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
             assert(out.remove(tsc_register()) =~= vp.regs.union_prefer_right(d).restrict(
@@ -356,7 +460,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_names_of(names@, k);
             }
         }
-        (Ok(()), Ghost(lin), Ghost(out))
+        (Ok(()), Ghost(lin), Ghost(lin), Ghost(out))
     }
 
     /// SetVpRegisters: registers of VP `index` of child `p`, all or none. The call sets the input's
@@ -366,14 +470,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// instruction that exited. Each register must be able to hold its value. Writing the TSC sets
     /// the child's TSC offset, which all its VPs share, so that the VP's TSC reads as the value
     /// now; writing the internal activity state makes the VP active. The call holds a finalized
-    /// child's VP while it works, and fails if a dispatch runs it. It takes effect in `lin`, `r.2`,
-    /// where the VP is as the hold found it, with output `r.3`: the TSC offset, if it sets one.
+    /// child's VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the hold found
+    /// it, with output `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU
+    /// other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the
+    /// view stays `pre`.
     pub fn set_vp_registers(
         &mut self,
         p: u64,
         index: u32,
         pairs: &[(u32, u128)],
-        dirty: &[(u32, u128)],
+        page: &mut Page,
+        me: u32,
         pre: Ghost<State>,
     ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
         requires
@@ -383,15 +490,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             tsc_offset_property() == TSC_OFFSET as nat,
             forall|vp: Vp, regs: Regs| #[trigger]
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
-            lists::<V>(pairs@, dirty@),
+            lists::<V>(pairs@, Seq::empty()),
+            forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let (post, lin, out) = (r.1@, r.2@, r.3@);
-                let call = set_registers::<V>(lin, v, regs_of(pairs@), regs_of(dirty@));
+                let call = set_registers::<V>(lin, v, regs_of(pairs@), dirty(final(page)@));
                 match r.0 {
                     Ok(()) => {
+                        &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
                         &&& valid(lin, call)
@@ -399,21 +509,31 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& post == model::set_state(lin, v, call->regs, call->activity, out->value)
                     },
                     Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
                         &&& !valid(lin, call)
                         &&& lin.is_child(p as nat)
+                        &&& lin.vp(v).run is Idle
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& !dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
                         &&& post == lin
                     },
                     Err(e) => {
                         &&& post == pre@
-                        &&& lin == pre@
+                        &&& final(page)@ == old(page)@
                         &&& match e {
-                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
-                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
-                                && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
-                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Partition) => lin == pre@ && !pre@.is_child(
+                                p as nat,
+                            ),
+                            Error::Invalid(Reason::VpIndex) => lin == pre@ && pre@.is_child(
+                                p as nat,
+                            ) && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(pre@, lin, v, me as nat),
                             _ => false,
                         }
                     },
@@ -421,6 +541,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Output::None)),
@@ -436,15 +559,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let held = match self.child_at(i).phase {
             Phase::Setup => false,
             Phase::Finalized => {
-                if self.vps.hold(slot, index).is_err() {
+                if let Err(Running { cpu: _cpu }) = self.vps.hold(slot, index, me) {
                     proof {
                         assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
                             if q != p {
                             }
                         }
                         proofs::lemma_kept(before, *self, pre@);
+                        proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    return (Err(Error::Invalid(Reason::VpState)), pre, pre, Ghost(Output::None));
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    return (
+                        Err(Error::Invalid(Reason::VpState)),
+                        pre,
+                        Ghost(lin),
+                        Ghost(Output::None),
+                    );
                 }
                 true
             },
@@ -459,21 +589,52 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_unrefreshed(pre@, v);
                 assert(vp == pre@.vp(v));
             }
+            proofs::lemma_settles(pre@, lin, v, me as nat);
         }
-        let state = match lookup(dirty, RIP) {
+        self.vps.copy_registers(slot, index, page);
+        let mut fields = [(0u32, 0u128);DIRTY_MAX];
+        let n = match dirty_fields(page, &mut fields) {
+            Some(n) => n,
+            None => {
+                if held {
+                    self.vps.release();
+                    proof {
+                        proofs::lemma_refreshed(before, *self, pre@, v);
+                    }
+                }
+                return (
+                    Err(Error::Invalid(Reason::Parameter)),
+                    Ghost(lin),
+                    Ghost(lin),
+                    Ghost(Output::None),
+                );
+            },
+        };
+        let all: &[(u32, u128)] = &fields;
+        let changed = &all[..n];
+        proof {
+            assert(changed@ == all@.take(n as int));
+            assert forall|k: int| #![trigger changed@[k]] 0 <= k < changed@.len() implies V::known(
+                changed@[k].0 as nat,
+            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE by {
+                assert(dirty_name(changed@[k].0 as nat));
+            }
+            assert(lists::<V>(pairs@, changed@));
+        }
+        let state = match lookup(changed, RIP) {
             Some(_) => {
                 let value = self.vps.get(slot, index, INTERRUPT_STATE);
                 Some(value - value % 2)
             },
             None => None,
         };
-        let ghost (d, pr) = (regs_of(dirty@), regs_of(pairs@));
+        let ghost (d, pr) = (regs_of(changed@), regs_of(pairs@));
         let ghost call = set_registers::<V>(lin, v, pr, d);
         proof {
             assert(lin.vp(v) == vp);
             assert(call->regs == written(d, state, pr));
         }
-        if !regs::values_ok(&self.vps, slot, index, pairs, dirty, state) {
+        if !regs::values_ok(&self.vps, slot, index, pairs, changed, state) {
             if held {
                 self.vps.release();
                 proof {
@@ -487,7 +648,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Ghost(Output::None),
             );
         }
-        regs::write(&mut self.vps, slot, index, pairs, dirty, state);
+        regs::write(&mut self.vps, slot, index, pairs, changed, state);
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
             self.vps.activate(slot, index);
         }
@@ -506,7 +667,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
-            proofs::lemma_regs_of_absent(dirty@, TSC as nat);
+            proofs::lemma_regs_of_absent(changed@, TSC as nat);
             assert(call->regs.contains_key(TSC as nat) == pr.contains_key(TSC as nat));
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
@@ -588,28 +749,33 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// by VP `index` of child `p` would in the VP's state: the walk's result, hv-abi's
     /// `TranslateResult`, and the guest-physical page if it succeeds. The walk reads the VP's guest
     /// page tables and changes nothing, so a failed walk is still a successful call. The call holds
-    /// a finalized child's VP while it walks, and fails if a dispatch runs it; it takes effect in
-    /// `r.1`, where the VP is as the hold found it. The decoding refuses the reserved flags, the
-    /// accessed and dirty update's among them (an owner decision).
+    /// a finalized child's VP while it walks; it takes effect in `r.2`, where the VP is as the hold
+    /// found it, which is also the view after, `r.1`. If a dispatch runs the VP, on a CPU other
+    /// than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the view
+    /// stays `pre`. The decoding refuses the reserved flags, the accessed and dirty update's among
+    /// them (an owner decision).
     pub fn translate_gva(
         &mut self,
         p: u64,
         index: u32,
         gva_page: u64,
         flags: u64,
+        me: u32,
         pre: Ghost<State>,
-    ) -> (r: (Result<(u32, u64), Error>, Ghost<State>))
+    ) -> (r: (Result<Translation, Error>, Ghost<State>, Ghost<State>))
         requires
             old(self).refines(pre@),
             inv(pre@),
             flags < 16,
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::TranslateGva { vp: v, gva: gva_page as nat };
                 match r.0 {
                     Ok(_) => {
+                        &&& r.2@ == r.1@
                         &&& refreshed(pre@, r.1@, v)
                         &&& inv(r.1@)
                         &&& valid(r.1@, call)
@@ -617,11 +783,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Err(e) => {
                         &&& r.1@ == pre@
                         &&& match e {
-                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
-                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
-                                && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
-                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Partition) => r.2@ == pre@ && !pre@.is_child(
+                                p as nat,
+                            ),
+                            Error::Invalid(Reason::VpIndex) => r.2@ == pre@ && pre@.is_child(
+                                p as nat,
+                            ) && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(
+                                pre@,
+                                r.2@,
+                                v,
+                                me as nat,
+                            ),
                             _ => false,
                         }
                     },
@@ -629,30 +802,35 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
         };
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
         }
         let ghost before = *self;
         let held = match self.child_at(i).phase {
             Phase::Setup => false,
             Phase::Finalized => {
-                if self.vps.hold(slot, index).is_err() {
+                if let Err(Running { cpu: _cpu }) = self.vps.hold(slot, index, me) {
                     proof {
                         assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
                             if q != p {
                             }
                         }
                         proofs::lemma_kept(before, *self, pre@);
+                        proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    return (Err(Error::Invalid(Reason::VpState)), pre);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
                 }
                 true
             },
@@ -670,8 +848,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(self.vps.vps(p as nat)[index as nat] == pre@.vp(v));
             }
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
+            proofs::lemma_settles(pre@, lin, v, me as nat);
         }
-        (Ok(result), Ghost(lin))
+        (Ok(result), Ghost(lin), Ghost(lin))
     }
 
     /// Whether root frame `frame` can be in a new VP's run page: the root's RAM, not shared, and no

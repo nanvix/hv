@@ -2,12 +2,16 @@
 // Licensed under the MIT License.
 
 use alloc::vec::Vec;
+use hv_hypercall::page::Page;
 use hv_mm::table::Owner;
 
 use super::*;
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
 use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
+
+/// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
+const ME: u32 = 0;
 
 fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
     t.create_vp(p, index, run_page, Ghost::assume_new()).0
@@ -131,7 +135,7 @@ fn delete_partition_refuses_a_child_with_a_vp() {
 }
 
 fn delete_vp(t: &mut Table, p: u64, index: u32) -> Result<(), Error> {
-    t.delete_vp(p, index, Ghost::assume_new()).0
+    t.delete_vp(p, index.into(), ME, Ghost::assume_new()).0
 }
 
 #[test]
@@ -180,8 +184,37 @@ fn deletion_refuses_missing_children_and_vps_and_a_vp_that_runs() {
 
 const RAX: u32 = 0x0002_0000;
 const RCX: u32 = 0x0002_0001;
-const RDX: u32 = 0x0002_0002;
 const RBX: u32 = 0x0002_0003;
+
+const XMM0: u32 = 0x0003_0000;
+
+/// A register page whose dirty fields are `dirty`, a later one for a field replacing an earlier
+/// one: each field's group is dirty, and the group's other fields are zero.
+fn page_of(dirty: &[(u32, u128)]) -> Page {
+    let mut page = [0; 4096];
+    let mut bits = 0u32;
+    for &(name, value) in dirty {
+        let (bit, off, width) = match name {
+            RAX..=0x0002_000f => (1, 8 + 8 * (name - RAX) as usize, 8),
+            RIP => (2, 136, 8),
+            RFLAGS => (0x10, 144, 8),
+            XMM0..=0x0003_0005 => (4, 160 + 16 * (name - XMM0) as usize, 16),
+            0x0006_0000..=0x0006_0005 => (8, 256 + 16 * (name - 0x0006_0000) as usize, 16),
+            _ => panic!("register {name:#x} isn't on the register page"),
+        };
+        bits |= bit;
+        page[off..off + width].copy_from_slice(&value.to_le_bytes()[..width]);
+    }
+    page[4..8].copy_from_slice(&bits.to_le_bytes());
+    page
+}
+
+/// Puts `dirty`'s page in place as VP `index` of child `p`'s register page.
+fn dirty_page(t: &mut Table, p: u64, index: u32, dirty: &[(u32, u128)]) {
+    t.vps
+        .register_pages
+        .insert((p as u16, index), page_of(dirty));
+}
 
 /// The values of registers `names` of VP `index` of child `p`, with the register page's dirty
 /// fields `dirty`; the call holds no VP once it returns.
@@ -192,9 +225,12 @@ fn get_vp_registers(
     names: &[u32],
     dirty: &[(u32, u128)],
 ) -> Result<Vec<u128>, Error> {
+    dirty_page(t, p, index, dirty);
     let mut values = Vec::new();
     values.resize(names.len() + 1, u128::MAX);
-    let r = t.get_vp_registers(p, index, names, dirty, &mut values, Ghost::assume_new());
+    let mut page = [0xa5; 4096];
+    let pre = Ghost::assume_new();
+    let r = t.get_vp_registers(p, index, names, &mut page, &mut values, ME, pre);
     assert!(t.vps.held.is_none());
     assert_eq!(values[names.len()], u128::MAX);
     r.0.map(|()| values[..names.len()].to_vec())
@@ -205,12 +241,12 @@ fn registers_read_as_the_register_page_shows_them() {
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     t.vps.regs.insert((1, 0), [(RAX, 1), (RBX, 2)].into());
-    // The dirty fields replace the VP's own, a later one for a name replaces an earlier one, and
-    // the registers that the VP's state doesn't hold read as their reset values.
+    // The dirty fields replace the VP's own, a dirty group's other fields among them, and the
+    // registers that the VP's state doesn't hold read as their reset values.
     let dirty = [(RAX, 3), (RIP, 4), (RAX, 5)];
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &[RAX, RBX, RIP, RFLAGS, RAX], &dirty),
-        Ok([5, 2, 4, 2, 5].to_vec())
+        Ok([5, 0, 4, 2, 5].to_vec())
     );
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &[RAX, RIP], &[]),
@@ -225,7 +261,7 @@ fn the_tsc_reads_as_the_hosts_plus_the_childs_offset() {
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     t.vps.tsc = 1000;
     assert_eq!(
-        get_vp_registers(&mut t, 1, 0, &[TSC], &[(TSC, 7)]),
+        get_vp_registers(&mut t, 1, 0, &[TSC], &[]),
         Ok([1000].to_vec())
     );
     let set = t.set_property(1, TSC_OFFSET, u64::MAX, Ghost::assume_new());
@@ -280,7 +316,9 @@ fn set_vp_registers(
     pairs: &[(u32, u128)],
     dirty: &[(u32, u128)],
 ) -> Result<(), Error> {
-    let r = t.set_vp_registers(p, index, pairs, dirty, Ghost::assume_new());
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.set_vp_registers(p, index, pairs, &mut page, ME, Ghost::assume_new());
     assert!(t.vps.held.is_none());
     r.0
 }
@@ -301,7 +339,7 @@ fn writes_are_all_or_none() {
         invalid
     );
     assert_eq!(
-        set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[(RCX, INVALID)]),
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[(XMM0, INVALID)]),
         invalid
     );
     assert!(!t.vps.regs.contains_key(&(1, 0)));
@@ -319,13 +357,13 @@ fn writes_are_all_or_none() {
 fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     let mut t = vp();
     // Only the values that a call leaves in the registers must be valid.
-    let pairs = [(RAX, INVALID), (RAX, 1), (RDX, 4)];
+    let pairs = [(RAX, INVALID), (RAX, 1), (XMM0, 4)];
     assert_eq!(
-        set_vp_registers(&mut t, 1, 0, &pairs, &[(RDX, INVALID), (RCX, 3)]),
+        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, INVALID), (RCX, 3)]),
         Ok(())
     );
     assert_eq!(
-        get_vp_registers(&mut t, 1, 0, &[RAX, RCX, RDX], &[]),
+        get_vp_registers(&mut t, 1, 0, &[RAX, RCX, XMM0], &[]),
         Ok([1, 3, 4].to_vec())
     );
 }
@@ -422,6 +460,23 @@ fn writes_refuse_missing_children_and_vps() {
     }
 }
 
+#[test]
+fn a_register_page_with_a_reserved_dirty_bit_fails_the_calls() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let mut reserved = page_of(&[(RAX, 1)]);
+    reserved[4] |= 1 << 5;
+    let parameter = Err(Error::Invalid(Reason::Parameter));
+    t.vps.register_pages.insert((1, 0), reserved);
+    let mut values = [0; 1];
+    let (mut page, pre) = ([0; 4096], Ghost::assume_new());
+    let r = t.get_vp_registers(1, 0, &[RAX], &mut page, &mut values, ME, pre);
+    assert_eq!((r.0, page), (parameter, reserved));
+    let r = t.set_vp_registers(1, 0, &[(RBX, 2)], &mut page, ME, Ghost::assume_new());
+    assert_eq!((r.0, page), (parameter, reserved));
+    assert!(t.vps.held.is_none() && !t.vps.regs.contains_key(&(1, 0)));
+}
+
 fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
     t.assert_interrupt(p, index, vector, Ghost::assume_new()).0
 }
@@ -459,7 +514,7 @@ fn interrupts_refuse_missing_children_and_vps() {
 }
 
 fn translate_gva(t: &mut Table, p: u64, index: u32, gva_page: u64) -> Result<(u32, u64), Error> {
-    let r = t.translate_gva(p, index, gva_page, 0b1011, Ghost::assume_new());
+    let r = t.translate_gva(p, index, gva_page, 0b1011, ME, Ghost::assume_new());
     assert!(t.vps.held.is_none());
     r.0
 }

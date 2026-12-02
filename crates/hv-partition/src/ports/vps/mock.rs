@@ -37,6 +37,8 @@ pub struct Directory {
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
+    /// The VPs' register pages, as the VMM wrote them; a VP without one has a zeroed page.
+    pub register_pages: BTreeMap<(u16, u32), Page>,
     /// The host's TSC.
     pub tsc: u64,
     /// The children's TSC offsets.
@@ -143,9 +145,10 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
@@ -160,10 +163,11 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
         if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         self.held = Some((p, i));
@@ -172,6 +176,16 @@ impl Vps for Directory {
 
     fn release(&mut self) {
         assert!(self.held.take().is_some());
+    }
+
+    fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        *page = self
+            .register_pages
+            .get(&(p, i))
+            .copied()
+            .unwrap_or([0; 4096]);
     }
 
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {

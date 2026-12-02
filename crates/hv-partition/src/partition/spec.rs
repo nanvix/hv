@@ -114,7 +114,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset.
+/// changed but `p`'s TSC offset and MSR policy.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -127,6 +127,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
+    &&& after.cpus() == before.cpus()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
 }
@@ -283,10 +284,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain; the root has the default properties, and `s` has v0's shape. The
-    /// root's VPs are other components'.
+    /// root's VPs are other components'. `s`'s CPUs are the VP directory's, which a dispatch runs
+    /// VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
+        &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()
