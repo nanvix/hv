@@ -10,6 +10,8 @@
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
+use crate::bytes::{write_u8, write_u32, write_u64};
+
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -21,6 +23,25 @@ verus! {
 
 /// How many entries the boot parameters hold.
 pub const ZEROPAGE_ENTRIES: usize = 128;
+
+/// Where the boot parameters hold the number of their entries (`e820_entries`).
+pub const ZEROPAGE_COUNT: usize = 0x1e8;
+
+/// Where the boot parameters hold their entries (`e820_table`).
+pub const ZEROPAGE_TABLE: usize = 0x2d0;
+
+/// The size of an entry (`struct boot_e820_entry`): its address, its size, and its type.
+pub const ENTRY_SIZE: usize = 20;
+
+/// The size of a `setup_data` node's header: the next node's address, the node's type, and the
+/// length of its data.
+pub const SETUP_HEADER_SIZE: usize = 16;
+
+/// The `setup_data` type of the node that holds the entries past the boot parameters' ones.
+pub const SETUP_E820_EXT: u32 = 1;
+
+/// The most entries hv writes, far more than any firmware's memory map and hv's changes to it.
+pub const MAX_ENTRIES: usize = 0x1_0000;
 
 /// An e820 memory type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +133,136 @@ pub fn build(regions: &[Region]) -> (map: Vec<Region>)
         proofs::lemma_end(map@, regions@);
     }
     map
+}
+
+/// Writes `map[from..to]` as consecutive e820 entries at `off` in `b`.
+pub fn write_entries(b: &mut [u8], off: usize, map: &[Region], from: usize, to: usize)
+    requires
+        from <= to <= map.len(),
+        off + (to - from) * ENTRY_SIZE <= old(b).len(),
+        spec::sorted(map@),
+    ensures
+        crate::bytes::spec::unchanged(
+            old(b)@,
+            final(b)@,
+            off as int,
+            (to - from) * ENTRY_SIZE as int,
+        ),
+        forall|j: int|
+            from <= j < to ==> #[trigger] spec::entry(
+                final(b)@,
+                off + (j - from) * ENTRY_SIZE,
+                map@[j],
+            ),
+{
+    let ghost start = b@;
+    let mut j = from;
+    while j < to
+        invariant
+            from <= j <= to <= map.len(),
+            off + (to - from) * ENTRY_SIZE <= b.len(),
+            spec::sorted(map@),
+            crate::bytes::spec::unchanged(start, b@, off as int, (j - from) * ENTRY_SIZE as int),
+            forall|k: int|
+                from <= k < j ==> #[trigger] spec::entry(
+                    b@,
+                    off + (k - from) * ENTRY_SIZE,
+                    map@[k],
+                ),
+        decreases to - j,
+    {
+        proof {
+            proofs::lemma_offsets(j - from, to - from, to - from);
+        }
+        let at = off + (j - from) * ENTRY_SIZE;
+        let region = map[j];
+        let ghost before = b@;
+        write_u64(b, at, region.start);
+        write_u64(b, at + 8, region.end - region.start);
+        write_u32(b, at + 16, region.kind.code());
+        proof {
+            assert(crate::bytes::spec::unchanged(before, b@, at as int, ENTRY_SIZE as int));
+            assert forall|k: int| from <= k < j implies #[trigger] spec::entry(
+                b@,
+                off + (k - from) * ENTRY_SIZE,
+                map@[k],
+            ) by {
+                proofs::lemma_offsets(k - from, j - from, to - from);
+                proofs::lemma_entry_unchanged(
+                    before,
+                    b@,
+                    at as int,
+                    ENTRY_SIZE as int,
+                    off + (k - from) * ENTRY_SIZE,
+                    map@[k],
+                );
+            }
+        }
+        j += 1;
+    }
+}
+
+/// Writes the first entries of `map`, as many as the boot parameters `bp` hold, and their number.
+/// Returns that number.
+pub fn write_zeropage(bp: &mut [u8], map: &[Region]) -> (count: usize)
+    requires
+        ZEROPAGE_TABLE + ZEROPAGE_ENTRIES * ENTRY_SIZE <= old(bp).len(),
+        spec::sorted(map@),
+    ensures
+        count == if map.len() < ZEROPAGE_ENTRIES {
+            map.len()
+        } else {
+            ZEROPAGE_ENTRIES
+        },
+        final(bp)@[ZEROPAGE_COUNT as int] == count,
+        forall|j: int|
+            0 <= j < count ==> #[trigger] spec::entry(
+                final(bp)@,
+                ZEROPAGE_TABLE + j * ENTRY_SIZE,
+                map@[j],
+            ),
+        spec::zeropage_unchanged(old(bp)@, final(bp)@, count as int),
+{
+    let count = if map.len() < ZEROPAGE_ENTRIES {
+        map.len()
+    } else {
+        ZEROPAGE_ENTRIES
+    };
+    write_u8(bp, ZEROPAGE_COUNT, count as u8);
+    write_entries(bp, ZEROPAGE_TABLE, map, 0, count);
+    proof {
+        assert forall|j: int| 0 <= j < count implies #[trigger] spec::entry(
+            bp@,
+            ZEROPAGE_TABLE + j * ENTRY_SIZE,
+            map@[j],
+        ) by {
+            assert(spec::entry(bp@, ZEROPAGE_TABLE + (j - 0) * ENTRY_SIZE, map@[j]));
+        }
+    }
+    count
+}
+
+/// Writes the `SETUP_E820_EXT` node at `off` in `b`: the header of a node with no next one, and
+/// the entries of `map` past the boot parameters' ones.
+pub fn write_ext(b: &mut [u8], off: usize, map: &[Region])
+    requires
+        ZEROPAGE_ENTRIES < map.len() <= MAX_ENTRIES,
+        off + spec::ext_size(map.len() as int) <= old(b).len(),
+        spec::sorted(map@),
+    ensures
+        crate::bytes::spec::unchanged(
+            old(b)@,
+            final(b)@,
+            off as int,
+            spec::ext_size(map.len() as int),
+        ),
+        spec::ext(final(b)@, off as int, map@),
+{
+    let len = (map.len() - ZEROPAGE_ENTRIES) * ENTRY_SIZE;
+    write_u64(b, off, 0);
+    write_u32(b, off + 8, SETUP_E820_EXT);
+    write_u32(b, off + 12, len as u32);
+    write_entries(b, off + SETUP_HEADER_SIZE, map, ZEROPAGE_ENTRIES, map.len());
 }
 
 } // verus!
