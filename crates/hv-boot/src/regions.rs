@@ -31,8 +31,8 @@ pub struct Region {
 }
 
 /// Writes the regions of the `n` descriptors of `map`, sorted by address, to the start of `out`,
-/// and returns how many it wrote: `None` if `out` is too short. A valid map's descriptors tile
-/// (`proofs::lemma_valid_tiles`).
+/// and returns how many it wrote, or `None` if `out` is too short for them all, in which case
+/// `out` may hold some of them. A valid map's descriptors tile (`proofs::lemma_valid_tiles`).
 pub fn sort(map: &[u8], descriptor_size: u32, n: usize, out: &mut [Region]) -> (result: Option<
     usize,
 >)
@@ -57,7 +57,7 @@ pub fn sort(map: &[u8], descriptor_size: u32, n: usize, out: &mut [Region]) -> (
     loop
         invariant
             spec::tiles(map@, size),
-            size == descriptor_size,
+            size == descriptor_size as nat,
             n == count(map@, size),
             out.len() == old(out).len(),
             k <= out.len(),
@@ -84,7 +84,7 @@ pub fn sort(map: &[u8], descriptor_size: u32, n: usize, out: &mut [Region]) -> (
         while i < n
             invariant
                 spec::tiles(map@, size),
-                size == descriptor_size,
+                size == descriptor_size as nat,
                 n == count(map@, size),
                 i <= n,
                 best == n ==> forall|j: int|
