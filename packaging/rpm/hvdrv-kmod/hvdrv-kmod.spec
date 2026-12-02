@@ -35,16 +35,18 @@ a machine without hv, it says so and creates no /dev/hv.
 # The module must use the kernel's rustc, whatever rustup's default.
 export RUSTUP_TOOLCHAIN=system
 rustfmt --check --edition 2021 --style-edition 2024 $(find root/hvdrv -name '*.rs')
-make -C /usr/src/kernels/%{kver} M="$PWD/root/hvdrv" %{?_smp_mflags} \
+make -C /usr/src/kernels/%{kver} M="$PWD/root/hvdrv" MO="$PWD/build" %{?_smp_mflags} \
     KRUSTFLAGS=-Dwarnings KCFLAGS=-Werror CLIPPY=1 modules
 
 %check
 export RUSTUP_TOOLCHAIN=system
 rustc --edition 2021 --test -Dwarnings root/hvdrv/host_tests.rs -o host-tests
 ./host-tests
+# The test build and the user-space test only run on a root (docs/hvdrv.md), but they must build.
+HV_JOBS=%{_smp_build_ncpus} bash root/hvdrv/tests/build.sh /usr/src/kernels/%{kver} test
 
 %install
-install -D -m 644 root/hvdrv/hvdrv.ko %{buildroot}/lib/modules/%{kver}/extra/hvdrv.ko
+install -D -m 644 build/hvdrv.ko %{buildroot}/lib/modules/%{kver}/extra/hvdrv.ko
 install -D -m 644 %{SOURCE1} %{buildroot}%{_modulesloaddir}/hvdrv.conf
 install -D -m 644 %{SOURCE2} %{buildroot}%{_udevrulesdir}/90-hvdrv.rules
 
