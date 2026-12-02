@@ -248,4 +248,70 @@ pub open spec fn tlb_evicts(pre: TlbState, post: TlbState) -> bool {
     post.guest_phys.subset_of(pre.guest_phys) && post.combined.subset_of(pre.combined)
 }
 
+/// The INVEPT types (§31.4.3.1).
+pub enum InveptType {
+    SingleContext,
+    AllContext,
+}
+
+/// Whether `post` can follow `pre` through INVEPT of type `kind` for `eptp` (§31.4.3.1). The
+/// single-context type invalidates the guest-physical and combined mappings tagged with the
+/// EPTRTA of `eptp`, for all VPIDs and PCIDs; the all-context type invalidates them for every
+/// EPTRTA. Either may invalidate other mappings too.
+pub open spec fn invept(pre: TlbState, post: TlbState, kind: InveptType, eptp: u64) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& forall|c: GuestPhysCached| #[trigger]
+        post.guest_phys.contains(c) ==> kind is SingleContext && c.eptrta != eptrta(eptp)
+    &&& forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> kind is SingleContext && c.eptrta != eptrta(eptp)
+}
+
+/// The INVVPID types (§31.4.3.1).
+pub enum InvvpidType {
+    IndividualAddress,
+    SingleContext,
+    AllContext,
+    SingleContextRetainingGlobals,
+}
+
+/// Whether INVVPID of type `kind` for `vpid` and linear address `la` invalidates combined mapping
+/// `c` (§31.4.3.1). The all-context type spares VPID 0000H.
+pub open spec fn invvpid_covers(
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+    c: CombinedCached,
+) -> bool {
+    match kind {
+        InvvpidType::IndividualAddress => c.vpid == vpid && c.linear_page == la >> 12,
+        InvvpidType::SingleContext => c.vpid == vpid,
+        InvvpidType::AllContext => c.vpid != 0,
+        InvvpidType::SingleContextRetainingGlobals => c.vpid == vpid && !c.global,
+    }
+}
+
+/// Whether `post` can follow `pre` through INVVPID of type `kind` for `vpid` and `la`
+/// (§31.4.3.1, §31.4.3.2): it invalidates the combined mappings it covers, and need not
+/// invalidate any guest-physical mapping. It may invalidate other mappings too.
+pub open spec fn invvpid(
+    pre: TlbState,
+    post: TlbState,
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> !invvpid_covers(kind, vpid, la, c)
+}
+
+/// Whether `post` can follow `pre` through a VM entry or VM exit (§31.4.3.1, §31.4.3.2). With the
+/// "enable VPID" VM-execution control 0, it invalidates the combined mappings for VPID 0000H,
+/// for all EPTRTAs; otherwise it need not invalidate anything.
+pub open spec fn vmx_transition(pre: TlbState, post: TlbState, enable_vpid: bool) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& !enable_vpid ==> forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> c.vpid != 0
+}
+
 } // verus!
