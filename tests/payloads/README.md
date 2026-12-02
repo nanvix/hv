@@ -15,6 +15,8 @@ The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a
 trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
 `sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
 another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
+It also sends INIT-SIPI-SIPI to x2APIC IDs that the MADT doesn't list, hv's parked SMT siblings
+among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
 ## Command line

@@ -272,7 +272,8 @@ sequenceDiagram
 - hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
   stale IOTLB entry may still write it before the drain.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
-  table, the pool's free list, and the root's metadata.
+  table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
+  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
   the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The
