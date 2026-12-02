@@ -3,11 +3,11 @@
 
 //! The root's control registers (docs/architecture/root-partition.md).
 //!
-//! hv owns the CR4 bits of features that it hides: VMXE, which VMX operation fixes to 1, SMXE, user
-//! interrupts (UINTR), and FRED. Their read shadow is 0, so the root reads them clear, and a write that sets one exits and
-//! raises #GP, as on a CPU without the feature; writes that leave them clear don't exit. CR0 isn't
-//! shadowed: VMX operation fixes CR0.NE to 1, even for an unrestricted guest, and the root sees it
-//! set, so no CR0 access exits and hv never emulates MOV to CR0.
+//! hv owns the CR4 bits of features that it hides: VMXE, which VMX operation fixes to 1, SMXE,
+//! user interrupts (UINTR), and FRED. Their read shadow is 0, so the root reads them clear, and a
+//! write that sets one exits and raises #GP, as on a CPU without the feature; writes that leave them
+//! clear don't exit. CR0 isn't shadowed: VMX operation fixes CR0.NE to 1, even for an unrestricted
+//! guest, and the root sees it set, so no CR0 access exits and hv never emulates MOV to CR0.
 
 use vstd::prelude::*;
 

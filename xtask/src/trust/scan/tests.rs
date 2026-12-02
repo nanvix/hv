@@ -34,7 +34,11 @@ fn finds_annotations_outside_comments_and_literals() {
         .collect();
     let expected = [
         ("external_body", "hv_x::msr::read_msr", 4),
-        ("external_body", "hv_x::msr::port::Port::write", 10),
+        (
+            "external_body",
+            "<hv_x::msr::port::Port as Trait>::write",
+            10,
+        ),
         ("assume_specification", "<[T]>::len", 15),
         ("assume", "hv_x::msr::lemma", 21),
         ("admit", "hv_x::msr::lemma", 22),
@@ -104,4 +108,136 @@ proof fn lemma() {}
         ("axiom", "hv_x::axiom_f_one".to_owned(), 10),
     ];
     assert_eq!(found, expected);
+}
+
+/// The (kind, item) pairs that `scan` finds in `source`, a file of the crate `hv_x`.
+fn kinds_and_items(source: &str) -> Vec<(&'static str, String)> {
+    (scan(source, &["hv_x".to_owned()]).unwrap().into_iter())
+        .map(|f| (f.kind, f.item))
+        .collect()
+}
+
+fn pairs(expected: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    (expected.iter())
+        .map(|&(kind, item)| (kind, item.to_owned()))
+        .collect()
+}
+
+#[test]
+fn an_attribute_names_the_item_it_annotates_whatever_its_kind() {
+    let source = r#"
+#[verifier::external]
+impl Device for Port {
+    fn reset() {}
+}
+
+#[verifier::external]
+mod raw {
+    pub fn helper() {}
+}
+
+#[verifier::external]
+const LIMIT: u64 = 1;
+
+#[verifier::external]
+static mut COUNTER: u64 = 0;
+
+#[verifier::external_body]
+#[inline]
+pub(crate) const unsafe extern "C" fn twice(x: u64) -> u64 { x * 2 }
+
+fn unrelated() {}
+"#;
+    let expected = [
+        ("external", "<hv_x::Port as Device>"),
+        ("external", "hv_x::raw"),
+        ("external", "hv_x::LIMIT"),
+        ("external", "hv_x::COUNTER"),
+        ("external_body", "hv_x::twice"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn finds_inner_attributes_and_verus_verify() {
+    let source = r#"
+#![verifier::external]
+
+mod inner {
+    #![verifier::external]
+}
+
+#[verus_verify(external_body)]
+fn outside_verus() {}
+
+#[verus_verify(external_fn_specification, rlimit(20))]
+fn specified() {}
+
+#[verus_verify(rlimit(20))]
+fn verified() {}
+
+fn indexed() -> u8 { vec![1][0] }
+"#;
+    let expected = [
+        ("external", "hv_x"),
+        ("external", "hv_x::inner"),
+        ("external_body", "hv_x::outside_verus"),
+        ("external_fn_specification", "hv_x::specified"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn a_macro_body_trusts_as_the_macro() {
+    let source = r#"
+macro_rules! trusted {
+    ($name:ident) => {
+        #[verifier::external_body]
+        fn $name() {}
+        proof fn $name_lemma() { assume(false); }
+    };
+}
+
+trusted!(first);
+"#;
+    let expected = [
+        ("external_body", "hv_x::trusted!"),
+        ("assume", "hv_x::trusted!"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn assume_specification_keeps_the_spaces_between_words() {
+    let source = r#"
+verus! {
+pub assume_specification[ <u64 as Clone>::clone ](x: &u64) -> u64;
+pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T);
+}
+"#;
+    let expected = [
+        ("assume_specification", "<u64 as Clone>::clone"),
+        ("assume_specification", "core::mem::swap::<T>"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn a_trait_method_and_an_inherent_one_have_different_paths() {
+    let source = r#"
+impl Dev {
+    #[verifier::external_body]
+    fn reset(&self) {}
+}
+
+impl<T> device::Reset<T> for Dev {
+    #[verifier::external_body]
+    fn reset(&self) {}
+}
+"#;
+    let expected = [
+        ("external_body", "hv_x::Dev::reset"),
+        ("external_body", "<hv_x::Dev as device::Reset>::reset"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
 }
