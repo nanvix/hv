@@ -1048,7 +1048,7 @@ work is in open PRs), **in progress** (being worked on), or **pending** (not sta
 | 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | in review; the Linux-artifact jobs wait on `azurelinux-images` |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in review |
-| 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | in review |
+| 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | done |
 | 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | done |
 | 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | done |
 | 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in review |
@@ -1253,9 +1253,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - host tests and the trust-report diff gate;
     - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
       change, and nightly;
-    - *proposed by `r4l-module-spike` (2026-12-02):* the Linux-artifact workflow also runs `hv-abi`'s tests
-      under the kernel's rustc 1.94.1 with edition 2021, which its build image already has, and its path filter
-      adds `crates/hv-abi/**`, so that an `hv-abi` change can't break `hvdrv`'s in-kernel build unnoticed.
+    - *planned (2026-12-02), owned by maint-tooling:* `linux-artifacts.yml` also runs `hv-abi`'s tests under the
+      kernel's rustc 1.94.1 with edition 2021, in its build container, which already has that toolchain, and its
+      path filter adds `crates/hv-abi/**`, so that an `hv-abi` change can't break `hvdrv`'s in-kernel build
+      unnoticed.
   - No self-hosted runner (decision 2026-12-01): QEMU/WHPX scenarios run locally through `cargo xtask qemu`.
     Evaluate whether hosted Linux runners with KVM can run the scenarios that don't need VT-x. *Done
     2026-12-01:* KVM hangs OVMF too often, so CI runs them under TCG (§7.6).
@@ -1619,10 +1620,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Depends on:** `libhv-hvctl`, `openvmm-backend-spike`
 - **Work:** a `virt_hv` crate in the OpenVMM fork that implements the virt traits over `libhv`, modeled on
   `virt_kvm` and `virt_mshv`:
-  - `PartitionMemoryMap` via `hvdrv` pinning. Guest RAM is anonymous, memfd, or hugetlbfs memory, 2 MiB-aligned
-    in both the VMM's and the guest's address spaces and backed by THP or hugetlb pages, so that `hvdrv` can map
-    it with large pages. A shared mapping of a regular file can't be pinned long-term for writing
-    (`docs/r4l-notes.md`);
+  - `PartitionMemoryMap` via `hvdrv` pinning (`docs/r4l-notes.md`):
+    - Guest RAM is anonymous, memfd, or hugetlbfs memory, because a shared mapping of a regular file can't be
+      pinned long-term for writing.
+    - It's 2 MiB-aligned in both the VMM's and the guest's address spaces, so that `hvdrv` can map it with large
+      pages.
+    - THP through `madvise`, and hugetlb pages reserved through `vm.nr_hugepages`, give 2 MiB-contiguous frames.
+      A memfd gets THP only when the root's `transparent_hugepage/shmem_enabled` is `advise` or higher, unless
+      it's a hugetlb memfd (`MFD_HUGETLB`).
   - the run loop and exit translation;
   - port I/O and MMIO via `x86emu`, with register and GVA support;
   - pushing the CPUID/MSR policy;
