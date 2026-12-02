@@ -2,7 +2,8 @@
 
 How OpenVMM runs child partitions on hv through a new `virt_hv` backend, and what that requires
 from hv. These are the findings of `openvmm-backend-spike` (PLAN §9.4) and the input to
-`hv-abi-v0`. Requirements are stated at the semantic level; `hv-abi-v0` fixes the encodings in
+`hv-abi-v0`. Requirements are stated at the semantic level, except for the formats that the owner
+fixed (the TLFS layouts in §2, the calling convention in §6); `hv-abi-v0` fixes the encodings in
 `docs/abi.md`.
 
 OpenVMM paths below are relative to the OpenVMM tree at the pinned upstream commit (§1).
@@ -144,9 +145,15 @@ return without running the guest. `virt_hv` uses `virt_kvm`'s protocol (`vm/kvm/
 
 1. The kicker first sets the state that the VP loop checks (the yield flag, the APIC's IRR), then
    sends `SIGRTMIN` to the VP thread (unless it is the VP thread).
-2. The signal handler reads a thread-local dispatch state. If the thread is dispatching, it sets
-   the run page's `immediate_exit`. Otherwise it records the kick, and the next dispatch sets
-   `immediate_exit` itself before it calls hvdrv.
+2. The signal handler runs on the VP thread, in user space, and reads a thread-local dispatch
+   state:
+   - not dispatching: it records the kick, and the next dispatch sets `immediate_exit` itself
+     before it calls hvdrv;
+   - run page published (step 3) but hvdrv not entered yet: it sets `immediate_exit`, and hvdrv
+     returns `-EINTR` without `DispatchVp`;
+   - inside hvdrv: the handler can't run until the thread returns to user space. The pending
+     signal ends the dispatch instead (hvdrv returns `-EINTR`), and the `immediate_exit` that
+     the handler then sets is cleared before the next dispatch.
 3. The VP thread clears `immediate_exit` before it publishes the run page to the handler. A kick
    lost to that clear is still seen through the state set in step 1.
 
@@ -161,11 +168,17 @@ sequenceDiagram
     participant H as hv
     D->>D: set IRR or yield flag
     D->>V: SIGRTMIN
-    alt VP thread is dispatching
+    alt VP thread is inside hvdrv
+        opt the child is running
+            Note over K,H: the signal's IPI forces a child exit
+            H-->>K: interrupted
+        end
+        K-->>V: -EINTR, since a signal is pending
+        V->>V: handler sets immediate_exit, cleared before the next dispatch
+    else run page published, hvdrv not entered yet
         V->>V: handler sets immediate_exit
-        Note over K,H: the signal's IPI forces a child exit
-        H-->>K: interrupted
-        K-->>V: -EINTR
+        V->>K: dispatch
+        K-->>V: -EINTR without DispatchVp
     else VP thread is not dispatching
         V->>V: handler records the kick
         V->>K: dispatch with immediate_exit set
@@ -204,18 +217,23 @@ events that the VMM selects.
 
 **Injection:**
 - The VMM decides whether the VP can take the event from the register page, without a
-  hypercall: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending interruption, and CR8
-  against the vector's priority class; for NMIs, NMI blocking.
+  hypercall. For an interrupt: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending
+  interruption, a pending event, and CR8 against the vector's priority class. For an NMI: NMI
+  blocking, the interrupt shadow, a pending interruption, and a pending event, as `virt_whp`'s
+  `inject_nmi` checks.
 - If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
-  ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
-  `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
-  take the event.
-- hv re-checks the event against the live guest state when it dispatches, because VM entry
-  requires `RFLAGS.IF = 1` and no STI or MOV SS blocking for an external interrupt. If the event
-  isn't deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
-  without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
-  its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
-  as the register page's pending interruption.
+  ISR): one event per dispatch. If it can't, it sets `request_interrupt_window`, with the waiting
+  interrupt's priority class (0 for ExtINT), or `request_nmi_window`, and hv exits with an
+  interruption-deliverable message once the VP can take the event (§7).
+- hv takes the event when the dispatch starts and zeroes the field, making the event pending as
+  `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
+  re-checks the event against the live guest state before it injects it, because VM entry fails
+  otherwise: an external interrupt needs `RFLAGS.IF = 1` and no STI or MOV SS blocking, and an
+  NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
+  NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
+  deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
+  without an exit. hv also re-injects, on its own, an event whose delivery an exit interrupted
+  (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
@@ -246,3 +264,330 @@ wait-for-SIPI activity state for children. APs start in wait-for-SIPI.
 hypercall from any thread, hv delivers them (posted interrupts, or an IPI to the CPU that runs
 the VP), halted VPs wait in hvdrv instead of the VMM, the APIC exits stop, and the APIC state
 moves into `GetVpState`. `virt_hv` picks the stage with a partition creation flag.
+
+## 6. Hypercalls
+
+These are the root-only calls that `virt_hv` needs, through `libhv` and hvdrv (PLAN §4.8 lists
+the v0 set). Inputs and outputs are semantic; `hv-abi-v0` defines the call codes, the status
+codes, and the input and output layouts.
+
+**Calling convention** (owner decision, 2026-12-01): hvdrv issues `VMCALL` in the TLFS style.
+- RCX holds the control word: the call code in bits 15:0, the fast flag in bit 16, the rep count
+  in bits 43:32, and the rep start index in bits 59:48.
+- RDX and R8 hold the GPAs of the input and output pages, or a fast call's input data.
+- RAX returns the status and the number of reps completed.
+- A rep call (marked "rep" below) processes a list of elements and is time-bounded. When its time
+  is up, hv returns to the root without advancing RIP and with the rep start index in RCX updated.
+  Pending interrupts then reach the root, which executes the same `VMCALL` again, and the call
+  resumes where it stopped. hvdrv sees a single call.
+- Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
+
+**Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC), the call
+classes, the most VPs a partition can have, the width of a child's guest-physical addresses, and
+the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) use.
+
+**Partitions:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `GetSupportedCpuid` | (leaf, subleaf) queries, at most 256 | one result per query: what hv can virtualize for a child, EAX–EDX | `Hypervisor::new_partition` |
+| `CreatePartition` | flags (zero; stage B adds the APIC choice, §5) | partition ID | `Hypervisor::new_partition` |
+| `SetPartitionProperty`, `GetPartitionProperty` | partition, property (`TSC_OFFSET`), and the value to set | the value, for the get | `ProtoPartition::build`, reference time (§9) |
+| `SetVpCpuid` | partition, VP index, CPUID entries, at most 127 | none | `ProtoPartition::build` |
+| `FinalizePartition` | partition | none | `ProtoPartition::build` |
+| `DeletePartition` | an empty partition: no mapped guest pages and no VPs | none | dropping the partition, last |
+
+- `GetSupportedCpuid` plays the role of `KVM_GET_SUPPORTED_CPUID`. hv leaves out VMX, PT, LBR,
+  the PMU, and every feature whose state it doesn't switch (PLAN §4.4).
+- CPUID is set per VP because leaf 1 (EBX bits 31:24) and leaves 0Bh and 1Fh (EDX) carry the VP's
+  APIC ID; `virt_kvm` patches those fields per VP in user mode, and `virt_hv` does the same.
+- `SetVpCpuid` fails on a feature that `GetSupportedCpuid` didn't report, so the policy can't
+  expose state that hv doesn't isolate. The hypervisor leaves, `4000_0000h`–`4FFF_FFFFh`, are the
+  exception: for a child they belong to the VMM, which puts the HV#1 leaves there (§9). hv's own
+  discovery leaves are visible to the root only.
+- `FinalizePartition` freezes the properties, the CPUID policy, and the VP set. `DispatchVp`
+  fails before it.
+- `DeletePartition` deletes only an empty partition, so every call does bounded work and hv has
+  no "deleting" state (owner decision, 2026-12-02). hvdrv tears a child down first:
+  `UnmapGpaPages` over its pinned ranges, which returns after the acked shootdown, `DeleteVp` for
+  each VP, then `DeletePartition`, and then `WithdrawMemory` for the pool frames that the child's
+  metadata freed.
+- Calls that need hv metadata pages fail with an out-of-memory status. hvdrv then deposits pages
+  and retries from the first rep that didn't complete, so deposits and withdrawals stay invisible
+  to OpenVMM.
+
+**Guest memory:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `MapGpaPages` | partition, start GPA, access (read, write, execute), root page frames (rep) | none | `PartitionMemoryMap::map_range` |
+| `UnmapGpaPages` | partition, start GPA, page count (rep) | none | `PartitionMemoryMap::unmap_range` |
+
+- `map_range` passes a VMM virtual range. hvdrv pins it (`pin_user_pages` with `FOLL_LONGTERM`)
+  and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
+  that overlaps an existing one fails.
+- `UnmapGpaPages` returns only after the acked TLB shootdown (T4); hvdrv unpins afterwards.
+  OpenVMM's `unmap_range` may cover zero, one, or many earlier mappings, each wholly inside the
+  range, and must not fail. So `UnmapGpaPages` skips pages that aren't mapped, and hv must not
+  need memory to unmap: it may use a large page only inside a single `MapGpaPages` range.
+- OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
+  it needs no `ProtectGpaPages`.
+
+**VPs:**
+
+| Call | Inputs | Outputs | Used by |
+|---|---|---|---|
+| `CreateVp` | partition, VP index, the frames of the VP's run page | none | `ProtoPartition::build` |
+| `DeleteVp` | partition, VP index | none | dropping the partition |
+| `DispatchVp` | partition, VP index (fast call from hvdrv, on the current CPU) | exit for the VMM, or interrupted | `Processor::run_vp` |
+| `GetVpRegisters` | partition, VP index, a count of register names (at most 256) | 128-bit values | `AccessVpState`, INIT |
+| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR |
+| `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
+| `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
+| `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege; set A/D bits) | result code, GPA | optional (§10) |
+| `AssertInterrupt` | partition, VP index, a fixed vector (16 to 255) or an NMI | none | stage B, from any thread, which also needs an MSI's or IOAPIC route's destination, delivery, and trigger mode; stage A injects through the run page (§7) |
+
+- The run page (§7) is two root pages that hvdrv pins and the VMM maps. It stays registered until
+  `DeleteVp`.
+- Register names use the TLFS numbering (`HV_REGISTER_NAME`), so `virt`'s `HvRegisterState`
+  conversions (`vmm_core/virt/src/x86/vp.rs`) work unchanged, as in `virt_mshv`.
+- `Get/SetVpRegisters` aren't rep calls: one page holds all of their names or values.
+  `SetVpRegisters` checks each value on its own (reserved bits and the CPUID policy) and sets all
+  of the registers or none. The VM-entry checks that tie registers together, such as STI blocking
+  against `RFLAGS.IF`, wait for `DispatchVp`, which fails without entering the VP if they don't
+  hold: `virt`'s `restore_all` sets `Registers` before `Activity`, so the state can be
+  inconsistent between two calls.
+- hv's VP state is authoritative, and the register page is a cache of it, whose dirty bits mark
+  the VMM's changes (§7 says how each VP call treats them).
+- State types: `XSAVE` (1), the compacted format of the features that the VP's CPUID enables,
+  sized from CPUID leaf 0Dh as `virt` computes it (`XsaveCapabilities::compact_len`); `APIC` (2),
+  in stage B (§10).
+
+**Register names** that `virt`'s state elements use:
+
+| State element | Registers |
+|---|---|
+| `Registers` | RAX–R15, RIP, RFLAGS, CR0, CR2, CR3, CR4, CR8, EFER, CS, DS, ES, FS, GS, SS, TR, LDTR, GDTR, IDTR |
+| `Activity` | pending interruption, interrupt state, pending event; `virt_hv` fills in the internal activity state (`mp_state`) itself, because the VMM owns the halted and wait-for-SIPI states (§5) |
+| `DebugRegisters` | DR0–DR3, DR6, DR7 |
+| `Xcr0`, `Xss`, `Pat`, `Tsc`, `TscAux` | XFEM (XCR0), IA32_XSS, PAT, TSC, TSC_AUX; `TscDeadline` isn't present, because `virt_hv` hides TSC-deadline mode (§5) |
+| `Mtrrs` | the default type, the 11 fixed-range MTRRs, and 8 variable base and mask pairs |
+| `VirtualMsrs` | KERNEL_GS_BASE, SYSENTER_CS/ESP/EIP, STAR, LSTAR, CSTAR, SFMASK |
+| `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
+| Stage B | the APIC base |
+
+hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
+fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
+`ProtectGpaPages`.
+
+## 7. The run page
+
+Each VP has a run page: two root pages that hvdrv pins and registers with `CreateVp`, and that the
+VMM maps from the VP's file descriptor. hv accesses them through its mapping of root memory. The
+run page is untrusted input: when a call that takes a field starts (a dispatch, or a call that sets
+VP state), hv copies the field into its own memory exactly once and validates it there, and it
+writes its outputs when the call or the dispatch ends.
+
+As the owner decided (§2), the exit message and the register page use the TLFS layouts, so
+`virt_hv` decodes them with `hvdef`'s types, as `virt_mshv` does. `hv-abi` defines the same
+layouts itself, without dependencies (PLAN §4.8).
+
+**Page 0, control:**
+
+| Field | Written by | Read by | Meaning |
+|---|---|---|---|
+| Exit message (256 bytes) | hv, when it exits to the VMM | VMM | The TLFS `HV_MESSAGE` layout: a 16-byte header and a 240-byte payload (§8) |
+| Injection (8 bytes) | VMM; hv zeroes it when it takes the event, as the dispatch starts | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format (`HvX64PendingInterruptionRegister`: pending, type `HV_X64_PENDING_INTERRUPT` or `HV_X64_PENDING_NMI`, vector), as `virt_whp` injects ExtINT; hv takes it as `AssertInterrupt` would (§5) |
+| `immediate_exit` (1 byte) | VMM, at any time (the kick signal handler) | hvdrv | Return `-EINTR` instead of dispatching (§4) |
+| Interrupt-window request (1 byte) | VMM | hv | 0 or 1. 1: exit with an interruption-deliverable message once the VP can take an external interrupt of the class in the interrupt priority |
+| NMI-window request (1 byte) | VMM | hv | The same for NMIs |
+| Interrupt priority (1 byte) | VMM | hv | The waiting interrupt's priority class, its vector's high 4 bits, as the TLFS deliverability notification's `InterruptPriority`: the window opens once `RFLAGS.IF = 1`, with no interrupt shadow, no pending interruption or event, and CR8 below the class. Class 0 skips the CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
+
+The rest of the page is reserved: the VMM leaves it zero, and hv doesn't read it. A window request
+above 1, a class above 15, or a malformed injection fails `DispatchVp` with `INVALID_PARAMETER`.
+Exceptions that the instruction emulator raises (`#GP`, `#UD`, `#PF` with its address) go through
+`SetVpRegisters` with `PendingEvent0` only, because ABI v0 has no pending event 1: an exception
+event fits in the first register (the vector, the error code, and the `#PF` address as its
+parameter), and `virt_mshv`'s `inject_pending_event` writes zero to `PendingEvent1` for it. So the
+injection field only carries interrupts and NMIs.
+
+**Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (`HvX64RegisterPage` in
+`vm/hv1/hvdef/src/lib.rs`), which `virt_mshv` already consumes.
+
+| Fields | hv writes on every exit | The VMM may change |
+|---|---|---|
+| Version, valid flag | yes | no |
+| RAX–R15 in architectural order | yes | yes, with the general-purpose dirty bit |
+| RIP | yes | yes, with the instruction-pointer dirty bit |
+| RFLAGS | yes | yes, with the flags dirty bit |
+| XMM0–XMM5 | yes | yes, with the XMM dirty bit |
+| ES, CS, SS, DS, FS, GS | yes | yes, with the segments dirty bit |
+| CR0, CR3, CR4, CR8, EFER, DR7 | yes | no: use `SetVpRegisters` |
+| Pending interruption, interrupt state, emulation hints | yes | no |
+
+- The dirty fields are values that the VMM set but hv hasn't taken yet:
+  - the reads (`GetVpRegisters`, `GetVpState`, `TranslateGva`) see them in place of hv's copy,
+    without validating them or clearing their bits;
+  - `SetVpRegisters`, `SetVpState`, and `DispatchVp` set them too, before the call's own values,
+    which win. They validate them as `SetVpRegisters` would, and clear the bits on success;
+  - a reserved dirty bit fails every one of these calls with `INVALID_PARAMETER`.
+- hv rewrites the page at every exit and whenever a call changes the VP's state, so a later dirty
+  bit can't bring back a value that a call replaced: after INIT's `SetVpRegisters`, the segments
+  that SIPI dirties sit next to the reset ones.
+- The page has no pending-event field. The VMM sets pending events only through `SetVpRegisters`
+  (the emulator's exceptions, above), and hv delivers them at the next entry, so the VMM knows
+  whether one is pending from what it set since the last dispatch.
+- The page holds what the VMM needs to complete most exits without a hypercall: the instruction
+  emulator's general registers and segments, the paging state for its GVA walks (§10), the
+  injection readiness inputs (§5), and the registers of the hypercall ABI, including XMM0–XMM5 for
+  fast hypercalls. An instruction that uses XMM6–XMM15 reaches them through `Get/SetVpRegisters`,
+  as `virt_mshv`'s emulator support does, and so do the exceptions that the emulator raises (page 0,
+  above).
+- Only the VP's thread touches the run page, and only between dispatches, except for
+  `immediate_exit`.
+
+## 8. Exit messages
+
+**Handled in hv** (PLAN §4.6), never forwarded:
+- CPUID (from the VP's CPUID policy), XSETBV, CR accesses, and the MSRs that hv owns;
+- external interrupts, the preemption timer, and the interrupt windows that hv opens for its own
+  (re-)injections;
+- VMX instructions, and MONITOR and MWAIT under nested VMX, where their exits are forced on and
+  the child's CPUID hides them: hv injects `#UD`;
+- `#AC` and `#DB`, which hv always intercepts, whatever the VMM configures, and reflects into the
+  child. Without the intercept, a child that makes delivering one of them raise it again hangs
+  the CPU in a loop with no exit (CVE-2015-5307, CVE-2015-8104); KVM intercepts both for the
+  same reason.
+
+**Forwarded to the VMM** as TLFS messages. Every intercept message starts with the TLFS intercept
+header: the VP index, the instruction length and CR8, the access type, the execution state (CPL,
+`CR0.PE`, `CR0.AM`, `EFER.LMA`, an interrupted event delivery, the interrupt shadow), CS, RIP,
+and RFLAGS. The invalid-VP-state message is the exception: it has no intercept header.
+
+| Exit | Message type | Payload | VMM action | Completion through the register page |
+|---|---|---|---|---|
+| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
+| MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
+| VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
+| HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
+| Interrupt or NMI window | `X64InterruptionDeliverable` (`8001_0008h`) | whether an interrupt or an NMI can be delivered | §5 | none |
+| Triple fault | `UnrecoverableException` (`8000_0021h`) | none | `VpHaltReason::TripleFault`: OpenVMM resets or stops the VM | none |
+| Invalid VP state | `InvalidVpRegisterValue` (`8000_0020h`) | `HvInvalidVpRegisterMessage`: the VP index and a reserved 32-bit field (8 bytes) | a fatal error | none |
+
+- For I/O, MSR, and VMCALL intercepts, RIP and the instruction length identify the instruction,
+  and the VMM moves RIP past it only when the instruction completes: not when it raises a fault,
+  not when a `REP` string operation stops early, and not when a hypercall is to run again.
+- A completed instruction also ends the STI or MOV SS interrupt shadow that it ran in: when the
+  RIP dirty bit is set, hv clears both blocking bits before the next entry, so in `sti; out; cli`
+  a pending interrupt arrives before `cli`. Without the RIP dirty bit, hv keeps them.
+- For memory intercepts, hv fetches the instruction bytes with its verified guest page-table
+  walker. The message carries the GVA and GPA, and their flags follow the VMX exit qualification:
+  `gva_valid` when the guest-linear address is valid (bit 7), and `gva_gpa_valid` when the access
+  was to that address's translation (bit 8) rather than to a paging-structure entry during the
+  walk. Only with both does the emulator seed its translation cache from them and skip its own walk,
+  as `virt_mshv`'s `initial_gva_translation` does.
+- An intercept caused by event delivery (the interruption-pending execution-state bit) can't be
+  emulated; OpenVMM treats it as a fatal error.
+- Debug exits for OpenVMM's debugger (`Processor::set_debug_state`) aren't in v0: `virt_hv`
+  reports the debugger as unsupported.
+
+## 9. The HV#1 interface
+
+In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it doesn't offload it:
+
+- hv forwards every VMCALL from a child and the synthetic MSRs (`4000_0000h` and up) to the VMM.
+  hv's own calls (§6) use the same TLFS convention, but only the root makes them.
+  `hv1_emulator` (`vm/hv1/hv1_emulator`) implements the guest OS ID, the hypercall page, the VP
+  index, the reference counter, the reference TSC page, the TSC frequency MSR, the VP assist page
+  (with lazy EOI), and the SynIC MSRs and synthetic timers. The hypercall page it writes contains a
+  `VMCALL` stub, which is why hv must forward VMCALL.
+- `hv1_hypercall` dispatches the hypercalls the VMM implements: `HvPostMessage` and
+  `HvSignalEvent` for VMBus, plus `HvGetVpIndexFromApicId` and `HvRetargetDeviceInterrupt`. Its
+  `X64RegisterIo` implements the calling convention over the register page: the control in RCX,
+  the input and output GPAs in RDX and R8, fast calls in RDX, R8, and XMM0–XMM5, the 32-bit
+  forms when `EFER.LMA` is clear, and RIP past `VMCALL`. Input and output pages go through
+  `GuestMemory`. The header's CPL lets the VMM refuse calls from user mode, as the TLFS requires.
+- The VMM builds the HV#1 CPUID leaves (`hv1_emulator::cpuid::make_hv_cpuid_leaves`) and pushes
+  them with the rest of the child's CPUID (§6). It advertises only what it emulates.
+- SynIC: VMBus posts messages through `virt::synic::Synic::post_message` into per-VP message
+  queues. The VP thread writes them into the guest's SIMP slots (through `GuestMemory`) and raises
+  the SINT through the user-mode APIC (`LocalApicSet::synic_interrupt`); EOM is an MSR write.
+  Monitor-page writes reach the emulator as memory intercepts on a read-only page.
+- Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
+  the host TSC plus a per-partition offset. In hv-abi, that offset is the partition's `TSC_OFFSET`
+  property, which the VMM sets during setup and reads with `GetPartitionProperty`; the `Tsc` state
+  element is the guest TSC's value (the TLFS TSC register), not the offset. Whether writing a VP's
+  TSC also moves the partition's offset, as in Hyper-V, is an open design question for `hv-abi-v0`;
+  if it does, `virt_hv` reads the offset again after every `Tsc` write or restore. With the offset
+  and the TSC frequency (hv's CPUID leaf `4000_0005h`, §6), `virt_hv` derives reference time from
+  `RDTSC` in user mode, and `hv1_emulator` publishes a TSC-backed page. Without it, guests fall
+  back to the reference counter MSR, which exits on every read.
+
+In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
+the APIC MSRs, synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls.
+Their state then moves into `GetVpState`, as in `virt_mshv`.
+
+## 10. Guest memory, GVA translation, and APIC state
+
+**Guest memory.** OpenVMM's `GuestMemory` (`vm/vmcore/guestmem`) reaches child RAM through the
+VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5). Devices, the loader, and
+the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM
+write-back in the EPT, with the child's PAT in effect (IPAT clear), as `docs/abi.md` and
+`docs/architecture/virtualization-interface.md` specify. A child that maps RAM uncacheable or
+write-combining then aliases the VMM's write-back mapping, which stays coherent only on CPUs with
+self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: on a CPU without
+it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
+RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
+pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
+ROM and the monitor page are mapped read-only.
+
+**GVA translation.** The instruction emulator translates GVAs through
+`EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
+- For non-nested guests, `virt_mshv` and `virt_whp` implement it in user mode with
+  `emulate_translate_gva`: a page-table walk over `GuestMemory`, with CR0, CR3, CR4, EFER, RFLAGS,
+  and SS from the register page, that also sets the accessed and dirty bits. `virt_hv` does the
+  same, so emulation needs no hypercall. `virt_kvm` doesn't walk: KVM emulates the MMIO
+  instruction in the kernel and hands OpenVMM a decoded `KVM_EXIT_MMIO`.
+- When the memory intercept says that its GPA is the GVA's translation (`gva_gpa_valid`, §8), the
+  GVA and GPA seed the emulator's translation cache, so most emulations don't walk at all.
+- `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
+  verified walker (`guest-pt-walker`). `virt_hv` switches to it if the user-mode walk turns out to
+  disagree with hv's view.
+
+**APIC state transfer.**
+- Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
+  user-mode APIC (`virt::x86::vp::Apic`: the APIC base, the 64 registers, the auto-EOI bits),
+  and the VMM also holds NMI pending, halted, and wait-for-SIPI. hv holds no APIC state.
+- Stage B: hv owns the APIC. `GetVpState` and `SetVpState` with the `APIC` type (2) transfer the
+  xAPIC register page format (64 registers at a 16-byte stride, `vp::ApicRegisters::as_page`),
+  which is also the VMX virtual-APIC page layout, plus the NMI-pending state. The APIC base is a
+  register, and it's restored first because it selects the APIC mode, as in `virt_mshv`. The
+  timer's current count keeps changing unless partition time is frozen.
+
+## 11. Summary for hv-abi-v0
+
+What OpenVMM needs from hv:
+1. Exit messages and a register page in the TLFS layouts, and TLFS register names for
+   `Get/SetVpRegisters` (owner decision, §2).
+2. A two-page run page per VP, with `immediate_exit`, interrupt and NMI injection, and window
+   requests.
+3. A dispatch in hvdrv that returns `-EINTR` on `immediate_exit` or a pending signal, and loops
+   after exits that only a physical interrupt caused.
+4. Per-VP CPUID, limited to `GetSupportedCpuid`, with the hypervisor leaves owned by the VMM for
+   children.
+5. Unmapping that never fails for whole mappings and returns after the acked shootdown.
+6. Injection that hv validates at entry, re-injection of interrupted events by hv, and windows
+   on request.
+7. In stage A, forwarding of APIC MMIO, `IA32_APIC_BASE`, the x2APIC MSRs, the synthetic MSRs,
+   VMCALL, and HLT; in stage B, hv's vLAPIC and `AssertInterrupt`.
+8. The TSC frequency (leaf `4000_0005h`) and the partition's TSC offset (`TSC_OFFSET`), for
+   reference time.
+
+The calling convention is fixed as well (owner decision, §6): the TLFS control word, with
+time-bounded rep calls that continue when the root executes the same `VMCALL` again.
+
+Costs to expect in stage A: an IPI takes an MSR exit on the sender and a kick to the target; a
+wakeup from HLT costs one cancelled dispatch; every exit copies about 400 bytes of registers into
+the register page. `vlapic-hv` and the M7 fast paths remove the first two.
