@@ -249,4 +249,69 @@ pub open spec fn guest_segments_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGuest)
     &&& g.gdtr_limit >> 16 == 0 && g.idtr_limit >> 16 == 0
 }
 
+/// Whether activity state `activity` allows injecting an event of type `kind` with `vector`
+/// (§29.3.1.5): any event when active; external interrupts, NMIs, debug and machine-check
+/// exceptions, and pending MTF VM exits in the HLT state; NMIs and machine-check exceptions in
+/// the shutdown state; and none in the wait-for-SIPI state.
+pub open spec fn injection_allowed(activity: u32, kind: u64, vector: u64) -> bool {
+    ||| activity == 0
+    ||| activity == 1 && (kind == 0 || kind == 2 || (kind == 3 && (vector == 1 || vector == 18))
+        || (kind == 7 && vector == 0))
+    ||| activity == 2 && (kind == 2 || (kind == 3 && vector == 18))
+}
+
+/// Whether the activity state, the interruptibility state, and the pending debug exceptions
+/// pass the checks of §29.3.1.5, for a VM entry from outside SMM.
+pub open spec fn guest_non_register_state_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGuest) -> bool {
+    let e = c.event as u64;
+    let kind = bits(e, 10, 8);
+    let intr = g.interruptibility as u64;
+    let sti = bit(intr, 0);
+    let mov_ss = bit(intr, 1);
+    let pending = g.pending_debug;
+    &&& g.activity == 0 || (g.activity <= 3 && bit(caps.misc, (5 + g.activity) as u64))
+    &&& g.activity == 1 ==> g.ss.dpl() == 0
+    &&& sti || mov_ss ==> g.activity == 0
+    &&& bit(e, 31) ==> injection_allowed(g.activity, kind, bits(e, 7, 0))
+    &&& intr >> 5 == 0 && !(sti && mov_ss) && (sti ==> bit(g.rflags, 9))
+    &&& bit(e, 31) && (kind == 0 || kind == 2) ==> !sti && !mov_ss
+    &&& !bit(intr, 2)
+    &&& c.virtual_nmis() && c.injects(2) ==> !bit(intr, 3)
+    &&& bit(intr, 4) ==> !mov_ss && caps.sgx
+    &&& pending & (mask(11, 4) | 0xa000 | mask(63, 17)) == 0
+    &&& sti || mov_ss || g.activity == 1 ==> bit(pending, 14) == (bit(g.rflags, 8) && !bit(
+        g.debugctl,
+        1,
+    ))
+    &&& bit(pending, 16) ==> {
+        &&& pending & (mask(11, 0) | mask(15, 13) | mask(63, 17)) == 0 && bit(pending, 12)
+        &&& caps.rtm && !mov_ss
+    }
+}
+
+/// Whether a PAE PDPTE that is present sets no reserved bit: bits 2:1, bits 8:5, and bits
+/// 63:MAXPHYADDR (SDM Vol. 3A §5.4.1). With EPT, a PDPTE holds a guest-physical address, which
+/// TME doesn't narrow.
+pub open spec fn pdpte_ok(caps: VmxCaps, pdpte: u64) -> bool {
+    bit(pdpte, 0) ==> pdpte & (mask(2, 1) | mask(8, 5)) == 0 && pdpte >> caps.maxphyaddr == 0
+}
+
+/// Whether the PDPTE fields pass the checks of §29.3.1.6: with EPT, a VM entry to a guest that
+/// uses PAE paging checks them as MOV to CR3 does.
+pub open spec fn guest_pdptes_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGuest) -> bool {
+    bit(g.cr0, 31) && bit(g.cr4, 5) && !c.ia32e_guest() ==> {
+        &&& pdpte_ok(caps, g.pdpte0) && pdpte_ok(caps, g.pdpte1)
+        &&& pdpte_ok(caps, g.pdpte2) && pdpte_ok(caps, g.pdpte3)
+    }
+}
+
+/// Whether the guest-state area passes the checks of §29.3.1.
+pub open spec fn guest_state_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGuest) -> bool {
+    &&& guest_control_registers_ok(caps, c, g)
+    &&& guest_segments_ok(caps, c, g)
+    &&& guest_rip_rflags_ok(caps, c, g)
+    &&& guest_non_register_state_ok(caps, c, g)
+    &&& guest_pdptes_ok(caps, c, g)
+}
+
 } // verus!
