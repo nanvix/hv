@@ -25,6 +25,8 @@ mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_only)]
+use super::layout::PAGE;
 
 verus! {
 
@@ -115,10 +117,12 @@ pub struct Entry {
 }
 
 /// The state in which the kernel loaded at `kernel` starts, with its boot parameters at
-/// `boot_params`, hv's page tables at `tables`, and hv's GDT at `gdt`.
+/// `boot_params`, hv's page tables at the page-aligned `tables`, which CR3 locates, and hv's GDT
+/// at `gdt`.
 pub fn entry(kernel: u64, boot_params: u64, tables: u64, gdt: u64) -> (e: Entry)
     requires
         kernel + ENTRY_64 <= u64::MAX,
+        tables % PAGE == 0,
     ensures
         e == spec::entry(kernel, boot_params, tables, gdt),
 {
@@ -192,12 +196,13 @@ fn region(high: u64, p: usize) -> (r: u64)
 }
 
 /// Writes the page tables at `off` in `b`, whose [`TABLES_SIZE`] bytes there are zeros and lie
-/// at the physical address `phys`: they map the first 4 GiB and the 1 GiB regions of `window`,
-/// the kernel's window, to themselves.
+/// at the page-aligned physical address `phys`, as the processor finds paging structures: they
+/// map the first 4 GiB and the 1 GiB regions of `window`, the kernel's window, to themselves.
 pub fn write_tables(b: &mut [u8], off: usize, phys: u64, window: Span)
     requires
         off + TABLES_SIZE <= old(b).len(),
         forall|i: int| off <= i < off + TABLES_SIZE ==> #[trigger] old(b)@[i] == 0,
+        phys % PAGE == 0,
         phys + TABLES_SIZE <= END_4G,
         spec::window(window),
     ensures
