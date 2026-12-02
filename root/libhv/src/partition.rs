@@ -5,10 +5,14 @@
 
 use std::sync::Arc;
 
+use hv_abi::hypercall::CallCode;
 use hv_abi::memory::Access;
-use hv_abi::partition::PartitionId;
+use hv_abi::partition::{
+    GetPropertyInput, PartitionId, Property, PropertyOutput, SetPropertyInput,
+};
 use hvdrv_uapi as uapi;
 
+use crate::hvcall::{bytes, bytes_mut, hvcall};
 use crate::{Device, Error, Ioctl, Result, Vp};
 
 /// A child partition of the device's. It starts in setup, in which the VMM sets its properties,
@@ -59,6 +63,42 @@ impl Partition {
     /// page. The VP keeps the device open; deleting the partition deletes it too.
     pub fn create_vp(&self, index: u32) -> Result<Vp> {
         Vp::create(&self.device, self.id, index)
+    }
+
+    /// Reads a property, such as the TSC offset, which a write of any VP's TSC register also
+    /// sets.
+    pub fn property(&self, property: Property) -> Result<u64> {
+        let input = GetPropertyInput {
+            partition: self.id,
+            property,
+            reserved: 0,
+        };
+        let mut output = PropertyOutput { value: 0 };
+        let (name, code) = ("GET_PARTITION_PROPERTY", CallCode::GET_PARTITION_PROPERTY);
+        // SAFETY: Reading a property changes no VP's state.
+        unsafe {
+            hvcall(
+                &*self.device,
+                name,
+                code,
+                bytes(&input),
+                bytes_mut(&mut output),
+            )
+        }?;
+        Ok(output.value)
+    }
+
+    /// Writes a property during setup.
+    pub fn set_property(&self, property: Property, value: u64) -> Result<()> {
+        let input = SetPropertyInput {
+            partition: self.id,
+            property,
+            reserved: 0,
+            value,
+        };
+        let (name, code) = ("SET_PARTITION_PROPERTY", CallCode::SET_PARTITION_PROPERTY);
+        // SAFETY: A property isn't in a VP's run page.
+        unsafe { hvcall(&*self.device, name, code, bytes(&input), &mut []) }
     }
 
     /// Maps `size` bytes of the caller's memory at `user_address` to the guest-physical range at

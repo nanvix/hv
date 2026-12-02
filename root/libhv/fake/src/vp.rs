@@ -1,14 +1,21 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! VPs and their run pages, and what a VP's runs do, which the tests script.
+//! VPs and their run pages, registers, and state, and what a VP's runs do, which the tests
+//! script.
 
 use std::alloc::{self, Layout};
-use std::collections::VecDeque;
-use std::ptr::NonNull;
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+use std::ptr::{self, NonNull};
+use std::slice;
 
 use libhv::RunPage;
+use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{Message, MessageHeader, MessageType, PAYLOAD_SIZE};
+use libhv::uapi;
+
+use crate::fail;
 
 /// What a VP does in one run: it changes the run page, as hv does when the VP exits.
 pub(crate) type Run = Box<dyn FnOnce(&mut RunPage) + Send>;
@@ -17,6 +24,10 @@ pub(crate) struct Vp {
     pub(crate) run_page: RunPagePtr,
     /// What the VP's next runs do, first to last.
     pub(crate) runs: VecDeque<Run>,
+    /// The registers that libhv set, by name.
+    pub(crate) registers: BTreeMap<u32, u128>,
+    /// The state that libhv set, by type.
+    states: BTreeMap<u32, Vec<u8>>,
 }
 
 impl Vp {
@@ -24,7 +35,29 @@ impl Vp {
         Self {
             run_page,
             runs: VecDeque::new(),
+            registers: BTreeMap::new(),
+            states: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
+        let data = self.states.get(&arg.state).map_or(&[][..], Vec::as_slice);
+        if data.len() as u64 > arg.size {
+            let full = io::ErrorKind::StorageFull;
+            return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
+        }
+        let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
+        // SAFETY: libhv passes a buffer that's valid for writes of its size.
+        unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
+        arg.size = data.len() as u64;
+        Ok(())
+    }
+
+    pub(crate) fn set_state(&mut self, arg: &uapi::VpState) {
+        let buffer = ptr::with_exposed_provenance(arg.buffer as usize);
+        // SAFETY: libhv passes a buffer that's valid for reads of its size.
+        let data = unsafe { slice::from_raw_parts(buffer, arg.size as usize) };
+        self.states.insert(arg.state, data.to_vec());
     }
 }
 

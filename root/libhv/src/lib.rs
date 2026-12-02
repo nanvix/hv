@@ -17,6 +17,7 @@
 mod device;
 mod error;
 mod exit;
+mod hvcall;
 mod partition;
 mod vp;
 
