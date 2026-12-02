@@ -23,7 +23,7 @@ use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, paging, root, tsc, vmx};
+use crate::{apic, idt, mitigation, paging, root, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -109,6 +109,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         unsafe {
             vmx_smoke::run(cpu)
         };
+        mitigation::enumerate(cpu);
         cpu.online.store(true, Ordering::Release);
         #[cfg(feature = "test-shootdown")]
         shootdown_smoke::ap(cpu);

@@ -14,8 +14,13 @@
 //! - VERW, as the last instruction before every entry into a child, on CPUs whose buffers or
 //!   register files can leak to it (MDS, TAA, MMIO stale data, RFDS), when VERW clears them.
 //! - The RSB fill, after every exit from a child, before hv's first return.
-//! - BHI: with BHI_DIS_S where the CPU has it, in the speculation controls that hv runs with,
-//!   or else a clear of the branch history after every exit from a child.
+//! - BHI: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU has it, or else a clear of the
+//!   branch history after every exit from a child, on CPUs that BHI affects.
+//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU has enhanced IBRS: a guest's branch training
+//!   then can't steer hv's indirect branches.
+//!
+//! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
+//! runs with it, can restore it on any CPU.
 
 use vstd::prelude::*;
 
@@ -42,6 +47,9 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
 
+/// IA32_ARCH_CAPABILITIES's IBRS_ALL: the CPU has enhanced IBRS.
+pub const IBRS_ALL: u64 = 1 << 1;
+
 /// IA32_ARCH_CAPABILITIES's SKIP_L1DFL_VMENTRY: a VMM needn't flush L1D before VM entries.
 pub const SKIP_L1DFL_VMENTRY: u64 = 1 << 3;
 
@@ -66,6 +74,12 @@ pub const RFDS_NO: u64 = 1 << 27;
 
 /// IA32_ARCH_CAPABILITIES's RFDS_CLEAR: VERW clears the register files too.
 pub const RFDS_CLEAR: u64 = 1 << 28;
+
+/// IA32_SPEC_CTRL's IBRS: with enhanced IBRS, a guest's branch training can't steer hv.
+pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
+
+/// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
+pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
 /// What a CPU enumerates for its mitigations: CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX,
 /// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist.
@@ -95,6 +109,16 @@ pub struct Mitigations {
     pub verw: bool,
     pub rsb_fill: bool,
     pub bhi: Bhi,
+}
+
+/// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
+/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
+/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecCtrl {
+    pub msr: bool,
+    pub ibrs: bool,
+    pub bhi_dis_s: bool,
 }
 
 impl Enumerated {
@@ -158,6 +182,111 @@ impl Enumerated {
             verw,
             rsb_fill: true,
             bhi,
+        }
+    }
+}
+
+impl SpecCtrl {
+    /// Before any CPU is seen: every feature, as far as anything says.
+    pub const ANY: SpecCtrl = SpecCtrl { msr: true, ibrs: true, bhi_dis_s: true };
+
+    /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
+    /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
+    pub open spec fn admits(self, e: Enumerated) -> bool {
+        &&& self.msr ==> e.leaf7_edx & IBRS_IBPB != 0
+        &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
+        &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
+    }
+
+    /// What the value can hold once CPU `e` is seen too: `e` can hold it, and so can every CPU
+    /// that could hold it before.
+    pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
+        ensures
+            r.msr == (self.msr && e.leaf7_edx & IBRS_IBPB != 0),
+            r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
+            r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
+            r.admits(e),
+            forall|f: Enumerated| self.admits(f) ==> #[trigger] r.admits(f),
+    {
+        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            e.arch_capabilities
+        } else {
+            0
+        };
+        SpecCtrl {
+            msr: self.msr && e.leaf7_edx & IBRS_IBPB != 0,
+            ibrs: self.ibrs && caps & IBRS_ALL != 0,
+            bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
+        }
+    }
+
+    /// Whether CPU `e` can hold hv's value: a CPU that wasn't seen may lack one of its controls,
+    /// and then it must not run guests, since hv's entry and exit would load the value there.
+    pub fn covers(self, e: Enumerated) -> (r: bool)
+        ensures
+            r == self.admits(e),
+    {
+        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            e.arch_capabilities
+        } else {
+            0
+        };
+        (!self.msr || e.leaf7_edx & IBRS_IBPB != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
+        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0)
+    }
+
+    /// hv's IA32_SPEC_CTRL, or `None` if some CPU lacks the MSR, so that hv leaves it alone.
+    pub fn value(self) -> (v: Option<u64>)
+        ensures
+            v == if self.msr {
+                Some(
+                    (if self.ibrs {
+                        SPEC_CTRL_IBRS
+                    } else {
+                        0
+                    }) | (if self.bhi_dis_s {
+                        SPEC_CTRL_BHI_DIS_S
+                    } else {
+                        0
+                    }),
+                )
+            } else {
+                None
+            },
+    {
+        if !self.msr {
+            return None;
+        }
+        let ibrs = if self.ibrs {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        };
+        let bhi = if self.bhi_dis_s {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        };
+        Some(ibrs | bhi)
+    }
+}
+
+impl Mitigations {
+    /// Whether the CPU clears the branch history after every exit from a child, when hv runs with
+    /// IA32_SPEC_CTRL `spec_ctrl`: where BHI affects it and `spec_ctrl` doesn't set BHI_DIS_S.
+    pub fn clears_bhb(self, spec_ctrl: Option<u64>) -> (c: bool)
+        ensures
+            c == match self.bhi {
+                Bhi::None => false,
+                _ => !(spec_ctrl matches Some(v) && v & SPEC_CTRL_BHI_DIS_S != 0),
+            },
+    {
+        match self.bhi {
+            Bhi::None => false,
+            _ => match spec_ctrl {
+                Some(v) => v & SPEC_CTRL_BHI_DIS_S == 0,
+                None => true,
+            },
         }
     }
 }

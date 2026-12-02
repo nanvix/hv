@@ -103,7 +103,6 @@ extern "C" fn handle(frame: &mut Frame) {
 /// Makes hv's NMI handler run with `value` in IA32_SPEC_CTRL, hv's own value, which VMX bring-up
 /// chose. It calls this once, before any CPU first enters a guest, and only on a processor that
 /// has IA32_SPEC_CTRL: all of hv's CPUs use the same value.
-#[allow(dead_code, reason = "vmx-enable's mitigations publish hv's value")]
 pub fn protect_spec_ctrl(value: u64) {
     HV_SPEC_CTRL.store(value, Ordering::Relaxed);
 }
