@@ -237,6 +237,7 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hvdrv` | `root/hvdrv` | The root kernel's driver, and hv's only caller: it hands hv the frames of child RAM, run pages, and deposits, and it runs the VPs. Children trust the root ([threat model](threat-model.md)) | Review; builds without warnings under the kernel's clippy lints, and host unit tests, in every `hvdrv-kmod` build; load tests on the root disk ([hvdrv](hvdrv.md)) |
 
 ### Library specifications
 

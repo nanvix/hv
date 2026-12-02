@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! The root's view of the ACPI tables.
+use super::fadt::spec::targets;
 use super::madt::spec::{filtered, is_copy};
-use super::{AcpiMemory, RootView};
+use super::{APIC_ID_LIMIT, AcpiMemory, COPIES, RootView};
 use crate::bytes::spec::{spec_u32, spec_u64};
 use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
 use crate::rsdp::{Rsdp, V2_LEN};
@@ -61,9 +62,17 @@ pub open spec fn hidden(signature: Seq<u8>) -> bool {
     signature == crate::dmar::SIGNATURE@
 }
 
+/// The table at `address` is valid, and so are the tables that it points at if it's an FADT.
+pub open spec fn valid<M: AcpiMemory>(mem: &M, address: u64) -> bool {
+    table(mem, address) matches Some(t) && (t.subrange(0, 4) == crate::fadt::SIGNATURE@ ==> targets(
+        mem,
+        t,
+    ))
+}
+
 /// Every address in `addresses` holds a valid table.
 pub open spec fn all_valid<M: AcpiMemory>(mem: &M, addresses: Seq<u64>) -> bool {
-    forall|i: int| 0 <= i < addresses.len() ==> (#[trigger] table(mem, addresses[i])) is Some
+    forall|i: int| 0 <= i < addresses.len() ==> #[trigger] valid(mem, addresses[i])
 }
 
 /// The size of a root table entry: 8 bytes in the XSDT, 4 in the RSDT.
@@ -172,10 +181,8 @@ pub open spec fn root_entries<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>) -
 /// a MADT.
 pub open spec fn resolves<M: AcpiMemory>(mem: &M, madt: u64, addresses: Seq<u64>) -> bool {
     forall|i: int|
-        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || (table(
-            mem,
-            addresses[i],
-        ) is Some && !hidden(signature(mem, addresses[i])) && signature(mem, addresses[i])
+        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || (valid(mem, addresses[i])
+            && !hidden(signature(mem, addresses[i])) && signature(mem, addresses[i])
             != crate::madt::SIGNATURE@)
 }
 
@@ -244,6 +251,30 @@ pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -
     }
 }
 
+/// The size of the table `t`, or 0 for none.
+pub open spec fn size(t: Option<Seq<u8>>) -> int {
+    match t {
+        Some(t) => t.len() as int,
+        None => 0,
+    }
+}
+
+/// How much memory the root's view needs at most for the firmware's RSDP `firmware`: the RSDP's
+/// slot, the MADT, and each root table that the firmware has, with up to 7 bytes of padding.
+pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> int {
+    let xsdt = if xsdt_of(firmware) != 0 {
+        7 + size(table(mem, xsdt_of(firmware)))
+    } else {
+        0
+    };
+    let rsdt = if firmware.rsdt_address != 0 {
+        7 + size(table(mem, firmware.rsdt_address as u64))
+    } else {
+        0
+    };
+    COPIES + size(found(mem, firmware, crate::madt::SIGNATURE@)) + xsdt + rsdt
+}
+
 /// The table at the physical address `address` in `out`, which lies at `base`, by its own `Length`.
 pub open spec fn copy_at(out: Seq<u8>, base: u64, address: u64) -> Seq<u8> {
     let off = address - base;
@@ -281,10 +312,16 @@ pub open spec fn root_copied<M: AcpiMemory>(
     )
 }
 
+/// Device interrupts can reach every root vCPU in `apic_ids` without interrupt remapping.
+pub open spec fn reachable(apic_ids: Seq<u32>) -> bool {
+    forall|i: int| 0 <= i < apic_ids.len() ==> apic_ids[i] < APIC_ID_LIMIT
+}
+
 /// `view` is the root's view of the ACPI tables that the firmware's RSDP at `rsdp` leads to, in the
 /// first `view.len` bytes of `out`, which lies at `base`:
 /// - the root's RSDP at `base`, with the firmware's OEM ID and revision, leading to the copies;
-/// - the copy of the firmware's MADT that lists only the processors in `apic_ids`;
+/// - the copy of the firmware's MADT that lists only the processors in `apic_ids`, which device
+///   interrupts can all reach;
 /// - a copy of each root table that the firmware has, without the tables that the root doesn't
 ///   see, with the MADT copy in place of the MADT, and with every address in it resolving.
 pub open spec fn is_view<M: AcpiMemory>(
@@ -315,6 +352,7 @@ pub open spec fn is_view<M: AcpiMemory>(
                 },
             })
             &&& placed(out, base, view.madt, len)
+            &&& reachable(apic_ids)
             &&& found(mem, firmware, crate::madt::SIGNATURE@) matches Some(madt) && is_copy(
                 madt,
                 apic_ids,
