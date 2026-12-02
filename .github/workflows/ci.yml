@@ -56,6 +56,7 @@ jobs:
   # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
   # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
   boot-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
