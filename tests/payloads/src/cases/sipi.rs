@@ -49,6 +49,16 @@ pub fn run(h: &mut Harness) {
     let bsp = apic::id();
     let cpus = Cpus::new(madt);
     let aps = cpus.ids().iter().filter(|&&id| id != bsp).take(smp::APS);
+    if aps.clone().next().is_none() {
+        h.skip("INIT and SIPI", "the MADT lists no AP");
+        return;
+    }
+    // An AP that didn't finish the smp case may still enter its trampoline, which the pages below
+    // take over.
+    if !(0..aps.clone().count()).all(|index| smp::reached(index, smp::DONE, 0)) {
+        h.skip("INIT and SIPI", "an AP didn't run the cases");
+        return;
+    }
     let (env, boot) = (h.env(), h.boot());
     let pages = Trampoline::new(env, boot).and_then(|first| Some((first.next(env, boot)?, first)));
     let Some((second, first)) = pages else {
@@ -58,38 +68,45 @@ pub fn run(h: &mut Harness) {
         );
         return;
     };
-    let mut probed = false;
     for (index, &id) in aps.enumerate() {
-        // The smp case stopped at the first AP that didn't come online.
-        if smp::reached(index, smp::DONE, 0) {
-            probe(h, index, id, &first, &second);
-            probed = true;
+        if !probe(h, index, id, &first, &second) {
+            h.skip(
+                "the remaining APs",
+                "an AP didn't end up halted, and may still enter a trampoline",
+            );
+            return;
         }
-    }
-    if !probed {
-        h.skip("INIT and SIPI", "no AP ran the cases");
     }
 }
 
 /// Signals the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off.
-fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Trampoline) {
+/// Returns whether it ends up halted again. If not, it may still enter a trampoline, which the next
+/// AP would share.
+fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Trampoline) -> bool {
     second.prepare(index, id);
-    let ignored = second.signal(Sequence::Sipi) && !started(second);
+    let ignored = second.signal(Sequence::Sipi) && quiet(second);
     h.check(format_args!("cpu {id} ignores a SIPI as it halts"), ignored);
+    if !ignored {
+        // The AP may have started, and its mailbox wouldn't tell a later start from that one.
+        return false;
+    }
     let taken = nmi::taken(id);
     // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt.
     let sent = unsafe { apic::send(id, apic::NMI) }.is_ok();
     let nmi = sent && time::wait_for(ONLINE_US, || nmi::taken(id) > taken);
     h.check(format_args!("cpu {id} takes an NMI as it halts"), nmi);
-    let waits = second.signal(Sequence::Init) && !started(second);
+    let waits = second.signal(Sequence::Init) && quiet(second);
     h.check(format_args!("cpu {id} waits for a SIPI after INIT"), waits);
+    if !waits {
+        return false;
+    }
     let restarted = second.signal(Sequence::Sipi) && smp::reached(index, smp::ONLINE, ONLINE_US);
     h.check(
         format_args!("a SIPI then starts cpu {id} at its vector"),
         restarted && second.starts() == 1,
     );
     if !restarted {
-        return;
+        return false;
     }
     smp::park(index);
     check_init_state(h, id, second.init_state(), second.vector());
@@ -103,18 +120,20 @@ fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Tr
         format_args!("Linux's INIT-SIPI-SIPI, with INIT de-assert, restarts cpu {id}"),
         linux,
     );
-    if linux {
-        smp::park(index);
-        h.check(
-            format_args!("Linux's second SIPI doesn't restart cpu {id}"),
-            time::delay(QUIET_US).is_ok() && first.starts() == 1,
-        );
+    if !linux {
+        return false;
     }
+    smp::park(index);
+    h.check(
+        format_args!("Linux's second SIPI doesn't restart cpu {id}"),
+        time::delay(QUIET_US).is_ok() && first.starts() == 1,
+    );
+    true
 }
 
-/// Whether an AP enters `trampoline` soon.
-fn started(trampoline: &Trampoline) -> bool {
-    time::wait_for(QUIET_US, || trampoline.starts() > 0)
+/// Whether no AP enters `trampoline` during a wait, which the PM timer must time.
+fn quiet(trampoline: &Trampoline) -> bool {
+    time::delay(QUIET_US).is_ok() && trampoline.starts() == 0
 }
 
 /// Checks the state that INIT left in the AP with the x2APIC ID `id`, which a SIPI with `vector`
