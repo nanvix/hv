@@ -56,6 +56,16 @@ flowchart LR
 On machines without a serial port, diagnostics come from the GOP console, the log ring, and the persistent log
 region.
 
+## Records and the log ring
+
+Each record is one line of text: `hv: <message>`, with the level after the prefix for every level but `info`.
+The levels are error, warning, info, debug, and trace, and the log level in `hv.toml` drops the more verbose
+records. Every record goes to every console and to the log ring.
+
+The log ring holds a byte stream, not a table of records. It keeps the stream's last 64 KiB, overwriting the
+oldest bytes, and counts every byte ever written, so a reader that asks for bytes the ring no longer holds learns
+how many it missed. Writes to the ring are verified: afterwards, the ring holds exactly the stream's last bytes.
+
 ## Trust
 
 The serial and GOP drivers are output-only and part of the trusted base ([verification](verification.md)). hv
@@ -72,7 +82,6 @@ ring leaves hv only through `LogRead`, which goes through the verified hypercall
 
 ## Open points
 
-- The log record format and the ring's overflow policy (`hv-early`, `crash-diagnostics`).
 - Where the persistent region lives, and what reads it after a reboot (`crash-diagnostics`).
 - The NMI-based hv watchdog and the machine-check policy (`crash-diagnostics`).
 - Serial consoles on the bare-metal test machine, and whether hv then owns a port there (bare-metal bring-up).
