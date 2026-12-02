@@ -267,17 +267,28 @@ pub open spec fn dma_allows(perms: Perms, kind: DmaKind) -> bool {
     }
 }
 
+/// The outcome of untranslated request `req` through translation `t` of its address: it's
+/// blocked if `t` doesn't permit it or if the translated address is in the interrupt address
+/// range (Table 30: LGN.2, LGN.3, LGN.4).
+pub open spec fn outcome_through(req: DmaRequest, t: SsTranslation) -> DmaOutcome {
+    let pa = t.page | t.size.offset(req.addr);
+    if dma_allows(t.perms, req.kind) && !in_interrupt_range(pa) {
+        DmaOutcome::Access(pa)
+    } else {
+        DmaOutcome::Blocked
+    }
+}
+
 /// The outcome of request `req` from a device with context entry `ctx`, where `t` translates
-/// its address (Table 30: LCT.5, LGN.1.2, LGN.2, LGN.3, LGN.4). An untranslated request to the
-/// interrupt address range doesn't use `t` (§3.15). A translated request bypasses translation and
-/// is allowed only with translation type 01b.
+/// its address (Table 30: LCT.5, LGN.1.2, LGN.4). An untranslated request to the interrupt
+/// address range doesn't use `t` (§3.15). A translated request bypasses translation and is
+/// allowed only with translation type 01b.
 pub open spec fn dma_outcome_with(
     caps: VtdCaps,
     ctx: ContextEntry,
     req: DmaRequest,
     t: Option<SsTranslation>,
 ) -> DmaOutcome {
-    let pa = t->0.page | t->0.size.offset(req.addr);
     if !req.translated && in_interrupt_range(req.addr) {
         DmaOutcome::InterruptRange
     } else if req.translated {
@@ -286,8 +297,8 @@ pub open spec fn dma_outcome_with(
         } else {
             DmaOutcome::Blocked
         }
-    } else if t is Some && dma_allows(t->0.perms, req.kind) && !in_interrupt_range(pa) {
-        DmaOutcome::Access(pa)
+    } else if t is Some {
+        outcome_through(req, t->0)
     } else {
         DmaOutcome::Blocked
     }

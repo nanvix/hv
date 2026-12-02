@@ -181,4 +181,124 @@ pub open spec fn ss_may_cache(
         )
 }
 
+/// An IOTLB entry (§6.2.4, Tables 17 and 18): translation `t` of the input addresses whose bits
+/// above `t.size.shift()` are `prefix`, for requests from `source_id`, tagged with the domain-id
+/// `did` of the context entry that led to it.
+pub struct IotlbCached {
+    pub source_id: u16,
+    pub did: u64,
+    pub prefix: u64,
+    pub t: SsTranslation,
+}
+
+/// The translation caches of a remapping hardware unit.
+pub struct VtdCache {
+    pub context: Set<ContextCached>,
+    pub iotlb: Set<IotlbCached>,
+    pub ss: Set<SsCached>,
+}
+
+/// Whether IOTLB translation `small` may stand for translation `t` of `addr` (§6.2.4.1): it's
+/// `t`, or a fractured translation, which maps the smaller page that contains `addr` to the
+/// corresponding part of `t`'s page with `t`'s permissions.
+pub open spec fn fractures(t: SsTranslation, addr: DmaAddr, small: SsTranslation) -> bool {
+    &&& small.size.shift() <= t.size.shift() && small.perms == t.perms
+    &&& small.page == (t.page | t.size.offset(addr)) & mask(63, small.size.shift())
+}
+
+/// Whether the hardware may cache IOTLB entry `e` (§6.2.4.1): with a context entry that it may
+/// use for requests from `e.source_id`, it may translate some address outside the interrupt
+/// address range in the page of `e` to a translation that `e.t` may stand for, and `e` is tagged
+/// with that context entry's domain-id. A fill may happen at any time.
+pub open spec fn iotlb_may_cache(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    cache: VtdCache,
+    e: IotlbCached,
+) -> bool {
+    exists|ctx: ContextEntry, addr: DmaAddr, t: SsTranslation| #[trigger]
+        ss_may_translate(mem, caps, cache.ss, ctx, addr, Some(t)) && {
+            &&& context_may_use(mem, caps, rta, cache.context, e.source_id, ctx)
+            &&& e.did == context_did(ctx) && !in_interrupt_range(addr)
+            &&& e.prefix == addr >> e.t.size.shift() && fractures(t, addr, e.t)
+        }
+}
+
+/// Whether IOTLB entry `e` is tagged with `source_id` and covers `addr`, so that the hardware
+/// may use it for a request from `source_id` to `addr` instead of the context entry and the
+/// paging structures (§6.2.4.1, §6.2.7).
+pub open spec fn iotlb_usable_for(e: IotlbCached, source_id: u16, addr: DmaAddr) -> bool {
+    e.source_id == source_id && e.prefix == addr >> e.t.size.shift()
+}
+
+/// Whether outcome `o` accesses the frame that contains `pa`.
+pub open spec fn accesses_frame(o: DmaOutcome, pa: PhysAddr) -> bool {
+    o is Access && frame_number(o->0) == frame_number(pa)
+}
+
+/// Whether request `req` may access the frame that contains `pa`, with the tags of domain-id
+/// `did`, when the remapping unit has the root table at `rta` and caches `cache` (§6.2.7):
+/// through a context entry that the hardware may use and a translation that it may compute,
+/// or, for an untranslated request, through a usable IOTLB entry. An untranslated request to
+/// the interrupt address range never accesses memory (§3.15).
+pub open spec fn dma_may_access(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    cache: VtdCache,
+    req: DmaRequest,
+    did: u64,
+    pa: PhysAddr,
+) -> bool {
+    &&& req.translated || !in_interrupt_range(req.addr)
+    &&& {
+        ||| exists|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+            ss_may_translate(mem, caps, cache.ss, ctx, req.addr, t) && {
+                &&& context_may_use(mem, caps, rta, cache.context, req.source_id, ctx)
+                &&& did == context_did(ctx)
+                &&& accesses_frame(dma_outcome_with(caps, ctx, req, t), pa)
+            }
+        ||| exists|e: IotlbCached| #[trigger]
+            cache.iotlb.contains(e) && {
+                &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+                &&& did == e.did && accesses_frame(outcome_through(req, e.t), pa)
+            }
+    }
+}
+
+/// Whether `post` is `pre` with one entry added that the hardware may cache; it may do so at
+/// any time.
+pub open spec fn vtd_fill(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    pre: VtdCache,
+    post: VtdCache,
+) -> bool {
+    ||| exists|c: ContextCached| #[trigger]
+        context_may_cache(mem, caps, rta, c) && post == VtdCache {
+            context: pre.context.insert(c),
+            ..pre
+        }
+    ||| exists|e: IotlbCached| #[trigger]
+        iotlb_may_cache(mem, caps, rta, pre, e) && post == VtdCache {
+            iotlb: pre.iotlb.insert(e),
+            ..pre
+        }
+    ||| exists|c: SsCached| #[trigger]
+        ss_may_cache(mem, caps, rta, pre.context, pre.ss, c) && post == VtdCache {
+            ss: pre.ss.insert(c),
+            ..pre
+        }
+}
+
+/// Whether `post` keeps only entries that `pre` caches: the hardware may evict any entry at any
+/// time (§6.2.4, §6.2.5.5).
+pub open spec fn vtd_evicts(pre: VtdCache, post: VtdCache) -> bool {
+    &&& post.context.subset_of(pre.context)
+    &&& post.iotlb.subset_of(pre.iotlb)
+    &&& post.ss.subset_of(pre.ss)
+}
+
 } // verus!
