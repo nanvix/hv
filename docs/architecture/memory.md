@@ -107,12 +107,24 @@ sequenceDiagram
 
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
-  contiguous range of root frames at a 2 MiB-aligned GPA, as one 2 MiB page of the child's EPT. `hvdrv` sets the
-  flag where its pinned memory is 2 MiB contiguous, and maps the rest with 4 KiB reps.
+  contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or
+  a table of 4 KiB entries on CPUs affected by iTLB multihit (below). `hvdrv` sets the flag where its pinned memory
+  is 2 MiB contiguous, and maps the rest with 4 KiB reps.
 - hv maps, protects, and unmaps a large page whole, so it never splits one, and unmapping never needs memory. With
   the flag, each unmap or protect rep covers a whole 2 MiB page, and an unmap clears it however it was mapped. An
   unmap or protect rep without the flag on a page inside a large mapping fails with `INVALID_PARAMETER`, since it
   would split it.
+- On CPUs affected by iTLB multihit (CVE-2018-12207), a child can change the size of a code page in its own page
+  tables so that an instruction fetch hits two entries of the instruction TLB, and the processor then takes a
+  machine check that can lock it up. A CPU is affected unless it enumerates PSCHANGE_MC_NO, bit 6 of
+  `IA32_ARCH_CAPABILITIES`; one without that MSR (CPUID.(7,0):EDX[29] clear) counts as affected. There, hv backs
+  each large mapping with one table of 512 4 KiB EPT entries, each with the mapping's rights, instead of a 2 MiB
+  leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. Both backings give the same
+  view, and the mapping stays one whole unit to the ABI, so only TLB reach changes. Unmapping a table-backed mapping
+  frees its table, so unmapping still never needs memory, but a large map on an affected CPU may need a pool frame
+  for the table, and fails with `INSUFFICIENT_MEMORY` without one, as any map that needs metadata does. The root's
+  identity EPT keeps its large pages on every CPU, since the root is trusted for availability
+  ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
 
 ## Unmap and TLB shootdown
 
