@@ -57,9 +57,23 @@ impl Pool {
     }
 
     fn child(&mut self, guest_pat: bool) -> Result<ChildEpt<DirectMem>, NoMemory> {
+        self.child_with(guest_pat, true)
+    }
+
+    /// A child whose large pages are tables of 4 KiB leaves, as on processors without
+    /// PSCHANGE_MC_NO.
+    fn child_without_large_leaves(&mut self) -> Result<ChildEpt<DirectMem>, NoMemory> {
+        self.child_with(true, false)
+    }
+
+    fn child_with(
+        &mut self,
+        guest_pat: bool,
+        large_leaves: bool,
+    ) -> Result<ChildEpt<DirectMem>, NoMemory> {
         // SAFETY: the pool hands out only the buffer's frames, which the tables alone use.
         let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
-        ChildEpt::new(mem, self, MAXPHYADDR, guest_pat)
+        ChildEpt::new(mem, self, MAXPHYADDR, guest_pat, large_leaves)
     }
 
     /// The number of frames that tables hold.
@@ -200,6 +214,87 @@ fn a_large_page_maps_512_frames_with_one_leaf() {
     let leaf = ept.table.lookup(0x23_4567).unwrap();
     assert_eq!((leaf.addr, leaf.level), (0x40_0000, 2));
     assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, false));
+    assert!(leaf.attrs.mark);
+}
+
+#[test]
+fn without_large_leaves_a_large_page_is_a_table_of_4k_leaves() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child_without_large_leaves().unwrap();
+    ept.map_large(&mut pool, 512, 0x400, RW).unwrap();
+    assert_eq!(pool.used(), 4);
+    assert_eq!(ept.lookup(512), Some((0x400, RW)));
+    assert_eq!(ept.lookup(1023), Some((0x5ff, RW)));
+    assert_eq!((ept.lookup(511), ept.lookup(1024)), (None, None));
+    assert_eq!(
+        (ept.large_base(700), ept.large_base(511)),
+        (Some(512), None)
+    );
+    assert!(ept.maps_any(512) && !ept.maps_any(1024));
+    for gfn in [512, 700, 1023] {
+        let leaf = ept.table.lookup(gfn * 0x1000).unwrap();
+        assert_eq!((leaf.addr, leaf.level), ((0x400 + gfn - 512) * 0x1000, 1));
+        assert!(leaf.attrs.mark && !leaf.attrs.execute);
+    }
+}
+
+#[test]
+fn without_large_leaves_unmap_large_gives_back_the_table() {
+    let mut pool = Pool::new(5);
+    let mut ept = pool.child_without_large_leaves().unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
+    assert_eq!(pool.used(), 5);
+    assert_eq!(ept.unmap_large(&mut pool, 0), None);
+    assert_eq!(ept.unmap_large(&mut pool, 513), None);
+    assert_eq!(ept.unmap_large(&mut pool, 512), Some(0x400));
+    assert_eq!(
+        (ept.lookup(600), ept.large_base(600), pool.used()),
+        (None, None, 4)
+    );
+    assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    ept.unmap(&mut pool, 0).unwrap();
+    assert!(ept.is_empty());
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn without_large_leaves_protect_large_changes_every_leaf() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child_without_large_leaves().unwrap();
+    ept.map_large(&mut pool, 0, 0x200, RWX).unwrap();
+    ept.protect_large(0, R);
+    for gfn in [0, 3, 511] {
+        assert_eq!(ept.lookup(gfn), Some((0x200 + gfn, R)));
+    }
+    assert_eq!((ept.large_base(3), pool.used()), (Some(0), 4));
+}
+
+#[test]
+fn without_large_leaves_map_large_needs_one_more_table() {
+    let mut pool = Pool::new(3);
+    let mut ept = pool.child_without_large_leaves().unwrap();
+    assert_eq!(ept.map_large(&mut pool, 0, 0x200, RW), Err(NoMemory));
+    assert_eq!(
+        (ept.lookup(0), ept.large_base(0), pool.used()),
+        (None, None, 1)
+    );
+}
+
+#[test]
+fn contiguous_4k_pages_are_not_a_large_page() {
+    for large_leaves in [true, false] {
+        let mut pool = Pool::new(4);
+        let mut ept = pool.child_with(true, large_leaves).unwrap();
+        for k in 0..512 {
+            ept.map(&mut pool, 512 + k, 0x400 + k, RW).unwrap();
+        }
+        assert_eq!(ept.large_base(512), None);
+        assert_eq!(ept.unmap_large(&mut pool, 512), None);
+        assert_eq!(ept.lookup(1023), Some((0x5ff, RW)));
+        assert!(!ept.table.lookup(0x20_0000).unwrap().attrs.mark);
+    }
 }
 
 #[test]
