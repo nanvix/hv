@@ -277,8 +277,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             info!("root vCPU {index}: INIT");
             interrupted = None;
         }
+        let waiting = block.activity() == Activity::WaitForSipi;
         match signal::apply(&mut block, &mut local, bsp, pending, signature) {
-            signal::Next::Enter => {}
+            signal::Next::Enter => {
+                if pending.sipi.is_some() && (pending.init || waiting) {
+                    started(index, &block);
+                }
+            }
             signal::Next::Park => {
                 if latch::park(latch, &mut block, &mut local, bsp, signature, &sipi::Spin)
                     == signal::Next::Reset
@@ -288,10 +293,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 // A vCPU that waits for a SIPI drops the NMIs that reach it.
                 local.nmi = false;
                 NMIS[index].store(false, Ordering::Relaxed);
-                info!(
-                    "root vCPU {index}: SIPI to {:04X}:0000",
-                    block.reg(Reg::Selector(Segment::Cs))
-                );
+                started(index, &block);
                 continue;
             }
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
@@ -399,6 +401,14 @@ fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
 /// Resets the platform after the root vCPU on the CPU with index `index` failed as `why` says.
 fn reset(index: usize, why: &str) -> ! {
     stop::fatal(|| error!("root vCPU {index}: {why}: resetting"))
+}
+
+/// Logs where a SIPI started the root vCPU of `block`, on the CPU with index `index`.
+fn started(index: usize, block: &Block) {
+    info!(
+        "root vCPU {index}: SIPI to {:04X}:0000",
+        block.reg(Reg::Selector(Segment::Cs))
+    );
 }
 
 /// Whether hv runs under a hypervisor (CPUID.01H:ECX\[31\]), as in the QEMU runs.
