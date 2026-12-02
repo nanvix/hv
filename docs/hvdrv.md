@@ -3,9 +3,9 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-and memory ioctls, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
-describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
-[root-side software](architecture/root-software.md) its place in the root.
+and memory ioctls, `CREATE_VP` and `DELETE_VP`, and `HVCALL`: the rest of its interface comes with the next steps of
+`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
+that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -124,7 +124,9 @@ show host frame numbers.
 
 **VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
 returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-run_page_offset)`. The mapping can't be executable, and it keeps the pages after the VP is deleted. `RUN_VP` runs the
+run_page_offset)`. Each run page has its own offset in the file, and a mapping must be shared and cover the whole run
+page (`EINVAL`). The mapping can't be executable, it isn't inherited across `fork`, and it keeps the pages after the
+VP is deleted. `DELETE_VP` fails with `EBUSY` while a thread runs the VP. `RUN_VP` runs the
 VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks
 `immediate_exit`, pending signals, and rescheduling, marks the CPU as running a child, and dispatches the VP. When hv
 returns, it re-enables interrupts, which takes the interrupt that ended the run, and preemption. It returns 0 when an

@@ -1,0 +1,162 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VPs (docs/hvdrv.md, "VPs and the run loop"): what hvdrv tracks of each VP of a partition's, and
+//! its run page, which the VMM maps.
+
+use core::{
+    mem::ManuallyDrop,
+    sync::atomic::{AtomicU8, Ordering},
+};
+
+use kernel::{
+    mm::virt::{VmaNew, flags},
+    page::{PAGE_SIZE, Page},
+    prelude::*,
+    sync::Arc,
+};
+
+use crate::{
+    hv_abi::{
+        hypercall::{CallCode, Status},
+        partition::PartitionId,
+        vp::{CreateVpInput, VpIndex},
+    },
+    hypercall::{self, Pages},
+    partition::Partition,
+    uapi,
+};
+
+/// hv doesn't have the VP yet, or anymore: hvdrv owns its run page alone.
+const OFF: u8 = 0;
+/// hv has the VP, which no thread runs.
+const IDLE: u8 = 1;
+/// A thread runs the VP, or deletes it.
+const BUSY: u8 = 2;
+
+/// A VP of a partition's, and its run page: the two pages that hv's `CreateVp` registers.
+pub(crate) struct Vp {
+    pub(crate) index: VpIndex,
+    /// Where the VMM maps the run page: an `mmap` offset in pages, unique in the file.
+    pub(crate) offset: u64,
+    /// The control page and the register page. hvdrv frees them only once hv has released them;
+    /// a mapping of the VMM's keeps them until it goes.
+    run_page: ManuallyDrop<[Page; 2]>,
+    state: AtomicU8,
+}
+
+impl Vp {
+    /// Deletes the VP from `partition`, unless a thread runs it (`EBUSY`). Returns the status of
+    /// `DeleteVp`.
+    fn delete(&self, partition: PartitionId) -> Result<Status> {
+        self.state
+            .compare_exchange(IDLE, BUSY, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| EBUSY)?;
+        let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
+        let state = if status == Status::SUCCESS { OFF } else { IDLE };
+        self.state.store(state, Ordering::Release);
+        Ok(status)
+    }
+
+    /// Maps the run page into `vma`, which must be shared, as large as the run page, and not
+    /// executable.
+    pub(crate) fn map(&self, vma: &VmaNew) -> Result {
+        let shared = vma.flags() & flags::SHARED != 0;
+        if vma.end() - vma.start() != uapi::RUN_PAGE_SIZE || !shared {
+            return Err(EINVAL);
+        }
+        vma.try_clear_mayexec()?;
+        vma.set_dontexpand();
+        vma.set_dontcopy();
+        vma.set_dontdump();
+        let vma = vma.set_mixedmap();
+        let addresses = (vma.start()..).step_by(PAGE_SIZE);
+        for (address, page) in addresses.zip(self.run_page.iter()) {
+            vma.vm_insert_page(address, page)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Vp {
+    fn drop(&mut self) {
+        if *self.state.get_mut() != OFF {
+            // hv may still write the run page, so it must never return to the kernel.
+            pr_err!("VP {} keeps its run page, which hv has\n", self.index.0);
+            return;
+        }
+        // SAFETY: hv doesn't have the run page, and this is the last use of it.
+        unsafe { ManuallyDrop::drop(&mut self.run_page) };
+    }
+}
+
+impl Partition {
+    /// `CREATE_VP`: creates VP `index`, with a new run page that the VMM maps at `offset` pages.
+    /// Returns the status of `CreateVp`.
+    pub(crate) fn create_vp(&self, index: VpIndex, offset: u64) -> Result<Status> {
+        let page = || Page::alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
+        let vp = Vp {
+            index,
+            offset,
+            run_page: ManuallyDrop::new([page()?, page()?]),
+            state: AtomicU8::new(OFF),
+        };
+        let input = CreateVpInput {
+            partition: self.id,
+            vp: index,
+            flags: 0,
+            run_page: vp.run_page.each_ref().map(hypercall::frame),
+        };
+        let vp = Arc::new(vp, GFP_KERNEL)?;
+        let call = Pages::new()?;
+        call.write(0, &input)?;
+        let mut vps = self.vps.lock();
+        // The VP's slot comes first, so that hvdrv tracks every VP that hv creates.
+        vps.reserve(1, GFP_KERNEL)?;
+        let status = self
+            .deposits
+            .call(&self.deposited, || call.simple(CallCode::CREATE_VP));
+        if status == Status::SUCCESS {
+            vp.state.store(IDLE, Ordering::Release);
+            vps.push(vp, GFP_KERNEL)?;
+        }
+        Ok(status)
+    }
+
+    /// `DELETE_VP`: deletes VP `index`, unless a thread runs it (`EBUSY`). Returns the status of
+    /// `DeleteVp`.
+    pub(crate) fn delete_vp(&self, index: VpIndex) -> Result<Status> {
+        let mut vps = self.vps.lock();
+        let position = vps.iter().position(|vp| vp.index == index).ok_or(ENOENT)?;
+        let status = vps[position].delete(self.id)?;
+        if status == Status::SUCCESS {
+            vps.remove(position)?;
+        }
+        Ok(status)
+    }
+
+    /// Deletes every VP, for the partition's teardown. Returns false if hv keeps one, which its
+    /// ABI doesn't allow.
+    pub(crate) fn delete_vps(&self) -> bool {
+        let mut vps = self.vps.lock();
+        let mut deleted = true;
+        for vp in vps.drain_all() {
+            if let Ok(Status::SUCCESS) = vp.delete(self.id) {
+                continue;
+            }
+            pr_err!(
+                "can't delete VP {} of partition {}\n",
+                vp.index.0,
+                self.id.0
+            );
+            deleted = false;
+        }
+        deleted
+    }
+
+    /// The VP whose run page the VMM maps at `offset` pages, if it's this partition's.
+    pub(crate) fn vp_at(&self, offset: u64) -> Option<Arc<Vp>> {
+        let vps = self.vps.lock();
+        vps.iter().find(|vp| vp.offset == offset).cloned()
+    }
+}

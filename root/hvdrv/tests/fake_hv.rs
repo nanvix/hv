@@ -11,6 +11,7 @@ pub(crate) use core::arch::x86_64::CpuidResult;
 use core::{
     cell::UnsafeCell,
     hint,
+    mem::offset_of,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -31,6 +32,8 @@ use crate::hv_abi::{
         CreatePartitionInput, CreatePartitionOutput, GetPropertyInput, PartitionId, Property,
         PropertyOutput, SetPropertyInput,
     },
+    run_page::RegisterPage,
+    vp::CreateVpInput,
 };
 
 /// The most VPs that a partition can have.
@@ -53,6 +56,11 @@ const CHUNK_PAGES: usize = LARGE_PAGE_PAGES as usize;
 const CHUNKS: usize = GUEST_PAGES / CHUNK_PAGES;
 /// The pool frames of the table that a chunk needs while it holds 4 KiB mappings.
 const TABLE_FRAMES: usize = 16;
+/// The pool frames that a VP's metadata takes.
+const VP_FRAMES: usize = 8;
+/// A new VP's RIP and RFLAGS, as its reset state has them.
+const RESET_RIP: u64 = 0xfff0;
+const RESET_RFLAGS: u64 = 2;
 /// The fake hv's log.
 const LOG: &[u8] = b"fake hv\n";
 
@@ -102,7 +110,9 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
             }
         }
         CallCode::DELETE_PARTITION => match hv.partition(input) {
-            Some(slot) if slot.mapped() > 0 => Status::OBJECT_IN_USE,
+            Some(slot) if slot.mapped() > 0 || slot.vps.iter().any(Option::is_some) => {
+                Status::OBJECT_IN_USE
+            }
             Some(slot) => {
                 *slot = Partition::FREE;
                 hv.pool.used -= PARTITION_FRAMES;
@@ -110,6 +120,12 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
             }
             None => Status::INVALID_PARTITION_ID,
         },
+        CallCode::CREATE_VP => {
+            // SAFETY: The caller vouches for the input page.
+            let request: CreateVpInput = unsafe { read(input) };
+            hv.create_vp(request)
+        }
+        CallCode::DELETE_VP => hv.delete_vp(input, output),
         CallCode::FINALIZE_PARTITION => match hv.partition(input) {
             Some(slot) if slot.finalized => Status::INVALID_PARTITION_STATE,
             Some(slot) => {
@@ -302,6 +318,8 @@ struct Partition {
     large: [bool; CHUNKS],
     /// How many 4 KiB mappings each chunk holds: a chunk with any has a table.
     small: [u16; CHUNKS],
+    /// Each VP's run page, if the VP exists.
+    vps: [Option<[u64; 2]>; MAX_VPS as usize],
 }
 
 impl Partition {
@@ -312,6 +330,7 @@ impl Partition {
         frames: [0; GUEST_PAGES],
         large: [false; CHUNKS],
         small: [0; CHUNKS],
+        vps: [None; MAX_VPS as usize],
     };
 
     fn mapped(&self) -> usize {
@@ -405,6 +424,65 @@ impl State {
         self.partitions
             .iter_mut()
             .find(|slot| id != 0 && slot.id == id)
+    }
+
+    /// `CREATE_VP`: the VP's register page shows its reset state.
+    fn create_vp(&mut self, request: CreateVpInput) -> Status {
+        let id = request.partition.0;
+        let Some(slot) = self
+            .partitions
+            .iter_mut()
+            .find(|slot| id != 0 && slot.id == id)
+        else {
+            return Status::INVALID_PARTITION_ID;
+        };
+        let [control, registers] = request.run_page;
+        if request.flags != 0 || control == registers {
+            return Status::INVALID_PARAMETER;
+        }
+        if slot.finalized {
+            return Status::INVALID_PARTITION_STATE;
+        }
+        let vp = usize::try_from(request.vp.0).ok();
+        let Some(run_page) = vp.and_then(|vp| slot.vps.get_mut(vp)) else {
+            return Status::INVALID_VP_INDEX;
+        };
+        if run_page.is_some() {
+            return Status::OBJECT_IN_USE;
+        }
+        if self.pool.free() < VP_FRAMES {
+            return Status::INSUFFICIENT_MEMORY;
+        }
+        self.pool.used += VP_FRAMES;
+        *run_page = Some(request.run_page);
+        let field = |offset: usize| (registers << 12) + offset as u64;
+        // SAFETY: The register page is root RAM that the call registers.
+        unsafe {
+            write(field(offset_of!(RegisterPage, version)), 1u16);
+            write(field(offset_of!(RegisterPage, is_valid)), 1u8);
+            write(field(offset_of!(RegisterPage, rip)), RESET_RIP);
+            write(field(offset_of!(RegisterPage, rflags)), RESET_RFLAGS);
+        }
+        Status::SUCCESS
+    }
+
+    /// `DELETE_VP`.
+    fn delete_vp(&mut self, partition: u64, vp: u64) -> Status {
+        let found = self
+            .partitions
+            .iter_mut()
+            .find(|slot| partition != 0 && slot.id == partition);
+        let Some(slot) = found else {
+            return Status::INVALID_PARTITION_ID;
+        };
+        match usize::try_from(vp).ok().and_then(|vp| slot.vps.get_mut(vp)) {
+            Some(run_page @ Some(_)) => {
+                *run_page = None;
+                self.pool.used -= VP_FRAMES;
+                Status::SUCCESS
+            }
+            _ => Status::INVALID_VP_INDEX,
+        }
     }
 
     /// `MAP_GPA_PAGES` and `UNMAP_GPA_PAGES`.

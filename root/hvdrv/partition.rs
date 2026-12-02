@@ -19,6 +19,7 @@ use crate::{
     },
     hypercall,
     memory::Region,
+    vp::Vp,
 };
 
 /// A child partition that an open file created. Dropping the last reference tears it down: a
@@ -30,13 +31,16 @@ pub(crate) struct Partition {
     pub(crate) deposits: Arc<Deposits>,
     /// The guest memory that `MAP_GPA` mapped, in no order.
     pub(crate) regions: Pin<KBox<Mutex<KVec<Region>>>>,
+    /// The VPs that `CREATE_VP` created, in no order.
+    pub(crate) vps: Pin<KBox<Mutex<KVec<Arc<Vp>>>>>,
 }
 
 impl Drop for Partition {
     fn drop(&mut self) {
-        // hv deletes only an empty partition, and memory that it may still map stays pinned.
-        if !self.unmap_all() {
-            pr_err!("partition {} keeps memory, so it stays\n", self.id.0);
+        // hv deletes only an empty partition. Memory that it may still map stays pinned, and run
+        // pages that it may still write stay allocated.
+        if !self.unmap_all() || !self.delete_vps() {
+            pr_err!("partition {} keeps memory or VPs, so it stays\n", self.id.0);
             return;
         }
         let (status, _) = hypercall::fast(CallCode::DELETE_PARTITION, self.id.0, 0);
