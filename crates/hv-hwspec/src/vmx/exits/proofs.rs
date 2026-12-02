@@ -64,24 +64,39 @@ pub proof fn lemma_emulated_write_reads_back(mask: u64, owned: u64, value: u64)
     assert((value ^ value) & mask == 0) by (bit_vector);
 }
 
-/// Within `controls_modeled`, "VMCS shadowing", "enable ENCLS exiting", "enable PCONFIG",
-/// "enable VM functions", and "activate tertiary controls" are 0. So VMREAD and VMWRITE always
-/// exit, ENCLS never does, and PCONFIG, VMFUNC, RDMSRLIST, and WRMSRLIST raise #UD.
+/// Within `controls_modeled`, "VMCS shadowing", "enable PCONFIG", "enable VM functions", and
+/// "activate tertiary controls" are 0. So VMREAD and VMWRITE always exit, and PCONFIG, VMFUNC,
+/// RDMSRLIST, and WRMSRLIST raise #UD.
 pub proof fn lemma_modeled_controls_off(c: VmcsControls)
     requires
         controls_modeled(c),
     ensures
         !c.vmcs_shadowing(),
-        !c.encls_exiting(),
         !c.enable_pconfig(),
         !c.enable_vmfunc(),
         !bit(c.proc1 as u64, 17),
 {
     let p1 = c.proc1 as u64;
     let p2 = c.proc2_in_effect();
-    assert(p2 & !0x4619_1ceeu64 == 0 ==> p2 & (1u64 << 13u64) == 0 && p2 & (1u64 << 14u64) == 0
-        && p2 & (1u64 << 15u64) == 0 && p2 & (1u64 << 27u64) == 0) by (bit_vector);
+    assert(p2 & !0x4619_9ceeu64 == 0 ==> p2 & (1u64 << 13u64) == 0 && p2 & (1u64 << 14u64) == 0
+        && p2 & (1u64 << 27u64) == 0) by (bit_vector);
     assert(p1 & !0xffd9_fffeu64 == 0 ==> p1 & (1u64 << 17u64) == 0) by (bit_vector);
+}
+
+/// With "enable ENCLS exiting" and an all-ones ENCLS-exiting bitmap, every leaf of ENCLS causes
+/// a VM exit, so software in VMX non-root operation can't run any of them.
+pub proof fn lemma_encls_all_exit(c: VmcsControls, xss_exiting: u64, eax: u32)
+    requires
+        c.encls_exiting(),
+    ensures
+        instruction_exits(c, xss_exiting, u64::MAX, Instruction::Encls { eax }),
+{
+    let i: u64 = if eax < 63 {
+        eax as u64
+    } else {
+        63
+    };
+    assert(i < 64 ==> u64::MAX & (1u64 << i) != 0) by (bit_vector);
 }
 
 } // verus!

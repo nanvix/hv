@@ -259,7 +259,8 @@ pub enum Instruction {
     MsrList,
     Pconfig,
     Vmfunc,
-    Encls,
+    /// ENCLS with leaf number EAX = `eax`.
+    Encls { eax: u32 },
 }
 
 /// Whether instruction `i` raises #UD in VMX non-root operation with controls `c` within
@@ -284,9 +285,9 @@ pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
 }
 
 /// Whether instruction `i` causes a VM exit in VMX non-root operation with controls `c` within
-/// `controls_modeled`, where `xss_exiting` is the XSS-exiting bitmap, when `i` doesn't raise #UD
-/// by `instruction_ud` and passes the checks with priority over VM exits (§28.1.1 to §28.1.3),
-/// such as GETSEC's #UD while CR4.SMXE is 0:
+/// `controls_modeled`, where `xss_exiting` and `encls_exiting` are the XSS-exiting and
+/// ENCLS-exiting bitmaps, when `i` doesn't raise #UD by `instruction_ud` and passes the checks
+/// with priority over VM exits (§28.1.1 to §28.1.3), such as GETSEC's #UD while CR4.SMXE is 0:
 /// - CPUID, GETSEC, INVD, XSETBV, and the VMX instructions exit unconditionally; INVEPT,
 ///   INVVPID, VMCALL, VMCLEAR, VMLAUNCH, VMPTRLD, VMPTRST, VMRESUME, VMXOFF, and VMXON exit at
 ///   any CPL. VMREAD and VMWRITE exit too, since the model leaves VMCS shadowing out.
@@ -295,12 +296,21 @@ pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
 ///   their control is 1. MOV-DR exits come even before the CPL check and the #UD of DR4 and DR5
 ///   with CR4.DE.
 /// - XSAVES and XRSTORS exit when EDX:EAX, IA32_XSS, and the XSS-exiting bitmap share a set bit.
-/// - RDPID, UMONITOR, PCONFIG, VMFUNC, and ENCLS don't exit: the model leaves "enable ENCLS
-///   exiting" out, so ENCLS executes as outside VMX operation.
+/// - ENCLS exits with "enable ENCLS exiting" when the ENCLS-exiting bitmap has the bit of its
+///   leaf, EAX, or bit 63 for a leaf of 63 or more (§27.6.16). Its #UD outside protected mode,
+///   in virtual-8086 mode, without SGX1, or above CPL 0 has priority; its #GP while
+///   IA32_FEATURE_CONTROL doesn't enable SGX comes only after the exit check (the ENCLS
+///   reference, Vol. 3D §41.2).
+/// - RDPID, UMONITOR, PCONFIG, and VMFUNC don't exit.
 ///
 /// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults and
 /// INIT signals, which aren't instructions, always cause VM exits (§28.2).
-pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruction) -> bool {
+pub open spec fn instruction_exits(
+    c: VmcsControls,
+    xss_exiting: u64,
+    encls_exiting: u64,
+    i: Instruction,
+) -> bool {
     match i {
         Instruction::Cpuid | Instruction::Getsec | Instruction::Invd | Instruction::Xsetbv => true,
         Instruction::Invept
@@ -330,12 +340,21 @@ pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruc
         Instruction::MovDr => c.mov_dr_exiting(),
         Instruction::DescriptorTable => c.descriptor_table_exiting(),
         Instruction::Xsaves { edx_eax, xss } => edx_eax & xss & xss_exiting != 0,
+        Instruction::Encls { eax } => {
+            c.encls_exiting() && bit(
+                encls_exiting,
+                if eax < 63 {
+                    eax as u64
+                } else {
+                    63
+                },
+            )
+        },
         Instruction::Rdpid
         | Instruction::Umonitor
         | Instruction::MsrList
         | Instruction::Pconfig
-        | Instruction::Vmfunc
-        | Instruction::Encls => false,
+        | Instruction::Vmfunc => false,
     }
 }
 

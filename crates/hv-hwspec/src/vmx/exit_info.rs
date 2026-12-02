@@ -133,6 +133,8 @@ pub const EXIT_RDRAND: u16 = 57;
 
 pub const EXIT_INVPCID: u16 = 58;
 
+pub const EXIT_ENCLS: u16 = 60;
+
 pub const EXIT_RDSEED: u16 = 61;
 
 pub const EXIT_XSAVES: u16 = 63;
