@@ -152,8 +152,10 @@ whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a bro
 live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo;
 if the record is invalid, hv logs why and stops.
 
-Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
-the registers, then stops as after a panic. A fault while it reports one stops it at once.
+Until hv runs partitions, every exception is fatal, but a #GP at one of the few instructions whose fault hv expects:
+a WRMSR that hv issues for the root, which the processor may refuse. hv lists those instructions in a fixup table
+and resumes after them, reporting the refusal. Otherwise hv logs the exception, its error code, where it happened,
+and the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Starting hv's CPUs
 
