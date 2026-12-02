@@ -49,22 +49,30 @@ rlimit = 10                   # the crate's budget, see below
 workspace = true
 ```
 
-The workspace pins vstd and declares the cfgs that Verus sets:
+The workspace pins vstd and the VerusSync macros, and declares the cfgs that Verus sets:
 
 ```toml
 [workspace.dependencies]
+verus_state_machines_macros = "=0.0.0-2026-11-29-0413"
 vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)", "cfg(verus_only)"] }
 ```
 
-- **Edition 2024** works: verified crates inherit the workspace edition.
+- **Edition 2024** works: verified crates inherit the workspace edition. A standalone `verus <file>` run
+  needs `--edition=2024` to match them, since it otherwise compiles an older edition, where let chains are
+  an error and `gen` isn't reserved.
 - **`no_std`:** vstd without its default features is `no_std`, and its `alloc` feature adds the `Vec` and
   `Box` specifications. Never enable `std`: Cargo unifies features across the build, and the bare-metal
   targets have no `std`.
 - **Verified dependencies** are ordinary Cargo dependencies. cargo-verus verifies them too and gives each
   dependent their exported specifications (`.vir` files next to the `.rlib`).
+- **Concurrency protocols** are VerusSync tokenized state machines
+  ([architecture](architecture/verification.md#concurrency-proofs)). A crate that defines one also depends
+  on `verus_state_machines_macros = { workspace = true }`, the release that matches vstd. The
+  `tokenized_state_machine!` expansion tests a third cfg, `verus_keep_ghost_body`, which the workspace
+  declares with the other two.
 - **Metadata keys** are hyphenated in this release: `verify`, `no-vstd`, `is-vstd`, `is-core`,
   `is-builtin`, `is-builtin-macros`, and `fmt-as-rust`, plus `trusted_crates`.
 - **Verified for `x86_64-unknown-none`**, the target hv runs on, so results don't depend on the host.
@@ -78,6 +86,7 @@ Each module `foo` follows [CONTRIBUTING.md](../CONTRIBUTING.md). With Verus:
 | `foo.rs` | `#[cfg(verus_keep_ghost)] mod proofs;`, `#[cfg(verus_keep_ghost)] pub mod spec;`, and `#[cfg(test)] mod tests;`, then the code and its contracts inside `verus! { … }` |
 | `foo/spec.rs` | Spec functions, `View` impls, and invariants. An invariant over private fields is `pub open(super) spec fn wf(&self)`: anyone can name it, and only `foo` and its children see its body. `spec` is public when public contracts use its items |
 | `foo/proofs.rs` | Lemmas, as `pub(super) proof fn lemma_…`. Bit-level facts are `#[verifier::bit_vector]` lemmas |
+| `foo/protocol.rs` | For code that follows a concurrency protocol through ghost atomics: the VerusSync machine (`tokenized_state_machine!`), with its fields, transitions, invariants, and `#[inductive]` proofs. Those proofs call `foo/proofs.rs`'s lemmas by full path (`crate::foo::proofs::lemma_…`), since the machine expands into a module of its own. The file starts with `#![allow(dead_code, non_snake_case)]`: only ghost code reads the machine's fields, and its module is named after the machine |
 | `foo/tests.rs` | Unit tests: plain Rust outside `verus!`, run with the ghost code erased |
 | `<crate>/tests/` | Integration and property tests against the public API |
 
@@ -90,6 +99,10 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   (`spec::num_free(self@)`, `proofs::lemma_new(..)`); a ghost-only import in a module with executable
   code carries `#[cfg(verus_only)]`. Neither cfg ever guards executable code, and a gated module holds no
   executable items or impls: either would let the binary differ from the verified code.
+- **Protocol modules** are declared without a cfg (`mod protocol;`), unlike `spec` and `proofs`: the
+  executable structs name the machine's token types in their `Tracked<…>` fields, so plain builds compile
+  the machine too, with its ghost code erased. A field that only ghost code reads still counts as unused
+  there, so it carries `#[allow(dead_code)]` with a comment saying why.
 - **A parameter used only in contracts** is unused once they're erased, and clippy rejects it. Pass it
   as `Ghost<T>` instead.
 - **Mutable references** use this release's syntax: `requires` clauses name the entry value (`*x` or
@@ -113,6 +126,9 @@ Verus `0.2026.11.29.f823b28` and verusfmt 0.7.4 get these wrong or surprising:
 - **Ghost-only dependencies:** a crate that uses a dependency only in ghost-only modules (a spec crate
   whose modules are all gated, say) doesn't use it in plain builds, and Cargo warns
   (`cargo::unused_dependencies`). Add `use vstd as _;` (or the dependency's name) to `lib.rs`.
+- **vstd's `Set` and `Map` are finite:** `Set::new(f)` returns an `Option<Set<A>>`, which is `None` when
+  `f` holds for infinitely many values, and `Map::new` takes the domain as a `Set` (`Map::new(dom, f)`).
+  For possibly infinite sets and maps, use `ISet` and `IMap`.
 - **verusfmt** writes an array repeat expression without the space, `[0;N]`: keep its output, since
   rustfmt doesn't format inside `verus!`. It also adds a blank line after a comment that directly follows
   an `if` block, which moves a `// SAFETY:` comment there one line away from its `unsafe` block. clippy's
@@ -213,10 +229,9 @@ Both pass with WHPX and with `-accel tcg`, and print
 ## Build pipeline
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
-PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
-`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
-([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
-hv doesn't use it.
+PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
+budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
+targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -235,9 +250,9 @@ hv doesn't use it.
 
 vstd, `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros` come from crates.io, at
 the versions that the Verus release names. Cargo builds them from source for whichever target a command
-selects: erased for plain builds, and through the Verus driver for verification, which verifies vstd and
-exports `vstd.vir`. The release zip's prebuilt `libvstd.rlib` and `vstd.vir` are for the host with `std`;
-only direct `verus <file>` runs use them.
+selects: erased for plain builds, and through the Verus driver for verification, which exports `vstd.vir`
+(`cargo verus verify` also verifies vstd; `focus` doesn't). The release zip's prebuilt `libvstd.rlib` and
+`vstd.vir` are for the host with `std`; only direct `verus <file>` runs use them.
 
 ## Budgets and proof stability
 
@@ -246,10 +261,12 @@ only direct `verus <file>` runs use them.
   with another budget. The rlimit counts solver resources (roughly seconds), so a budget means the same on
   every machine. Verus's default is 10. A function that needs more than its crate's budget gets
   `#[verifier::rlimit(<n>)]` and a comment that says why: the attribute holds however the crate is
-  verified, as a dependency included. `cargo xtask verify` doesn't read the budgets yet; it passes
-  `--rlimit 60` to every crate.
+  verified, as a dependency included. `cargo xtask verify` gives each crate its budget; its
+  `--rlimit <n>` replaces them all.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
-  `assume`, `admit`, `external_body`, and `assume_specification`.
+  `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
+  (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
+  items, which VerusSync's own soundness argument covers, as part of Verus.
 - **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
