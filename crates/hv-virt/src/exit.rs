@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Exits, normalized across backends (docs/architecture/exits-and-interrupts.md). These are hv's
-//! own exit reasons; the exit messages that hv sends a child's VMM use the TLFS layouts instead
-//! (hv-abi).
+//! Exits, normalized across backends, and where hv routes them
+//! (docs/architecture/exits-and-interrupts.md). These are hv's own exit reasons; the exit
+//! messages that hv sends a child's VMM use the TLFS layouts instead (hv-abi).
 
 use vstd::prelude::*;
 
@@ -12,6 +12,8 @@ use crate::nested::Rights;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -83,6 +85,84 @@ pub struct ExitInfo {
     pub insn_len: u8,
     /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`).
     pub interrupted: Option<Injection>,
+}
+
+/// What hv does with an exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition {
+    /// hv handles it from the VP's own state and its partition's policy, then re-enters.
+    Handle,
+    /// hv injects the events that wait (`event::plan`), then re-enters.
+    Deliver,
+    /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
+    /// root, then re-enters.
+    Nmi,
+    /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
+    /// the exit.
+    ToRoot,
+    /// The root's hypercall: hv's dispatcher runs it, or injects #UD if the root's user mode
+    /// issued it.
+    Hypercall,
+    /// hv ignores it and re-enters.
+    Drop,
+    /// hv resets the platform: the root failed, or hv's tables did, which the proofs rule out.
+    Reset,
+}
+
+/// Where hv routes `exit` of a root VP (`root`) or a child VP, `covered` telling whether the
+/// partition's MSR policy covers the MSR of an MSR exit.
+pub open spec fn spec_route(exit: Exit, root: bool, covered: bool) -> Disposition {
+    match (exit, root) {
+        (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
+        (Exit::Init, _) => Disposition::Drop,
+        (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
+        (Exit::ExternalInterrupt, true) => Disposition::Drop,
+        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Hypercall, true) => Disposition::Hypercall,
+        (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
+        (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
+        (
+            Exit::ExternalInterrupt
+            | Exit::Nmi
+            | Exit::Hypercall
+            | Exit::TripleFault
+            | Exit::Unsupported { .. }
+            | Exit::Hlt
+            | Exit::PortIo { .. }
+            | Exit::NestedFault { .. },
+            false,
+        ) => Disposition::ToRoot,
+        _ => Disposition::Handle,
+    }
+}
+
+#[verifier::when_used_as_spec(spec_route)]
+pub fn route(exit: Exit, root: bool, covered: bool) -> (d: Disposition)
+    ensures
+        d == route(exit, root, covered),
+{
+    match (exit, root) {
+        (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
+        (Exit::Init, _) => Disposition::Drop,
+        (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
+        (Exit::ExternalInterrupt, true) => Disposition::Drop,
+        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Hypercall, true) => Disposition::Hypercall,
+        (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
+        (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
+        (
+            Exit::ExternalInterrupt
+            | Exit::Nmi
+            | Exit::Hypercall
+            | Exit::TripleFault
+            | Exit::Unsupported { .. }
+            | Exit::Hlt
+            | Exit::PortIo { .. }
+            | Exit::NestedFault { .. },
+            false,
+        ) => Disposition::ToRoot,
+        _ => Disposition::Handle,
+    }
 }
 
 } // verus!
