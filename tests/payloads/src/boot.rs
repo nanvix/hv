@@ -59,6 +59,10 @@ pub struct Info {
     pub cmdline: &'static [u8],
     /// The loader's memory map, in its order.
     pub memory: MemoryMap,
+    /// The ACPI RSDP's physical address, or 0 if the loader passed none.
+    pub rsdp: u64,
+    /// The physical address and size of the PVH loader's first module, such as QEMU's `-initrd`.
+    pub module: Option<(u64, u64)>,
 }
 
 /// A region of physical memory, with its E820 type.
@@ -122,12 +126,22 @@ struct StartInfo {
     magic: u32,
     version: u32,
     _flags: u32,
-    _nr_modules: u32,
-    _modlist_paddr: u64,
+    nr_modules: u32,
+    modlist_paddr: u64,
     cmdline_paddr: u64,
-    _rsdp_paddr: u64,
+    rsdp_paddr: u64,
     memmap_paddr: u64,
     memmap_entries: u32,
+}
+
+/// Xen's `hvm_modlist_entry`: a module's physical address and size, then fields the payload
+/// doesn't read.
+#[repr(C)]
+struct ModlistEntry {
+    paddr: u64,
+    size: u64,
+    _cmdline_paddr: u64,
+    _reserved: u64,
 }
 
 /// Xen's `hvm_memmap_table_entry`.
@@ -199,6 +213,12 @@ unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
             kind: entry.kind,
         });
     }
+    let module = (start.nr_modules > 0).then(|| {
+        // SAFETY: a start info with modules points at their list, which the caller guarantees is
+        // mapped.
+        let entry = unsafe { ptr::read_unaligned(start.modlist_paddr as *const ModlistEntry) };
+        (entry.paddr, entry.size)
+    });
     Ok(Info {
         protocol: Protocol::Pvh,
         address: start_info as u64,
@@ -206,6 +226,8 @@ unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
         // SAFETY: the start info has no command line, or points at one in mapped memory.
         cmdline: unsafe { c_string(start.cmdline_paddr as usize) }?,
         memory,
+        rsdp: start.rsdp_paddr,
+        module,
     })
 }
 
