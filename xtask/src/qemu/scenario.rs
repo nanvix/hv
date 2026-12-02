@@ -23,6 +23,20 @@ pub struct Scenario {
     pub qemu_args: Vec<String>,
     #[serde(default)]
     pub esp: Esp,
+    /// A bare-metal package that QEMU boots directly, instead of firmware and an ESP.
+    pub kernel: Option<Kernel>,
+    #[serde(default)]
+    pub serial: Serial,
+}
+
+/// The text that each serial log must contain, in order, for the scenario to pass.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Serial {
+    #[serde(default)]
+    pub com1: Vec<String>,
+    #[serde(default)]
+    pub com2: Vec<String>,
 }
 
 /// The ESP's contents besides hv.
@@ -34,20 +48,48 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
+    /// goes there as a bzImage.
+    #[serde(default)]
+    pub kernels: BTreeMap<String, String>,
+}
+
+/// A bare-metal package whose ELF QEMU's `-kernel` boots through its PVH note, under QEMU's own
+/// firmware (SeaBIOS).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kernel {
+    pub package: String,
+    /// The command line, which QEMU passes in the PVH start info.
+    pub cmdline: Option<String>,
+    /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
+    /// first module.
+    pub initrd: Option<String>,
 }
 
 impl Scenario {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let scenario: Self =
-            toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        let scenario: Self = toml::from_str(text)?;
         // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
         ensure!(
             (1..0x80).contains(&scenario.debug_exit),
-            "{}: debug-exit must be in 0x01..=0x7f",
-            path.display()
+            "debug-exit must be in 0x01..=0x7f"
+        );
+        let esp = &scenario.esp;
+        ensure!(
+            scenario.kernel.is_none()
+                || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
+            "a [kernel] scenario boots without an ESP"
         );
         Ok(scenario)
     }
 }
+
+#[cfg(test)]
+mod tests;
