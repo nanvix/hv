@@ -6,12 +6,13 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
-- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
-  hardware models, the linker layout, and the components listed below.
+- Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
+  specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
+  unverified wiring, hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
-  entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
-  that its module still exists.
+  entry here, when an entry for a Rust item no longer matches the code, when an entry appears twice, or when two
+  trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
+  hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description, and the owner approves it explicitly.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
@@ -22,7 +23,7 @@ Each entry is one row in its category's table:
 
 | Column | Contents |
 |---|---|
-| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
+| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`; for a trait impl's item, `<crate::module::Type as Trait>::item`; for an annotation in a `macro_rules!` body, the macro, `crate::module::name!`; for an inner attribute, the module or function it's in); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
 | Location | The repository-relative file that defines it |
 | Why it's trusted | Why it isn't proven, and what exactly is assumed about it |
 | How it's validated | The tests, reviews, probes, or references that back the assumption |
@@ -41,7 +42,7 @@ drivers.
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 
 ### hv wiring
 
@@ -53,12 +54,14 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, specified with `external_body`.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
+I/O, control-register, segmentation, and XSAVE instructions.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
-boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
+callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
+column adds the boot step that runs each one in every QEMU scenario; until hv calls a wrapper, review is its only
+check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -84,7 +87,7 @@ boot step that is to run each one in every QEMU scenario; until hv calls a wrapp
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review, and `hvloader-core`'s host tests |
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review; `hvloader-core`'s host tests; and `boot-smoke`, in which hvloader loads the files that `hv.toml` names and enters hv, which gets a BootInfo of the expected version and reads the command line back through it (of the other payloads, it reports only the addresses and sizes) |
 
 ### Output-only console drivers
 
@@ -105,7 +108,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review, and a check of the linked image's ELF headers: an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
@@ -120,7 +123,8 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 hv-abi is plain Rust, so `hv-abi-verus` specifies its types for Verus (see that crate's docs). The specifications are
 transparent: Verus sees a type's fields, and accepts such a specification only if they're all public, so it assumes
-nothing about the type beyond what safe Rust allows on it.
+nothing about the type beyond what safe Rust allows on it. They live in private `spec` modules that exist only in
+Verus builds (`cfg(verus_keep_ghost)`): Verus applies them to the types that they specify, so no code names them.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -137,3 +141,33 @@ nothing about the type beyond what safe Rust allows on it.
 | `hv_abi_verus::boot::spec::ExHvMemory` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::HvMemory` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
 | `hv_abi_verus::boot::spec::ExEntryState` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::EntryState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
 | `hv_abi_verus::boot::spec::ExRootPayloads` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::RootPayloads` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExControl` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::Control` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExCallResult` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::CallResult` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExStatus` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::Status` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExCallCode` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::CallCode` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExPartitionId` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::PartitionId` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExProperty` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::Property` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExCreatePartitionInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::CreatePartitionInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExCreatePartitionOutput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::CreatePartitionOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExGetPropertyInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::GetPropertyInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExSetPropertyInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::SetPropertyInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExPropertyOutput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::PropertyOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExDepositHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::DepositHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExWithdrawHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::WithdrawHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExGpaPagesHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::GpaPagesHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExAccess` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::Access` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExGpaMapping` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::GpaMapping` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpIndex` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpIndex` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExCreateVpInput` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::CreateVpInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExDispatchOutcome` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::DispatchOutcome` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpRegistersHeader` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpRegistersHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExStateType` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::StateType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpStateHeader` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpStateHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpStateOutput` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpStateOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExRegisterName` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::RegisterName` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExRegisterAssoc` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::RegisterAssoc` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExSegmentRegister` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::SegmentRegister` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExTableRegister` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::TableRegister` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExPendingInterruption` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::PendingInterruption` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExInterruptState` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::InterruptState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExPendingException` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::PendingException` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |

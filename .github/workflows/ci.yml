@@ -21,13 +21,18 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # A pull request's lint, build, test, and verify cover only the packages that its changes can
+  # affect, and their dependents (docs/ci.md). Its checkout is the merge commit, whose first parent
+  # is the base branch; checking out two commits keeps that parent. Pushes to main check everything.
+  AFFECTED: ${{ github.event_name == 'pull_request' && '--affected HEAD^1' || '' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  lint:
+  # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
+  trust-report:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -36,9 +41,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
+      - run: cargo xtask trust-report
+
+  lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: $/.github/actions/setup-rust
       - uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask lint
+      - run: cargo xtask lint $AFFECTED
         env:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
@@ -50,8 +67,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
-      - run: cargo xtask build
+      - run: cargo xtask build $AFFECTED
+
+  # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
+  # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
+  boot-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+      - name: Install QEMU and OVMF
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf
+          dpkg-query --show qemu-system-x86 ovmf
+      # cargo xtask qemu expects QEMU for Windows' layout: the binary, and edk2 under share/.
+      - name: Lay out QEMU for xtask
+        id: qemu
+        run: |
+          dir="$RUNNER_TEMP/qemu"
+          mkdir -p "$dir/share"
+          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+          ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+          ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - run: cargo xtask qemu boot-smoke --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      - name: Upload the serial logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-smoke-logs
+          path: target/qemu/boot-smoke/*.log
+          retention-days: 7
 
   test:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -61,8 +116,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
-      - run: cargo xtask test
+      - run: cargo xtask test $AFFECTED
 
   verify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -72,9 +128,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
       - uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask verify
+      - run: cargo xtask verify $AFFECTED
         env:
           HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}

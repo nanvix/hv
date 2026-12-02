@@ -1,6 +1,9 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
+mod affected;
 mod build;
+mod docker;
+mod elf;
 mod esp;
 mod image;
 mod lint;
@@ -13,7 +16,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 
 use crate::workspace::Workspace;
@@ -22,6 +25,10 @@ use crate::workspace::Workspace;
 #[derive(Parser)]
 #[command(bin_name = "cargo xtask")]
 struct Cli {
+    /// Build, test, lint, or verify only the packages that the changes since this git ref can
+    /// affect: those with changed files, and their dependents (docs/ci.md)
+    #[arg(long, global = true, value_name = "BASE")]
+    affected: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -40,13 +47,21 @@ enum Command {
     Image(build::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
-    /// List what the verified crates trust (external_body, assume_specification, ...), and fail on
-    /// assume and admit
+    /// List what the verified crates trust (external_body, assume_specification, ...), and check
+    /// it against docs/TRUSTED.md
     TrustReport,
+    /// Build the Linux build container (docker/Dockerfile) unless it exists, and print its tag
+    BuildImage,
+    /// Build the RPMs in the build container (docker/scripts/rpms.sh)
+    Rpms,
+    /// Build the Linux images with docker/scripts/images.sh and the Image Customizer
+    Images,
+    /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
+    Openvmm,
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -55,15 +70,35 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<()> {
-    let workspace = Workspace::load()?;
-    match command {
+fn run(cli: Cli) -> Result<()> {
+    let mut workspace = Workspace::load()?;
+    if let Some(base) = &cli.affected {
+        ensure!(
+            matches!(
+                cli.command,
+                Command::Build(_) | Command::Test | Command::Lint | Command::Verify(_)
+            ),
+            "--affected applies only to build, test, lint, and verify"
+        );
+        workspace.limit(affected::affected(&workspace, base));
+    }
+    match cli.command {
         Command::Build(args) => build::run(&workspace, &args),
-        Command::Test => process::run(&mut workspace.cargo_host("test")),
+        Command::Test => match workspace.cargo_host("test") {
+            Some(mut test) => process::run(&mut test),
+            None => {
+                println!("no affected package has host tests");
+                Ok(())
+            }
+        },
         Command::Lint => lint::run(&workspace),
         Command::Verify(args) => verify::run(&workspace, &args),
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
         Command::TrustReport => trust::run(&workspace),
+        Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
+        Command::Rpms => docker::run(&workspace, "rpms", &[]),
+        Command::Images => docker::images(&workspace),
+        Command::Openvmm => docker::run(&workspace, "openvmm", &[]),
     }
 }

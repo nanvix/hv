@@ -19,3 +19,8 @@
 #![no_std]
 
 pub mod boot;
+pub mod hypercall;
+pub mod memory;
+pub mod partition;
+pub mod register;
+pub mod vp;
