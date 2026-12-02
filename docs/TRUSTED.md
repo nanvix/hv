@@ -28,8 +28,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models (`hv-hwspec`);
-    - widening an existing entry's trust;
-    - trusted code that itself makes a security decision.
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
   - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
@@ -97,6 +100,7 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
+| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
@@ -106,7 +110,9 @@ check.
 | `hv_intrinsics::cr::write_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr4, r64` | Boot enables SMEP and SMAP |
 | `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
 | `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
+| `hv_intrinsics::msr::fence` | `crates/hv-intrinsics/src/msr.rs` | Executes `mfence` and `lfence` | Every IPI that hv sends: the AP startup and the kick round trips in smp-smoke |
 | `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
+| `hv_intrinsics::port::read_u32` | `crates/hv-intrinsics/src/port.rs` | Executes `in eax, dx` | The ACPI PM timer reads of TSC calibration |
 | `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
 | `hv_intrinsics::segment::load_gdt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lgdt` | Boot loads hv's GDT |
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
