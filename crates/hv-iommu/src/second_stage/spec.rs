@@ -3,15 +3,33 @@
 
 //! What second-stage entries mean, in hv-paging's terms, and the ones that hv writes.
 
-use hv_hwspec::addr::PageSize;
+use hv_hwspec::addr::{PageSize, Perms};
 use hv_hwspec::bits::*;
-use hv_hwspec::vtd::{ss_is_leaf, ss_present};
+use hv_hwspec::vtd::{SsTranslation, ss_is_leaf, ss_present};
 use hv_paging::format::Entry;
+use hv_paging::table::Leaf;
 use vstd::prelude::*;
 
 use super::*;
 
 verus! {
+
+/// The translation that hardware's walk finds where the view's walk finds `leaf`, after entries
+/// that granted `perms`: the page, its size, and its rights, ANDed with `perms`.
+pub open spec fn translation(leaf: Option<Leaf<Rights>>, perms: Perms) -> Option<SsTranslation> {
+    match leaf {
+        None => None,
+        Some(l) => Some(
+            SsTranslation {
+                page: l.addr,
+                size: PageSize::from_level(l.level as nat),
+                perms: perms.and(
+                    Perms { read: l.attrs.read, write: l.attrs.write, execute: false },
+                ),
+            },
+        ),
+    }
+}
 
 /// The address field of an entry at `level` that maps a page.
 pub open spec fn page_addr_mask(level: nat) -> u64 {
