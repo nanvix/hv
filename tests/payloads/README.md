@@ -1,0 +1,44 @@
+# Test payloads
+
+Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
+sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
+hv's root, where the `vmx-root-payloads` scenario runs it on every CPU.
+
+The payload is a static PIE for `x86_64-unknown-none`; `cargo xtask build` builds it. QEMU's
+`-kernel` boots it natively through its Xen PVH note.
+
+## Command line
+
+| Word | Meaning |
+|---|---|
+| `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
+| `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
+
+The payload ignores every other word.
+
+## Output
+
+Each check prints one line on the console: `PASS: <case>: <check>`, `FAIL: <case>: <check>`, or
+`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. Then come
+`SUMMARY: <n> passed, <n> failed, <n> skipped` and `payloads: passed` or `payloads: failed`.
+
+The run ends through QEMU's isa-debug-exit device: 0x20 when every check passed, 0x21 otherwise
+(QEMU then exits with 65 or 67). The codes differ from hv's own, 0x10 and 0x11.
+
+## Running it natively
+
+```powershell
+cargo xtask build
+qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -m 512M `
+  -kernel target\x86_64-unknown-none\debug\payloads -append "env=native" `
+  -serial file:com1.log -serial file:com2.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 `
+  -display none -monitor none -no-reboot -nic none
+```
+
+`-accel tcg -cpu max` works too.
+
+## Adding a case
+
+A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in `cases::ALL`. It
+reports each check with `Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and
+asks `Harness::env` for the expectations that depend on where it runs.
