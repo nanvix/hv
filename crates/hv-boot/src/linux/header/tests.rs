@@ -71,7 +71,7 @@ fn reads_a_valid_header() {
 fn rejects_each_kind_of_bad_image() {
     let alignment =
         |a: u32| move |image: &mut Vec<u8>| put(image, KERNEL_ALIGNMENT, &a.to_le_bytes());
-    let cases: [(Edit, Error); 19] = [
+    let cases: [(Edit, Error); 20] = [
         (Box::new(|i| i.truncate(FIELDS_END - 1)), Error::Truncated),
         (
             Box::new(|i| i.truncate((SECTS + 1) * 512 - 1)),
@@ -96,6 +96,10 @@ fn rejects_each_kind_of_bad_image() {
         (Box::new(alignment(0x20_1000)), Error::Alignment),
         (Box::new(alignment(0x8000_0000)), Error::Alignment),
         (Box::new(|i| put(i, SYSSIZE, &[0; 4])), Error::Size),
+        (
+            Box::new(|i| put(i, SYSSIZE, &(ENTRY_64 as u32 / 16).to_le_bytes())),
+            Error::Size,
+        ),
         (
             Box::new(|i| put(i, INIT_SIZE, &(CODE as u32 - 1).to_le_bytes())),
             Error::Size,
@@ -127,6 +131,13 @@ fn accepts_the_limits_of_each_check() {
     }
     let header = parse_with(|i| put(i, INIT_SIZE, &(CODE as u32).to_le_bytes())).unwrap();
     assert_eq!(header.init_size, CODE as u64);
+    let past_entry = (ENTRY_64 as u32 / 16 + 1).to_le_bytes();
+    assert_eq!(
+        parse_with(|i| put(i, SYSSIZE, &past_entry))
+            .unwrap()
+            .code_size,
+        ENTRY_64 + 16
+    );
 }
 
 #[test]
