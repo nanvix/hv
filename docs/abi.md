@@ -240,6 +240,14 @@ interrupt or exception. VMX's unusable segments read as not present, and a segme
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds
 the XMM registers too, and the APIC registers stay the VMM's until stage B.
 
+A new VP is in its reset state, and a register that the VMM hasn't set since `CreateVp` reads as its reset value. That
+state is the architectural one after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft hypervisor
+create VPs: real mode at the reset vector, with CS's selector F000h, base FFFF_0000h, limit FFFFh, and attributes 9Bh,
+and RIP FFF0h. RFLAGS is 2, CR0 6000_0010h, XCR0 1, DR6 FFFF_0FF0h, DR7 400h, and PAT 0007_0406_0007_0406h. The other
+segments have limit FFFFh and attributes 93h (LDTR 82h, TR 8Bh), and GDTR and IDTR have limit FFFFh. Everything else
+is zero, RDX included: it holds the processor signature, CPUID.01H:EAX, which a new VP's empty CPUID table gives as 0.
+The XSAVE state starts in its initial configuration.
+
 ## The run page
 
 Each VP has a run page: two root pages that `CreateVp` registers and `DeleteVp` releases, which hv, hvdrv, and the
