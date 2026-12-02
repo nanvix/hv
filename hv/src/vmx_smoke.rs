@@ -120,6 +120,7 @@ pub fn run(cpu: &PerCpu) {
         cr0_read_shadow: 0,
         cr4_mask: 0,
         cr4_read_shadow: 0,
+        tsc_offset: 0,
     };
     let mut vmcs = Vmcs::new(pa, checked, unchecked);
     // SAFETY: the CPU is in VMX root operation, and the VMCS region is its own and starts with
