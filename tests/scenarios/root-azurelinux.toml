@@ -1,0 +1,32 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots the Azure Linux root disk that `cargo xtask images` builds (docs/PLAN.md section 9.4,
+# `linux-direct-boot`): hvloader loads the disk's kernel and initramfs, and hv boots them as its
+# root through the Linux boot protocol. The root brings up all its CPUs, routes interrupts through
+# the I/O APIC, and mounts its root filesystem by PARTUUID from the NVMe disk. Then systemd runs the
+# command from the root's command line, which ends the run through isa-debug-exit with 0x72 ("r").
+#
+# The root kernel must be kernel-hv 6.18.64-1.1.hv1 or later, which carries the x2APIC patch
+# (docs/linux-images.md, "kernel-hv's patches"): rebuild an older disk with `cargo xtask rpms` and
+# `cargo xtask images`.
+timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+cmdline = "systemd.run=\"/usr/bin/sh -c 'sleep 2; printf r | dd of=/dev/port bs=1 seek=244 count=1 status=none'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# Kernel messages only: systemd's status lines highlight unit names with escape sequences.
+com2 = [
+    "smp: Brought up 1 node, 4 CPUs",
+    "ACPI: Using IOAPIC for interrupt routing",
+    "/dev/disk/by-partuuid/",
+    "EXT4-fs (nvme",
+]
