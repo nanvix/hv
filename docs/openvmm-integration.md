@@ -345,7 +345,7 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 | `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR |
 | `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
 | `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
-| `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege; set A/D bits) | result code, GPA | optional (§10) |
+| `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege) | result code, GPA | optional (§10) |
 | `AssertInterrupt` | partition, VP index, a fixed vector (16 to 255) or an NMI | none | stage B, from any thread, which also needs an MSI's or IOAPIC route's destination, delivery, and trigger mode; stage A injects through the run page (§7) |
 
 - The run page (§7) is two root pages that hvdrv pins and the VMM maps. It stays registered until
