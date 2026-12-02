@@ -6,5 +6,6 @@
 pub mod cpuid;
 pub mod cpus;
 pub mod cr;
+pub mod io;
 pub mod msr;
 pub mod mtrr;
