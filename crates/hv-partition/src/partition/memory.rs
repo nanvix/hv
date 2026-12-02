@@ -16,7 +16,11 @@ use hv_mm::table::Owner;
 use super::*;
 use crate::ports::{LARGE_PAGE, MAX_GFN, Rights, Timeout};
 #[cfg(verus_only)]
-use hv_spec::hypercall::memory::{in_large, in_page, map, map_large, max_gfn, protect, unmap};
+use hv_spec::hypercall::memory::proofs::lemma_large;
+#[cfg(verus_only)]
+use hv_spec::hypercall::memory::{
+    in_large, in_page, map, map_large, max_gfn, protect, protect_large, unmap,
+};
 #[cfg(verus_only)]
 use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_ok, rep_output, rep_valid};
 #[cfg(verus_only)]
@@ -480,11 +484,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// One rep of ProtectGpaPages: guest frame `gfn` of child `p`, which is mapped and isn't in a
-    /// large mapping, gets rights `rights`, which are readable.
-    pub fn protect_gpa(&mut self, p: u64, gfn: u64, rights: Rights, pre: Ghost<State>) -> (r: (
-        Result<(), Error>,
-        Ghost<State>,
-    ))
+    /// large mapping, gets rights `rights`, which are readable. With `large`, the large mapping
+    /// from guest frame `gfn` on gets them, all of its pages at once.
+    pub fn protect_gpa(
+        &mut self,
+        p: u64,
+        gfn: u64,
+        rights: Rights,
+        large: bool,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>))
         requires
             old(self).refines_reps(pre@),
             inv(pre@),
@@ -495,7 +504,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     partition: p as nat,
                     gfn: gfn as nat,
                     perms: rights@,
-                    large: false,
+                    large,
                 };
                 match r.0 {
                     Ok(()) => rep_ok(pre@, rep, Output::None) && r.1@ == rep_effect(
@@ -519,6 +528,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
+        if large {
+            return self.protect_large_rep(i, gfn, rights, pre);
+        }
         if !rights.read || self.child_at(i).space.lookup(gfn).is_none() || self.child_at(
             i,
         ).space.large_base(gfn).is_some() {
@@ -540,6 +552,69 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
+    }
+
+    /// A ProtectGpaPages rep with the large-page flag, for child `p` in slot `i`.
+    fn protect_large_rep(&mut self, i: usize, gfn: u64, rights: Rights, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines_reps(pre@),
+            inv(pre@),
+            old(self).live(i as nat),
+        ensures
+            final(self).refines_reps(r.1@),
+            ({
+                let rep = Rep::ProtectGpa {
+                    partition: i as nat,
+                    gfn: gfn as nat,
+                    perms: rights@,
+                    large: true,
+                };
+                match r.0 {
+                    Ok(()) => rep_ok(pre@, rep, Output::None) && r.1@ == rep_effect(
+                        pre@,
+                        rep,
+                        Output::None,
+                    ),
+                    Err(e) => {
+                        &&& !rep_valid(pre@, rep)
+                        &&& r.1@ == pre@
+                        &&& e == Error::Invalid(Reason::Parameter)
+                    },
+                }
+            }),
+    {
+        let ghost p = i as nat;
+        proof {
+            assert(pre@.partitions[p] == self.child_view(p));
+        }
+        let based = match self.child_at(i).space.large_base(gfn) {
+            Some(base) => base == gfn,
+            None => false,
+        };
+        if !rights.read || !based {
+            proof {
+                if pre@.partitions[p].large.contains(gfn as nat) {
+                    lemma_large(pre@.aspace(p), gfn as nat);
+                }
+            }
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
+        let ghost before = *self;
+        let mut child = self.children[i].take().unwrap();
+        child.space.protect_large(gfn, rights);
+        self.children[i] = Some(child);
+        let ghost mid = *self;
+        proof {
+            assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+        }
+        self.pend(i as u16);
+        proof {
+            proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
+        }
+        (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
     }
 
     /// One rep of QueryGpaPages: the frame that guest frame `gfn` of partition `p`, the root

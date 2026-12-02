@@ -32,7 +32,7 @@ fn map(t: &mut Table, p: u64, gfn: u64, frame: u64) {
 }
 
 fn protect(t: &mut Table, p: u64, gfn: u64, rights: Rights) -> Result<(), Error> {
-    t.protect_gpa(p, gfn, rights, Ghost::assume_new()).0
+    t.protect_gpa(p, gfn, rights, false, Ghost::assume_new()).0
 }
 
 fn unmap(t: &mut Table, p: u64, gfn: u64) -> Result<(), Error> {
@@ -42,6 +42,10 @@ fn unmap(t: &mut Table, p: u64, gfn: u64) -> Result<(), Error> {
 /// Maps the large page of child `p` from guest frame `gfn` on to the root frames from `frame` on.
 fn map_large(t: &mut Table, p: u64, gfn: u64, frame: u64) -> Result<(), Error> {
     t.map_gpa(p, gfn, frame, RW, true, Ghost::assume_new()).0
+}
+
+fn protect_large(t: &mut Table, p: u64, gfn: u64, rights: Rights) -> Result<(), Error> {
+    t.protect_gpa(p, gfn, rights, true, Ghost::assume_new()).0
 }
 
 const RX: Rights = Rights {
@@ -352,4 +356,46 @@ fn a_large_mapping_needs_pool_frames_for_its_tables() {
     );
     assert_eq!(t.frames.table().owner(0x400), Owner::Root);
     assert_eq!(t.query_gpa(1, 0x200), Ok(None));
+}
+
+#[test]
+fn protecting_a_large_mapping_changes_all_its_pages_at_once() {
+    let mut t = table();
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x400), Ok(()));
+    assert_eq!(protect_large(&mut t, 1, 0x200, RX), Ok(()));
+    for i in [0, 0x100, 0x1ff] {
+        assert_eq!(t.query_gpa(1, 0x200 + i), Ok(Some((0x400 + i, RX))));
+    }
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 1,
+            generation: 3
+        }]
+    );
+}
+
+#[test]
+fn protecting_large_refuses_pages_that_start_no_large_mapping() {
+    let mut t = table();
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x400), Ok(()));
+    map(&mut t, 1, 0x400, 0x20);
+    let bad = Err(Error::Invalid(Reason::Parameter));
+    for gfn in [0x201, 0x3ff, 0x400, 0x600] {
+        assert_eq!(protect_large(&mut t, 1, gfn, RX), bad);
+    }
+    let exec_only = Rights {
+        read: false,
+        write: false,
+        execute: true,
+    };
+    assert_eq!(protect_large(&mut t, 1, 0x200, exec_only), bad);
+    assert_eq!(
+        protect_large(&mut t, 3, 0x200, RX),
+        Err(Error::Invalid(Reason::Partition))
+    );
+    assert_eq!(t.query_gpa(1, 0x200), Ok(Some((0x400, RW))));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
 }
