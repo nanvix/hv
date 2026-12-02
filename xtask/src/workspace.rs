@@ -24,6 +24,8 @@ pub struct Package {
     pub target: Option<String>,
     /// Whether Verus verifies the package (`[package.metadata.verus] verify = true`).
     pub verified: bool,
+    /// The package's Verus resource limit per query (`[package.metadata.hv] rlimit`).
+    pub rlimit: Option<u64>,
 }
 
 impl Workspace {
@@ -81,6 +83,7 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
             .as_str()
             .map(str::to_owned),
         verified: package["metadata"]["verus"]["verify"] == true,
+        rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
     };
     Ok(packages.iter().map(package).collect())
 }

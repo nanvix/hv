@@ -7,7 +7,7 @@ fn packages_take_their_kind_from_package_metadata() {
     let json = br#"{"packages": [
         {"name": "xtask", "manifest_path": "/ws/xtask/Cargo.toml", "metadata": null},
         {"name": "lib", "manifest_path": "/ws/lib/Cargo.toml",
-         "metadata": {"verus": {"verify": true}}},
+         "metadata": {"verus": {"verify": true}, "hv": {"rlimit": 10}}},
         {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml",
          "metadata": {"hv": {"target": "x86_64-unknown-none"}}}
     ]}"#;
@@ -17,4 +17,6 @@ fn packages_take_their_kind_from_package_metadata() {
     assert_eq!(targets, [None, None, Some("x86_64-unknown-none")]);
     let verified: Vec<_> = packages.iter().map(|p| p.verified).collect();
     assert_eq!(verified, [false, true, false]);
+    let rlimits: Vec<_> = packages.iter().map(|p| p.rlimit).collect();
+    assert_eq!(rlimits, [None, Some(10), None]);
 }

@@ -1,28 +1,34 @@
 //! `cargo xtask verify`: Verus verification, one `cargo verus` run per verified crate
-//! (`[package.metadata.verus] verify = true`).
+//! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
-use std::env;
+use std::env::{self, consts::EXE_SUFFIX};
 use std::iter;
 
 use anyhow::{Result, bail};
 
 use crate::workspace::Workspace;
-use crate::{process, tools};
+use crate::{process, tools, trust};
+
+/// The target that verified crates are verified and linted for: hv's.
+pub const TARGET: &str = "x86_64-unknown-none";
 
 #[derive(clap::Args)]
 pub struct Args {
     /// Verify only this crate
     #[arg(long = "crate", value_name = "CRATE")]
     krate: Option<String>,
-    /// Verify only this module and its submodules (Verus --verify-module)
+    /// Verify only this module and its submodules, without the crate's dependencies
     #[arg(long, value_name = "MODULE", requires = "krate")]
     verify_module: Option<String>,
-    /// Don't verify the crate's dependencies (cargo verus focus)
+    /// Verify only this function of the module (not its submodules)
+    #[arg(long, value_name = "FUNCTION", requires = "verify_module")]
+    verify_function: Option<String>,
+    /// Don't verify the crates' dependencies (cargo verus focus)
     #[arg(long)]
     focus: bool,
-    /// SMT resource limit per query, roughly in seconds (Verus --rlimit; docs/PLAN.md section 6.5)
-    #[arg(long, default_value_t = 60)]
-    rlimit: u32,
+    /// SMT resource limit per query, instead of each crate's `[package.metadata.hv] rlimit`
+    #[arg(long)]
+    rlimit: Option<u64>,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -40,19 +46,50 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         return Ok(());
     }
     let verus = tools::dir(workspace, "verus", Some("verus-x86-win"))?;
+    let z3 = verus.join(format!("z3{EXE_SUFFIX}"));
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths(iter::once(verus).chain(env::split_paths(&path)))?;
-    let mode = if args.focus { "focus" } else { "verify" };
-    let rlimit = args.rlimit.to_string();
-    let commands = crates.iter().map(|package| {
+    // Verifying one module or function needs focus mode.
+    let focus = args.focus || args.verify_module.is_some();
+    let mut commands = Vec::new();
+    for package in crates {
         let mut cargo = workspace.cargo();
-        cargo.env("PATH", &path);
-        cargo.args(["verus", mode, "--package", &package.name]);
-        cargo.args(["--", "--expand-errors", "--rlimit", &rlimit]);
-        if let Some(module) = &args.verify_module {
-            cargo.args(["--verify-module", module]);
+        // Unset, the verus driver sets VERUS_Z3_PATH for its children only, and then cargo
+        // re-verifies everything on every run.
+        cargo.env("PATH", &path).env("VERUS_Z3_PATH", &z3);
+        cargo.args([
+            "verus",
+            if focus { "focus" } else { "verify" },
+            "--package",
+            &package.name,
+        ]);
+        cargo.args([
+            "--check-toolchain",
+            "--fwd-verus-args-to",
+            "roots",
+            "--target",
+            TARGET,
+        ]);
+        cargo.args(["--", "--expand-errors"]);
+        if let Some(rlimit) = args.rlimit.or(package.rlimit) {
+            cargo.args(["--rlimit", &rlimit.to_string()]);
         }
-        cargo
-    });
-    process::run_all(commands.collect())
+        // A crate that trusts nothing must keep it that way. Verus refuses partial verification
+        // with --no-cheating.
+        if args.verify_module.is_none() && trust::findings(workspace, package)?.is_empty() {
+            cargo.arg("--no-cheating");
+        }
+        match (&args.verify_module, &args.verify_function) {
+            (Some(module), Some(function)) => cargo.args([
+                "--verify-only-module",
+                module,
+                "--verify-function",
+                function,
+            ]),
+            (Some(module), None) => cargo.args(["--verify-module", module]),
+            (None, _) => &mut cargo,
+        };
+        commands.push(cargo);
+    }
+    process::run_all(commands)
 }

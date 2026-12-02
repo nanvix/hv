@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 
 use self::scan::{Finding, scan};
-use crate::workspace::{self, Workspace};
+use crate::workspace::{self, Package, Workspace};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
     let findings = inventory(workspace)?;
@@ -57,19 +57,28 @@ pub fn run(workspace: &Workspace) -> Result<()> {
 
 /// The trust annotations of the verified crates, each with its repository-relative file.
 fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
+    let verified = workspace.packages.iter().filter(|package| package.verified);
+    let findings = verified.map(|package| findings(workspace, package));
+    Ok(findings
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// The trust annotations of `package`, each with its repository-relative file.
+pub fn findings(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     let mut findings = Vec::new();
-    for package in workspace.packages.iter().filter(|package| package.verified) {
-        let src = package.dir.join("src");
-        for file in workspace::rust_files(&src)? {
-            let module = module(&package.name, file.strip_prefix(&src)?);
-            let source = fs::read_to_string(&file)
-                .with_context(|| format!("failed to read {}", file.display()))?;
-            let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
-            let location = location.replace('\\', "/");
-            let found =
-                scan(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
-            findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
-        }
+    let src = package.dir.join("src");
+    for file in workspace::rust_files(&src)? {
+        let module = module(&package.name, file.strip_prefix(&src)?);
+        let source = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read {}", file.display()))?;
+        let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+        let location = location.replace('\\', "/");
+        let found =
+            scan(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
+        findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
     }
     Ok(findings)
 }
