@@ -142,7 +142,6 @@ pub unsafe fn share(cpus: &[PerCpu]) {
 
 /// The capabilities that every CPU in VMX operation shares, once the bootstrap processor has
 /// published them (`share`); `None` before, or if no CPU is in VMX operation.
-#[allow(dead_code, reason = "the root's run loop, from root-vmx, needs it")]
 pub fn shared() -> Option<Caps> {
     if SHARED.published.load(Ordering::Acquire) {
         // SAFETY: the capabilities never change once published.

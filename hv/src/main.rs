@@ -52,9 +52,9 @@ const CR4_MCE: u64 = 1 << 6;
 /// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
 /// and calibrates the TSC from the ACPI tables, builds its frame table and the root's EPT, brings
 /// VT-d up, starts the pool that the root deposits frames into, moves to its own page tables, logs
-/// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU and that
-/// the root's INIT and SIPI start and restart the vCPUs of its APs, logs the DMA faults that VT-d
-/// recorded, shares what the root's vCPUs need, and then stops.
+/// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs
+/// the DMA faults that VT-d recorded, and shares what the root's vCPUs need. Then it stops, since
+/// nothing loads the root kernel yet.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -130,7 +130,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
-    // SAFETY: the APs are online, and parked: none holds its VMX state yet.
+    // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
+    // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
@@ -147,7 +148,6 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
-    sipi::smoke();
     vtd::log_faults(&mut vtd);
     root::share(
         ept,

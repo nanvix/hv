@@ -109,7 +109,6 @@ impl PerCpu {
         clippy::mut_from_ref,
         reason = "the state is in an UnsafeCell, which no other CPU reads then"
     )]
-    #[allow(dead_code, reason = "the root's run loop, from root-vmx, needs it")]
     pub unsafe fn vmx_mut(&self) -> Option<&mut hv_vmx::cpu::Cpu> {
         // SAFETY: as the caller guarantees, nothing else reads or writes the state meanwhile.
         unsafe { (*self.vmx.get()).as_mut() }
