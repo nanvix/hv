@@ -518,7 +518,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `RAX` returns the status plus the number of reps completed.
   - Rep calls are time-bounded: when the time is up, hv returns to the root without advancing RIP, with the start
     index updated, so the same VMCALL resumes the call; hv copies and checks the input again each time. When the
-    call completes, hv advances RIP past the VMCALL. The bound itself is open (§11.3).
+    call completes, hv advances RIP past the VMCALL. The bound is a TSC deadline about 50 µs after the exit, which
+    hv checks after each completed rep; it stops there only while reps remain and once it has completed at least
+    one rep, so every re-execution makes progress (`docs/architecture/hypercall-interface.md`).
   - Only `hvdrv`, in the root kernel, calls hv: a VMCALL from root user mode (CPL 3) gets #UD.
 - **Layouts:** the exit messages in the run page and the register names use the TLFS layouts, so `virt_hv` reuses
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
@@ -1791,7 +1793,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
   mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
   line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
-- **The rep-call time bound** (`hypercall-core`).
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
   write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
   so that every access is write-back; the run page is two root pages that `CreateVp` registers; and an exhausted
@@ -1799,7 +1800,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner, 2026-12-01). The
   root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
   such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
-  (`docs/architecture/boot.md`).
+  (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
+  (`docs/architecture/hypercall-interface.md`, and §4.8).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
