@@ -17,7 +17,7 @@ flowchart TD
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
     NM --> RN["return to the root"]
-    K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
+    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, unknown MSR, VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
     UD --> RES
@@ -51,10 +51,14 @@ hv applies the VMM's CPUID and MSR policy only within the allowlist of features 
 ([world switch](partitions-and-world-switch.md#state-switch-obligations)).
 
 **Forwarded to the VMM**, as an exit message in the run page. Exit messages use the TLFS layout, Hyper-V's
-intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI](../abi.md#exit-messages)):
+intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does. The ABI lists the message types that
+hv produces, the fields that it fills, and what the VMM completes before it dispatches the VP again, such as the
+registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-messages)):
 - port I/O;
 - MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
   unmapped, so APIC accesses arrive this way;
+- an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
+  details as MMIO;
 - unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
 - HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event;
@@ -215,8 +219,6 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 
 ## Open points
 
-- Which TLFS message types hv produces and which of their fields it fills, and how the VMM hands back instruction
-  completions (`hv-abi-v0`, from `docs/openvmm-integration.md`).
 - Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 
