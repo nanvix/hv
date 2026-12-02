@@ -42,10 +42,11 @@ pub fn cpu_word(p: u16, flushed: u64) -> (w: u64)
     ensures
         word_of(w) == (Word { partition: Some(p as nat), flushed: flushed as nat }),
 {
+    let id = p as u64 + 1;
     proof {
-        proofs::lemma_cpu_word((p as u64 + 1) as u64, flushed);
+        proofs::lemma_cpu_word(id, flushed);
     }
-    ((p as u64 + 1) << ID_SHIFT) | flushed
+    (id << ID_SHIFT) | flushed
 }
 
 /// A partition's generation word: generation `g`, and closed if `closed`.
