@@ -35,8 +35,9 @@ pub struct Guest {
     pub timer: Option<u64>,
     /// What the guest's TSC adds to the CPU's, modulo 2^64 (VMX: TSC offsetting; SVM:
     /// TSC_OFFSET): RDTSC, RDTSCP, and reads of IA32_TIME_STAMP_COUNTER that don't exit return the
-    /// CPU's TSC plus the offset. Writes aren't offset (VMX: one that doesn't exit sets the CPU's
-    /// TSC), so filters intercept them. A child's offset is its partition's, and the root's is 0.
+    /// CPU's TSC plus the offset. A child's offset is its partition's, and the root's is 0. Writes
+    /// aren't offset (VMX: one that doesn't exit sets the CPU's TSC), so a child's filter
+    /// intercepts them.
     pub tsc_offset: u64,
     /// The physical address of the root of the partition's nested tables, which is also the tag
     /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
@@ -79,8 +80,8 @@ impl Guest {
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
-    /// only where the filter intercepts them, and control-register accesses only to CR8, or to
-    /// CR0 or CR4 while hv owns some of its bits.
+    /// only where the filter intercepts them, and control-register accesses only to CR8 while its
+    /// exits are on, or to CR0 or CR4 while hv owns some of its bits.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -99,7 +100,7 @@ impl Guest {
             Exit::Msr { msr, write } => (self.filter.msr)(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io_exits(port, size),
             Exit::CrAccess { cr, .. } => {
-                ||| cr == 8
+                ||| cr == 8 && self.intercepts.cr8
                 ||| cr == 0 && self.cr0_owned.mask != 0
                 ||| cr == 4 && self.cr4_owned.mask != 0
             },

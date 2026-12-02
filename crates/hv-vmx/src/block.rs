@@ -70,12 +70,6 @@ pub enum Part {
     Attributes,
 }
 
-/// The primary processor-based controls that a child's VMCS always sets, beyond the exits that
-/// hv-virt asks for (Table 27-6): CR8-load and CR8-store exiting (bits 19, 20), so that a child
-/// never touches the processor's task priority, which the root owns. `view::intercept_controls`
-/// and `view::window_controls` keep them.
-pub const CHILD_EXITS: u32 = 0x18_0000;
-
 impl Block {
     /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
@@ -83,7 +77,7 @@ impl Block {
     /// pointer and VPID are 0, which fail the entry checks until `set_translation`. `host` is a
     /// placeholder: every entry writes the entering processor's host state. `child` tells whether
     /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
-    /// needs, and its controls also have `CHILD_EXITS`.
+    /// needs.
     ///
     /// # Safety
     ///
@@ -111,11 +105,11 @@ impl Block {
             io_bitmap_b: pa + 0x1000,
             msr_bitmap: pa + 0x2000,
         };
-        let mut controls = vmcs::controls(caps, &choice);
-        if child {
-            controls.proc1 |= CHILD_EXITS;
-        }
-        let checked = Checked { controls, host, guest: vmcs::real_mode_guest(caps, 0, 0) };
+        let checked = Checked {
+            controls: vmcs::controls(caps, &choice),
+            host,
+            guest: vmcs::real_mode_guest(caps, 0, 0),
+        };
         let unchecked = Unchecked {
             rsp: 0,
             guest_sysenter_cs: 0,
