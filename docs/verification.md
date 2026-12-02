@@ -234,11 +234,16 @@ Azure Linux 4 image (`mcr.microsoft.com/azurelinux/core:4-2026113001`) on Docker
   crate again for each target, 121 s and 85 s. Both pipelines' binaries pass in QEMU, and their ELFs'
   loadable sections differ by 16 bytes of `.text`.
 
-The Linux run, with the pins from `tools/versions.toml` and named volumes for the caches:
+The Linux run, in the image that `tools/versions.toml` pins by digest (`[azurelinux]`: `build-image`,
+then `@`, then `build-image-digest`), with named volumes for the caches:
 
 ```powershell
-docker run --rm --name hv-verus-spike-linux -v <repo>:/src:ro -v "$env:LOCALAPPDATA\hv\downloads:/downloads:ro" `
+docker run --rm --name hv-verus-spike-linux -v <repo>:/src:ro `
   -v hv-verus-spike-rustup:/root/.rustup -v hv-verus-spike-cargo:/root/.cargo -v hv-verus-spike-target:/target `
-  mcr.microsoft.com/azurelinux/core:4-2026113001 bash /src/tests/probes/verus-spike/verify-linux.sh `
-  /downloads/verus-<version>-x86-linux.zip <rustup> <rustup-init-sha256>
+  <build-image>@<build-image-digest> bash /src/tests/probes/verus-spike/verify-linux.sh
 ```
+
+The script reads its other pins from `/src/tools/versions.toml` and checks each download's SHA-256:
+rustup-init (`[azurelinux]`) and the Verus Linux release (`[verus]`). It empties the target volume before
+the cold run, so every invocation measures all three runs again; the rustup and cargo volumes keep the
+toolchain and the crates.io downloads.
