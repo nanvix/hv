@@ -4,6 +4,12 @@
 //! Wrappers over the x86 instructions that the payload uses.
 
 use core::arch::asm;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
+
+/// The CPUID leaf `leaf`, subleaf `subleaf`.
+pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
+    __cpuid_count(leaf, subleaf)
+}
 
 /// Writes `value` to the I/O port `port`.
 ///

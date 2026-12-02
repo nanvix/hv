@@ -178,6 +178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
@@ -499,6 +507,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
  "serde",
  "serde_json",
  "toml",
