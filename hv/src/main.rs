@@ -150,11 +150,9 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
         cpus.len(),
         siblings.count()
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(
-        tables.fadt.as_ref(),
-        tables.hpet.as_ref(),
-        identity_end,
-    ) else {
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
