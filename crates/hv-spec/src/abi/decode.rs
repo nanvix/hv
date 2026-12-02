@@ -17,8 +17,11 @@ use super::*;
 use crate::hypercall::{Call, Hypercall};
 use crate::state::*;
 
+pub mod diag;
+pub mod event;
 pub mod memory;
 pub mod partition;
+pub mod policy;
 pub mod vp;
 
 verus! {
@@ -85,6 +88,12 @@ pub open spec fn form(code: nat) -> Option<Form> {
         memory::form(code)
     } else if class == 2 {
         vp::form(code)
+    } else if class == 3 {
+        event::form(code)
+    } else if class == 4 {
+        policy::form(code)
+    } else if class == 5 {
+        diag::form(code)
     } else {
         None
     }
@@ -175,8 +184,14 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
                 partition::decode(i)
             } else if class == 1 {
                 memory::decode(i)
-            } else {
+            } else if class == 2 {
                 vp::decode(s, i)
+            } else if class == 3 {
+                event::decode(i)
+            } else if class == 4 {
+                policy::decode(i)
+            } else {
+                diag::decode(i)
             }
         },
     }
