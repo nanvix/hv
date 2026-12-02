@@ -27,7 +27,6 @@ use hv_spec::hypercall::Output;
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
-use hv_spec::prim::CpuId;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 use hv_spec::state::State;
@@ -319,16 +318,17 @@ pub trait MemoryCalls: Model {
 /// Their component decodes their inputs itself, since some come from pages that only it knows,
 /// such as a VP's run page and the pages that hold a VP's state, which it copies in itself.
 pub trait VpCalls: Model {
-    /// Runs the call of the VMCALL with registers `regs` from CPU `cpu`, with hv's copy of the
-    /// input page `input`, once the generic checks have passed. Writes its output, if any, to the
-    /// start of `output`, as hv-spec encodes it, and returns its status, the length of the output,
-    /// the state after it, its output, and the state that it ran in: `pre` with the VPs that other
-    /// CPUs ran meanwhile as the call found them, since the call holds no VP that runs. The call
-    /// decodes from some copy of the other pages that it reads.
+    /// Runs the call of the VMCALL with registers `regs` from the CPU with index `cpu`, which is
+    /// hv-spec's CPU `cpu`, with hv's copy of the input page `input`, once the generic checks have
+    /// passed. Writes its output, if any, to the start of `output`, as hv-spec encodes it, and
+    /// returns its status, the length of the output, the state after it, its output, and the state
+    /// that it ran in: `pre` with the VPs that other CPUs ran meanwhile as the call found them,
+    /// since the call holds no VP that runs. The call decodes from some copy of the other pages
+    /// that it reads.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
-        cpu: Ghost<CpuId>,
+        cpu: u32,
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
@@ -343,7 +343,7 @@ pub trait VpCalls: Model {
         ensures
             final(self).refines(r.2@),
             r.1 <= PAGE_SIZE,
-            runs_settle(pre@, r.4@, cpu@),
+            runs_settle(pre@, r.4@, cpu as nat),
             exists|i: Inputs|
                 {
                     &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8

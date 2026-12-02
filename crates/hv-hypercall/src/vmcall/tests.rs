@@ -5,7 +5,6 @@ use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{CallCode as C, Control, PAGE_SIZE, Status};
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
 use hv_spec::hypercall::Output;
-use hv_spec::prim::CpuId;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
 
@@ -205,7 +204,7 @@ impl VpCalls for Hv {
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
-        _cpu: Ghost<CpuId>,
+        _cpu: u32,
         regs: VmcallRegs,
         _input: &Page,
         _output: &mut Page,
@@ -316,7 +315,7 @@ fn vmcall(hv: &mut Hv, clock: &mut Deadline, rcx: u64, rdx: u64, r8: u64) -> Ret
         hv,
         clock,
         Ghost::assume_new(),
-        Ghost::assume_new(),
+        0,
         regs,
         &mut input,
         &mut output,
@@ -346,7 +345,7 @@ fn raises_ud_outside_ring_0() {
             &mut hv,
             &mut never(),
             Ghost::assume_new(),
-            Ghost::assume_new(),
+            0,
             regs,
             &mut input,
             &mut output,
