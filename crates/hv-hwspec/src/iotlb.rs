@@ -357,6 +357,30 @@ pub enum IotlbInvalidation {
     Page { did: u64, addr: u64, am: u64, ih: bool },
 }
 
+/// The drain hints of an IOTLB invalidation, DR and DW (§6.5.2.3), which ask the unit to drain
+/// reads and writes before the invalidation completes.
+pub struct DrainHints {
+    pub dr: bool,
+    pub dw: bool,
+}
+
+/// Whether an IOTLB invalidation with drain hints `h` drains requests of kind `kind` (§6.5.4):
+/// a unit whose VER_REG major version is 2 or higher always drains; an older one drains reads if
+/// DR is set and it reports DRD, and writes if DW is set and it reports DWD. An atomic operation
+/// both reads and writes.
+pub open spec fn drains_kind(caps: VtdCaps, h: DrainHints, kind: DmaKind) -> bool {
+    caps.major_version >= 2 || match kind {
+        DmaKind::Read => h.dr && caps.drd,
+        DmaKind::Write => h.dw && caps.dwd,
+        DmaKind::Atomic => h.dr && caps.drd && h.dw && caps.dwd,
+    }
+}
+
+/// Whether an IOTLB invalidation with drain hints `h` drains requests of every kind.
+pub open spec fn drains_all(caps: VtdCaps, h: DrainHints) -> bool {
+    caps.major_version >= 2 || (h.dr && caps.drd && h.dw && caps.dwd)
+}
+
 /// Whether the input addresses whose bits above `shift` are `prefix` lie within the range of
 /// address `addr` and address mask `am`.
 pub open spec fn within_range(prefix: u64, shift: u64, addr: u64, am: u64) -> bool {
@@ -400,9 +424,16 @@ pub open spec fn ss_inv_covers(caps: VtdCaps, inv: IotlbInvalidation, c: SsCache
 
 /// Whether IOTLB invalidation `inv` drains pending request `p` (§6.5.4): an untranslated
 /// request with the tags of the domain-id, to an address in the range if `inv` is
-/// page-selective. Draining translated requests takes a device-TLB invalidation.
-pub open spec fn iotlb_inv_drains(caps: VtdCaps, inv: IotlbInvalidation, p: PendingDma) -> bool {
+/// page-selective, of a kind that the drain hints `h` make the unit drain. Draining translated
+/// requests takes a device-TLB invalidation.
+pub open spec fn iotlb_inv_drains(
+    caps: VtdCaps,
+    inv: IotlbInvalidation,
+    h: DrainHints,
+    p: PendingDma,
+) -> bool {
     &&& !p.req.translated
+    &&& drains_kind(caps, h, p.req.kind)
     &&& match inv {
         IotlbInvalidation::Global => true,
         IotlbInvalidation::Domain { did } => p.did == did,
@@ -428,18 +459,18 @@ pub open spec fn iotlb_invalidate(
     &&& forall|c: SsCached| #[trigger] post.ss.contains(c) ==> !ss_inv_covers(caps, inv, c)
 }
 
-/// Whether pending requests `post` can follow `pre` through IOTLB invalidation `inv`, once it
-/// completes (§6.5.4): the hardware drains, that is, commits, the requests that `inv` drains,
-/// and others may commit too. The model assumes VER_REG major version 2 or higher, where the
-/// hardware drains whatever the DR and DW flags say.
+/// Whether pending requests `post` can follow `pre` through IOTLB invalidation `inv` with drain
+/// hints `h`, once it completes (§6.5.4): the hardware drains, that is, commits, the requests
+/// that `inv` drains, and others may commit too.
 pub open spec fn iotlb_drain(
     caps: VtdCaps,
     pre: Set<PendingDma>,
     post: Set<PendingDma>,
     inv: IotlbInvalidation,
+    h: DrainHints,
 ) -> bool {
     &&& post.subset_of(pre)
-    &&& forall|p: PendingDma| #[trigger] post.contains(p) ==> !iotlb_inv_drains(caps, inv, p)
+    &&& forall|p: PendingDma| #[trigger] post.contains(p) ==> !iotlb_inv_drains(caps, inv, h, p)
 }
 
 } // verus!

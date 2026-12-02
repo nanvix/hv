@@ -46,6 +46,12 @@ pub struct VtdCaps {
     /// CAP_REG.MAMV (bits 53:48): the largest address mask that page-selective invalidation
     /// supports.
     pub mamv: u64,
+    /// CAP_REG.DRD and CAP_REG.DWD (bits 55 and 54): the unit drains reads and writes when an
+    /// IOTLB invalidation asks it to.
+    pub drd: bool,
+    pub dwd: bool,
+    /// VER_REG.MAX (bits 7:4): the major version of the architecture that the unit implements.
+    pub major_version: u64,
 }
 
 /// A context entry: the low and high 64 bits of a 128-bit entry (§9.3).
