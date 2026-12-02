@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # check=skip=InvalidDefaultArgInFrom
 # hv's Linux-side build image: kernel-hv and the other RPMs, OpenVMM, and the
 # Linux image tooling. Every build argument comes from tools/versions.toml;
