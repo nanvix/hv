@@ -8,12 +8,13 @@
 //! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0). Scalable mode, first-stage
 //! and nested translation, interrupt remapping, and page requests are not modeled.
 
+use crate::addr::*;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use crate::addr::*;
-#[cfg(verus_only)]
 use crate::bits::*;
+#[cfg(verus_only)]
+use crate::table::*;
 
 verus! {
 
@@ -115,6 +116,193 @@ pub open spec fn context_entry(
         Some(ctx)
     } else {
         None
+    }
+}
+
+/// The kind of a DMA request (§3.7.1).
+pub enum DmaKind {
+    Read,
+    Write,
+    /// An atomic operation, which needs both read and write permission.
+    Atomic,
+}
+
+/// A DMA request without PASID.
+pub struct DmaRequest {
+    /// The requester ID: bus in bits 15:8, device in bits 7:3, and function in bits 2:0 (§3.4.1).
+    pub source_id: u16,
+    pub addr: DmaAddr,
+    pub kind: DmaKind,
+    /// A translated request, which carries an address that a device-TLB already translated
+    /// (§4.1.3), rather than an untranslated one.
+    pub translated: bool,
+}
+
+/// Whether a second-stage entry is present: it grants read or write permission (§3.7).
+pub open spec fn ss_present(entry: u64) -> bool {
+    entry & 3 != 0
+}
+
+/// Whether a present second-stage entry at `level` maps a page: an SS-PTE, or an SS-PDE or
+/// SS-PDPE with PS (bit 7) set.
+pub open spec fn ss_is_leaf(entry: u64, level: nat) -> bool {
+    level == 1 || ((level == 2 || level == 3) && bit(entry, 7))
+}
+
+/// Whether a present second-stage entry at `level` sets a reserved bit (§3.7, Tables 41 to 47):
+/// bits 51:HAW; IW (bit 62); bit 11 of non-leaf entries, and of leaves without snoop control;
+/// PS of SS-PML5Es and SS-PML4Es; large pages without support; and bits 29:12 and 20:12 of
+/// 1-GByte and 2-MByte leaves.
+pub open spec fn ss_reserved_bit_set(caps: VtdCaps, entry: u64, level: nat) -> bool {
+    ||| caps.haw < 52 && entry & mask(51, caps.haw) != 0
+    ||| bit(entry, 62)
+    ||| !ss_is_leaf(entry, level) && (bit(entry, 11) || (level >= 4 && bit(entry, 7)))
+    ||| ss_is_leaf(entry, level) && bit(entry, 11) && !caps.snoop_control
+    ||| level == 3 && bit(entry, 7) && (!caps.page_1g || entry & mask(29, 12) != 0)
+    ||| level == 2 && bit(entry, 7) && (!caps.page_2m || entry & mask(20, 12) != 0)
+}
+
+/// The permissions of one second-stage entry: bit 0 read and bit 1 write. DMA has no execute
+/// permission.
+pub open spec fn ss_entry_perms(entry: u64) -> Perms {
+    Perms { read: bit(entry, 0), write: bit(entry, 1), execute: false }
+}
+
+/// A translation of a page of DMA addresses: what an IOTLB entry caches (§6.2.4).
+pub struct SsTranslation {
+    pub page: PhysAddr,
+    pub size: PageSize,
+    /// The permissions of every entry used, ANDed.
+    pub perms: Perms,
+}
+
+/// The translation of `addr` that continues in the second-stage table at `table`, at `level`,
+/// with the permissions of the entries above it; `None` if an entry used is not present or sets
+/// a reserved bit (§3.7).
+pub open spec fn ss_walk_from(
+    mem: PhysMem,
+    caps: VtdCaps,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+) -> Option<SsTranslation>
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let perms = perms.and(ss_entry_perms(entry));
+    let size = PageSize::from_level(level);
+    if level == 0 || !ss_present(entry) || ss_reserved_bit_set(caps, entry, level) {
+        None
+    } else if ss_is_leaf(entry, level) {
+        Some(SsTranslation { page: entry & mask(51, size.shift()), size, perms })
+    } else {
+        ss_walk_from(mem, caps, addr, (level - 1) as nat, entry & mask(51, 12), perms)
+    }
+}
+
+/// The translation of an untranslated request to `addr` from a device with context entry
+/// `ctx`, or `None` if the request is blocked (§3.7, §3.9; Table 30: LGN.1.1, LGN.1.3, LSS.2).
+/// Pass-through maps each address below 2^HAW to itself. Otherwise the address must be below
+/// 2^min(MGAW, AGAW), and translation starts at the second-stage pointer with AW + 2 levels.
+pub open spec fn ss_translate(
+    mem: PhysMem,
+    caps: VtdCaps,
+    ctx: ContextEntry,
+    addr: DmaAddr,
+) -> Option<SsTranslation> {
+    let aw = context_aw(ctx);
+    let agaw = (30 + 9 * aw) as u64;
+    let width = if caps.mgaw < agaw {
+        caps.mgaw
+    } else {
+        agaw
+    };
+    let identity = Perms { read: true, write: true, execute: false };
+    if context_tt(ctx) == 2 {
+        if addr >> caps.haw == 0 {
+            Some(
+                SsTranslation {
+                    page: addr & mask(63, 12),
+                    size: PageSize::Size4K,
+                    perms: identity,
+                },
+            )
+        } else {
+            None
+        }
+    } else if addr >> width != 0 {
+        None
+    } else {
+        ss_walk_from(mem, caps, addr, (aw + 2) as nat, ctx.lo, Perms::all())
+    }
+}
+
+/// Whether `addr` is in the interrupt address range, FEE00000H to FEEFFFFFH (§3.15).
+pub open spec fn in_interrupt_range(addr: u64) -> bool {
+    addr >> 20 == 0xfee
+}
+
+/// What a DMA request does.
+pub enum DmaOutcome {
+    /// It accesses memory at this physical address.
+    Access(PhysAddr),
+    /// Its address is in the interrupt address range: a single-DWORD write is an interrupt
+    /// request, and any other request is blocked. Neither accesses memory (§3.15).
+    InterruptRange,
+    /// It's blocked, and may be reported as a fault (§7.1).
+    Blocked,
+}
+
+/// Whether permissions `perms` allow a request of `kind` (§3.7.1).
+pub open spec fn dma_allows(perms: Perms, kind: DmaKind) -> bool {
+    match kind {
+        DmaKind::Read => perms.read,
+        DmaKind::Write => perms.write,
+        DmaKind::Atomic => perms.read && perms.write,
+    }
+}
+
+/// The outcome of request `req` from a device with context entry `ctx`, where `t` translates
+/// its address (Table 30: LCT.5, LGN.1.2, LGN.2, LGN.3, LGN.4). An untranslated request to the
+/// interrupt address range doesn't use `t` (§3.15). A translated request bypasses translation and
+/// is allowed only with translation type 01b.
+pub open spec fn dma_outcome_with(
+    caps: VtdCaps,
+    ctx: ContextEntry,
+    req: DmaRequest,
+    t: Option<SsTranslation>,
+) -> DmaOutcome {
+    let pa = t->0.page | t->0.size.offset(req.addr);
+    if !req.translated && in_interrupt_range(req.addr) {
+        DmaOutcome::InterruptRange
+    } else if req.translated {
+        if context_tt(ctx) == 1 && req.addr >> caps.haw == 0 && !in_interrupt_range(req.addr) {
+            DmaOutcome::Access(req.addr)
+        } else {
+            DmaOutcome::Blocked
+        }
+    } else if t is Some && dma_allows(t->0.perms, req.kind) && !in_interrupt_range(pa) {
+        DmaOutcome::Access(pa)
+    } else {
+        DmaOutcome::Blocked
+    }
+}
+
+/// The outcome of request `req` to the remapping hardware unit whose root table is at `rta`.
+pub open spec fn dma_outcome(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    req: DmaRequest,
+) -> DmaOutcome {
+    if !req.translated && in_interrupt_range(req.addr) {
+        DmaOutcome::InterruptRange
+    } else {
+        match context_entry(mem, caps, rta, req.source_id) {
+            None => DmaOutcome::Blocked,
+            Some(ctx) => dma_outcome_with(caps, ctx, req, ss_translate(mem, caps, ctx, req.addr)),
+        }
     }
 }
 
