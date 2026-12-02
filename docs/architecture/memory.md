@@ -100,7 +100,7 @@ sequenceDiagram
     V->>D: map this region at a child GPA range
     D->>D: pin the pages long-term
     D->>H: MapGpaPages (batched rep calls)
-    Note over H: under the lock that serializes the partition<br/>and memory calls: every frame must be Root RAM,<br/>then write the EPT entries
+    Note over H: under hv's lock: every frame must be<br/>Root RAM, then write the EPT entries
     H-->>D: success, and the frames are now Shared(Root, P)
     D-->>V: done
 ```
@@ -138,7 +138,7 @@ sequenceDiagram
     participant R as CPUs running P's VPs
     participant I as Other CPUs
     D->>H: unmap a GPA range of P (a rep call)
-    Note over H: take the lock that serializes<br/>the partition and memory calls
+    Note over H: take hv's lock
     loop each rep of this VMCALL execution
         Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
@@ -163,10 +163,10 @@ EPT and can't be used outside P, and EPT and VPID tags are reused only after eve
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
-  before it releases the lock. In v0 that lock is the one that serializes every partition and memory call
-  ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come later. A
-  frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a table that a
-  rep freed, until the invalidation is done, because every such call holds the lock.
+  before it releases the lock. In v0 that's hv's lock, which serializes every partition, memory, and VP call but
+  `DispatchVp` ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come
+  later. A frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a
+  table that a rep freed, until the invalidation is done, because every such call holds the lock.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
@@ -184,7 +184,7 @@ sequenceDiagram
     participant O as CPUs in root mode
     participant IO as VT-d
     D->>H: deposit pages (a rep call)
-    Note over H: take the lock that serializes<br/>the partition and memory calls
+    Note over H: take hv's lock
     loop each rep of this VMCALL execution
         Note over H: the page must be Root RAM, not shared,<br/>and not a VP's run page: remove it from the identity EPT,<br/>then the root domain, and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end

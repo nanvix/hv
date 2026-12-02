@@ -62,8 +62,9 @@ flowchart TB
   ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
   `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
   run a partition), and no APICv, VMCS shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR
-  exiting. hv parks APs and intercepts the x2APIC ICR on every platform anyway, so the fallbacks that nesting forces
-  are no preemption timer and no APICv.
+  exiting. It advertises the HLT activity state, but every VM entry in it fails. hv parks APs and intercepts the
+  x2APIC ICR on every platform anyway, so the fallbacks that nesting forces are no preemption timer, no APICv, and
+  no halted state, under which the root's idle loop spins through HLT exits.
 - An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
   and xtask keeps its timeouts.
 - Nested VMX needs QEMU 11.2. QEMU 11.1.0 can't boot OVMF while CPUID shows VMX, and runs only with
