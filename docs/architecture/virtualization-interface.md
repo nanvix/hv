@@ -98,7 +98,9 @@ stateDiagram-v2
   exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
-- the forced intercepts on, and only available ones.
+- the forced intercepts on, and only available ones;
+- for a child's block, the intercepts that a child can't turn off (external interrupts, NMIs, #AC, and #DB). The
+  backend fixes whether a block is a child's when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
