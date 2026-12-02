@@ -85,8 +85,9 @@ flowchart LR
   it per VP. hv refuses features it can't isolate, but the leaves from `0x4000_0000` belong to the VMM, and `hv1`
   puts the Hyper-V interface there.
 - **The Hyper-V interface:** `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-  messages and events. For reference time, hv reports the TSC frequency and applies a per-partition TSC offset, so
-  the VMM can give children a TSC-based reference page instead of a clock MSR that exits on every read.
+  messages and events. For reference time, hv reports the TSC frequency and applies one TSC offset per partition,
+  which the VMM sets as a partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM
+  can give children a TSC-based reference page instead of a clock MSR that exits on every read.
 - **Guest memory:** the VMM reaches child RAM through its own mappings of the memory it allocated, which `hvdrv`
   pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
@@ -144,14 +145,17 @@ Upstreaming `virt_hv` will be decided later.
   or compatibility with the Microsoft Hypervisor's ABI: OpenVMM brings UEFI firmware, VMBus devices, and support
   for Windows' in-box drivers.
 - **One VMM process per child:** a VMM failure is contained in its process and affects only its child.
-- **A Rust-for-Linux module** keeps the kernel side in Rust and lets it share the ABI crate. If an out-of-tree Rust
-  module doesn't work, the fallbacks are an in-tree build inside `kernel-hv` or a thin C shim.
+- **An out-of-tree Rust-for-Linux module** (owner decision, 2026-12-02, after `r4l-module-spike`;
+  [Rust-for-Linux notes](../r4l-notes.md)) keeps the kernel side in Rust, shares the ABI crate, and builds against
+  `kernel-hv`'s development package without rebuilding the kernel. A small C file inside the module wraps the kernel
+  functions that are macros or inline in C, which the kernel's Rust doesn't wrap. An in-tree build inside
+  `kernel-hv` and an all-C driver were rejected. The module stays unsigned until it's signed together with
+  `kernel-hv`, before any boot with Secure Boot.
 - **A stock Azure Linux root** with a configuration-only kernel delta, packaged as RPMs, can be serviced with
   standard tools.
 
 ## Open points
 
-- Out-of-tree module, in-tree build, or C shim (`r4l-module-spike`).
 - The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
