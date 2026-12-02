@@ -7,7 +7,7 @@
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
-use hv_abi::discovery::{LEAF_MAX, Privileges, SIGNATURE, VERSION};
+use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{self, GenericAddress};
 use hv_acpi::root_view::AcpiMemory;
@@ -23,11 +23,6 @@ use hv_vp::root::Policy;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
 use crate::stop;
-
-/// The most VPs that a partition can have, and the width of a child's guest-physical addresses,
-/// which the limits leaf reports: hv-abi's `discovery::MAX_VPS` and `GUEST_WIDTH`.
-const MAX_VPS: u32 = 256;
-const GUEST_WIDTH: u32 = 48;
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
