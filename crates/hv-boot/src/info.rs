@@ -109,9 +109,11 @@ pub enum Error {
     Overlap(Range, Range),
     /// No single RAM descriptor holds the range.
     NotRam(Range),
-    /// The framebuffer's geometry or pixel format is invalid, or it overlaps RAM.
+    /// The framebuffer's geometry or pixel format is invalid, or it overlaps memory that may
+    /// become the root's RAM.
     Framebuffer,
-    /// The entry identity map doesn't cover 4 GiB, RAM, and the framebuffer.
+    /// The entry identity map doesn't cover 4 GiB, the memory that may become the root's RAM,
+    /// and the framebuffer.
     Identity,
 }
 
@@ -396,8 +398,8 @@ fn in_ram(map: &[u8], size: u32, n: usize, frames: Frames) -> (found: bool)
     false
 }
 
-/// Whether `fb` is absent, or a valid mode of 32-bit pixels outside RAM, in a map of `n`
-/// descriptors.
+/// Whether `fb` is absent, or a valid mode of 32-bit pixels outside the memory that may become the
+/// root's RAM, in a map of `n` descriptors.
 fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
     requires
         shaped(map@, size as nat),
@@ -440,12 +442,10 @@ fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
             n == count(map@, size as nat),
             frames == spec::framebuffer_frames(*fb),
             forall|j: int|
-                0 <= j < i && (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind()
-                    == Kind::Ram ==> frames.is_empty() || crate::map::spec::descriptor(
-                    map@,
-                    size as nat,
-                    j,
-                ).end() <= frames.start || frames.end <= crate::map::spec::descriptor(
+                0 <= j < i && crate::map::spec::may_be_ram(
+                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind(),
+                ) ==> frames.is_empty() || crate::map::spec::descriptor(map@, size as nat, j).end()
+                    <= frames.start || frames.end <= crate::map::spec::descriptor(
                     map@,
                     size as nat,
                     j,
@@ -454,7 +454,7 @@ fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
     {
         let d = map::descriptor(map, size, i);
         let first = d.physical_start / PAGE_SIZE;
-        if matches!(map::kind(d.memory_type, d.attribute), Kind::Ram) && frames.start < frames.end
+        if map::may_be_ram(map::kind(d.memory_type, d.attribute)) && frames.start < frames.end
             && first < frames.end && (frames.start < first || frames.start - first < d.pages) {
             return false;
         }
@@ -483,7 +483,7 @@ fn contiguous(mask: u32) -> (r: bool)
 }
 
 /// Whether the entry identity map is 2 MiB-aligned, stays in the lower half, and covers 4 GiB,
-/// every RAM descriptor of the map's `n`, and the framebuffer.
+/// every descriptor of the map's `n` whose memory may become the root's RAM, and the framebuffer.
 fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
     requires
         shaped(map@, size as nat),
@@ -510,16 +510,17 @@ fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
             end == boot.entry.identity_end,
             end as nat % LARGE_PAGE as nat == 0,
             forall|j: int|
-                0 <= j < i && (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind()
-                    == Kind::Ram ==> crate::map::spec::descriptor(map@, size as nat, j).end()
-                    * PAGE_SIZE as nat <= end as nat,
+                0 <= j < i && crate::map::spec::may_be_ram(
+                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind(),
+                ) ==> crate::map::spec::descriptor(map@, size as nat, j).end() * PAGE_SIZE as nat
+                    <= end as nat,
         decreases n - i,
     {
         let d = map::descriptor(map, size, i);
         let first = d.physical_start / PAGE_SIZE;
         let last = end / PAGE_SIZE;
-        if matches!(map::kind(d.memory_type, d.attribute), Kind::Ram) && (first > last || d.pages
-            > last - first) {
+        if map::may_be_ram(map::kind(d.memory_type, d.attribute)) && (first > last || d.pages > last
+            - first) {
             return false;
         }
         i += 1;
