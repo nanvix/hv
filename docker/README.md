@@ -98,10 +98,11 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
 2. The Image Customizer (`azurelinux.image-customizer`, pinned by digest), once for every
    `images/azurelinux/<name>.yaml`, into `/cache/images/<name>.raw`. It sees only the cache volume
    and installs `kernel-hv` from `/cache/rpms` (it indexes that directory in place, so it must be
-   writable). Its telemetry is off:
+   writable). Its container takes the build container's name, so no other build of the checkout
+   runs meanwhile, and its telemetry is off:
 
    ```powershell
-   docker run --rm --privileged --name hv-imagecustomizer-<checkout> -v hv-cache-<checkout>:/cache `
+   docker run --rm --privileged --name hv-build-<checkout> -v hv-cache-<checkout>:/cache `
      <image-customizer>@<image-customizer-digest> --build-dir /build `
      --image-file /cache/images/base.vhdx --config-file /cache/images/config/<name>.yaml `
      --rpm-source /cache/rpms --output-image-format raw --output-image-file /cache/images/<name>.raw `
