@@ -12,9 +12,9 @@ flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
     K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the partition's policy"]
     K -- "VMX instruction" --> UD["hv injects an invalid-opcode fault"]
-    K -- "preemption timer, interrupt or NMI window" --> W["hv's timer and event delivery"]
+    K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
-    K -- "port I/O, MMIO to an unmapped GPA, unknown MSR, VMCALL, HLT" --> FW["exit message in the run page"]
+    K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child"]
     UD --> RES
@@ -26,7 +26,8 @@ flowchart TD
 **Handled inside hv:**
 - CPUID, from the CPUID policy that the VMM pushes for each VP;
 - XSETBV, CR accesses, and policy-bound MSRs;
-- external interrupts, the VMX preemption timer where the CPU offers it, and interrupt and NMI windows;
+- external interrupts, the VMX preemption timer where the CPU offers it, and the interrupt and NMI windows that hv
+  opens for its own injections;
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
@@ -40,7 +41,8 @@ intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([A
   unmapped, so APIC accesses arrive this way;
 - unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
-- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event.
+- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event;
+- an interrupt or NMI window that the VMM asked for, once the VP can take the event.
 
 ## The MMIO emulation path
 
@@ -75,7 +77,8 @@ and MSHV backends, it walks the child's page tables itself, starting from the GV
 ## Child interrupts, stage A
 
 At first, child interrupts are emulated by the VMM: OpenVMM's user-mode LAPIC, plus its IOAPIC, PIC, PIT, and RTC.
-hv injects events at dispatch time and handles interrupt windows.
+hv injects the interrupts and NMIs that the VMM selects at dispatch time, and re-checks them at VM entry. When the VMM
+asks for an interrupt or NMI window, hv exits to it once the VP can take the event.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.
 - HLT exits go to the VMM, which waits on its APIC timers and events.
 - The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides that feature in the child's CPUID.
@@ -182,7 +185,6 @@ design works without them:
 
 - Which TLFS message types hv produces and which of their fields it fills, and how the VMM hands back instruction
   completions (`hv-abi-v0`, from `docs/openvmm-integration.md`).
-- Whether the VMM ever sees interrupt-window or NMI-window exits (`openvmm-backend-spike`).
 - What hv reports when the instruction fetch itself faults (`guest-pt-walker`, `hv-abi-v0`).
 - Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
