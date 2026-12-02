@@ -110,7 +110,11 @@ refuses the line when:
 
 - with hv's parameters, it's longer than `cmdline_size` (`TooLong`);
 - it holds a NUL (`Nul`), which would end it early;
-- it holds a `--` token (`InitArgs`): Linux hands everything after one to init.
+- it holds a `--` token, or a quoted one, `"--"`, which Linux's `next_arg` unquotes (`InitArgs`): Linux hands
+  everything after one to init. Tokens are separated by Linux's `isspace` characters, whose Latin-1 table
+  includes the no-break space, 0xa0;
+- it holds an odd number of double quotes (`Quote`): Linux would read everything after the unpaired one, hv's
+  parameters included, as one quoted value.
 
 Verus proves that `write` succeeds exactly when none of these applies, and that it then writes the line, hv's
 parameters, and the NUL, and leaves every other byte alone.
