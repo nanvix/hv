@@ -13,16 +13,29 @@ use vstd::tokens::InstanceId;
 #[cfg(test)]
 mod tests;
 
+use crate::cpu::Words;
 #[cfg(verus_keep_ghost)]
 use crate::protocol::Op;
 use crate::protocol::ShootdownProtocol;
-use crate::words::{self, MAX_GENERATION};
+#[cfg(verus_keep_ghost)]
+use crate::words::MAX_PARTITION;
+use crate::words::{self, MAX_GENERATION, partition_of};
 
 verus! {
 
 /// The generations ran out: the counter reached [`MAX_GENERATION`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct Exhausted;
+
+/// What has a CPU leave the translations of the partition that it runs behind: an NMI, which makes
+/// it exit to hv. The protocol's safety doesn't depend on it, only how long [`Slot::wait`] takes,
+/// as long as a CPU checks its partition's generation again before it re-enters it. A kick may
+/// send nothing while an earlier one is still in flight to the CPU, since that one makes it exit
+/// too. `cpu` is the CPU's index among the words that `wait` reads.
+pub trait Kick {
+    /// Has CPU `cpu` stop running its partition soon.
+    fn kick(&self, cpu: usize);
+}
 
 /// The counter of the partitions' generations: it issues the next one for each new partition
 /// and each unmap.
@@ -62,6 +75,8 @@ struct_with_invariants! {
 
 /// What a partition identifier is doing: it's free, live, in an unmap, or retiring.
 pub struct Slot {
+    id: u16,
+    generation: u64,
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     token: Tracked<Option<ShootdownProtocol::ops>>,
@@ -147,6 +162,7 @@ impl Counter {
         );
         let tracked op = Some(op);
         slot.token = Tracked(op);
+        slot.generation = self.last;
         let word = words::generation_word(self.last, false);
         let tracked instance = slot.instance.borrow().clone();
         let instance = Tracked(instance);
@@ -222,6 +238,7 @@ impl Counter {
             }
         );
         slot.token = Tracked(next);
+        slot.generation = self.last;
         Ok(self.last)
     }
 }
@@ -250,29 +267,38 @@ impl Generation {
 }
 
 impl Slot {
-    /// The free slot that holds the token `op`.
+    /// The free slot of identifier `id`, which holds the token `op`.
     pub(crate) fn new(
+        id: u16,
         Tracked(op): Tracked<ShootdownProtocol::ops>,
         Tracked(instance): Tracked<ShootdownProtocol::Instance>,
     ) -> (r: Slot)
         requires
+            id <= MAX_PARTITION,
             op.instance_id() == instance.id(),
+            op.key() == id as nat,
             op.value() is Free,
         ensures
             r.wf(),
-            r.id() == op.key(),
+            r.id() == id,
             r.op() is Free,
             r.instance_id() == instance.id(),
             r.cpus() == instance.cpus(),
     {
         let tracked op = Some(op);
-        Slot { token: Tracked(op), instance: Tracked(instance) }
+        Slot { id, generation: 0, token: Tracked(op), instance: Tracked(instance) }
     }
 
-    /// The slot holds its identifier's token.
+    /// The slot holds its identifier's token, and its partition's generation while it's live or
+    /// in an unmap.
     pub closed spec fn wf(&self) -> bool {
         &&& self.token@ is Some
         &&& self.token@->0.instance_id() == self.instance@.id()
+        &&& self.token@->0.key() == self.id as nat
+        &&& self.id <= MAX_PARTITION
+        &&& self.generation <= MAX_GENERATION
+        &&& (self.op() is Live || self.op() is Unmap) ==> self.op().generation()
+            == self.generation as nat
     }
 
     /// What the identifier is doing.
@@ -282,7 +308,7 @@ impl Slot {
 
     /// The partition identifier.
     pub closed spec fn id(&self) -> nat {
-        self.token@->0.key()
+        self.id as nat
     }
 
     pub closed spec fn instance_id(&self) -> InstanceId {
@@ -292,6 +318,144 @@ impl Slot {
     /// The CPUs that the protocol runs on.
     pub closed spec fn cpus(&self) -> Set<nat> {
         self.instance@.cpus()
+    }
+
+    /// Waits until every CPU dispatches another partition or shows the slot's generation, and
+    /// kicks those that don't. Then no CPU that runs the partition can use a translation from
+    /// before the generation (T4).
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn wait(&mut self, cpus: &[Words], kick: &impl Kick)
+        requires
+            old(self).wf(),
+            old(self).op() is Unmap,
+            old(self).op().waiting().subset_of(old(self).cpus()),
+            old(self).cpus() == Set::<nat>::range(0, cpus.len() as nat),
+            forall|c: int|
+                #![trigger cpus[c]]
+                0 <= c < cpus.len() ==> cpus[c].cpu() == c && cpus[c].instance_id() == old(
+                    self,
+                ).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() == (Op::Live { generation: old(self).op().generation() }),
+    {
+        let ghost start = self.op();
+        let mut c = 0;
+        while c < cpus.len()
+            invariant
+                self.wf(),
+                0 <= c <= cpus.len(),
+                self.instance_id() == old(self).instance_id(),
+                self.id() == old(self).id(),
+                self.cpus() == old(self).cpus(),
+                self.op() is Unmap,
+                self.op().generation() == start.generation(),
+                self.op().waiting().subset_of(start.waiting()),
+                start.waiting().subset_of(old(self).cpus()),
+                old(self).cpus() == Set::<nat>::range(0, cpus.len() as nat),
+                forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                forall|d: int|
+                    #![trigger cpus[d]]
+                    0 <= d < cpus.len() ==> cpus[d].cpu() == d && cpus[d].instance_id() == old(
+                        self,
+                    ).instance_id(),
+            decreases cpus.len() - c,
+        {
+            if !self.observe(&cpus[c]) {
+                kick.kick(c);
+                while !self.observe(&cpus[c])
+                    invariant
+                        self.wf(),
+                        0 <= c < cpus.len(),
+                        self.instance_id() == old(self).instance_id(),
+                        self.id() == old(self).id(),
+                        self.cpus() == old(self).cpus(),
+                        self.op() is Unmap,
+                        self.op().generation() == start.generation(),
+                        self.op().waiting().subset_of(start.waiting()),
+                        forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                        cpus[c as int].cpu() == c,
+                        cpus[c as int].instance_id() == old(self).instance_id(),
+                {
+                }
+            }
+            c += 1;
+        }
+        self.finish(Ghost(cpus.len() as nat));
+    }
+
+    /// Reads CPU `words`'s word, and takes the CPU off the unmap's waiting list if it shows
+    /// another partition or the unmap's generation.
+    fn observe(&mut self, words: &Words) -> (seen: bool)
+        requires
+            old(self).wf(),
+            old(self).op() is Unmap,
+            words.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() is Unmap,
+            final(self).op().generation() == old(self).op().generation(),
+            final(self).op().waiting() == if seen {
+                old(self).op().waiting().remove(words.cpu())
+            } else {
+                old(self).op().waiting()
+            },
+    {
+        proof {
+            use_type_invariant(words);
+        }
+        let id = self.id;
+        let generation = self.generation;
+        let tracked op = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        let w =
+            atomic_with_ghost!(
+            &words.word => load();
+            returning w;
+            ghost g => {
+                let shown = words::word_of(w);
+                if shown.partition != Some(id as nat) || shown.flushed >= generation {
+                    next = Some(self.instance.borrow().observe(id as nat, words.cpu(), &g, op));
+                } else {
+                    next = Some(op);
+                }
+            }
+        );
+        self.token = Tracked(next);
+        partition_of(w) != Some(id) || words::flushed_of(w) >= generation
+    }
+
+    /// Ends the unmap, whose waiting list has no CPU below `n` left, when the protocol runs on
+    /// CPUs 0 to `n - 1`.
+    fn finish(&mut self, Ghost(n): Ghost<nat>)
+        requires
+            old(self).wf(),
+            old(self).op() is Unmap,
+            old(self).cpus() == Set::<nat>::range(0, n),
+            old(self).op().waiting().subset_of(old(self).cpus()),
+            forall|d: nat| d < n ==> !#[trigger] old(self).op().waiting().contains(d),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() == (Op::Live { generation: old(self).op().generation() }),
+    {
+        let tracked op = self.token.borrow_mut().tracked_take();
+        proof {
+            broadcast use vstd::set_lib::range_set_properties;
+
+            assert(op.value().waiting() =~= Set::empty());
+        }
+        let tracked next = self.instance.borrow().finish(self.id as nat, op);
+        let tracked next = Some(next);
+        self.token = Tracked(next);
     }
 }
 
