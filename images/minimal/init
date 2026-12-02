@@ -1,0 +1,14 @@
+#!/bin/busybox sh
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# init of the minimal direct-boot child: reports the kernel and the online
+# CPUs, prints the shell marker that test scenarios wait for, and runs a shell
+# on the console.
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+echo "hv-minimal: kernel $(uname -r), cpus $(cat /sys/devices/system/cpu/online)"
+echo HV_MINIMAL_SHELL_READY
+exec setsid cttyhack sh

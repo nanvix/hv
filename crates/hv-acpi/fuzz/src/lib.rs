@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Input fix-ups for the hv-acpi fuzz targets.
 //!
 //! Every target parses the fuzzer's input twice: as it is, and fixed up into a table whose
