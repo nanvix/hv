@@ -11,8 +11,10 @@ use crate::x86;
 
 const IA32_APIC_BASE: u32 = 0x1b;
 const X2APIC_ID: u32 = 0x802;
+const X2APIC_EOI: u32 = 0x80b;
 const X2APIC_SVR: u32 = 0x80f;
 const X2APIC_ICR: u32 = 0x830;
+const X2APIC_LVT_LINT0: u32 = 0x835;
 /// CPUID.1:ECX: the x2APIC exists.
 const X2APIC: u32 = 1 << 21;
 /// IA32_APIC_BASE's global enable and x2APIC mode.
@@ -20,8 +22,16 @@ const EN: u64 = 1 << 11;
 const EXTD: u64 = 1 << 10;
 /// The SVR: software-enabled, with the spurious vector 0xFF.
 const SVR: u64 = 1 << 8 | 0xff;
+/// An LVT entry's mask.
+const LVT_MASKED: u64 = 1 << 16;
 /// The ICR's NMI delivery mode.
 pub const NMI: u32 = 0b100 << 8;
+/// The ICR's logical destination mode, and its shorthands: self, all including self, and all
+/// excluding self.
+pub const LOGICAL: u32 = 1 << 11;
+pub const SELF: u32 = 0b01 << 18;
+pub const ALL: u32 = 0b10 << 18;
+pub const OTHERS: u32 = 0b11 << 18;
 
 /// Puts this CPU's local APIC in x2APIC mode, and enables it.
 pub fn init() -> Result<(), &'static str> {
@@ -47,6 +57,25 @@ pub fn init() -> Result<(), &'static str> {
 /// This CPU's x2APIC ID.
 pub fn id() -> u32 {
     catch::rdmsr(X2APIC_ID).map_or(u32::MAX, |id| id as u32)
+}
+
+/// The logical x2APIC ID of the CPU with the x2APIC ID `id` (SDM Vol. 3A, section 12.12.10.2):
+/// its cluster, `id[19:4]`, and its bit in the cluster, `1 << id[3:0]`.
+pub fn logical(id: u32) -> u32 {
+    (id >> 4) << 16 | 1 << (id & 0xf)
+}
+
+/// Signals the end of the interrupt that this CPU is handling.
+pub fn eoi() {
+    // SAFETY: an EOI only retires the interrupt in service.
+    let _ = unsafe { catch::wrmsr(X2APIC_EOI, 0) };
+}
+
+/// Masks LINT0, where the firmware may leave the 8259's interrupts.
+pub fn mask_lint0() -> Result<(), Exception> {
+    let lvt = catch::rdmsr(X2APIC_LVT_LINT0)?;
+    // SAFETY: masking an interrupt source only keeps its interrupts away.
+    unsafe { catch::wrmsr(X2APIC_LVT_LINT0, lvt | LVT_MASKED) }
 }
 
 /// Sends an IPI to the x2APIC `destination`: `command` is the ICR's low half (vector, delivery

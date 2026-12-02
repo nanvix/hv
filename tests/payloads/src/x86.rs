@@ -57,6 +57,25 @@ pub fn cli_hlt() {
     unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
 }
 
+/// Halts the processor with interrupts on, until the next interrupt. STI's shadow keeps an
+/// interrupt from arriving before the HLT.
+pub fn sti_hlt() {
+    // SAFETY: `sti` and `hlt` touch no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+}
+
+/// Turns interrupts on.
+pub fn sti() {
+    // SAFETY: `sti` touches no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+/// Turns interrupts off.
+pub fn cli() {
+    // SAFETY: `cli` touches no memory.
+    unsafe { asm!("cli", options(nomem, nostack)) };
+}
+
 /// CR2: the linear address of the last #PF.
 pub fn cr2() -> u64 {
     let value;

@@ -32,6 +32,9 @@ pub const ONLINE: u32 = 1;
 const GO: u32 = 2;
 pub const DONE: u32 = 3;
 const PARK: u32 = 4;
+/// The BSP has an AP halt with interrupts on, and the AP does.
+const LISTEN: u32 = 5;
+pub const LISTENING: u32 = 6;
 const STACK_SIZE: usize = 16 * 1024;
 /// The ICR's INIT, asserted and de-asserted (both level-triggered), and its SIPI, whose vector is
 /// the page number.
@@ -280,6 +283,15 @@ pub fn park(index: usize) {
     STATES[index].store(PARK, Ordering::Release);
 }
 
+/// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off, halt
+/// with them on instead, to take interrupts. An NMI wakes it for that. Returns whether the APIC
+/// took the NMI.
+pub fn listen(index: usize, id: u32) -> bool {
+    STATES[index].store(LISTEN, Ordering::Release);
+    // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt loop.
+    unsafe { apic::send(id, apic::NMI) }.is_ok()
+}
+
 /// The outcomes of the AP with mailbox `index`, once it's done.
 pub fn outcomes(index: usize) -> Summary {
     let [passed, failed, skipped] = OUTCOMES[index]
@@ -311,8 +323,12 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     if go {
         run(index, id);
     }
-    loop {
+    while STATES[index].load(Ordering::Acquire) != LISTEN {
         x86::cli_hlt();
+    }
+    STATES[index].store(LISTENING, Ordering::Release);
+    loop {
+        x86::sti_hlt();
     }
 }
 

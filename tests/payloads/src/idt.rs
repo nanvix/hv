@@ -11,7 +11,7 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
 use crate::console::println;
-use crate::{catch, exit, nmi, x86};
+use crate::{catch, exit, irq, nmi, x86};
 
 /// Each vector's stub is this long (`idt_stubs`).
 const STUB_SIZE: u64 = 16;
@@ -99,6 +99,15 @@ extern "C" fn handle(frame: &mut Frame) -> u64 {
         }
         let window = &raw const idt_nmi_window as u64..=&raw const idt_nmi_iret as u64;
         return nmi::handle(window.contains(&frame.rip)).as_ptr() as u64;
+    }
+    // So can an interrupt, while the BSP waits for its IPIs with interrupts on.
+    match frame.vector {
+        irq::VECTOR => {
+            irq::handle();
+            return 0;
+        }
+        irq::SPURIOUS => return 0,
+        _ => {}
     }
     if let Some(resume) = catch::fixup(frame.rip) {
         frame.gprs[R10] = frame.vector + 1;
