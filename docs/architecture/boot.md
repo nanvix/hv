@@ -249,7 +249,8 @@ acknowledgment means that the target received the request.
 
 ## The Linux boot-protocol contract
 
-hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a checklist pins every detail of it.
+hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a
+[checklist](../linux-boot-checklist.md) pins every detail of it.
 The setup is verified, and tests cover non-default load addresses, a large initrd, a fragmented e820 map, and SMP.
 
 hv takes a relocatable bzImage with boot protocol 2.12 or later and a 64-bit entry point, and starts it as a 64-bit
