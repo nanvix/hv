@@ -9,7 +9,9 @@
 //! block before it runs it (T8). After an exit, `enter` checks the state that the exit saved: if it
 //! ever failed the checks, the block keeps the state it entered with and the exit is unsupported,
 //! so the block stays valid without trusting the processor. A VMX instruction that fails although
-//! its operands are sound never returns: the processor stops there.
+//! its operands are sound never returns: the processor stops there. An entry that the
+//! processor's gate holds back (`Cpu::set_gate`) runs nothing and reports the unsupported reason
+//! `GATED`, with the injection that it planned as the interrupted event, which hv redelivers.
 //!
 //! `cached` is ghost state that tracks the EPT roots under which the processor may cache
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
@@ -35,9 +37,15 @@ use crate::checks::{controls, guest, host};
 use crate::cpu::{Cpu, copy_host};
 use crate::exits;
 use crate::run;
+use crate::view;
 use crate::vmcs::Vmcs;
 
 verus! {
+
+/// The reason of the unsupported exit that `enter` reports when the processor's gate kept it from
+/// entering the guest (`Cpu::set_gate`): the guest didn't run, and hv has work for the processor
+/// first. Every other entry that doesn't run the guest reports `u32::MAX`.
+pub const GATED: u32 = u32::MAX - 1;
 
 /// Stops this processor for good: a VMX instruction failed although hv's contracts rule that
 /// out.
@@ -202,9 +210,15 @@ impl Processor for Cpu {
         block.vmcs.checked.host = copy_host(&self.host);
         block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
         let saved = save(&block.vmcs);
+        let controls = &block.vmcs.checked.controls;
+        let planned = view::injection(
+            controls.event,
+            controls.event_error_code,
+            controls.entry_instruction_length,
+        );
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, self.gate) };
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -235,7 +249,22 @@ impl Processor for Cpu {
         if !self.passes(block) {
             stall();
         }
-        ExitInfo { exit: Exit::Unsupported { reason: u32::MAX }, insn_len: 0, interrupted: None }
+        // A gated entry delivered nothing: the injection that it planned is still pending, and
+        // goes first at the next entry.
+
+        if matches!(ran, Err(run::NotRun::Gated)) {
+            ExitInfo {
+                exit: Exit::Unsupported { reason: GATED },
+                insn_len: 0,
+                interrupted: planned,
+            }
+        } else {
+            ExitInfo {
+                exit: Exit::Unsupported { reason: u32::MAX },
+                insn_len: 0,
+                interrupted: None,
+            }
+        }
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't

@@ -183,8 +183,8 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
 fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page.
-    match unsafe { run::run(caps, vmcs) } {
+    // guest's code page. There's no gate.
+    match unsafe { run::run(caps, vmcs, None) } {
         Ok(exit) if exit.reason == reason => {
             info!(
                 "vmx: CPU {index}: guest exit {} after {}",
@@ -205,6 +205,7 @@ fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
         Err(NotRun::Invalid) => {
             stop::fatal(|| error!("vmx: CPU {index}: the VMCS fails the VM-entry checks"))
         }
+        Err(NotRun::Gated) => stop::fatal(|| error!("vmx: CPU {index}: gated without a gate")),
     }
 }
 

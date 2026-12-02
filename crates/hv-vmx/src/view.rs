@@ -146,6 +146,36 @@ pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
     }
 }
 
+/// The injection that the VM-entry interruption information `event`, exception error code
+/// `error_code`, and instruction length `length` describe (`spec::injection`).
+pub fn injection(event: u32, error_code: u32, length: u32) -> (i: Option<Injection>)
+    ensures
+        i == spec::injection(event, error_code, length),
+{
+    let vector = (event & 0xff) as u8;
+    if event & 0x8000_0000 == 0 {
+        None
+    } else {
+        match (event >> 8) & 7 {
+            0 => Some(Injection::Interrupt { vector }),
+            2 => Some(Injection::Nmi),
+            3 => Some(
+                Injection::Exception {
+                    vector,
+                    error_code: if event & 0x800 != 0 {
+                        Some(error_code)
+                    } else {
+                        None
+                    },
+                },
+            ),
+            4 => Some(Injection::Software { vector, insn_len: length as u8, exception: false }),
+            5 | 6 => Some(Injection::Software { vector, insn_len: length as u8, exception: true }),
+            _ => None,
+        }
+    }
+}
+
 /// The interruptibility state `intr` with hv-virt's shadow `shadow` and NMI blocking
 /// `nmi_blocked`. A shadow keeps the kind of blocking that `intr` has; a new one is blocking by
 /// STI where RFLAGS.IF (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise.

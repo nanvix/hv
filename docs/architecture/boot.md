@@ -289,6 +289,12 @@ request, and kicks the target with an NMI. The target applies the latch at its n
 equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
 acknowledgment means that the target received the request.
 
+A kick can land while the target is between its last look at the latch and the entry into its root vCPU, which
+would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with
+interrupts off. So each CPU has a gate, which senders set after they latch, and hv's VM entry is restartable from
+its check of the gate: hv's NMI handler moves an NMI that lands in that window back to the check, and a closed
+gate sends the target back to its latch before it enters.
+
 ## The Linux boot-protocol contract
 
 hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a
