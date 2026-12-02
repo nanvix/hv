@@ -56,6 +56,9 @@ pub enum Error {
     Alignment,
     /// The memory for the root's copies is too small to hold them.
     Space,
+    /// A root vCPU's x2APIC ID is one that device interrupts can't reach without interrupt
+    /// remapping.
+    ApicId,
 }
 
 } // verus!

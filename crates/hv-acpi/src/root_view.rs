@@ -375,13 +375,16 @@ fn copy_next<M: AcpiMemory>(
 
 /// Builds the root's ACPI view in `out`, the memory that hv reserves for it at the physical address
 /// `base`, below 4 GiB, from the firmware's RSDP at `rsdp`. `apic_ids` lists the x2APIC IDs of
-/// the root vCPUs. The view starts with the root's RSDP, followed by the root's copies of the MADT,
-/// the XSDT, and the RSDT.
+/// the root vCPUs, which must all be below [`APIC_ID_LIMIT`]. The view starts with the root's RSDP,
+/// followed by the root's copies of the MADT, the XSDT, and the RSDT.
 pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8], base: u64) -> (r:
     Result<RootView, Error>)
     ensures
         r matches Ok(view) ==> spec::is_view(mem, rsdp, apic_ids@, base, final(out)@, view),
 {
+    if !reachable(apic_ids) {
+        return Err(Error::ApicId);
+    }
     if out.len() < COPIES || base > LIMIT || out.len() as u64 > LIMIT - base {
         return Err(Error::Space);
     }
@@ -429,6 +432,30 @@ pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8]
         }
     }
     Ok(RootView { rsdp: base, madt: madt_at, xsdt: xsdt_at, rsdt: rsdt_at, len: end })
+}
+
+/// Device interrupts reach only the x2APIC IDs below this without interrupt remapping: MSIs and
+/// I/O APIC entries carry 8 destination bits, and 0xff is the broadcast.
+pub const APIC_ID_LIMIT: u32 = 255;
+
+/// Whether device interrupts can reach every root vCPU in `apic_ids`.
+fn reachable(apic_ids: &[u32]) -> (r: bool)
+    ensures
+        r == spec::reachable(apic_ids@),
+{
+    let mut i = 0;
+    while i < apic_ids.len()
+        invariant
+            i <= apic_ids.len(),
+            forall|j: int| 0 <= j < i ==> apic_ids@[j] < APIC_ID_LIMIT,
+        decreases apic_ids.len() - i,
+    {
+        if apic_ids[i] >= APIC_ID_LIMIT {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// The end of the physical memory that the RSDT's 32-bit addresses reach.

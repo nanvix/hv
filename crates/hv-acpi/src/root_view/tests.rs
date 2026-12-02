@@ -209,3 +209,16 @@ fn the_view_needs_a_madt_and_room_below_4_gib() {
         );
     }
 }
+
+#[test]
+fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
+    let memory = firmware(2);
+    let mut out = vec![0; 0x200];
+    for apic_ids in [&[0, 255][..], &[u32::MAX]] {
+        assert_eq!(
+            build(&memory, RSDP, apic_ids, &mut out, BASE),
+            Err(Error::ApicId)
+        );
+    }
+    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
+}
