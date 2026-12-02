@@ -9,7 +9,7 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::*;
-use crate::format::encodable;
+use crate::format::{encodable, page_size};
 
 verus! {
 
@@ -20,6 +20,49 @@ pub(super) proof fn lemma_index(va: u64, level: nat)
 {
     let shift = hv_hwspec::table::level_shift(level);
     assert((va >> shift) & 0x1ff < 512) by (bit_vector);
+}
+
+/// A walk from a table at `level` finds pages at `level` or below.
+pub(super) proof fn lemma_walk_level<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+)
+    requires
+        level <= 5,
+        walk::<F>(mem, table, level, va) is Some,
+    ensures
+        1 <= walk::<F>(mem, table, level, va)->0.level <= level,
+    decreases level,
+{
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+        lemma_walk_level::<F>(mem, addr, (level - 1) as nat, va);
+    }
+}
+
+/// The 512 pages one level down that cover an aligned page are aligned, and they lie in it.
+pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
+    requires
+        2 <= level <= 3,
+        addr % page_size(level) == 0,
+        0 <= j < 512,
+    ensures
+        (addr + j * page_size((level - 1) as nat)) % (page_size((level - 1) as nat) as int) == 0,
+        addr + j * page_size((level - 1) as nat) + page_size((level - 1) as nat) <= addr
+            + page_size(level),
+{
+    if level == 2 {
+        assert((addr + j * 0x1000) % 0x1000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x20_0000 == 0,
+        ;
+    } else {
+        assert((addr + j * 0x20_0000) % 0x20_0000 == 0) by (nonlinear_arith)
+            requires
+                addr % 0x4000_0000 == 0,
+        ;
+    }
 }
 
 /// A table with one table, the root, whose entries are all absent, is a tree that maps nothing.
@@ -195,6 +238,112 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         assert(mem[s][j] == self.contents()[s][j]);
         if let Entry::Table { addr } = F::interp(self.contents()[s][j], ls) {
             self.lemma_walk_update(mem, t, i, addr, (ls - 1) as nat, va);
+        }
+    }
+
+    /// A walk from table `s` that reaches table `t`, other than `s`, reaches `t`'s parent and
+    /// uses `t`'s parent entry there.
+    pub(super) proof fn lemma_visits_parent(&self, s: u64, ls: nat, v: u64, t: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            visits::<F>(self.contents(), s, ls, v, t),
+            s != t,
+        ensures
+            visits::<F>(self.contents(), s, ls, v, self.nodes@[t].parent),
+            table_index(v, self.nodes@[t].level + 1) == self.nodes@[t].index,
+        decreases ls,
+    {
+        let i = table_index(v, ls) as int;
+        lemma_index(v, ls);
+        self.lemma_entry(s, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+            if addr != t {
+                self.lemma_visits_parent(addr, (ls - 1) as nat, v, t);
+            }
+        }
+    }
+
+    /// The walks of `v` and `va` from the root select the same entries above table `t`'s level,
+    /// if both reach `t`.
+    pub(super) proof fn lemma_visits_same_page(&self, v: u64, va: u64, t: u64)
+        requires
+            self.wf(),
+            visits::<F>(self.contents(), self.root, self.levels as nat, v, t),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, t),
+        ensures
+            same_page(v, va, self.nodes@[t].level + 1, self.levels as nat),
+        decreases self.levels - self.nodes@[t].level,
+    {
+        self.lemma_visits_level(self.root, self.levels as nat, v, t);
+        assert(self.node_ok(t));
+        if t != self.root {
+            let level = self.nodes@[t].level;
+            let p = self.nodes@[t].parent;
+            self.lemma_visits_parent(self.root, self.levels as nat, v, t);
+            self.lemma_visits_parent(self.root, self.levels as nat, va, t);
+            self.lemma_visits_same_page(v, va, p);
+            assert forall|l: nat| level + 1 <= l <= self.levels implies #[trigger] table_index(v, l)
+                == table_index(va, l) by {
+                if l > level + 1 {
+                    assert(table_index(v, l) == table_index(va, l));
+                }
+            }
+        }
+    }
+
+    /// A walk of `v` from table `s` reaches table `t`, if the walk of `va` does and `v` selects
+    /// the same entries as `va` above `t`'s level.
+    pub(super) proof fn lemma_same_page_visits(&self, s: u64, ls: nat, va: u64, v: u64, t: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            visits::<F>(self.contents(), s, ls, va, t),
+            same_page(v, va, self.nodes@[t].level + 1, ls),
+        ensures
+            visits::<F>(self.contents(), s, ls, v, t),
+        decreases ls,
+    {
+        if s != t {
+            self.lemma_visits_level(s, ls, va, t);
+            let i = table_index(va, ls) as int;
+            lemma_index(va, ls);
+            self.lemma_entry(s, i);
+            assert(table_index(v, ls) == table_index(va, ls));
+            if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+                self.lemma_same_page_visits(addr, (ls - 1) as nat, va, v, t);
+            }
+        }
+    }
+
+    /// If the walk of `va` reaches table `t`, the walks that use `t`'s entry for `va` are those
+    /// of the addresses in the same page as `va`, of the size that `t`'s entries map.
+    pub(super) proof fn lemma_uses(&self, va: u64, t: u64, v: u64)
+        requires
+            self.wf(),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, t),
+        ensures
+            self.uses(v, t, table_index(va, self.nodes@[t].level) as int) == same_page(
+                v,
+                va,
+                self.nodes@[t].level,
+                self.levels as nat,
+            ),
+    {
+        let level = self.nodes@[t].level;
+        self.lemma_visits_level(self.root, self.levels as nat, va, t);
+        if self.uses(v, t, table_index(va, level) as int) {
+            self.lemma_visits_same_page(v, va, t);
+            assert forall|l: nat| level <= l <= self.levels implies #[trigger] table_index(v, l)
+                == table_index(va, l) by {
+                if l > level {
+                    assert(table_index(v, l) == table_index(va, l));
+                }
+            }
+        }
+        if same_page(v, va, level, self.levels as nat) {
+            assert(table_index(v, level) == table_index(va, level));
+            self.lemma_same_page_visits(self.root, self.levels as nat, va, v, t);
         }
     }
 
