@@ -160,6 +160,21 @@ name = "hv-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hv-abi-verus"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "vstd",
+]
+
+[[package]]
+name = "hv-spec"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
 
