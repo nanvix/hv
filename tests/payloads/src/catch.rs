@@ -94,6 +94,28 @@ pub unsafe fn wrmsr(msr: u32, value: u64) -> Result<(), Exception> {
     exception.map_or(Ok(()), Err)
 }
 
+/// Writes `value` to CR0.
+///
+/// # Safety
+///
+/// The new CR0 must keep the payload running: protected mode and paging stay on.
+pub unsafe fn write_cr0(value: u64) -> Result<(), Exception> {
+    // SAFETY: the caller guarantees the new CR0 is harmless, and an exception resumes after it.
+    let exception = unsafe { guarded!("mov cr0, {value}", value = in(reg) value) };
+    exception.map_or(Ok(()), Err)
+}
+
+/// Writes `value` to CR4.
+///
+/// # Safety
+///
+/// The new CR4 must keep the payload running: PAE stays on.
+pub unsafe fn write_cr4(value: u64) -> Result<(), Exception> {
+    // SAFETY: the caller guarantees the new CR4 is harmless, and an exception resumes after it.
+    let exception = unsafe { guarded!("mov cr4, {value}", value = in(reg) value) };
+    exception.map_or(Ok(()), Err)
+}
+
 /// Reads the quadword at `address`.
 ///
 /// # Safety
