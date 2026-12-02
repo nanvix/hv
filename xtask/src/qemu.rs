@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use self::scenario::{Scenario, Serial};
+use self::scenario::{Kernel, Scenario, Serial};
 use crate::workspace::Workspace;
 use crate::{build, esp, process, tools};
 
@@ -62,24 +62,25 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     };
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    write_esp(workspace, &scenario, args.release, &dir)?;
-    let firmware = qemu.join("share");
-    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
-        .context("failed to copy the OVMF variables")?;
     let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
     command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    let code = firmware.join("edk2-x86_64-code.fd");
-    let code = code.to_string_lossy().replace(',', ",,");
-    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
-    command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
-    command.args(["-device", "nvme,serial=hvesp,drive=esp", "-nic", "none"]);
+    match &scenario.kernel {
+        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release)?,
+        None => boot_esp(
+            &mut command,
+            workspace,
+            &scenario,
+            args.release,
+            &qemu,
+            &dir,
+        )?,
+    }
+    command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
@@ -177,6 +178,47 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
         // Any other escape is ESC and one byte.
         _ => {}
     }
+}
+
+/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note.
+fn boot_kernel(
+    command: &mut Command,
+    workspace: &Workspace,
+    kernel: &Kernel,
+    release: bool,
+) -> Result<()> {
+    let images = build::build(workspace, release)?;
+    let image = images
+        .get(&kernel.package)
+        .with_context(|| format!("{} isn't a bare-metal package", kernel.package))?;
+    command.arg("-kernel").arg(image);
+    if let Some(cmdline) = &kernel.cmdline {
+        command.args(["-append", cmdline]);
+    }
+    Ok(())
+}
+
+/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`.
+fn boot_esp(
+    command: &mut Command,
+    workspace: &Workspace,
+    scenario: &Scenario,
+    release: bool,
+    qemu: &Path,
+    dir: &Path,
+) -> Result<()> {
+    write_esp(workspace, scenario, release, dir)?;
+    let firmware = qemu.join("share");
+    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
+        .context("failed to copy the OVMF variables")?;
+    let code = firmware.join("edk2-x86_64-code.fd");
+    let code = code.to_string_lossy().replace(',', ",,");
+    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
+    command.args(["-drive", &code]);
+    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
+    Ok(())
 }
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
