@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Segmentation and the system descriptor tables: `lgdt`, `lidt`, `ltr`, and segment-register loads
-//! (SDM Vol. 3A §3.4, §3.5, §8.2).
+//! (SDM Vol. 3A §3.4, §3.5, §10.2).
 
 use core::arch::asm;
 use vstd::prelude::*;
