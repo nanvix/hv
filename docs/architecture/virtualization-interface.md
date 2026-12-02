@@ -93,7 +93,9 @@ stateDiagram-v2
 **What an entry requires:**
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
-  exit, and a block exactly as the hardware saved it at an exit passes (the backend's one trusted assumption);
+  exit, and an exit leaves the block passing them without a trusted assumption: the backend checks the state that the
+  hardware saved, and should a check fail, it puts back the state from before the entry and reports an unsupported
+  exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, and only available ones.
@@ -102,7 +104,8 @@ stateDiagram-v2
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
   reported as interrupted by the exit. The controls stay as hv set them;
 - it ends only in an exit that the block's controls enable;
-- the CPU caches translations only under the tag of the block's nested tables.
+- the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
+  it tracks for the CPU.
 
 ## Exits and routing
 
@@ -161,6 +164,9 @@ message, since only the VMM knows the event.
 - CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
   flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
   to partitions one to one, and reused only after every CPU has flushed them (T4).
+- Each processor tracks the tags under which its CPU may cache translations, and updates them exactly: an entry adds
+  the block's tag, and a flush removes the tags it names. A backend can't report less than the CPU may hold, so hv
+  knows when no CPU can still use a tag.
 
 ## INIT and SIPI
 
@@ -189,8 +195,8 @@ stateDiagram-v2
 ## Verification
 
 - Contracts are stated over a ghost view of each control block and CPU. A backend proves them against the hardware
-  models (VMX: hv-hwspec's VMCS, entry-check, and TLB models), with one trusted assumption: the guest state that an
-  exit saves passes the entry checks.
+  models (VMX: hv-hwspec's VMCS, entry-check, and TLB models), with no trusted assumption: it checks the guest state
+  that an exit saved before it reports the block valid again.
 - Spec hooks tie the interface to the abstract model: each exit's routing agrees with the model's exit relation (an
   exit that hv serves, or one that returns the CPU to the root); a fresh injection is the model's injection of a
   pending event; INIT and SIPI are the model's INIT and SIPI steps; hv enters only VPs that the model lets run; and a
