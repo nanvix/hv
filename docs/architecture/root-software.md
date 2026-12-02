@@ -38,7 +38,7 @@ flowchart TB
 | Component | Responsibility |
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt with a configuration overlay: Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine. It tracks Azure Linux's monthly kernel updates |
-| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL. It finds hv through CPUID and exposes `/dev/hv`; pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
+| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created. It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
 | `libhv` | A safe Rust API over `/dev/hv`, for the tools and the VMM backend |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition, and systemd runs one supervised VMM service per partition |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends. The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
@@ -101,8 +101,6 @@ Upstreaming `virt_hv` will be decided later.
 
 - Out-of-tree module, in-tree build, or C shim (`r4l-module-spike`).
 - How `kernel-hv` is packaged and named (`azurelinux-images`).
-- Who may open `/dev/hv`, and whether each VMM process can reach only its own partition (`hvdrv-module`,
-  `libhv-hvctl`).
 - The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
