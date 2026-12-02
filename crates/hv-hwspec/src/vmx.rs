@@ -18,3 +18,6 @@
 
 pub mod caps;
 pub mod controls;
+pub mod entry;
+pub mod guest;
+pub mod host;
