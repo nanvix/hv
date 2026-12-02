@@ -111,6 +111,17 @@ fn rejects_invalid_values() {
 }
 
 #[test]
+fn caps_deposits_by_the_reserve() {
+    assert_eq!(with_hv("deposit_mib = 65536").deposit_mib, Some(65536));
+    let config = with_hv("reserve_mib = 64\ndeposit_mib = 16384");
+    assert_eq!(config.deposit_mib, Some(16384));
+    let too_large = MINIMAL.replacen("[root]", "deposit_mib = 65537\n[root]", 1);
+    rejects(&too_large, 0, "`hv.deposit_mib` must be at most 256 times");
+    let too_large = MINIMAL.replacen("[root]", "reserve_mib = 64\ndeposit_mib = 16385\n[root]", 1);
+    rejects(&too_large, 0, "`hv.deposit_mib` must be at most 256 times");
+}
+
+#[test]
 fn rejects_missing_keys() {
     rejects("[root]\nkernel = '\\vmlinuz'", 0, "missing key `hv.image`");
     rejects("[hv]\nimage = '\\hv.elf'", 0, "missing key `root.kernel`");

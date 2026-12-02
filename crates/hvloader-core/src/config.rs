@@ -17,8 +17,10 @@
 //! ```
 //!
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
-//! is empty by default. The file is UTF-8, possibly with a byte-order mark, in the TOML subset of
-//! [`crate::toml`]. Unknown and repeated tables and keys are errors.
+//! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
+//! deposit pool's free list in the memory it reserves. The file is UTF-8, possibly with a
+//! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
+//! are errors.
 
 use alloc::format;
 use alloc::string::String;
@@ -92,6 +94,10 @@ pub fn parse(text: &str) -> Result<Config, Error> {
 
 const COM1: u16 = 0x3f8;
 
+/// How many MiB the root may deposit per MiB that hv reserves: the deposit pool's free list takes
+/// 8 bytes per 4 KiB page, 1/512 of the deposits, and may fill at most half of hv's reserve.
+const DEPOSITS_PER_RESERVED: u64 = 256;
+
 /// The tables, in `Draft::seen` order.
 const TABLES: [&str; 2] = ["hv", "root"];
 
@@ -143,12 +149,22 @@ impl Draft {
 
     fn finish(self) -> Result<Config, String> {
         let missing = |name| format!("missing key `{name}`");
+        let reserve_mib = self.reserve_mib.unwrap_or(256);
+        if let Some(deposit_mib) = self.deposit_mib
+            && u64::from(deposit_mib) > DEPOSITS_PER_RESERVED * u64::from(reserve_mib)
+        {
+            return Err(format!(
+                "`hv.deposit_mib` must be at most {DEPOSITS_PER_RESERVED} times `hv.reserve_mib` \
+                 ({reserve_mib}): the deposit pool's free list, 8 bytes per 4 KiB page, may take \
+                 at most half of hv's reserved memory"
+            ));
+        }
         Ok(Config {
             hv: Hv {
                 image: self.image.ok_or_else(|| missing("hv.image"))?,
                 log_level: self.log_level.unwrap_or(LogLevel::INFO),
                 serial_port: self.serial_port.unwrap_or(COM1),
-                reserve_mib: self.reserve_mib.unwrap_or(256),
+                reserve_mib,
                 deposit_mib: self.deposit_mib,
             },
             root: Root {
