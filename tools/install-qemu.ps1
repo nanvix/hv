@@ -11,6 +11,9 @@ the tools root is:
     7zip\<version>\   7z.exe, 7z.dll
     qemu\<version>\   qemu-system-x86_64.exe, qemu-img.exe, share\edk2-x86_64-code.fd, ...
 
+When [qemu] pins a fallback-version, the script installs that build too, as qemu\<fallback-version>\,
+and copies the pinned fallback-files from it into the pinned build, whose installer lacks them.
+
 An existing install that passes validation is left untouched. An invalid one is an error unless
 -Force is given, which reinstalls it. Downloads are cached in -DownloadDir.
 
@@ -63,7 +66,8 @@ function Get-QemuProblem([string] $Dir) {
     if ($null -ne $problem) {
         return $problem
     }
-    $expected = "version $($qemu['version']) ($($qemu['build']))"
+    # $Pins is the build that Install-Qemu is installing.
+    $expected = "version $($Pins['version']) ($($Pins['build']))"
     $probe = Invoke-HvProbe (Join-Path $Dir 'qemu-system-x86_64.exe') '--version'
     if ($null -ne $probe.Problem) {
         return $probe.Problem
@@ -91,18 +95,39 @@ $populateSevenZip = {
 $sevenZipDir = Install-HvTool 7zip -GetProblem ${function:Get-SevenZipProblem} -Populate $populateSevenZip `
     -ToolsRoot $ToolsRoot -Versions $versions -Force:$Force
 
-# The Wayback Machine mirrors the installers, for when qemu.weilnetz.de is unreachable. The NSIS
-# plugins and the uninstaller only make sense for a real install, so they're skipped.
-$populateQemu = {
-    param($staging)
-    $year = $qemu['installer'] -replace '^qemu-w64-setup-(\d{4}).*$', '$1'
-    $url = "https://qemu.weilnetz.de/w64/$year/$($qemu['installer'])"
-    $installer = Save-HvDownload -Url $url, "https://web.archive.org/web/${year}id_/$url" `
-        -FileName $qemu['installer'] -Algorithm SHA512 -Hash $qemu['installer-sha512'] -DownloadDir $DownloadDir
-    & (Join-Path $sevenZipDir '7z.exe') x -tNsis -y -bso0 -bsp0 "-o$staging" '-x!$PLUGINSDIR' '-x!qemu-uninstall.exe' $installer
-    if ($LASTEXITCODE -ne 0) {
-        throw "7-Zip failed to unpack $installer"
+# Installs the QEMU build that Pins describes (version, installer, installer-sha512, build) and, when
+# FilesFrom is given, copies the pinned fallback-files from that install into it. The Wayback Machine
+# mirrors the installers, for when qemu.weilnetz.de is unreachable. The NSIS plugins and the
+# uninstaller only make sense for a real install, so they're skipped.
+function Install-Qemu([hashtable] $Pins, [string] $FilesFrom) {
+    $populate = {
+        param($staging)
+        $year = $Pins['installer'] -replace '^qemu-w64-setup-(\d{4}).*$', '$1'
+        $url = "https://qemu.weilnetz.de/w64/$year/$($Pins['installer'])"
+        $installer = Save-HvDownload -Url $url, "https://web.archive.org/web/${year}id_/$url" `
+            -FileName $Pins['installer'] -Algorithm SHA512 -Hash $Pins['installer-sha512'] -DownloadDir $DownloadDir
+        & (Join-Path $sevenZipDir '7z.exe') x -tNsis -y -bso0 -bsp0 "-o$staging" '-x!$PLUGINSDIR' '-x!qemu-uninstall.exe' $installer
+        if ($LASTEXITCODE -ne 0) {
+            throw "7-Zip failed to unpack $installer"
+        }
+        if ($FilesFrom) {
+            foreach ($file in $Pins['fallback-files'] -split ' ') {
+                Copy-Item -Force -LiteralPath (Join-Path $FilesFrom $file) -Destination (Join-Path $staging $file)
+            }
+        }
     }
+    Install-HvTool qemu -GetProblem ${function:Get-QemuProblem} -Populate $populate -ToolsRoot $ToolsRoot `
+        -Versions @{ qemu = $Pins } -Force:$Force
 }
-Install-HvTool qemu -GetProblem ${function:Get-QemuProblem} -Populate $populateQemu -ToolsRoot $ToolsRoot `
-    -Versions $versions -Force:$Force | Out-Null
+
+$fallbackDir = $null
+if ($qemu.ContainsKey('fallback-version')) {
+    $fallback = @{
+        'version' = $qemu['fallback-version']
+        'installer' = $qemu['fallback-installer']
+        'installer-sha512' = $qemu['fallback-installer-sha512']
+        'build' = $qemu['fallback-build']
+    }
+    $fallbackDir = Install-Qemu $fallback
+}
+Install-Qemu $qemu $fallbackDir | Out-Null
