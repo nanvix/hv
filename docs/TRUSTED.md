@@ -32,17 +32,30 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
-it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv wiring, and library specifications. Each entry goes in the
+category of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under
+the console drivers.
 
 ### Assembly entry, exit, and trampolines
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
-| hv's IDT | `hv/src/idt.rs` | Gate encodings, which no hardware model covers: the processor trusts them for every exception it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios |
 | hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios |
+
+### hv wiring
+
+The hv binary's unverified Rust: the glue that connects the verified crates to the processor and the platform,
+which no hardware model covers. Entries name modules, not items.
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+| hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
+| hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios |
+| hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
+| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring | Every scenario checks hv's serial log |
+| hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
 
 ### Instruction wrappers
 

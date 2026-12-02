@@ -68,6 +68,7 @@ flowchart LR
         R5["Hardware models"]
         R6["Linker layout"]
         R7["Root-side software, trusted by children"]
+        R8["hv wiring: the hv binary's unverified glue"]
     end
     subgraph ASM["Assumed, see the threat model"]
         A1["CPU, chipset, firmware, SMM, microcode"]
