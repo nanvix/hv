@@ -74,7 +74,7 @@ pub fn control_registers(caps: &Caps, cr0: u64, cr4: u64) -> (r: Result<(u64, u6
         r matches Ok((vmx_cr0, vmx_cr4)) ==> vmx_cr0 == cr0 | CR0_NE && vmx_cr4 == cr4 | CR4_VMXE,
 {
     let (vmx_cr0, vmx_cr4) = (cr0 | CR0_NE, cr4 | CR4_VMXE);
-    if cr0_fixed_ok(caps.vmx(), vmx_cr0, 0) && cr4_fixed_ok(caps.vmx(), vmx_cr4) {
+    if cr0_fixed_ok(caps, vmx_cr0, 0) && cr4_fixed_ok(caps, vmx_cr4) {
         Ok((vmx_cr0, vmx_cr4))
     } else {
         Err(Blocked::ControlRegisters)

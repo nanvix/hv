@@ -1,0 +1,57 @@
+From 1d0f630fd3b346f456d4ac5b77f64084288b07eb Mon Sep 17 00:00:00 2001
+From: Pedro Henrique Penna <ppenna@microsoft.com>
+Date: Wed, 2 Dec 2026 13:15:34 -0800
+Subject: [PATCH] x86/apic: Keep a locked x2APIC usable without interrupt
+ remapping
+
+The BIOS can lock the APIC in x2APIC mode, and does so when SGX or TDX
+is enabled. Without interrupt remapping, try_to_enable_x2apic() then
+calls x2apic_disable(), unless a hypervisor supports x2APIC without IR.
+x2apic_disable() warns that it can't disable the locked x2APIC and
+returns, and try_to_enable_x2apic() returns as well, without limiting
+the APIC IDs to those that IOAPIC entries and MSI messages can address
+without IR.
+
+As apic->max_apic_id stays at UINT_MAX, x86_vector_select() assumes
+that interrupt remapping is in use and refuses to be the parent of the
+IOAPIC domains, and setup_IO_APIC() hits the BUG_ON() on
+mp_irqdomain_create():
+
+  x2apic: IRQ remapping doesn't support X2APIC mode
+  Cannot disable locked x2apic, id: 00000000
+  kernel BUG at arch/x86/kernel/apic/io_apic.c:2285!
+
+This happens on bare metal when the x2APIC is locked and interrupt
+remapping is off or unavailable, and in the root partition of a
+hypervisor that keeps the x2APIC locked, provides no interrupt
+remapping and doesn't announce itself in CPUID.
+
+A locked x2APIC works without interrupt remapping the same way as the
+x2APIC of a guest whose hypervisor supports that: in physical
+destination mode, with APIC IDs up to 255. Set it up that way instead
+of returning, so that the IOAPIC domains get their parent and CPUs
+with larger APIC IDs are not brought online.
+
+Fixes: b8d1d163604b ("x86/apic: Don't disable x2APIC if locked")
+---
+ arch/x86/kernel/apic/apic.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/arch/x86/kernel/apic/apic.c b/arch/x86/kernel/apic/apic.c
+index a4431f0..a5ec8e2 100644
+--- a/arch/x86/kernel/apic/apic.c
++++ b/arch/x86/kernel/apic/apic.c
+@@ -1835,7 +1835,12 @@ static __init void try_to_enable_x2apic(int remap_mode)
+ 		if (!x86_init.hyper.x2apic_available()) {
+ 			pr_info("x2apic: IRQ remapping doesn't support X2APIC mode\n");
+ 			x2apic_disable();
+-			return;
++			/*
++			 * A locked x2APIC can't be disabled. Set it up
++			 * like a guest's x2APIC without IR.
++			 */
++			if (x2apic_state != X2APIC_ON_LOCKED)
++				return;
+ 		}
+ 
+ 		/*
