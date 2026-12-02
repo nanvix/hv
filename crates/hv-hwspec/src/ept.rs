@@ -41,7 +41,8 @@ pub open spec fn eptrta(eptp: u64) -> PhysAddr {
     eptp & mask(51, 12)
 }
 
-/// The EPT page-walk length: one more than EPTP bits 5:3 (Table 27-9).
+/// The EPT page-walk length: one more than EPTP bits 5:3 (Table 27-9). VM entry accepts only the
+/// lengths that IA32_VMX_EPT_VPID_CAP reports, 4 or 5 (§29.2.1.1), so the walk has 4 or 5 levels.
 pub open spec fn ept_levels(eptp: u64) -> nat {
     (bits(eptp, 5, 3) + 1) as nat
 }
@@ -135,9 +136,10 @@ pub open spec fn ept_walk_from(
     }
 }
 
-/// The translation of `gpa`, at most 52 bits wide, through the EPT paging structures that
-/// `eptp` locates. With 4-level EPT, a guest-physical address that sets any of bits 51:48 causes
-/// an EPT violation (§31.3.2).
+/// The translation of `gpa` through the EPT paging structures that `eptp` locates. The walk
+/// starts at EPTRTA, since `entry_addr` takes bits 51:12 of the EPTP. `gpa` is below 2^52, as
+/// guest-physical addresses architecturally are; with 4-level EPT, one that sets any of bits
+/// 51:48 causes an EPT violation (§31.3.2).
 pub open spec fn ept_walk(mem: PhysMem, caps: EptCaps, eptp: u64, gpa: GuestPhysAddr) -> EptResult {
     if ept_levels(eptp) == 4 && gpa & mask(51, 48) != 0 {
         EptResult::Violation
