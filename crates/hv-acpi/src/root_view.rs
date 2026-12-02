@@ -5,9 +5,10 @@
 //! the root reads them, in memory that hv reserves for the root.
 //!
 //! hv reads the firmware's tables through [`AcpiMemory`], and validates every table that an
-//! address in a table leads to before the root's view lists it. The root doesn't see the DMAR,
-//! because hv owns the IOMMU: its RSDT and XSDT list every other table that the firmware's list,
-//! with the root's MADT in place of the firmware's.
+//! address in a table leads to before the root's view lists it, down to the DSDT and the FACS that
+//! the FADT points at. The root doesn't see the DMAR, because hv owns the IOMMU: its RSDT and XSDT
+//! list every other table that the firmware's list, with the root's MADT in place of the firmware's.
+pub mod fadt;
 pub mod madt;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -83,10 +84,24 @@ pub fn table<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
     Ok(t)
 }
 
+/// The table at `address`, if it's valid, and so are the tables that it points at.
+fn checked<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
+    ensures
+        r is Ok <==> spec::valid(mem, address),
+        r matches Ok(t) ==> spec::table(mem, address) == Some(t@),
+{
+    let t = table(mem, address)?;
+    if starts_with(t, 0, &crate::fadt::SIGNATURE) {
+        fadt::check(mem, t)?;
+    }
+    Ok(t)
+}
+
 /// Copies the root table at `root`, the XSDT if `wide` and the RSDT otherwise, to `out[off..]`, and
 /// returns the copy's length. The copy lists the tables that the firmware's lists, apart from the
-/// ones that the root doesn't see, with `madt` in place of the MADT. Fails if the root table or a
-/// table that it lists isn't valid, or if `out[off..]` is shorter than the root table.
+/// ones that the root doesn't see, with `madt` in place of the MADT. Fails if the root table, a
+/// table that it lists, or the DSDT or FACS of an FADT that it lists isn't valid, or if
+/// `out[off..]` is shorter than the root table.
 pub fn copy_root<M: AcpiMemory>(
     mem: &M,
     root: u64,
@@ -164,7 +179,7 @@ pub fn copy_root<M: AcpiMemory>(
             read_u32(t, pos) as u64
         };
         proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
-        let listed = table(mem, address)?;
+        let listed = checked(mem, address)?;
         if !starts_with(listed, 0, &crate::dmar::SIGNATURE) {
             let ghost before = out@;
             let ghost entry;
