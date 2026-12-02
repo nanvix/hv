@@ -203,10 +203,12 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
 impl Device for FakeHv {
     unsafe fn ioctl(&self, mut ioctl: Ioctl<'_>) -> io::Result<()> {
         let mut state = self.state();
-        if let Some((kind, failed)) = state.failure.take() {
-            if let Some(status) = status(&mut ioctl) {
-                *status = failed.0;
-            }
+        let failure = state.failure.take();
+        // hvdrv writes the status of the hypercall that failed, and zero otherwise.
+        if let Some(status) = status(&mut ioctl) {
+            *status = failure.map_or(0, |(_, failed)| failed.0);
+        }
+        if let Some((kind, _)) = failure {
             return Err(kind.into());
         }
         match ioctl {
