@@ -194,7 +194,9 @@ pub unsafe fn install(cpu: &'static PerCpu) {
 pub fn current() -> &'static PerCpu {
     // SAFETY: reading IA32_GS_BASE has no side effect.
     let base = unsafe { msr::read(GS_BASE_MSR) };
-    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good.
+    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good. The
+    // CPU writes its descriptor tables while references to its data are live, so the tables sit
+    // in an `UnsafeCell`, which these references don't cover.
     unsafe { &*(base as *const PerCpu) }
 }
 
