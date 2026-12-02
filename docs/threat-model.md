@@ -1,7 +1,7 @@
 # Threat model
 
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
-verification theorems (T1–T9, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
+verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
 VT-x and VT-d, root-dispatched children, and Linux and Windows children. It follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
 
@@ -45,10 +45,11 @@ flowchart LR
 - **Malicious or buggy device DMA.** Any device can issue arbitrary DMA reads and writes and interrupt messages.
   hv defends its own memory against them. Devices belong to the root, and child RAM is root memory in the root's
   VT-d domain, so DMA into child memory is not defended: the children trust the root's devices along with the root.
+  That's deliberate in v0, and it lets the VMMs do zero-copy I/O.
 - **Side channels.** A child may try to observe microarchitectural state that another partition or hv left
   behind: branch predictors, return stack buffers, CPU fill and store buffers, branch history.
 - **SMT siblings.** A child may run on the sibling hyperthread of another partition's VP, or of hv while it
-  handles another partition's exit.
+  handles another partition's exit. SMT is off by default, so this applies only where SMT is enabled.
 
 ## The trusted root
 
@@ -57,23 +58,25 @@ flowchart LR
   writes their register state. A compromised root compromises every child, by design, as with Xen's dom0 and the
   Hyper-V root.
 - **Confined by hv.** The root can't reach hv's memory from the CPU or by DMA (T2, T3), its hypercalls are validated
-  (T7, T9), and verified handlers process its intercepted instructions. A faulty or malicious root can harm its
-  children and the platform's availability, but not hv's integrity.
+  (T7, T9), and verified handlers process its intercepted instructions. Only `hvdrv`, in the root kernel, can call
+  hv: a VMCALL from root user mode gets #UD. A faulty or malicious root can harm its children and the platform's
+  availability, but not hv's integrity.
 - **Its VMMs are the largest child-facing surface outside hv.** A child that compromises its VMM gains that VMM's
-  privileges in the root.
+  privileges in the root. `/dev/hv` is root-only, and each open file manages only the partitions it created, so
+  the VMM's handle reaches no other child.
 
 ## Assumptions
 
 - The CPU, chipset, and IOMMU behave as Intel specifies and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
-- Firmware locks the platform registers that could remap memory or relocate the IOMMU's registers. hv doesn't
-  police the root's PCI configuration accesses.
+- The lock bits that hv checks at boot cover every chipset and firmware register that could remap memory or
+  relocate the IOMMU's registers. hv doesn't police the root's PCI configuration accesses beyond that.
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot
   DMA protection covers that window and hv takes it over.
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
-- The root is configured as planned: no NMI watchdog at first, s2idle as its only sleep state, and core scheduling
-  of VP threads where SMT isolation matters.
+- The root is configured as planned: no NMI watchdog at first, s2idle as its only sleep state, and, if SMT is
+  enabled, core scheduling of VP threads.
 
 ## Out of scope
 
@@ -90,10 +93,11 @@ flowchart LR
 
 | Threat | Mitigation | Assurance |
 |---|---|---|
-| A child reaches another child's memory | A child's EPT maps only frames shared with that child; a frame is shared with at most one child | T1 |
-| A child reaches the root's private memory | The same EPT rule | Global invariant; see the open questions |
+| A child reaches another child's memory | No frame is shared with two children; child-to-child sharing is excluded, now and later | T1 |
+| A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
 | A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot; ATS, PRI, and PASID off; IOTLB drain on deposit | T2, T3; `root-dma-isolation` |
-| A stale translation outlives an unmap | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain | T4 |
+| The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start while a chipset or firmware lock bit is open | Boot check |
+| A stale translation outlives an unmap | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them | T4 |
 | An interrupt reaches the wrong VP | Only a VP's own VMM, or its partition's vLAPIC, injects into it | T5 |
 | Register state leaks across a world switch | Switch obligations from the allowlist; features masked until fully switched | T6 |
 | Malformed hypercall or exit inputs | Verified dispatcher and handlers; inputs copied in once | T7, T9; fuzzing; `isolation-negative` |
@@ -102,8 +106,9 @@ flowchart LR
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions | IBPB, VERW where needed, RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
-| SMT siblings | Linux core scheduling of VP threads | Root configuration |
-| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; refused S3 and S4; refused relocation | Verified exit handlers |
+| SMT siblings | SMT off by default: hv brings up one hardware thread per core. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
+| A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions | Verified exit handler; `hvdrv` |
+| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; refused S3 and S4; refused APIC relocation, and refused exits from x2APIC mode | Verified exit handlers |
 
 ## Residual risks and known limitations
 
@@ -111,25 +116,10 @@ flowchart LR
   CPU. hv treats an NMI that no mailbox explains as the root's, and an INIT reaches the INIT/SIPI state machine, so
   this threatens the root's availability, not hv's memory.
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
-- **SMT and caches:** SMT isolation depends on the root's configuration, and cache timing across cores isn't
-  mitigated.
-- **VMM privileges:** who may open `/dev/hv`, and whether a VMM can reach other partitions, is still open.
+- **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
+  timing across cores isn't mitigated.
+- **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
+  `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
 - **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
-
-## Open questions
-
-These are listed for the owner's review, each with a recommendation.
-
-1. **Children and the root's devices.** Should hv keep child RAM out of the root's VT-d domain? *Recommendation:*
-   not in v0, since children trust the root; revisit with device assignment and isolated children.
-2. **Platform register locks.** Should hv check at boot that firmware locked the memory-map and IOMMU-base
-   registers, and refuse to start if not? *Recommendation:* yes, plus a later review of root PCI configuration
-   writes.
-3. **Child confinement.** T1 speaks about pairs of children. *Recommendation:* add a theorem that a child reaches
-   only the frames shared with it, which also covers the root's private memory.
-4. **SMT.** Rely on core scheduling, or require SMT off for strong isolation? *Recommendation:* core scheduling by
-   default, with SMT off documented as the strong option.
-5. **Hypercalls from root user mode.** *Recommendation:* hv refuses VMCALL from root CPL 3, so that only the root
-   kernel, through `hvdrv`, can call hv.
