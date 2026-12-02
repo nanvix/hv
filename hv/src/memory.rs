@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's heap, which hands out the boot pool that hvloader reserved for hv.
+//! hv's boot memory: the heap, which hands out the boot pool that hvloader reserved for hv, and
+//! the addresses through which hv reaches physical memory.
 //!
 //! The heap never frees: hv allocates its long-lived structures at boot, such as the frame table
 //! and the IOMMU's units, and keeps them for good. A ticket lock lets every CPU allocate.
@@ -28,6 +29,12 @@ pub fn init(pool: Frames) {
     let mut guard = POOL.lock();
     *guard.get_mut() = Some(Bump::new(pool.start * PAGE_SIZE, pool.end * PAGE_SIZE));
     guard.unlock();
+}
+
+/// The address through which hv reaches the physical address `phys`: hv runs on the entry page
+/// tables, whose identity map covers RAM, the framebuffer, and the first 4 GiB.
+pub fn virt(phys: u64) -> *mut u8 {
+    phys as *mut u8
 }
 
 // SAFETY: `alloc` hands out each byte of the boot pool at most once, at a multiple of the

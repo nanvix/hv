@@ -32,7 +32,7 @@ static mut BSP_TABLES: CpuTables = CpuTables::new();
 /// pool to the heap, logs a summary of the BootInfo, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
-    let boot = unsafe { (boot_info as *const BootInfo).read() };
+    let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
     // SAFETY: only the bootstrap processor uses its tables, and only through this call.
     unsafe { gdt::load(&raw mut BSP_TABLES) };
     // SAFETY: no other processor runs yet, and only this call uses the IDT.
@@ -95,7 +95,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         &[]
     } else {
         // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+        unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
     info!(
         "cmdline {:?}",
