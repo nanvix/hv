@@ -1766,17 +1766,18 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
   - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
-- **From the SMT decision:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
-  `smp-bringup`).
 - **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
   mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
   line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
 - **The rep-call time bound** (`hypercall-core`).
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
-  write-back with the child's PAT in effect, the run page is two root pages that `CreateVp` registers, and an
-  exhausted pool fails a call with `INSUFFICIENT_MEMORY` (or a withdrawal with `NO_RESOURCES`) (`docs/abi.md`);
-  INIT and SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner,
-  2026-12-01).
+  write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
+  so that every access is write-back; the run page is two root pages that `CreateVp` registers; and an exhausted
+  pool fails a call with `INSUFFICIENT_MEMORY` (or a withdrawal with `NO_RESOURCES`) (`docs/abi.md`). INIT and
+  SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner, 2026-12-01). The
+  root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
+  such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
+  (`docs/architecture/boot.md`).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
