@@ -676,7 +676,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         table
     }
 
-    /// Unmaps the page that maps `va`, which an entry at `level` maps.
+    /// Unmaps the page that maps `va`, which an entry at `level` maps. The absent entry is the slot
+    /// of `va` at `level`, and of every address in its page (`lemma_same_page_slot`).
     pub fn unmap(&mut self, va: u64, level: u64)
         requires
             old(self).wf(),
