@@ -13,3 +13,5 @@ pub mod memory;
 pub mod partition;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(verus_keep_ghost)]
+pub mod vp;
