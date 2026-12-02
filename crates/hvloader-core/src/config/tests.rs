@@ -116,9 +116,17 @@ fn caps_deposits_by_the_reserve() {
     let config = with_hv("reserve_mib = 64\ndeposit_mib = 16384");
     assert_eq!(config.deposit_mib, Some(16384));
     let too_large = MINIMAL.replacen("[root]", "deposit_mib = 65537\n[root]", 1);
-    rejects(&too_large, 0, "`hv.deposit_mib` must be at most 256 times");
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 65536 MiB, 256 times",
+    );
     let too_large = MINIMAL.replacen("[root]", "reserve_mib = 64\ndeposit_mib = 16385\n[root]", 1);
-    rejects(&too_large, 0, "`hv.deposit_mib` must be at most 256 times");
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 16384 MiB, 256 times",
+    );
 }
 
 #[test]

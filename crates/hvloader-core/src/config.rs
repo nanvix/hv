@@ -8,7 +8,7 @@
 //! log = "info"                # error, warn, info (the default), debug, or trace
 //! serial = "com1"             # com1 (the default) to com4, or none
 //! reserve_mib = 256           # memory reserved for hv, in MiB (256 by default)
-//! deposit_mib = 1024          # most the root may deposit, in MiB (1/64 of its RAM by default)
+//! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -150,13 +150,14 @@ impl Draft {
     fn finish(self) -> Result<Config, String> {
         let missing = |name| format!("missing key `{name}`");
         let reserve_mib = self.reserve_mib.unwrap_or(256);
+        let most = DEPOSITS_PER_RESERVED * u64::from(reserve_mib);
         if let Some(deposit_mib) = self.deposit_mib
-            && u64::from(deposit_mib) > DEPOSITS_PER_RESERVED * u64::from(reserve_mib)
+            && u64::from(deposit_mib) > most
         {
             return Err(format!(
-                "`hv.deposit_mib` must be at most {DEPOSITS_PER_RESERVED} times `hv.reserve_mib` \
-                 ({reserve_mib}): the deposit pool's free list, 8 bytes per 4 KiB page, may take \
-                 at most half of hv's reserved memory"
+                "`hv.deposit_mib` must be at most {most} MiB, {DEPOSITS_PER_RESERVED} times \
+                 `hv.reserve_mib` ({reserve_mib} MiB): the deposit pool's free list, 8 bytes per \
+                 4 KiB page, may take at most half of hv's reserved memory"
             ));
         }
         Ok(Config {
