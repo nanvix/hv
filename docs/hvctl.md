@@ -1,0 +1,82 @@
+# hvctl
+
+`hvctl` manages hv's child partitions from the root partition (PLAN.md §4.9). Each partition has a
+manifest, a TOML file in `/etc/hv/partitions`, and a systemd service, `hv-partition@<name>.service`, which
+runs its VMM: OpenVMM with its hv backend, or `hv-testvmm` for flat test payloads. The VMM creates the
+partition through hvdrv's `/dev/hv`, and the partition lives as long as the VMM's process: when it exits,
+hvdrv tears the partition down. `hvctl` and the service ship in the `hv-tools` RPM.
+
+## Commands
+
+All of them need root.
+
+| Command | Effect |
+|---|---|
+| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process |
+| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start` |
+| `hvctl start <name>` | Checks the manifest, and starts the service |
+| `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
+| `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
+| `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
+| `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
+| `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
+
+## Manifests
+
+A manifest is a TOML file. Unknown keys are errors, and paths are absolute.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | The file's name | The partition's name: 1 to 64 ASCII letters, digits, `-`, and `_`, starting with a letter or a digit. An installed manifest's file is `<name>.toml` |
+| `vmm` | `"openvmm"` | `"openvmm"` or `"testvmm"` |
+| `vcpus` | 1 | The partition's VPs. `hv-testvmm` runs one |
+| `memory_mib` | Required | The partition's RAM, in MiB |
+| `vp_cpus` | All | The CPUs that the VMM's threads run on, such as `"4-5"` or `"2,6-7"`; pair them with `isolcpus` for dedicated cores |
+| `autostart` | `false` | Whether the partition starts at boot |
+| `args` | None | More arguments for the VMM |
+| `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
+| `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
+| `[boot] firmware` | OpenVMM's | `uefi`: the UEFI firmware |
+| `[boot] image` | Required | `flat`: the payload |
+| `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
+| `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |
+
+A Linux child:
+
+```toml
+# /etc/hv/partitions/linux1.toml
+vcpus = 2
+memory_mib = 2048
+vp_cpus = "4-5"
+[boot]
+mode = "direct"
+kernel = "/var/lib/hv/images/child/vmlinuz"
+initrd = "/var/lib/hv/images/child/initramfs.img"
+cmdline = "console=ttyS0"
+[[disk]]
+path = "/var/lib/hv/images/child/disk.raw"
+[[nic]]
+backend = "consomme"
+```
+
+A flat test payload:
+
+```toml
+# /etc/hv/partitions/hello.toml
+vmm = "testvmm"
+memory_mib = 16
+[boot]
+mode = "flat"
+image = "/usr/lib/hv/payloads/hello.bin"
+```
+
+## The VMMs' command lines
+
+`hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
+OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB --com1 stderr`,
+then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi` with `firmware=<firmware>`, then
+`--disk file:<path>[,ro]` for each disk, `--net <backend>` for each NIC, and `args`.
+
+Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
+so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's
+udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start, and it stops if hvdrv unloads.

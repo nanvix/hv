@@ -56,6 +56,7 @@ fn defaults_the_name_and_the_vcpus() {
     let manifest = Manifest::parse(&text, "hello").unwrap();
     assert_eq!((manifest.name(), manifest.vcpus), ("hello", 1));
     assert_eq!(manifest.vp_cpus().unwrap(), None);
+    assert!(!manifest.autostart);
 }
 
 #[test]

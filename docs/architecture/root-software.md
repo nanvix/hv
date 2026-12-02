@@ -40,7 +40,7 @@ flowchart TB
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay: Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine. It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
 | `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created. It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
 | `libhv` | A safe Rust API over `/dev/hv`, for the tools and the VMM backend |
-| `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition, and systemd runs one supervised VMM service per partition |
+| `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition ([hvctl](../hvctl.md)), and systemd runs one supervised VMM service per partition, which `hvctl` starts, stops, and pauses by freezing it |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends. The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
 | `hv-testvmm` | A tiny VMM for early bring-up tests: it loads flat test payloads that print through a port-I/O console |
 
@@ -156,7 +156,7 @@ Upstreaming `virt_hv` will be decided later.
 
 ## Open points
 
-- The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
+- The SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
