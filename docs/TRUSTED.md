@@ -22,7 +22,7 @@ Each entry is one row in its category's table:
 
 | Column | Contents |
 |---|---|
-| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
+| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`; for an annotation in a `macro_rules!` body, the macro, `crate::module::name!`; for an inner attribute, the module or function it's in); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
 | Location | The repository-relative file that defines it |
 | Why it's trusted | Why it isn't proven, and what exactly is assumed about it |
 | How it's validated | The tests, reviews, probes, or references that back the assumption |
