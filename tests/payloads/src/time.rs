@@ -8,7 +8,7 @@
 use core::hint;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
-use crate::acpi::Acpi;
+use crate::acpi::{self, Acpi};
 use crate::x86;
 
 /// The PM timer's frequency, in Hz.
@@ -27,6 +27,9 @@ static MASK: AtomicU32 = AtomicU32::new(0);
 /// Finds the PM timer in the FADT, and checks that it counts.
 pub fn init(acpi: &Acpi) -> Result<(), &'static str> {
     let fadt = acpi.find(b"FACP").ok_or("the ACPI tables have no FADT")?;
+    if !acpi::sums_to_zero(fadt) {
+        return Err("the FADT has a bad checksum");
+    }
     let field = |offset: usize| {
         let bytes = fadt.get(offset..offset + 4)?;
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
