@@ -5,13 +5,34 @@
 
 use vstd::prelude::*;
 
-use super::DESC_SIZE;
 use super::spec::desc;
+use super::{DESC_SIZE, MAX_DESCRIPTORS, MEMMAP};
 use crate::bytes::proofs::{lemma_unchanged_u32, lemma_unchanged_u64};
 use crate::bytes::spec::unchanged;
 use crate::linux::e820::{MAX_ENTRIES, Region};
 
 verus! {
+
+/// A memory map of at most [`MAX_DESCRIPTORS`] descriptors, at [`MEMMAP`] in tables that start on
+/// the page boundary `base`, ends within the 64 pages from that page's start.
+pub proof fn lemma_early(base: int, n: int)
+    requires
+        0 <= base,
+        base % 0x1000 == 0,
+        0 <= n <= MAX_DESCRIPTORS,
+    ensures
+        (base + MEMMAP) % 0x1000 + n * DESC_SIZE <= 0x4_0000,
+{
+    assert((base + 0xc8) % 0x1000 == 0xc8) by (nonlinear_arith)
+        requires
+            0 <= base,
+            base % 0x1000 == 0,
+    ;
+    assert(n * 40 <= 6548 * 40) by (nonlinear_arith)
+        requires
+            0 <= n <= 6548,
+    ;
+}
 
 /// Descriptor `k` of a memory map of `n` ends at or before the next one starts, and the map
 /// takes at most 0x28_0000 bytes.
