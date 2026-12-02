@@ -28,6 +28,7 @@ fn caps(halt_state: bool) -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        exceptions: 0,
     };
     let forced = Intercepts {
         hlt: true,
@@ -41,6 +42,7 @@ fn caps(halt_state: bool) -> Caps {
             external_interrupt: true,
             nmi: true,
             pause: true,
+            exceptions: u32::MAX,
             ..forced
         },
         time_bound: TimeBound::ExternalInterrupt,
@@ -58,16 +60,9 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4).
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
 fn child(id: u64) -> Block {
-    Block::new(
-        id,
-        Intercepts {
-            external_interrupt: true,
-            nmi: true,
-            ..caps(true).forced
-        },
-    )
+    Block::new(id, caps(true).forced.for_child())
 }
 
 #[derive(Debug, PartialEq)]
@@ -238,7 +233,15 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         string: false,
         rep: false,
     };
-    cpu.script([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    let ac = Exit::Exception {
+        vector: 17,
+        error_code: Some(0),
+    };
+    cpu.script([
+        Run::exit(Exit::Cpuid, 2),
+        Run::exit(ac, 0),
+        Run::exit(io, 1),
+    ]);
     assert_eq!(run(&mut cpu, &mut vp, &mut None, None, false), stop(io, 1));
     assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
 }

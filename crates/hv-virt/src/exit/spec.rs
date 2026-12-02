@@ -15,8 +15,8 @@ use super::*;
 verus! {
 
 impl Exit {
-    /// An exit as a backend decodes it: general registers numbered 0 to 15, and port I/O of 1, 2,
-    /// or 4 bytes.
+    /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
+    /// or 4 bytes, and exception vectors below 32.
     pub open spec fn wf(self) -> bool {
         match self {
             Exit::CrAccess { op, .. } => match op {
@@ -25,6 +25,7 @@ impl Exit {
                 _ => true,
             },
             Exit::PortIo { size, .. } => size == 1 || size == 2 || size == 4,
+            Exit::Exception { vector, .. } => vector < 32,
             _ => true,
         }
     }
