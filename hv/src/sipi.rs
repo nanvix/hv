@@ -37,12 +37,16 @@ pub fn latch(cpu: &PerCpu) -> &'static Latch {
 }
 
 /// The x2APIC IDs of the root's vCPUs by CPU index, written to `ids`: `None` for the SMT
-/// siblings, which run none. `RootCpus` checks what the ICR emulation needs of them, distinct IDs
-/// and no broadcast one, which hv's CPU list guarantees.
+/// siblings, which run none, and for a root CPU that didn't come online, which runs none either.
+/// INIT and SIPI to such a CPU's ID start nothing, as for a sibling, and the root gives up on it as
+/// on a CPU that fails to start; hv never kicks a CPU that can't ack. hv calls this after it
+/// started the APs, so the online flags are final. `RootCpus` checks what the ICR emulation needs
+/// of the IDs, distinct IDs and no broadcast one, which hv's CPU list guarantees.
 pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
     let cpus = percpu::cpus();
     for cpu in cpus {
-        ids[cpu.index as usize] = (cpu.role == Role::Root).then_some(cpu.apic_id);
+        let runs = cpu.role == Role::Root && cpu.online.load(Ordering::Acquire);
+        ids[cpu.index as usize] = runs.then_some(cpu.apic_id);
     }
     RootCpus::new(&ids[..cpus.len()]).expect("the root's vCPUs have distinct x2APIC IDs")
 }
