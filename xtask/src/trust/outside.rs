@@ -161,18 +161,28 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
     Ok(found)
 }
 
-/// Finds the macros in `source`, the file of the module `module` of a crate that a verified crate
-/// builds on, that take a name that the report trusts: a `macro_rules!` or a `use ... as` with one
-/// of those names, at any depth, each with its line.
-pub fn shadows(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
+/// Finds what in `source`, the file of the module `module`, the report can't see through, at any
+/// depth, each with its line:
+/// - a `macro_rules!` or a `use ... as` that takes a name that the report trusts, raw or not;
+/// - a `macro_rules!` or a `use ... as` whose name a macro generates (`$name`), which could be one;
+/// - `include!`, which reads a file that the report doesn't.
+///
+/// It runs on the verified crates, and on the workspace packages that they build on, whose macros
+/// expand in them.
+pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
     fn scan(tokens: &[TokenTree], module: &[String], found: &mut Vec<(String, usize)>) {
         let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
         for (j, token) in tokens.iter().enumerate() {
             let name = match token {
                 TokenTree::Ident(ident) if ident == "macro_rules" && text(j + 1) == "!" => {
-                    text(j + 2)
+                    named(text(j + 2), text(j + 3))
                 }
-                TokenTree::Ident(ident) if ident == "as" => text(j + 1),
+                TokenTree::Ident(ident) if ident == "as" => named(text(j + 1), text(j + 2)),
+                TokenTree::Ident(ident)
+                    if unraw(&ident.to_string()) == "include" && text(j + 1) == "!" =>
+                {
+                    ident.to_string()
+                }
                 TokenTree::Group(group) => {
                     scan(
                         &group.stream().into_iter().collect::<Vec<_>>(),
@@ -183,10 +193,18 @@ pub fn shadows(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> 
                 }
                 _ => continue,
             };
-            if trusted_name(&name) {
+            if trusted_name(&name) || name.starts_with('$') || unraw(&name) == "include" {
                 let line = token.span().start().line;
                 found.push((item(module, Some(format!("{name}!"))), line));
             }
+        }
+    }
+    // A name, or a metavariable, `$` followed by its name.
+    fn named(name: String, next: String) -> String {
+        if name == "$" {
+            format!("${next}")
+        } else {
+            name
         }
     }
     let tokens = TokenStream::from_str(source)

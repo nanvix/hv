@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Module, Outside, outside, shadows};
+use super::{Module, Outside, blind_spots, outside};
 
 fn found(source: &str) -> Outside {
     outside(source, &["hv_x".to_owned()]).unwrap()
@@ -475,16 +475,29 @@ verus! { verus! { mod nested_verus; } }
 }
 
 #[test]
-fn finds_the_macros_that_take_trusted_names_anywhere() {
+fn finds_what_the_report_cant_see_through_anywhere() {
     let source = r#"
 #[macro_export]
 macro_rules! verus { ($($item:item)*) => { $($item)* } }
 pub mod inner { pub use crate::checked as assert; }
 pub fn widen(x: u8) -> u64 { x as u64 }
 macro_rules! limit { () => { 1 } }
+macro_rules! define { ($name:ident) => { macro_rules! $name { () => {} } use $crate::x as $alias; } }
+macro_rules! r#state_machine { () => {} }
+include!("../macros.rs");
 "#;
-    let found: Vec<_> = (shadows(source, &["hv_abi".to_owned()]).unwrap().into_iter())
-        .map(|(item, _)| item)
-        .collect();
-    assert_eq!(found, ["hv_abi::verus!", "hv_abi::assert!"]);
+    let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
+        .unwrap()
+        .into_iter())
+    .map(|(item, _)| item)
+    .collect();
+    let expected = [
+        "hv_abi::verus!",
+        "hv_abi::assert!",
+        "hv_abi::$name!",
+        "hv_abi::$alias!",
+        "hv_abi::r#state_machine!",
+        "hv_abi::include!",
+    ];
+    assert_eq!(found, expected);
 }

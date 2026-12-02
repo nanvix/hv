@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::parse_packages;
+use super::{Origin, parse_packages};
 
 #[test]
 fn packages_take_their_kind_from_package_metadata() {
@@ -11,10 +11,12 @@ fn packages_take_their_kind_from_package_metadata() {
          "dependencies": [{"name": "vstd"}, {"name": "verus_state_machines_macros"}]},
         {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml",
          "metadata": {"hv": {"target": "x86_64-unknown-none"}},
-         "dependencies": [{"name": "vstd"}, {"name": "lib", "path": "/ws/lib"},
+         "dependencies": [{"name": "vstd", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+                          {"name": "lib", "path": "/ws/lib"},
                           {"name": "outside", "path": "/ws/third_party/outside"},
                           {"name": "probe", "path": "/ws/xtask", "kind": "dev"},
-                          {"name": "cc", "kind": "build"}]},
+                          {"name": "cc", "kind": "build", "source": "sparse+https://index.crates.io/"},
+                          {"name": "forked", "source": "git+https://example.com/forked"}]},
         {"name": "derive", "manifest_path": "/ws/derive/Cargo.toml", "metadata": null,
          "targets": [{"kind": ["proc-macro"]}]},
         {"name": "tool", "manifest_path": "/ws/tool/Cargo.toml",
@@ -24,15 +26,16 @@ fn packages_take_their_kind_from_package_metadata() {
     assert_eq!(packages[1].dir, Path::new("/ws/lib"));
     // A workspace dependency is a path dependency on a member's directory.
     assert_eq!(packages[2].dependencies, ["lib", "xtask"]);
-    // What a package builds on leaves its dev-dependencies out.
-    let builds_on = |name: &str, member: bool| (name.to_owned(), member);
+    // What a package builds on leaves its dev-dependencies out, and each comes with its origin.
+    let builds_on = |name: &str, origin: Origin| (name.to_owned(), origin);
     assert_eq!(
         packages[2].builds_on,
         [
-            builds_on("vstd", false),
-            builds_on("lib", true),
-            builds_on("outside", false),
-            builds_on("cc", false),
+            builds_on("vstd", Origin::CratesIo),
+            builds_on("lib", Origin::Member),
+            builds_on("outside", Origin::Other),
+            builds_on("cc", Origin::CratesIo),
+            builds_on("forked", Origin::Other),
         ]
     );
     let targets: Vec<_> = packages.iter().map(|p| p.target.as_deref()).collect();

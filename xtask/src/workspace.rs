@@ -41,12 +41,28 @@ pub struct Package {
     /// The workspace packages that it depends on, of any kind (path dependencies).
     pub dependencies: Vec<String>,
     /// The packages that it builds on: its normal and build dependencies, not its
-    /// dev-dependencies, which only its tests use. Each comes with whether it's a workspace
-    /// package.
-    pub builds_on: Vec<(String, bool)>,
+    /// dev-dependencies, which only its tests use. Each comes with where it comes from.
+    pub builds_on: Vec<(String, Origin)>,
     /// Whether it's a procedural macro crate.
     pub proc_macro: bool,
 }
+
+/// Where a dependency comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The workspace.
+    Member,
+    /// crates.io.
+    CratesIo,
+    /// Anywhere else: another path, a git repository, or another registry.
+    Other,
+}
+
+/// How `cargo metadata` names crates.io as a dependency's source.
+const CRATES_IO: [&str; 2] = [
+    "registry+https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+];
 
 impl Workspace {
     pub fn load() -> Result<Self> {
@@ -173,11 +189,17 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         member_package.dependencies = dependencies.clone().filter_map(member).cloned().collect();
         member_package.builds_on = (dependencies.filter(|dependency| dependency["kind"] != "dev"))
             .map(|dependency| match member(dependency) {
-                Some(name) => (name.clone(), true),
-                None => (
-                    dependency["name"].as_str().unwrap_or_default().to_owned(),
-                    false,
-                ),
+                Some(name) => (name.clone(), Origin::Member),
+                None => {
+                    let source = dependency["source"].as_str().unwrap_or_default();
+                    let origin = if CRATES_IO.contains(&source) {
+                        Origin::CratesIo
+                    } else {
+                        Origin::Other
+                    };
+                    let name = dependency["name"].as_str().unwrap_or_default();
+                    (name.to_owned(), origin)
+                }
             })
             .collect();
     }

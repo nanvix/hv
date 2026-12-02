@@ -13,9 +13,9 @@ use std::ptr;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use self::outside::{Module, outside, shadows};
+use self::outside::{Module, Outside, blind_spots, outside};
 use self::scan::{Finding, scan};
-use crate::workspace::{self, Package, Workspace};
+use crate::workspace::{self, Origin, Package, Workspace};
 
 /// The calls that docs/TRUSTED.md can't list: they fail the report outright.
 const FORBIDDEN: [&str; 2] = ["assume", "admit"];
@@ -167,10 +167,16 @@ fn inventory(workspace: &Workspace, members: &[&Package]) -> Result<Vec<(String,
     for package in workspace.packages.iter().filter(|package| package.verified) {
         inventory.extend(findings(workspace, package)?);
         inventory.extend(unverified(workspace, package)?);
+        inventory.extend(blind(workspace, package)?);
     }
     for package in members {
         inventory.extend(macros(workspace, package)?);
     }
+    // A macro that takes a trusted name outside `verus!` in a verified crate is reported twice.
+    inventory.sort_by(|(l1, f1), (l2, f2)| {
+        (l1, f1.line, f1.kind, &f1.item).cmp(&(l2, f2.line, f2.kind, &f2.item))
+    });
+    inventory.dedup();
     Ok(inventory)
 }
 
@@ -209,12 +215,14 @@ fn foundations(packages: &[Package]) -> Foundations<'_> {
             if !package.verified && !foundations.members.iter().any(known) {
                 foundations.members.push(package);
             }
-            for (dependency, is_member) in &package.builds_on {
-                if *is_member || !VERUS_CRATES.contains(&dependency.as_str()) {
-                    let mut chain = chain.clone();
-                    chain.push(dependency.clone());
-                    chains.push((chain, *is_member));
+            for (dependency, origin) in &package.builds_on {
+                // Verus's crates count as Verus's only from crates.io, where the names are its.
+                if *origin == Origin::CratesIo && VERUS_CRATES.contains(&dependency.as_str()) {
+                    continue;
                 }
+                let mut chain = chain.clone();
+                chain.push(dependency.clone());
+                chains.push((chain, *origin == Origin::Member));
             }
         }
     }
@@ -222,12 +230,22 @@ fn foundations(packages: &[Package]) -> Foundations<'_> {
 }
 
 /// The trust annotations in the `macro_rules!` of `package`, a workspace package that a verified
-/// crate builds on, and its macros and imports that take a name that the report trusts: they
+/// crate builds on, and what the report can't see through there ([`blind_spots`]): its macros
 /// expand in the verified crate.
 fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    // The walk checks that every module's file is in `src`, which the scans below read.
+    walk(workspace, package)?;
     // Inside a `macro_rules!`, an item's path is the macro's: `crate::module::name!`.
     let mut found = findings(workspace, package)?;
     found.retain(|(_, finding)| finding.item.ends_with('!'));
+    found.extend(blind(workspace, package)?);
+    Ok(found)
+}
+
+/// What the report can't see through in `package` ([`blind_spots`]), each with its
+/// repository-relative file.
+fn blind(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    let mut found = Vec::new();
     let src = package.dir.join("src");
     for file in workspace::rust_files(&src)? {
         let module = module(&package.name, file.strip_prefix(&src)?);
@@ -235,9 +253,9 @@ fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Findi
             .with_context(|| format!("failed to read {}", file.display()))?;
         let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
         let location = location.replace('\\', "/");
-        let shadows =
-            shadows(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
-        found.extend(shadows.into_iter().map(|(item, line)| {
+        let spots = blind_spots(&source, &module)
+            .with_context(|| format!("failed to tokenize {location}"))?;
+        found.extend(spots.into_iter().map(|(item, line)| {
             let kind = UNVERIFIED;
             (location.clone(), Finding { kind, item, line })
         }));
@@ -263,10 +281,27 @@ pub fn findings(workspace: &Workspace, package: &Package) -> Result<Vec<(String,
 }
 
 /// The items of `package` outside `verus!`, each with its repository-relative file, in the files
-/// that the crate compiles outside tests: its roots, `lib.rs` and `main.rs`, and the file of each
-/// module that one of those files declares outside `#[cfg(test)]`, and so on.
+/// that the crate compiles outside tests ([`walk`]).
 fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    let mut findings = Vec::new();
+    for (location, outside) in walk(workspace, package)? {
+        findings.extend(outside.unverified.into_iter().map(|(item, line)| {
+            let kind = UNVERIFIED;
+            (location.clone(), Finding { kind, item, line })
+        }));
+    }
+    findings.sort_by_key(|(location, finding)| (location.clone(), finding.line));
+    Ok(findings)
+}
+
+/// The files that `package` compiles outside tests, each with its repository-relative location
+/// and what [`outside`] finds in it: its roots, `lib.rs` and `main.rs`, and the file of each module
+/// that one of those files declares outside `#[cfg(test)]`, and so on. Every module's file must be
+/// in the package's `src`, which the report's other scans read.
+fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside)>> {
     let src = package.dir.join("src");
+    let real_src =
+        fs::canonicalize(&src).with_context(|| format!("failed to find {}", src.display()))?;
     let root = vec![package.name.replace('-', "_")];
     // Each file to scan, with its module, and whether its submodules' files sit beside it.
     let mut files: Vec<_> = (["lib.rs", "main.rs"].iter())
@@ -274,7 +309,7 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
         .filter(|file| file.is_file())
         .map(|file| (file, root.clone(), true))
         .collect();
-    let (mut scanned, mut findings) = (BTreeSet::new(), Vec::new());
+    let (mut scanned, mut walked) = (BTreeSet::new(), Vec::new());
     while let Some((file, module, mod_rs)) = files.pop() {
         // A file reached as a mod-rs file and as another one has submodules in both places.
         if !scanned.insert((file.clone(), mod_rs)) {
@@ -286,20 +321,27 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
         let location = location.replace('\\', "/");
         let outside =
             outside(&source, &module).with_context(|| format!("failed to scan {location}"))?;
-        findings.extend(outside.unverified.into_iter().map(|(item, line)| {
-            let kind = UNVERIFIED;
-            (location.clone(), Finding { kind, item, line })
-        }));
-        for declaration in outside.modules {
-            let (child, child_mod_rs) = module_file(&file, mod_rs, &declaration)?;
+        for declaration in &outside.modules {
+            let (child, child_mod_rs) = module_file(&file, mod_rs, declaration)?;
+            // Past `..` and symbolic links.
+            let real = fs::canonicalize(&child)
+                .with_context(|| format!("failed to find {}", child.display()))?;
+            ensure!(
+                real.starts_with(&real_src),
+                "{location}: module {}'s file {} isn't in {}, which the trust report reads: move it \
+                 there",
+                declaration.name,
+                child.display(),
+                src.display()
+            );
             let mut path = module.clone();
-            path.extend(declaration.inline);
-            path.push(declaration.name);
+            path.extend(declaration.inline.iter().cloned());
+            path.push(declaration.name.clone());
             files.push((child, path, child_mod_rs));
         }
+        walked.push((location, outside));
     }
-    findings.sort_by_key(|(location, finding)| (location.clone(), finding.line));
-    Ok(findings)
+    Ok(walked)
 }
 
 /// The file of the module that `declaration` declares in `file`, by Rust's rules, and whether that

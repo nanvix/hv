@@ -18,12 +18,14 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   parsing Rust, so where it can't tell exactly where a test-only element, field, statement, or arm ends, as in rare
   syntax, it ends the exemption early and counts the rest as code. If it flags test code that way, move the code into
   a `#[cfg(test)]` item or module.
-- A verified crate builds only on workspace packages and on the crates that Verus ships (`vstd`, `verus_builtin`,
-  `verus_builtin_macros`, and `verus_state_machines_macros`), directly or through workspace packages, and on no
-  procedural macro. Their macros expand in it, and the report reads only the workspace's own `macro_rules!`, so it
-  fails on any other dependency (`FOREIGN`). A trust annotation in the `macro_rules!` of a workspace package that a
-  verified crate builds on needs an entry here too, and no macro or import there may take a name that the report
-  trusts.
+- A verified crate builds only on workspace packages and on the crates that Verus ships from crates.io (`vstd`,
+  `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros`), directly or through workspace packages,
+  and on no procedural macro. Their macros expand in it, and the report reads only the workspace's own `macro_rules!`,
+  so it fails on any other dependency (`FOREIGN`), including a crate from elsewhere that takes one of Verus's names.
+  A trust annotation in the `macro_rules!` of a workspace package that a verified crate builds on needs an entry here
+  too. In these packages and in the verified crates, no macro or import may take a name that the report trusts, or a
+  name that a macro generates (`macro_rules! $name`), no code may come from `include!`, and every module's file must
+  be in the package's `src`: the report reads nothing else.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.

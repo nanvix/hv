@@ -13,7 +13,8 @@ pub struct Finding {
     /// The attribute or keyword, such as `external_body` or `axiom`.
     pub kind: &'static str,
     /// The annotated item's path; for `assume_specification`, the specified function; for
-    /// `assume` and `admit`, the function that calls them.
+    /// `assume` and `admit`, the function that calls them. In a macro's body, it's the macro
+    /// (`crate::module::name!`), whatever the annotation.
     pub item: String,
     pub line: usize,
 }
@@ -91,7 +92,11 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                         }
                         _ => None,
                     });
-                    if let Some(brackets) = brackets {
+                    // In a macro's body, like any annotation there, it's the macro's.
+                    let in_macro = path.iter().any(|scope| scope.ends_with('!'));
+                    if in_macro {
+                        found("assume_specification", item(path, None));
+                    } else if let Some(brackets) = brackets {
                         found("assume_specification", render(brackets));
                     }
                 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::outside::Module;
 use super::scan::scan;
 use super::{entries, foundations, module, module_file, repeated};
-use crate::workspace::Package;
+use crate::workspace::{Origin, Package};
 
 const TRUSTED: &str = "\
 # Trusted base
@@ -142,8 +142,9 @@ fn module_declarations_lead_to_their_files() {
 
 #[test]
 fn verified_crates_build_only_on_the_workspace_and_verus() {
+    use crate::workspace::Origin::{CratesIo, Member, Other};
     let package =
-        |name: &str, verified: bool, proc_macro: bool, builds_on: &[(&str, bool)]| Package {
+        |name: &str, verified: bool, proc_macro: bool, builds_on: &[(&str, Origin)]| Package {
             name: name.to_owned(),
             dir: PathBuf::new(),
             target: None,
@@ -153,26 +154,33 @@ fn verified_crates_build_only_on_the_workspace_and_verus() {
             verus_sync: false,
             dependencies: Vec::new(),
             builds_on: (builds_on.iter())
-                .map(|&(name, member)| (name.to_owned(), member))
+                .map(|&(name, origin)| (name.to_owned(), origin))
                 .collect(),
             proc_macro,
         };
     let packages = [
-        package("hv-spec", true, false, &[("vstd", false), ("hv-abi", true)]),
-        package("hv-abi", false, false, &[("bitflags", false)]),
+        package(
+            "hv-spec",
+            true,
+            false,
+            &[("vstd", CratesIo), ("hv-abi", Member)],
+        ),
+        package("hv-abi", false, false, &[("bitflags", CratesIo)]),
         package(
             "hv-boot",
             true,
             false,
             &[
-                ("hv-spec", true),
-                ("derive", true),
-                ("verus_builtin", false),
+                ("hv-spec", Member),
+                ("derive", Member),
+                ("verus_builtin", CratesIo),
             ],
         ),
-        package("derive", false, true, &[("syn", false)]),
+        package("derive", false, true, &[("syn", CratesIo)]),
+        // A crate that takes Verus's name, but not from crates.io, isn't Verus's.
+        package("hv-acpi", true, false, &[("vstd", Other)]),
         // No verified crate builds on hv.
-        package("hv", false, false, &[("uefi", false)]),
+        package("hv", false, false, &[("uefi", CratesIo)]),
     ];
     let foundations = foundations(&packages);
     let members: Vec<_> = (foundations.members.iter())
@@ -186,6 +194,7 @@ fn verified_crates_build_only_on_the_workspace_and_verus() {
         "hv-spec -> hv-abi -> bitflags",
         "hv-boot -> derive",
         "hv-boot -> hv-spec -> hv-abi -> bitflags",
+        "hv-acpi -> vstd",
     ];
     assert_eq!(foreign, expected);
 }

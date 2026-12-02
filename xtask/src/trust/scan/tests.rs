@@ -195,6 +195,7 @@ macro_rules! trusted {
         #[verifier::external_body]
         fn $name() {}
         proof fn $name_lemma() { assume(false); }
+        pub assume_specification[ core::mem::swap::<u8> ](a: &mut u8, b: &mut u8);
     };
 }
 
@@ -203,6 +204,7 @@ trusted!(first);
     let expected = [
         ("external_body", "hv_x::trusted!"),
         ("assume", "hv_x::trusted!"),
+        ("assume_specification", "hv_x::trusted!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }
