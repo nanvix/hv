@@ -201,6 +201,8 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         let ecx = set_bits(native.ecx & !hidden, OSXSAVE, cr4 & CR4_OSXSAVE != 0);
         Regs { ecx, edx: native.edx & !DS, ..native }
     } else if leaf == 6 {
+        // EDX is all the hardware feedback interface's enumeration: its capabilities, its table's
+        // size, and this CPU's row in it.
         let eax = native.eax & !LEAF6_EAX_HIDDEN;
         Regs { eax, ecx: native.ecx & !THREAD_DIRECTOR_CLASSES, edx: 0, ..native }
     } else if leaf == 7 && subleaf == 0 {

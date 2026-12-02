@@ -56,10 +56,13 @@ pub enum Outcome {
     /// hv performs the access as the root issued it. String I/O gets this only at ports that hv
     /// neither owns nor polices, where the root's filter doesn't make it exit.
     Forward,
-    /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, which
-    /// hv doesn't emulate.
+    /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, or
+    /// that wraps past FFFFh, which every filter intercepts; hv doesn't emulate string I/O.
     Gp,
 }
+
+/// The number of I/O ports: an access that reaches past the last one wraps around to port 0.
+pub const PORTS: u32 = 0x1_0000;
 
 /// Whether the root's access to `port` exits: hv's port filter for the root.
 pub fn exits(port: u16, config: &Config) -> (r: bool)
@@ -72,7 +75,8 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
 /// an OUT of `write` otherwise: for an access that touches a port hv owns or polices, which exits,
-/// what the policy says; for any other, `Forward`.
+/// what the policy says; for string I/O that wraps past FFFFh, which exits too, `Gp`; for any
+/// other, `Forward`.
 pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &Config) -> (o:
     Outcome)
     requires
@@ -90,7 +94,12 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
         };
     }
     if string {
-        return if in_pm1(config.pm1a, port as u32, size) || in_pm1(config.pm1b, port as u32, size) {
+        let wraps = port as u32 + size > PORTS;
+        return if wraps || in_pm1(config.pm1a, port as u32, size) || in_pm1(
+            config.pm1b,
+            port as u32,
+            size,
+        ) {
             Outcome::Gp
         } else {
             Outcome::Forward

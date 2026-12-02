@@ -1,5 +1,6 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
+mod affected;
 mod build;
 mod docker;
 mod elf;
@@ -15,7 +16,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 
 use crate::workspace::Workspace;
@@ -24,6 +25,10 @@ use crate::workspace::Workspace;
 #[derive(Parser)]
 #[command(bin_name = "cargo xtask")]
 struct Cli {
+    /// Build, test, lint, or verify only the packages that the changes since this git ref can
+    /// affect: those with changed files, and their dependents (docs/ci.md)
+    #[arg(long, global = true, value_name = "BASE")]
+    affected: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -56,7 +61,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -65,11 +70,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<()> {
-    let workspace = Workspace::load()?;
-    match command {
+fn run(cli: Cli) -> Result<()> {
+    let mut workspace = Workspace::load()?;
+    if let Some(base) = &cli.affected {
+        ensure!(
+            matches!(
+                cli.command,
+                Command::Build(_) | Command::Test | Command::Lint | Command::Verify(_)
+            ),
+            "--affected applies only to build, test, lint, and verify"
+        );
+        workspace.limit(affected::affected(&workspace, base));
+    }
+    match cli.command {
         Command::Build(args) => build::run(&workspace, &args),
-        Command::Test => process::run(&mut workspace.cargo_host("test")),
+        Command::Test => match workspace.cargo_host("test") {
+            Some(mut test) => process::run(&mut test),
+            None => {
+                println!("no affected package has host tests");
+                Ok(())
+            }
+        },
         Command::Lint => lint::run(&workspace),
         Command::Verify(args) => verify::run(&workspace, &args),
         Command::Image(args) => image::run(&workspace, &args),
