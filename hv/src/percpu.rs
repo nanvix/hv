@@ -16,6 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
+use hv_smp::topology;
 use hv_smp::x2apic::BROADCAST;
 
 use crate::gdt::{self, CpuTables};
@@ -164,11 +165,10 @@ fn processors(madt: &Madt) -> impl Iterator<Item = u32> {
 }
 
 /// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
-/// low `bits` bits number a core's threads: the bootstrap processor and the first thread of every
-/// other core run root vCPUs, so each core runs at most one.
+/// low `bits` bits number a core's threads: `hv_smp::topology` proves that each core runs at most
+/// one root vCPU.
 fn role(id: u32, bsp: u32, bits: u32) -> Role {
-    let first = id & ((1 << bits) - 1) == 0;
-    if id == bsp || (first && id >> bits != bsp >> bits) {
+    if topology::runs_root(id, bsp, bits) {
         Role::Root
     } else {
         Role::Sibling
