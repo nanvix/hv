@@ -4,14 +4,50 @@
 //! What translation's outcome must be.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::linear::{self, LinearResult};
+use hv_hwspec::bits::bit;
+use hv_hwspec::linear::{self, LinearResult, PagingKind};
+use hv_hwspec::pae::PaeMode;
 use hv_hwspec::paging::{self, WalkResult};
+use hv_hwspec::paging32::Paging32Mode;
 use vstd::prelude::*;
 
 use super::*;
 use crate::translation::spec::walk_matches;
 
 verus! {
+
+/// Whether translating `la` in the paging mode that `regs` select reads an entry in the 8-byte
+/// word at `gpa`.
+pub open spec fn linear_reads(
+    mem: PhysMem,
+    features: linear::Features,
+    regs: linear::LinearRegs,
+    la: u64,
+    gpa: u64,
+) -> bool {
+    match linear::paging_kind(regs) {
+        PagingKind::Off => false,
+        PagingKind::Bits32 => {
+            let mode = Paging32Mode {
+                pse: bit(regs.cr4, 4),
+                pse36: features.pse36,
+                maxphyaddr: features.maxphyaddr,
+            };
+            crate::paging32::spec::walk_reads(mem, mode, regs.cr3, la, gpa)
+        },
+        PagingKind::Pae => {
+            let mode = PaeMode { nxe: bit(regs.efer, 11), maxphyaddr: features.maxphyaddr };
+            crate::pae::spec::walk_reads(mem, mode, regs.pdptes, la, gpa)
+        },
+        _ => crate::ia32e::spec::walk_reads(
+            mem,
+            linear::paging_mode(features, regs),
+            regs.cr3,
+            la,
+            gpa,
+        ),
+    }
+}
 
 /// Whether `r`, the outcome of translating through `mem`, is `l`, the model's outcome, or a
 /// failure to read an entry that `mem` can't read.
