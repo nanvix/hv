@@ -4,41 +4,41 @@
 #![no_main]
 
 mod entry;
+mod exception;
 mod gdt;
+mod idt;
 mod log;
+mod stop;
 
-use core::arch::asm;
 use core::panic::PanicInfo;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 
 use crate::gdt::CpuTables;
-use crate::log::info;
-
-/// QEMU's `isa-debug-exit` port: writing `value` makes QEMU exit with `(value << 1) | 1`.
-const DEBUG_EXIT_PORT: u16 = 0xf4;
-const DEBUG_EXIT_SUCCESS: u32 = 0x10;
-const DEBUG_EXIT_FAILURE: u32 = 0x11;
+use crate::log::{error, info};
 
 /// The bootstrap processor's descriptor tables and IST stacks.
 static mut BSP_TABLES: CpuTables = CpuTables::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log, logs a summary of the BootInfo, and then
-/// exits QEMU.
+/// stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
     // SAFETY: only the bootstrap processor uses its tables, and only through this call.
     unsafe { gdt::load(&raw mut BSP_TABLES) };
+    // SAFETY: no other processor runs yet, and only this call uses the IDT.
+    unsafe { idt::init() };
+    // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
-        exit(DEBUG_EXIT_FAILURE);
+        stop::fatal(|| {});
     }
     log::init(&boot.console);
     info!("version {}", env!("CARGO_PKG_VERSION"));
     summarize(&boot);
-    exit(DEBUG_EXIT_SUCCESS)
+    stop::done()
 }
 
 /// Logs what `boot` describes.
@@ -81,22 +81,10 @@ fn summarize(boot: &BootInfo) {
     );
 }
 
-fn exit(value: u32) -> ! {
-    // SAFETY: under QEMU this ends the VM; elsewhere the port is unused, and hv halts.
-    unsafe {
-        asm!("out dx, eax", in("dx") DEBUG_EXIT_PORT, in("eax") value, options(nomem, nostack))
-    };
-    halt()
-}
-
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    exit(DEBUG_EXIT_FAILURE)
-}
-
-fn halt() -> ! {
-    loop {
-        // SAFETY: `hlt` only pauses the CPU until the next interrupt; it touches no memory.
-        unsafe { asm!("hlt", options(nomem, nostack)) };
-    }
+fn panic(info: &PanicInfo) -> ! {
+    stop::fatal(|| match info.location() {
+        Some(location) => error!("panic at {location}: {}", info.message()),
+        None => error!("panic: {}", info.message()),
+    })
 }
