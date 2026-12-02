@@ -1,0 +1,71 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The register state that hv switches in software at every world switch, beside what VM
+//! transitions switch themselves (docs/architecture/partitions-and-world-switch.md, "State-switch
+//! obligations"; T6).
+//!
+//! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
+//! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. hv saves the
+//! rest when a run ends and loads the next partition's before it enters it: the general registers
+//! other than RSP, CR2, DR0 to DR3 and DR6, XCR0 and the XSAVE components that a child may use,
+//! and the MSRs below, which the child's MSR filter lets it access natively, or which its
+//! instructions use. The child's other registers stay out of its reach: accesses to CR8 and to the
+//! MSRs that its filter covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its
+//! shadow, and CET, PT, LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv
+//! doesn't switch) stay hidden. `spec::switched` states the obligation, and
+//! `proofs::lemma_switched` proves that every register that a child reaches meets it.
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+use vstd::prelude::*;
+
+verus! {
+
+/// IA32_STAR: SYSCALL's segment selectors.
+pub const IA32_STAR: u32 = 0xc000_0081;
+
+/// IA32_LSTAR: SYSCALL's 64-bit entry point.
+pub const IA32_LSTAR: u32 = 0xc000_0082;
+
+/// IA32_CSTAR: SYSCALL's compatibility-mode entry point.
+pub const IA32_CSTAR: u32 = 0xc000_0083;
+
+/// IA32_FMASK: the RFLAGS bits that SYSCALL clears.
+pub const IA32_FMASK: u32 = 0xc000_0084;
+
+/// IA32_KERNEL_GS_BASE: the GS base that SWAPGS swaps in.
+pub const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
+
+/// IA32_TSC_AUX: what RDTSCP and RDPID return.
+pub const IA32_TSC_AUX: u32 = 0xc000_0103;
+
+/// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, and the like).
+pub const IA32_SPEC_CTRL: u32 = 0x48;
+
+/// IA32_XSS: the supervisor XSAVE components that XSAVES and XRSTORS manage. A child's accesses
+/// to it exit, but its XSAVES and XRSTORS use the CPU's.
+pub const IA32_XSS: u32 = 0xda0;
+
+/// The MSRs whose values a child's instructions use without an exit and that no VM transition
+/// switches, so hv does.
+pub const SWITCHED_MSRS: [u32; 8] = [
+    IA32_STAR,
+    IA32_LSTAR,
+    IA32_CSTAR,
+    IA32_FMASK,
+    IA32_KERNEL_GS_BASE,
+    IA32_TSC_AUX,
+    IA32_SPEC_CTRL,
+    IA32_XSS,
+];
+
+/// The XSAVE components that a child may enable, by bit: x87, SSE, AVX, the AVX-512 opmask,
+/// ZMM_Hi256 and Hi16_ZMM, and PKRU. Its CPUID hides the others (MPX, PT, CET, AMX, and so on),
+/// and hv switches these with XSAVE and XRSTOR, intersected with what the CPU supports.
+pub const CHILD_XSTATE: u64 = 0x2e7;
+
+} // verus!

@@ -107,6 +107,15 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 - XSAVE and XSAVES state, including `IA32_XSS` and PKRU; XFD and `XFD_ERR`; PKRS;
 - CET: the VMCS CET fields or MSRs, plus the shadow-stack pointers.
 
+VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
+descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
+them, DR7, `DEBUGCTL`, PAT, and EFER. hv switches the rest that a child can reach in software: the other general
+registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
+and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, `SPEC_CTRL`, and `IA32_XSS`, which XSAVES and XRSTORS
+use. Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, CR0's cache
+controls, which hv owns, and, in v0, AMX (with XFD), PKS, CET, and the user waits (WAITPKG). The proof checks the
+split against the hardware model of VM transitions (T6).
+
 A feature stays masked until every register, VMCS field, reset value, and migration rule for it is implemented and
 tested. PT, LBR, and the PMU stay hidden from children until then. XSAVE areas are sized for the maximum over all
 supported features, never from the size for the current XCR0, which changes at run time (and which QEMU 11.1 under

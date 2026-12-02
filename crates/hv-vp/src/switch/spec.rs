@@ -1,0 +1,86 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use hv_hwspec::regs::*;
+use hv_hwspec::vmx::controls::VmcsControls;
+
+use super::*;
+
+verus! {
+
+/// Whether XSAVE component `i` is one that a child may enable (`CHILD_XSTATE`).
+pub open spec fn child_xstate(i: u8) -> bool {
+    i < 64 && CHILD_XSTATE & (1u64 << i) != 0
+}
+
+/// Whether a child's instructions use MSR `index` without an exit. Its filter lets it read and
+/// write the MSRs that VM transitions switch (the SYSENTER MSRs, the FS and GS bases, and, with
+/// hv's child controls, IA32_PAT and IA32_EFER) and `SWITCHED_MSRS` other than IA32_XSS, and read
+/// IA32_DEBUGCTL, whose writes exit. XSAVES and XRSTORS use IA32_XSS. Every other MSR access
+/// exits.
+pub open spec fn reachable_msr(index: u32) -> bool {
+    ||| always_loaded_msr(index)
+    ||| index == IA32_PAT || index == IA32_EFER || index == IA32_DEBUGCTL
+    ||| software_msr(index)
+}
+
+/// Whether hv switches MSR `index` in software (`SWITCHED_MSRS`).
+pub open spec fn software_msr(index: u32) -> bool {
+    ||| index == IA32_STAR || index == IA32_LSTAR || index == IA32_CSTAR || index == IA32_FMASK
+    ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_SPEC_CTRL
+    ||| index == IA32_XSS
+}
+
+/// Whether a child's instructions use register `r` without an exit. Accesses to CR8 exit, hv owns
+/// CR0.CD and CR0.NW, so the child reads them from its CR0 shadow, and the shadow-stack pointer
+/// belongs to CET, which children don't have.
+pub open spec fn reachable(r: Reg) -> bool {
+    match r {
+        Reg::Gpr(n) => n < 16,
+        Reg::Dr(n) => n < 4 || n == 6,
+        Reg::Xstate(i) => child_xstate(i),
+        Reg::Msr(index) => reachable_msr(index),
+        Reg::Cr0CacheControl | Reg::Cr8 | Reg::Ssp => false,
+        _ => true,
+    }
+}
+
+/// Whether hv switches register `r` in software, saving it at the end of a run and loading the
+/// next partition's before its entry: the general registers other than RSP, CR2, DR0 to DR3 and
+/// DR6, XCR0, a child's XSAVE components, and `SWITCHED_MSRS`.
+pub open spec fn software_switched(r: Reg) -> bool {
+    match r {
+        Reg::Gpr(n) => n < 16 && n != 4,
+        Reg::Cr2 | Reg::Xcr0 => true,
+        Reg::Dr(n) => n < 4 || n == 6,
+        Reg::Xstate(i) => child_xstate(i),
+        Reg::Msr(index) => software_msr(index),
+        _ => false,
+    }
+}
+
+/// Whether VM transitions with controls `c` switch register `r` by themselves: a VM entry loads
+/// the child's value from the guest-state area, and a VM exit saves it there and then overwrites
+/// it with the host's.
+pub open spec fn transitions_switch(c: VmcsControls, r: Reg) -> bool {
+    entry_loads(c, r) && exit_saves(c, r) && exit_overwrites(c, r)
+}
+
+/// hv's child controls load and save the debug controls, IA32_PAT, and IA32_EFER, on VM entry and
+/// on VM exit alike.
+pub open spec fn child_controls(c: VmcsControls) -> bool {
+    &&& c.load_debug_controls() && c.save_debug_controls()
+    &&& c.entry_load_pat() && c.save_pat() && c.exit_load_pat()
+    &&& c.entry_load_efer() && c.save_efer() && c.exit_load_efer()
+}
+
+/// T6's obligation on a world switch, for register `r`: the VM transitions or hv's software switch
+/// it, so that neither a child's value reaches another partition nor another partition's value
+/// reaches the child.
+pub open spec fn switched(c: VmcsControls, r: Reg) -> bool {
+    transitions_switch(c, r) || software_switched(r)
+}
+
+} // verus!
