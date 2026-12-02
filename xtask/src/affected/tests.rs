@@ -19,6 +19,8 @@ fn workspace() -> Vec<Package> {
         rlimit: None,
         verus_sync: false,
         dependencies: dependencies.iter().map(|&d| d.to_owned()).collect(),
+        builds_on: Vec::new(),
+        proc_macro: false,
     };
     vec![
         package("hv-abi", "crates/hv-abi", &[]),

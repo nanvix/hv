@@ -161,6 +161,41 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
     Ok(found)
 }
 
+/// Finds the macros in `source`, the file of the module `module` of a crate that a verified crate
+/// builds on, that take a name that the report trusts: a `macro_rules!` or a `use ... as` with one
+/// of those names, at any depth, each with its line.
+pub fn shadows(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
+    fn scan(tokens: &[TokenTree], module: &[String], found: &mut Vec<(String, usize)>) {
+        let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+        for (j, token) in tokens.iter().enumerate() {
+            let name = match token {
+                TokenTree::Ident(ident) if ident == "macro_rules" && text(j + 1) == "!" => {
+                    text(j + 2)
+                }
+                TokenTree::Ident(ident) if ident == "as" => text(j + 1),
+                TokenTree::Group(group) => {
+                    scan(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        module,
+                        found,
+                    );
+                    continue;
+                }
+                _ => continue,
+            };
+            if trusted_name(&name) {
+                let line = token.span().start().line;
+                found.push((item(module, Some(format!("{name}!"))), line));
+            }
+        }
+    }
+    let tokens = TokenStream::from_str(source)
+        .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
+    let mut found = Vec::new();
+    scan(&tokens.into_iter().collect::<Vec<_>>(), module, &mut found);
+    Ok(found)
+}
+
 /// Where [`items`] is in a file.
 struct Place {
     /// The module's path.

@@ -9,10 +9,11 @@ use std::fs;
 use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::ptr;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use self::outside::{Module, outside};
+use self::outside::{Module, outside, shadows};
 use self::scan::{Finding, scan};
 use crate::workspace::{self, Package, Workspace};
 
@@ -22,8 +23,17 @@ const FORBIDDEN: [&str; 2] = ["assume", "admit"];
 /// The kind of an item outside `verus!` in a verified crate, which fails the report too.
 const UNVERIFIED: &str = "unverified";
 
+/// The crates that Verus ships, whose macros the report trusts as part of Verus.
+const VERUS_CRATES: [&str; 4] = [
+    "vstd",
+    "verus_builtin",
+    "verus_builtin_macros",
+    "verus_state_machines_macros",
+];
+
 pub fn run(workspace: &Workspace) -> Result<()> {
-    let findings = inventory(workspace)?;
+    let foundations = foundations(&workspace.packages);
+    let findings = inventory(workspace, &foundations.members)?;
     let trusted = workspace.root.join("docs").join("TRUSTED.md");
     // Until the file exists, nothing is listed. A file that exists but can't be read is an error:
     // the stale-entry check depends on it.
@@ -81,13 +91,33 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     for ((item, location), count) in &shared {
         println!("{:<10} {item}  {location}: {count} trusted items", "SHARED");
     }
+    for chain in &foundations.foreign {
+        // The last package of the chain comes from the manifest of the one before it.
+        let declaring = (workspace.packages.iter())
+            .find(|package| chain.len() > 1 && package.name == chain[chain.len() - 2]);
+        let manifest = declaring.map(|package| package.dir.join("Cargo.toml"));
+        let location = (manifest.as_deref())
+            .and_then(|manifest| manifest.strip_prefix(&workspace.root).ok())
+            .map(|manifest| manifest.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let proc_macro = (workspace.packages.iter())
+            .any(|package| chain.last() == Some(&package.name) && package.proc_macro);
+        let what = if proc_macro {
+            " (a procedural macro)"
+        } else {
+            ""
+        };
+        println!("{:<10} {}{what}  {location}", "FOREIGN", chain.join(" -> "));
+    }
     let (trusted, stale) = (findings.len() - calls - unverified, stale.len());
     // The items that share an entry, and the rows beyond each entry's first.
     let sharing: usize = shared.iter().map(|(_, count)| count).sum();
     let extra: usize = duplicates.iter().map(|(_, count)| count - 1).sum();
+    let foreign = foundations.foreign.len();
     println!(
         "{trusted} trusted items, {unlisted} unlisted, {sharing} sharing an entry; {stale} stale \
-         and {extra} duplicate TRUSTED.md rows; {unverified} unverified items"
+         and {extra} duplicate TRUSTED.md rows; {unverified} unverified items; {foreign} foreign \
+         dependencies"
     );
     ensure!(
         calls == 0,
@@ -97,7 +127,13 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         unverified == 0,
         "a verified crate's code belongs in verus!: move each UNVERIFIED item into it (with \
          #[verifier::external_body] and a docs/TRUSTED.md entry if it can't be verified), into a \
-         #[cfg(test)] module, or out of the crate"
+         #[cfg(test)] module, or out of the crate; and rename each UNVERIFIED macro or import that \
+         takes the name of one that the report trusts"
+    );
+    ensure!(
+        foreign == 0,
+        "a verified crate builds only on workspace packages and Verus's crates, whose macros the \
+         report scans or trusts: remove each FOREIGN dependency from what verified crates build on"
     );
     ensure!(
         unlisted == 0 && stale == 0 && duplicates.is_empty(),
@@ -123,15 +159,90 @@ fn repeated<'a>(
     counts.into_iter().filter(|&(_, count)| count > 1).collect()
 }
 
-/// The trust annotations of the verified crates, and their code outside `verus!` outside tests,
-/// each with its repository-relative file.
-fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
+/// The trust annotations of the verified crates and of the `macro_rules!` of `members`, the
+/// workspace packages that they build on, and the verified crates' code outside `verus!` outside
+/// tests, each with its repository-relative file.
+fn inventory(workspace: &Workspace, members: &[&Package]) -> Result<Vec<(String, Finding)>> {
     let mut inventory = Vec::new();
     for package in workspace.packages.iter().filter(|package| package.verified) {
         inventory.extend(findings(workspace, package)?);
         inventory.extend(unverified(workspace, package)?);
     }
+    for package in members {
+        inventory.extend(macros(workspace, package)?);
+    }
     Ok(inventory)
+}
+
+/// What the verified crates build on, directly or through workspace packages.
+#[derive(Default)]
+struct Foundations<'a> {
+    /// The workspace packages among them that aren't verified crates.
+    members: Vec<&'a Package>,
+    /// The chains of packages, from a verified crate, that lead to a crate from outside the
+    /// workspace that Verus doesn't ship, or to a procedural macro in the workspace: the report
+    /// never sees what their macros expand to.
+    foreign: Vec<Vec<String>>,
+}
+
+/// What the verified crates among `packages`, the workspace's, build on.
+fn foundations(packages: &[Package]) -> Foundations<'_> {
+    let mut foundations = Foundations::default();
+    for verified in packages.iter().filter(|package| package.verified) {
+        // Each chain of packages from `verified`, with whether its last one is a workspace package.
+        let mut chains = vec![(vec![verified.name.clone()], true)];
+        let mut visited = BTreeSet::new();
+        while let Some((chain, is_member)) = chains.pop() {
+            let name = chain.last().expect("a chain names a package");
+            if !visited.insert((name.clone(), is_member)) {
+                continue;
+            }
+            let member = (packages.iter()).find(|package| package.name == *name);
+            let package = match member {
+                Some(package) if is_member && !package.proc_macro => package,
+                _ => {
+                    foundations.foreign.push(chain);
+                    continue;
+                }
+            };
+            let known = |known: &&Package| ptr::eq(*known, package);
+            if !package.verified && !foundations.members.iter().any(known) {
+                foundations.members.push(package);
+            }
+            for (dependency, is_member) in &package.builds_on {
+                if *is_member || !VERUS_CRATES.contains(&dependency.as_str()) {
+                    let mut chain = chain.clone();
+                    chain.push(dependency.clone());
+                    chains.push((chain, *is_member));
+                }
+            }
+        }
+    }
+    foundations
+}
+
+/// The trust annotations in the `macro_rules!` of `package`, a workspace package that a verified
+/// crate builds on, and its macros and imports that take a name that the report trusts: they
+/// expand in the verified crate.
+fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    // Inside a `macro_rules!`, an item's path is the macro's: `crate::module::name!`.
+    let mut found = findings(workspace, package)?;
+    found.retain(|(_, finding)| finding.item.ends_with('!'));
+    let src = package.dir.join("src");
+    for file in workspace::rust_files(&src)? {
+        let module = module(&package.name, file.strip_prefix(&src)?);
+        let source = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read {}", file.display()))?;
+        let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+        let location = location.replace('\\', "/");
+        let shadows =
+            shadows(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
+        found.extend(shadows.into_iter().map(|(item, line)| {
+            let kind = UNVERIFIED;
+            (location.clone(), Finding { kind, item, line })
+        }));
+    }
+    Ok(found)
 }
 
 /// The trust annotations of `package`, each with its repository-relative file.

@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::outside::Module;
 use super::scan::scan;
-use super::{entries, module, module_file, repeated};
+use super::{entries, foundations, module, module_file, repeated};
+use crate::workspace::Package;
 
 const TRUSTED: &str = "\
 # Trusted base
@@ -137,6 +138,56 @@ fn module_declarations_lead_to_their_files() {
         module_file(&trust.0, false, &facade).unwrap(),
         (src.join("trust").join("outside.rs"), false)
     );
+}
+
+#[test]
+fn verified_crates_build_only_on_the_workspace_and_verus() {
+    let package =
+        |name: &str, verified: bool, proc_macro: bool, builds_on: &[(&str, bool)]| Package {
+            name: name.to_owned(),
+            dir: PathBuf::new(),
+            target: None,
+            os: None,
+            verified,
+            rlimit: None,
+            verus_sync: false,
+            dependencies: Vec::new(),
+            builds_on: (builds_on.iter())
+                .map(|&(name, member)| (name.to_owned(), member))
+                .collect(),
+            proc_macro,
+        };
+    let packages = [
+        package("hv-spec", true, false, &[("vstd", false), ("hv-abi", true)]),
+        package("hv-abi", false, false, &[("bitflags", false)]),
+        package(
+            "hv-boot",
+            true,
+            false,
+            &[
+                ("hv-spec", true),
+                ("derive", true),
+                ("verus_builtin", false),
+            ],
+        ),
+        package("derive", false, true, &[("syn", false)]),
+        // No verified crate builds on hv.
+        package("hv", false, false, &[("uefi", false)]),
+    ];
+    let foundations = foundations(&packages);
+    let members: Vec<_> = (foundations.members.iter())
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(members, ["hv-abi"]);
+    let foreign: Vec<_> = (foundations.foreign.iter())
+        .map(|chain| chain.join(" -> "))
+        .collect();
+    let expected = [
+        "hv-spec -> hv-abi -> bitflags",
+        "hv-boot -> derive",
+        "hv-boot -> hv-spec -> hv-abi -> bitflags",
+    ];
+    assert_eq!(foreign, expected);
 }
 
 #[test]

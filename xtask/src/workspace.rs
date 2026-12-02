@@ -40,6 +40,12 @@ pub struct Package {
     pub verus_sync: bool,
     /// The workspace packages that it depends on, of any kind (path dependencies).
     pub dependencies: Vec<String>,
+    /// The packages that it builds on: its normal and build dependencies, not its
+    /// dev-dependencies, which only its tests use. Each comes with whether it's a workspace
+    /// package.
+    pub builds_on: Vec<(String, bool)>,
+    /// Whether it's a procedural macro crate.
+    pub proc_macro: bool,
 }
 
 impl Workspace {
@@ -146,19 +152,33 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
             .any(|dependency| dependency["name"] == "verus_state_machines_macros"),
         dependencies: Vec::new(),
+        builds_on: Vec::new(),
+        proc_macro: (package["targets"].as_array().into_iter().flatten())
+            .flat_map(|target| target["kind"].as_array().into_iter().flatten())
+            .any(|kind| kind == "proc-macro"),
     };
     let mut members: Vec<_> = packages.iter().map(package).collect();
     // A dependency on a member is a path dependency whose path is the member's directory.
     let dirs: Vec<_> = (members.iter())
         .map(|member| (member.dir.clone(), member.name.clone()))
         .collect();
-    for (member, package) in members.iter_mut().zip(packages) {
-        let paths = (package["dependencies"].as_array().into_iter().flatten())
-            .filter_map(|dependency| dependency["path"].as_str())
-            .map(Path::new);
-        member.dependencies = paths
-            .filter_map(|path| dirs.iter().find(|(dir, _)| dir == path))
-            .map(|(_, name)| name.clone())
+    let member = |dependency: &Value| {
+        let path = Path::new(dependency["path"].as_str()?);
+        dirs.iter()
+            .find(|(dir, _)| dir == path)
+            .map(|(_, name)| name)
+    };
+    for (member_package, package) in members.iter_mut().zip(packages) {
+        let dependencies = package["dependencies"].as_array().into_iter().flatten();
+        member_package.dependencies = dependencies.clone().filter_map(member).cloned().collect();
+        member_package.builds_on = (dependencies.filter(|dependency| dependency["kind"] != "dev"))
+            .map(|dependency| match member(dependency) {
+                Some(name) => (name.clone(), true),
+                None => (
+                    dependency["name"].as_str().unwrap_or_default().to_owned(),
+                    false,
+                ),
+            })
             .collect();
     }
     Ok(members)

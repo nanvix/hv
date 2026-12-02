@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Module, Outside, outside};
+use super::{Module, Outside, outside, shadows};
 
 fn found(source: &str) -> Outside {
     outside(source, &["hv_x".to_owned()]).unwrap()
@@ -472,4 +472,19 @@ verus! { verus! { mod nested_verus; } }
     ] {
         assert!(outside(file, &[]).is_err(), "{file}");
     }
+}
+
+#[test]
+fn finds_the_macros_that_take_trusted_names_anywhere() {
+    let source = r#"
+#[macro_export]
+macro_rules! verus { ($($item:item)*) => { $($item)* } }
+pub mod inner { pub use crate::checked as assert; }
+pub fn widen(x: u8) -> u64 { x as u64 }
+macro_rules! limit { () => { 1 } }
+"#;
+    let found: Vec<_> = (shadows(source, &["hv_abi".to_owned()]).unwrap().into_iter())
+        .map(|(item, _)| item)
+        .collect();
+    assert_eq!(found, ["hv_abi::verus!", "hv_abi::assert!"]);
 }
