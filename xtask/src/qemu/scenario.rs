@@ -19,6 +19,9 @@ pub struct Scenario {
     pub debug_exit: u8,
     pub smp: Option<u32>,
     pub memory_mib: Option<u32>,
+    /// Cargo features to build hv with, such as a test hook.
+    #[serde(default)]
+    pub hv_features: Vec<String>,
     #[serde(default)]
     pub qemu_args: Vec<String>,
     #[serde(default)]
@@ -74,8 +77,10 @@ impl Scenario {
         Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
     }
 
+    /// Parses and checks a scenario, with its hv features sorted and deduplicated, so that equal
+    /// sets build hv the same way.
     fn parse(text: &str) -> Result<Self> {
-        let scenario: Self = toml::from_str(text)?;
+        let mut scenario: Self = toml::from_str(text)?;
         // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
         ensure!(
             (1..0x80).contains(&scenario.debug_exit),
@@ -87,6 +92,17 @@ impl Scenario {
                 || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
             "a [kernel] scenario boots without an ESP"
         );
+        for feature in &scenario.hv_features {
+            ensure!(
+                !feature.is_empty()
+                    && feature
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        scenario.hv_features.sort();
+        scenario.hv_features.dedup();
         Ok(scenario)
     }
 }
