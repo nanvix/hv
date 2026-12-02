@@ -3,26 +3,33 @@
 
 //! The test harness: it runs every case and reports each check, in the style of kvm-unit-tests.
 
+use crate::boot::Info;
 use crate::catch::Exception;
 use crate::cmdline::Env;
 use crate::console::println;
 
 /// A test case: its name, and the function that runs its checks.
-pub type Case = (&'static str, fn(&mut Harness));
+pub type Case = (&'static str, fn(&mut Harness<'_>));
 
 /// Reports the checks of a run, and counts their outcomes.
-pub struct Harness {
+pub struct Harness<'a> {
     env: Env,
+    boot: &'a Info,
     case: &'static str,
     passed: u32,
     failed: u32,
     skipped: u32,
 }
 
-impl Harness {
+impl<'a> Harness<'a> {
     /// Where the payload runs.
     pub fn env(&self) -> Env {
         self.env
+    }
+
+    /// What the loader passed to the payload.
+    pub fn boot(&self) -> &'a Info {
+        self.boot
     }
 
     /// Reports a check, which passed if `ok`.
@@ -60,10 +67,12 @@ impl Harness {
     }
 }
 
-/// Runs `cases` in `env`, then prints a summary. Returns whether every check passed.
-pub fn run(env: Env, cases: &[Case]) -> bool {
+/// Runs `cases` in `env` with the boot information `boot`, then prints a summary. Returns whether
+/// every check passed.
+pub fn run(env: Env, boot: &Info, cases: &[Case]) -> bool {
     let mut harness = Harness {
         env,
+        boot,
         case: "",
         passed: 0,
         failed: 0,
