@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The System Description Table header layout.
 use super::SdtHeader;
 use crate::bytes::spec::*;

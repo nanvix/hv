@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Spec functions for little-endian fields.
 use vstd::prelude::*;
 

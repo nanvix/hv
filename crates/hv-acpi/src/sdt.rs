@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The System Description Table header (ACPI 6.5 §5.2.6).
 #[cfg(verus_keep_ghost)]
 pub mod spec;
