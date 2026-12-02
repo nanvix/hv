@@ -89,8 +89,9 @@ pub fn hpet_hz(period_fs: u32) -> (hz: Option<u64>)
     }
 }
 
-/// The PM timer ticks from reading `start` to reading `end`, provided that the counter wrapped
-/// around at most once. The counter has 32 bits if `extended`, else 24 (the FADT's TMR_VAL_EXT).
+/// The PM timer ticks from reading `start` to reading `end`, provided that strictly less than one
+/// full counter period passed between the readings: a full period reads as zero ticks. The counter
+/// has 32 bits if `extended`, else 24 (the FADT's TMR_VAL_EXT).
 pub fn pm_timer_elapsed(start: u32, end: u32, extended: bool) -> (ticks: u32)
     ensures
         ticks == spec::counter_ticks(
