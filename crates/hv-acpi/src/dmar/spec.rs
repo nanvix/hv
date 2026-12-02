@@ -1,4 +1,4 @@
-//! The DMAR layout (VT-d 4.1 §8.1 to §8.3).
+//! The DMAR layout (VT-d 4.1 §8.1 to §8.5).
 use super::*;
 use crate::bytes::spec::*;
 use crate::entries::spec::{entries, entries_valid};
@@ -11,13 +11,17 @@ verus! {
 pub open spec fn scopes_offset(kind: u16) -> int {
     if kind == DRHD {
         16
+    } else if kind == RMRR {
+        24
+    } else if kind == ATSR {
+        8
     } else {
         0
     }
 }
 
-/// A DRHD holds its fixed fields and then well-formed device scopes; hv doesn't check the structures
-/// that it doesn't interpret.
+/// A DRHD, RMRR, or ATSR holds its fixed fields and then well-formed device scopes; hv doesn't check
+/// the structures that it doesn't interpret.
 pub open spec fn valid_structure(t: Seq<u8>, start: int, end: int) -> bool {
     let off = scopes_offset(spec_u16(t, start));
     off > 0 ==> start + off <= end && entries_valid::<ScopeKind>(t, start + off, end)
@@ -35,6 +39,23 @@ pub open spec fn structure<'a>(t: &'a [u8], s: int, e: int) -> RemappingStructur
                 segment: spec_u16(b, s + 6),
                 register_base: spec_u64(b, s + 8),
                 scopes: Entries::spec_new(t, s + 16, e),
+            },
+        )
+    } else if kind == RMRR {
+        RemappingStructure::Rmrr(
+            Rmrr {
+                segment: spec_u16(b, s + 6),
+                base: spec_u64(b, s + 8),
+                limit: spec_u64(b, s + 16),
+                scopes: Entries::spec_new(t, s + 24, e),
+            },
+        )
+    } else if kind == ATSR {
+        RemappingStructure::Atsr(
+            Atsr {
+                flags: b[s + 4],
+                segment: spec_u16(b, s + 6),
+                scopes: Entries::spec_new(t, s + 8, e),
             },
         )
     } else {
