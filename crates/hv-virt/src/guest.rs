@@ -1,0 +1,151 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The guest state that a control block holds: registers, activity, and what blocks events.
+//! INIT and SIPI are hv-level signals on every platform, so hv never enters a VP that waits for
+//! a SIPI: it parks the CPU instead, and never depends on the CPU's wait-for-SIPI activity
+//! state, which nested VMX lacks (docs/nested-probe.md).
+
+use vstd::prelude::*;
+
+use crate::caps::Caps;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Es,
+    Cs,
+    Ss,
+    Ds,
+    Fs,
+    Gs,
+    Ldtr,
+    Tr,
+}
+
+/// A guest register in a VP's control block, which also holds the registers that the hardware's
+/// control structure lacks (VMX: the general registers but RSP, CR2, DR0 to DR3, and DR6). The
+/// world switch saves the others (XCR0 and the XSAVE state, and the system-call MSRs) beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reg {
+    /// A general-purpose register by number: 0 RAX, 1 RCX, 2 RDX, 3 RBX, 4 RSP, 5 RBP, 6 RSI,
+    /// 7 RDI, and 8 to 15 R8 to R15.
+    Gpr(u8),
+    Rip,
+    Rflags,
+    Cr0,
+    Cr2,
+    Cr3,
+    Cr4,
+    /// A debug-address register by number, 0 to 3.
+    Dr(u8),
+    Dr6,
+    Dr7,
+    Efer,
+    Pat,
+    DebugCtl,
+    SysenterCs,
+    SysenterEsp,
+    SysenterEip,
+    Selector(Segment),
+    Base(Segment),
+    Limit(Segment),
+    /// A segment's attributes, in the layout of VMX's access rights and of the TLFS's segment
+    /// attributes. A segment that isn't present is unusable.
+    Attributes(Segment),
+    GdtrBase,
+    GdtrLimit,
+    IdtrBase,
+    IdtrLimit,
+}
+
+impl Reg {
+    /// The register exists: general registers are numbered 0 to 15, and debug-address registers
+    /// 0 to 3.
+    pub open spec fn spec_wf(self) -> bool {
+        match self {
+            Reg::Gpr(n) => n < 16,
+            Reg::Dr(n) => n < 4,
+            _ => true,
+        }
+    }
+
+    #[verifier::when_used_as_spec(spec_wf)]
+    pub fn wf(self) -> (r: bool)
+        ensures
+            r == self.wf(),
+    {
+        match self {
+            Reg::Gpr(n) => n < 16,
+            Reg::Dr(n) => n < 4,
+            _ => true,
+        }
+    }
+
+    /// `v` fits in the register: selectors, attributes, and the descriptor-table limits have 16
+    /// bits, segment limits and SYSENTER_CS 32, and the others 64.
+    pub open spec fn spec_fits(self, v: u64) -> bool {
+        match self {
+            Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
+            Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            _ => true,
+        }
+    }
+
+    #[verifier::when_used_as_spec(spec_fits)]
+    pub fn fits(self, v: u64) -> (r: bool)
+        ensures
+            r == self.fits(v),
+    {
+        match self {
+            Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
+            Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            _ => true,
+        }
+    }
+}
+
+/// A VP's activity state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Active,
+    /// Halted until its next interrupt.
+    Halted,
+    /// Reset by INIT, and waiting for a SIPI.
+    WaitForSipi,
+    /// Stopped by a triple fault until its VMM resets it.
+    Shutdown,
+}
+
+impl Activity {
+    /// hv can enter a guest in this state: active, or halted on CPUs that support the halted
+    /// state (VMX: the HLT activity state). Otherwise hv parks the CPU, or waits itself for a
+    /// halted VP's next event.
+    pub open spec fn spec_enterable(self, caps: Caps) -> bool {
+        match self {
+            Activity::Active => true,
+            Activity::Halted => caps.halt_state,
+            _ => false,
+        }
+    }
+
+    #[verifier::when_used_as_spec(spec_enterable)]
+    pub fn enterable(self, caps: Caps) -> (r: bool)
+        ensures
+            r == self.enterable(caps),
+    {
+        match self {
+            Activity::Active => true,
+            Activity::Halted => caps.halt_state,
+            _ => false,
+        }
+    }
+}
+
+} // verus!
