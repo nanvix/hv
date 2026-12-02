@@ -1,6 +1,7 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
 # and 7.3): when their inputs change, and nightly. The same image tests hv-abi with the kernel's
-# Rust. Draft pull requests skip the job until they're marked ready for review.
+# Rust, and libhv with OpenVMM's. Draft pull requests skip the job until they're marked ready for
+# review.
 name: Linux artifacts
 
 on:
@@ -96,6 +97,18 @@ jobs:
         env:
           TAG: ${{ steps.image.outputs.tag }}
 
+      # OpenVMM's virt_hv links libhv, so libhv builds with OpenVMM's toolchain too ([openvmm] in
+      # tools/versions.toml), which the image installs. The checkout is read-only in the container, so
+      # Cargo builds in /tmp.
+      - name: Test libhv with OpenVMM's Rust
+        run: |
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["openvmm"]["rust-toolchain"])')
+          docker run --rm -v "$PWD:/src:ro" -w /src -e RUSTUP_TOOLCHAIN="$toolchain" \
+            -e CARGO_TARGET_DIR=/tmp/target "$TAG" \
+            bash -c 'cargo --version && cargo test --locked -p libhv -p libhv-fake'
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
       # rpms.sh rebuilds kernel-hv only when its inputs change: its arguments (the source RPM), the
       # image's packages, and packaging/rpm/kernel-hv. The cache key covers the same inputs, so a
       # restored build is current and rpms.sh keeps it.
@@ -118,9 +131,10 @@ jobs:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
           key: ${{ steps.key.outputs.key }}
 
-      # An hv-abi change runs this job for the test above, and a change to the root's tools for their
-      # RPM. If the cache has no kernel-hv, a pull request that changes no other path that this workflow
-      # watches skips the RPMs, rather than spend an hour rebuilding kernel-hv, which neither changes.
+      # An hv-abi change runs this job for its test above, and a change to the root's tools for their
+      # RPM, and libhv's for its test too. If the cache has no kernel-hv, a pull request that changes no
+      # other path that this workflow watches skips the RPMs, rather than spend an hour rebuilding
+      # kernel-hv, which none of them changes.
       - name: Decide whether to build the RPMs
         id: scope
         run: |
