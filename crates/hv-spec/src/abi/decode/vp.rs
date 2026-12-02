@@ -215,11 +215,7 @@ pub open spec fn without_shadow(value: int) -> int {
 /// RIP when it completes the instruction that exited.
 pub open spec fn taken(p: Seq<u8>, v: Vp) -> Regs {
     let state = reg(name::INTERRUPT_STATE);
-    let old = if v.regs.contains_key(state) {
-        v.regs[state]
-    } else {
-        0
-    };
+    let old = reg_value(v.regs, state);
     if dirty(p).contains_key(reg(name::RIP)) {
         dirty(p).insert(state, without_shadow(old))
     } else {
