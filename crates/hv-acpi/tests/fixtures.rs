@@ -46,7 +46,8 @@ fn both_root_tables_list_every_captured_table() {
         for file in fs::read_dir(dir(config)).unwrap() {
             let path = file.unwrap().path();
             let signature = path.file_stem().unwrap().to_str().unwrap();
-            if !["RSDP", "RSDT", "XSDT"].contains(&signature) {
+            let table = path.extension().is_some_and(|e| e == "dat");
+            if table && !["RSDP", "RSDT", "XSDT"].contains(&signature) {
                 let bytes = fs::read(&path).unwrap();
                 let signature = signature.as_bytes().try_into().unwrap();
                 assert!(

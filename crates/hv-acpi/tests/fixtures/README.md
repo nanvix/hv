@@ -2,7 +2,9 @@
 
 The ACPI tables that QEMU 11.1.0 (`q35`) and its bundled OVMF build, one directory per machine
 configuration. Each `<SIGNATURE>.dat` file holds one table exactly as the firmware installed it: the
-RSDP, the RSDT, the XSDT, and every table that the XSDT lists. The DSDT and FACS aren't captured.
+RSDP, the RSDT, the XSDT, and every table that the XSDT lists. `addresses.txt` gives the physical
+address of each, one `<SIGNATURE> <address>` line per table, so tests can lay the tables out as the
+firmware did and follow the addresses between them. The DSDT and FACS aren't captured.
 
 | Directory | QEMU options | What it covers |
 |---|---|---|

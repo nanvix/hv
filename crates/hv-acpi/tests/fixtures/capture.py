@@ -2,7 +2,8 @@
 
 Boots OVMF to its built-in shell with the serial console on a local TCP socket, takes the RSDP address
 from `dmem` (the EFI system table dump), and dumps the RSDP, the RSDT, the XSDT, and every table they
-list with `dmem <address> <length>`. Each table goes to <out>/<SIGNATURE>.dat. See README.md.
+list with `dmem <address> <length>`. Each table goes to <out>/<SIGNATURE>.dat, and the physical
+address of each to <out>/addresses.txt. See README.md.
 """
 
 import argparse
@@ -67,8 +68,10 @@ def capture(console):
     m = re.search(r"ACPI 2\.0 Table\s+([0-9A-Fa-f]+)", systab)
     if not m:
         raise ValueError(f"no ACPI 2.0 table in the system table:\n{systab}")
-    rsdp = dump(console, int(m.group(1), 16), 36)
+    rsdp_address = int(m.group(1), 16)
+    rsdp = dump(console, rsdp_address, 36)
     tables = {"RSDP": rsdp}
+    addresses = {"RSDP": rsdp_address}
     roots = (("RSDT", struct.unpack_from("<I", rsdp, 16)[0], 4),
              ("XSDT", struct.unpack_from("<Q", rsdp, 24)[0], 8))
     for name, address, width in roots:
@@ -76,6 +79,7 @@ def capture(console):
             continue
         root = dump(console, address, struct.unpack_from("<I", dump(console, address, 36), 4)[0])
         tables[name] = root
+        addresses[name] = address
         for off in range(36, len(root) - width + 1, width):
             entry = int.from_bytes(root[off:off + width], "little")
             header = dump(console, entry, 36)
@@ -83,7 +87,9 @@ def capture(console):
             signature = header[:4].decode("ascii")
             if tables.setdefault(signature, table) != table:
                 raise ValueError(f"the RSDT and the XSDT list different {signature} tables")
-    return tables
+            if addresses.setdefault(signature, entry) != entry:
+                raise ValueError(f"the RSDT and the XSDT list {signature} at different addresses")
+    return tables, addresses
 
 
 def main():
@@ -121,7 +127,7 @@ def main():
         with sock:
             console = Console(sock)
             console.read_until(PROMPT, args.timeout)
-            tables = capture(console)
+            tables, addresses = capture(console)
     finally:
         qemu.kill()
         qemu.wait()
@@ -129,7 +135,10 @@ def main():
     for signature, table in sorted(tables.items()):
         with open(os.path.join(args.out, f"{signature}.dat"), "wb") as f:
             f.write(table)
-        print(f"{signature}: {len(table)} bytes")
+        print(f"{signature}: {len(table)} bytes at {addresses[signature]:#x}")
+    with open(os.path.join(args.out, "addresses.txt"), "w", newline="\n") as f:
+        for signature, address in sorted(addresses.items()):
+            f.write(f"{signature} {address:#x}\n")
 
 
 if __name__ == "__main__":
