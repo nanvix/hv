@@ -21,8 +21,10 @@ verus! {
 
 /// What hv appends. The root has no UEFI runtime services: hv's EFI system table, which carries
 /// the SMBIOS entry points, has none. hv's cross-CPU kicks are NMIs, so the root's NMI watchdog
-/// stays off.
-pub const SUFFIX: &[u8; 29] = b" efi=noruntime nmi_watchdog=0";
+/// stays off. hv lets the root enter no ACPI sleep state but S5 (poweroff), and a refused
+/// request hangs the root, so suspend stays in s2idle, and hibernation, whose image a freshly
+/// booted hv couldn't resume anyway, is off.
+pub const SUFFIX: &[u8; 66] = b" efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate";
 
 /// Why hv refuses a command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
