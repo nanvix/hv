@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::env::pool_moves;
 use crate::hypercall::memory::map_large_valid;
 use crate::hypercall::partition::{in_setup, property_valid};
 use crate::hypercall::rep::rep_valid;
@@ -276,6 +277,51 @@ pub proof fn lemma_rep_explains(s: State, r: Rep)
             _ => status::INVALID_PARTITION_ID.0 as nat,
         };
         assert(rep_explains(s, r, code));
+    }
+}
+
+/// Pool moves leave a frame's status as it was: a frame that they change is a pool frame before
+/// and after, so neither root RAM nor in use.
+proof fn lemma_pool_moves_frame(a: State, b: State, f: Frame)
+    requires
+        pool_moves(a, b),
+    ensures
+        root_ram(a, f) == root_ram(b, f),
+        in_use(a, f) == in_use(b, f),
+{
+    if b.frames.contains_key(f) && b.frames[f] != a.frames[f] {
+        assert(a.frames[f] is HvPool && b.frames[f] is HvPool);
+    }
+}
+
+/// Pool moves, which hv's handlers make as they run, change no call's status: the statuses look
+/// at frames only through root RAM and frames in use, which pool frames never are.
+pub proof fn lemma_explains_pool_moves(a: State, b: State, call: Call, code: nat)
+    requires
+        pool_moves(a, b),
+    ensures
+        explains(a, call, code) == explains(b, call, code),
+{
+    reveal(explains);
+    assert forall|f: Frame| #[trigger] frame_unusable(a, f, code) == frame_unusable(b, f, code) by {
+        lemma_pool_moves_frame(a, b, f);
+    }
+}
+
+/// Pool moves change no rep's status but a withdraw rep's, which depends on the free pool frames.
+pub proof fn lemma_rep_explains_pool_moves(a: State, b: State, r: Rep, code: nat)
+    requires
+        pool_moves(a, b),
+        !(r is Withdraw),
+    ensures
+        rep_explains(a, r, code) == rep_explains(b, r, code),
+{
+    reveal(rep_explains);
+    assert forall|f: Frame|
+        #![trigger frame_unusable(a, f, code)]
+        #![trigger frame_unusable(b, f, code)]
+        frame_unusable(a, f, code) == frame_unusable(b, f, code) by {
+        lemma_pool_moves_frame(a, b, f);
     }
 }
 
