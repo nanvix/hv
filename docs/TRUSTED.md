@@ -174,6 +174,8 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | `hvdrv` | `root/hvdrv` | The root kernel's driver, and hv's only caller: it hands hv the frames of child RAM, run pages, and deposits, and it runs the VPs. Children trust the root ([threat model](threat-model.md)) | Review; builds without warnings under the kernel's clippy lints, and host unit tests, in every `hvdrv-kmod` build; load tests on the root disk ([hvdrv](hvdrv.md)) |
+| `libhv` | `root/libhv` | The VMMs' library over `/dev/hv`: `hvctl`, `hv-testvmm` and OpenVMM's `virt_hv` make their requests to hvdrv through it, and it maps the VPs' run pages and decodes the exits that hv reports there. Children trust the root ([threat model](threat-model.md)) | Review; clippy without warnings, and tests against an in-memory fake of hvdrv and hv, in CI; the same tests with OpenVMM's Rust 1.97.1; the `child-payload` scenario on the root disk ([root software](architecture/root-software.md)) |
+| `hvctl` | `root/hvctl` | The root's partition manager: it installs each child's manifest in `/etc/hv/partitions`, and starts, stops, pauses, resumes, and destroys the child's VMM through the partition's `hv-partition@.service` unit. Children trust the root ([threat model](threat-model.md)) | Review; clippy without warnings, and unit tests, in CI; the `child-payload` scenario takes a child through its whole lifecycle on the root disk ([hvctl](hvctl.md)) |
 
 ### Library specifications
 
