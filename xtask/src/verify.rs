@@ -1,4 +1,4 @@
-//! `cargo xtask verify`: Verus verification, one `cargo verus` run per verified crate
+//! `cargo xtask verify`: Verus verification, one `cargo verus focus` run per verified crate
 //! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
 use std::env::{self, consts::EXE_SUFFIX};
@@ -22,15 +22,12 @@ pub struct Args {
     /// Verify only this crate
     #[arg(long = "crate", value_name = "CRATE")]
     krate: Option<String>,
-    /// Verify only this module and its submodules, without the crate's dependencies
+    /// Verify only this module and its submodules
     #[arg(long, value_name = "MODULE", requires = "krate")]
     verify_module: Option<String>,
     /// Verify only this function of the module (not its submodules)
     #[arg(long, value_name = "FUNCTION", requires = "verify_module")]
     verify_function: Option<String>,
-    /// Don't verify the crates' dependencies (cargo verus focus)
-    #[arg(long)]
-    focus: bool,
     /// SMT resource limit per query, instead of each crate's `[package.metadata.hv] rlimit`
     #[arg(long)]
     rlimit: Option<u64>,
@@ -61,8 +58,6 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let z3 = verus.join(format!("z3{EXE_SUFFIX}"));
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths(iter::once(verus).chain(env::split_paths(&path)))?;
-    // Verifying one module or function needs focus mode.
-    let focus = args.focus || args.verify_module.is_some();
     let threads = threads(args.threads, env::var_os(THREADS_VAR))?.map(|n| n.to_string());
     let mut commands = Vec::new();
     for package in crates {
@@ -70,19 +65,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         // Unset, the verus driver sets VERUS_Z3_PATH for its children only, and then cargo
         // re-verifies everything on every run.
         cargo.env("PATH", &path).env("VERUS_Z3_PATH", &z3);
-        cargo.args([
-            "verus",
-            if focus { "focus" } else { "verify" },
-            "--package",
-            &package.name,
-        ]);
-        cargo.args([
-            "--check-toolchain",
-            "--fwd-verus-args-to",
-            "roots",
-            "--target",
-            TARGET,
-        ]);
+        // focus verifies this crate alone, with these options: it builds the dependencies without
+        // verifying them, and each verified one has its own run, under its own budget.
+        cargo.args(["verus", "focus", "--package", &package.name]);
+        cargo.args(["--check-toolchain", "--target", TARGET]);
         cargo.args(["--", "--expand-errors"]);
         if let Some(rlimit) = args.rlimit.or(package.rlimit) {
             cargo.args(["--rlimit", &rlimit.to_string()]);
@@ -90,9 +76,12 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         if let Some(threads) = &threads {
             cargo.args(["--num-threads", threads]);
         }
-        // A crate that trusts nothing must keep it that way. Verus refuses partial verification
-        // with --no-cheating.
-        if args.verify_module.is_none() && trust::findings(workspace, package)?.is_empty() {
+        // A crate that trusts nothing must keep it that way. Verus refuses --no-cheating with
+        // partial verification, and VerusSync's generated code fails it.
+        if args.verify_module.is_none()
+            && !package.verus_sync
+            && trust::findings(workspace, package)?.is_empty()
+        {
             cargo.arg("--no-cheating");
         }
         match (&args.verify_module, &args.verify_function) {

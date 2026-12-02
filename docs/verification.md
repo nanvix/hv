@@ -182,10 +182,9 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 ## Build pipeline
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
-PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
-`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
-([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
-hv doesn't use it.
+PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
+budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
+targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -204,9 +203,9 @@ hv doesn't use it.
 
 vstd, `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros` come from crates.io, at
 the versions that the Verus release names. Cargo builds them from source for whichever target a command
-selects: erased for plain builds, and through the Verus driver for verification, which verifies vstd and
-exports `vstd.vir`. The release zip's prebuilt `libvstd.rlib` and `vstd.vir` are for the host with `std`;
-only direct `verus <file>` runs use them.
+selects: erased for plain builds, and through the Verus driver for verification, which exports `vstd.vir`
+(`cargo verus verify` also verifies vstd; `focus` doesn't). The release zip's prebuilt `libvstd.rlib` and
+`vstd.vir` are for the host with `std`; only direct `verus <file>` runs use them.
 
 ## Budgets and proof stability
 
@@ -215,10 +214,12 @@ only direct `verus <file>` runs use them.
   with another budget. The rlimit counts solver resources (roughly seconds), so a budget means the same on
   every machine. Verus's default is 10. A function that needs more than its crate's budget gets
   `#[verifier::rlimit(<n>)]` and a comment that says why: the attribute holds however the crate is
-  verified, as a dependency included. `cargo xtask verify` doesn't read the budgets yet; it passes
-  `--rlimit 60` to every crate.
+  verified, as a dependency included. `cargo xtask verify` gives each crate its budget; its
+  `--rlimit <n>` replaces them all.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
-  `assume`, `admit`, `external_body`, and `assume_specification`.
+  `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
+  (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
+  items, which VerusSync's own soundness argument covers, as part of Verus.
 - **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
