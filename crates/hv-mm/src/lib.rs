@@ -13,5 +13,6 @@ extern crate alloc;
 // Only ghost code uses hv-spec, and plain builds erase it.
 use hv_spec as _;
 
+pub mod frames;
 pub mod region;
 pub mod table;
