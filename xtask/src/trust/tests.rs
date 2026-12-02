@@ -95,6 +95,7 @@ fn module_declarations_lead_to_their_files() {
         name: name.to_owned(),
         path: path.map(str::to_owned),
         conditional: false,
+        stem: true,
     };
     let main = src.join("main.rs");
     let trust = module_file(&main, true, &declaration(&[], "trust", None)).unwrap();
@@ -125,6 +126,17 @@ fn module_declarations_lead_to_their_files() {
         ..declaration(&[], "trust", None)
     };
     assert!(module_file(&main, true, &conditional).is_err());
+    // In trust.rs, which isn't a mod-rs file, `#[path = "trust"] mod facade { mod outside; }`
+    // starts from trust.rs's own directory, src, as rustc reads it.
+    let facade = Module {
+        dirs: vec!["trust".to_owned()],
+        stem: false,
+        ..declaration(&["facade"], "outside", None)
+    };
+    assert_eq!(
+        module_file(&trust.0, false, &facade).unwrap(),
+        (src.join("trust").join("outside.rs"), false)
+    );
 }
 
 #[test]

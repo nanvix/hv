@@ -161,8 +161,14 @@ const FIELDS: H = H { #[cfg(test)] t: (), f: || () };
 const BOUND: Option<fn()> = { let f: Option<fn()> = Some(|| ()); f };
 const MASK: u8 = { 1 | 2 };
 unsafe extern "C" { fn generic_ffi() -> Buf<{ 4 }>; }
+const GLUED: Option<fn()> = { let f: Option<fn()>=Some(|| ()); f };
+const RANGE: fn() = (..|| ()).end;
+const LABELED: fn() = 'done: { break 'done || (); };
+const _: () = { #[cfg(test)] fn helper<T, U>() { let _ = || (); } };
 "#;
-    // A test-only field exempts itself alone, and a `let`'s type ends at its `=` even after a `>`.
+    // A test-only field exempts itself alone, but a test-only function's generics hold no field.
+    // A `let`'s type ends at its `=` even after a `>`, glued to it or not. A closure can follow a
+    // range or a label.
     // A literal that starts a statement is an operand, and a foreign declaration's const generic
     // braces aren't a body. An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
     // block too, but their types are read. `stringify!`'s braces hold no arms, and an `if let`'s
@@ -171,6 +177,9 @@ unsafe extern "C" { fn generic_ffi() -> Buf<{ 4 }>; }
         "hv_x::hidden",
         "hv_x::unchecked",
         "hv_x::receiver",
+        "hv_x::{closure}",
+        "hv_x::{closure}",
+        "hv_x::{closure}",
         "hv_x::{closure}",
         "hv_x::{closure}",
         "hv_x::{closure}",
@@ -264,9 +273,15 @@ mod raw_path;
         name: name.to_owned(),
         path: path.map(str::to_owned),
         conditional: false,
+        stem: true,
     };
     let conditional = |module: Module| Module {
         conditional: true,
+        ..module
+    };
+    // The outermost inline module's `#[path]` starts from the file's own directory.
+    let from_file = |module: Module| Module {
+        stem: false,
         ..module
     };
     let expected = [
@@ -275,7 +290,7 @@ mod raw_path;
         module(&["outer"], &["outer"], "deep", None),
         module(&[], &[], "renamed", Some("other.rs")),
         module(&[], &[], "backend", None),
-        module(&["facade"], &["actual"], "child", None),
+        from_file(module(&["facade"], &["actual"], "child", None)),
         conditional(module(&[], &[], "switched", None)),
         // The inline module's own conditional `#[path]` moves the file of what it declares.
         conditional(module(&["moved"], &["moved"], "inner", None)),

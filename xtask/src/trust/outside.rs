@@ -35,6 +35,10 @@ pub struct Module {
     pub path: Option<String>,
     /// Whether a `#[cfg_attr]` may give it a `#[path]`, which the report can't follow.
     pub conditional: bool,
+    /// Whether the directories of the inline modules around it start, in a file that isn't a mod-rs
+    /// file, from a directory named after the file: unless the outermost one has a `#[path]`,
+    /// which starts from the file's own directory, as rustc reads it.
+    pub stem: bool,
 }
 
 /// Where [`items`] scans.
@@ -123,6 +127,7 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
         depth: module.len(),
         dirs: Vec::new(),
         conditional: false,
+        stem: true,
     };
     items(&tokens, &mut place, Scope::Module, &mut found);
     Ok(found)
@@ -140,6 +145,8 @@ struct Place {
     /// Whether a `#[cfg_attr]` may give one of those inline modules a `#[path]`, which moves the
     /// files of every module that it declares.
     conditional: bool,
+    /// [`Module::stem`] for the modules that it declares.
+    stem: bool,
 }
 
 /// Scans the items in `tokens`, the contents of the module at `place`, in `scope`.
@@ -201,8 +208,23 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
         );
         if test {
             // In braces that hold fields or variants, a test-only one ends at its comma: it
-            // can't exempt the ones after it.
-            let comma = (scope == Scope::Block)
+            // can't exempt the ones after it. An item or a statement ends as `end()` says.
+            let field = !matches!(
+                keyword.as_str(),
+                "fn" | "impl"
+                    | "trait"
+                    | "struct"
+                    | "enum"
+                    | "union"
+                    | "mod"
+                    | "const"
+                    | "static"
+                    | "type"
+                    | "use"
+                    | "macro_rules"
+                    | "let"
+            );
+            let comma = (scope == Scope::Block && field)
                 .then(|| outside_generics(tokens, k, |c| is_punct(tokens, c, ',')))
                 .flatten()
                 .filter(|&comma| comma < end);
@@ -216,6 +238,9 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                 Some(TokenTree::Group(body)) => {
                     let body: Vec<_> = body.stream().into_iter().collect();
                     // `#[path]` on an inline module names the directory of its submodules' files.
+                    let outermost = place.path.len() == place.depth;
+                    let stem = place.stem;
+                    place.stem &= !(outermost && file.is_some());
                     place.dirs.push(file.unwrap_or_else(|| unraw(&text(k + 1))));
                     place.path.push(text(k + 1));
                     let outer = place.conditional;
@@ -228,6 +253,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                     };
                     items(&body, place, scope, found);
                     place.conditional = outer;
+                    place.stem = stem;
                     place.path.pop();
                     place.dirs.pop();
                 }
@@ -237,6 +263,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                     name: unraw(&text(k + 1)),
                     path: file,
                     conditional: conditional || place.conditional,
+                    stem: place.stem,
                 }),
             },
             // A macro or an import named like a macro that the report trusts by its name would
@@ -360,8 +387,8 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
             TokenTree::Ident(ident) if ident == "trait" => unverified = Some(text(j + 1)),
             // A `let`'s pattern, in `if let` and `while let` too, up to its `=`.
             TokenTree::Ident(ident) if ident == "let" => {
-                let eq = outside_generics(tokens, j + 1, |e| assignment(tokens, e))
-                    .unwrap_or(tokens.len());
+                let eq =
+                    outside_generics(tokens, j + 1, |e| binding(tokens, e)).unwrap_or(tokens.len());
                 pattern(&tokens[j + 1..eq], place, found);
                 j = eq;
             }
@@ -428,18 +455,19 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
     }
 }
 
-/// Whether the token at `e` in `tokens` is the `=` of an assignment or a `let`, rather than part
-/// of `==`, `!=`, `<=`, `>=`, `=>`, `..=`, or a compound assignment, whose characters are joint.
-/// The `>` that closes a type's generic arguments, as in `let f: Option<fn()> = ...`, isn't.
-fn assignment(tokens: &[TokenTree], e: usize) -> bool {
+/// Whether the token at `e` in `tokens` is the `=` that ends a `let`'s pattern and type. No
+/// comparison or compound assignment comes before it there, so a `>` before it closes generic
+/// arguments, even glued to it, as in `let f: Option<fn()>=...`. The other `=`s are a range's
+/// `..=`, and `==` and `=>`, whose characters are joint.
+fn binding(tokens: &[TokenTree], e: usize) -> bool {
     let Some(TokenTree::Punct(eq)) = tokens.get(e) else {
         return false;
     };
-    let joined_before = e > 0
-        && matches!(&tokens[e - 1], TokenTree::Punct(before) if before.spacing() == Spacing::Joint);
+    let range = e > 0
+        && matches!(&tokens[e - 1], TokenTree::Punct(dot) if dot.as_char() == '.' && dot.spacing() == Spacing::Joint);
     let joined_after = eq.spacing() == Spacing::Joint
         && (is_punct(tokens, e + 1, '=') || is_punct(tokens, e + 1, '>'));
-    eq.as_char() == '=' && !joined_before && !joined_after
+    eq.as_char() == '=' && !range && !joined_after
 }
 
 /// Scans the arms of a `match`, `tokens`, for code: each one's pattern, which holds no closure,
@@ -525,14 +553,21 @@ fn is_ident(tokens: &[TokenTree], j: usize, name: &str) -> bool {
 }
 
 /// Whether the `|` at `bar` in `tokens` starts a closure: it sits where an expression starts,
-/// rather than after an operand, as the `|` of a bitwise or a logical or does.
+/// rather than after an operand, as the `|` of a bitwise or a logical or does. An expression starts
+/// after an operator or a separator, as in `= ||` and the range `..||`, but not after a `?`, which
+/// ends one, or after a `|` that this one joins into `||`. It also starts after a keyword, and
+/// after a label, as in `break 'done || ()`.
 fn closure(tokens: &[TokenTree], bar: usize) -> bool {
     match bar.checked_sub(1).map(|before| &tokens[before]) {
         None => true,
         Some(TokenTree::Punct(punct)) => {
-            matches!(punct.as_char(), '=' | ',' | ':' | ';' | '>' | '&')
+            !(punct.as_char() == '?'
+                || (punct.as_char() == '|' && punct.spacing() == Spacing::Joint))
         }
-        Some(TokenTree::Ident(ident)) => KEYWORDS.contains(&ident.to_string().as_str()),
+        Some(TokenTree::Ident(ident)) => {
+            KEYWORDS.contains(&ident.to_string().as_str())
+                || (bar >= 2 && is_punct(tokens, bar - 2, '\''))
+        }
         Some(_) => false,
     }
 }

@@ -203,9 +203,11 @@ fn module_file(file: &Path, mod_rs: bool, declaration: &Module) -> Result<(PathB
          report can't follow: give it an unconditional #[path], or none",
         file.display()
     );
-    // Where the files of the submodules of the declaration's inline modules sit.
+    // Where the files of the submodules of the declaration's inline modules sit: in a file that
+    // isn't a mod-rs file, under a directory named after it, unless the outermost inline module's
+    // `#[path]` starts them from the file's own directory.
     let mut base = match file.file_stem() {
-        Some(stem) if !mod_rs => dir.join(stem),
+        Some(stem) if !mod_rs && declaration.stem => dir.join(stem),
         _ => dir.to_path_buf(),
     };
     base.extend(&declaration.dirs);
