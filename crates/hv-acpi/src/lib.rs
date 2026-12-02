@@ -14,10 +14,17 @@
 pub mod bytes;
 pub mod dmar;
 pub mod entries;
+pub mod fadt;
+pub mod gas;
+pub mod hpet;
+pub mod madt;
+pub mod mcfg;
 pub mod records;
 pub mod rsdp;
 pub mod rsdt;
 pub mod sdt;
+pub mod sleep;
+pub mod srat;
 #[cfg(test)]
 mod testing;
 pub mod xsdt;
