@@ -38,8 +38,15 @@ pub const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 /// A remapping structure's `Type`.
 pub const DRHD: u16 = 0;
 
+pub const RMRR: u16 = 1;
+
+pub const ATSR: u16 = 2;
+
 /// `Flags` of a DRHD: the unit covers every PCI device in its segment that no other unit lists.
 pub const INCLUDE_PCI_ALL: u8 = 1 << 0;
+
+/// `Flags` of an ATSR: every root port in the segment supports ATS.
+pub const ALL_PORTS: u8 = 1 << 0;
 
 /// A device scope's `Type`.
 pub const SCOPE_PCI_ENDPOINT: u8 = 1;
@@ -119,6 +126,8 @@ impl<'a> Dmar<'a> {
 #[derive(Debug)]
 pub enum RemappingStructure<'a> {
     Drhd(Drhd<'a>),
+    Rmrr(Rmrr<'a>),
+    Atsr(Atsr<'a>),
     /// A structure that hv doesn't interpret, such as an RHSA, ANDD, SATC, or SIDP.
     Other { kind: u16 },
 }
@@ -131,6 +140,25 @@ pub struct Drhd<'a> {
     pub size: u8,
     pub segment: u16,
     pub register_base: u64,
+    pub scopes: DeviceScopes<'a>,
+}
+
+/// A Reserved Memory Region Reporting structure (VT-d 4.1 §8.4): memory that the devices in
+/// `scopes` keep using for DMA.
+#[derive(Debug)]
+pub struct Rmrr<'a> {
+    pub segment: u16,
+    pub base: u64,
+    /// The region's last byte.
+    pub limit: u64,
+    pub scopes: DeviceScopes<'a>,
+}
+
+/// A Root Port ATS Capability Reporting structure (VT-d 4.1 §8.5).
+#[derive(Debug)]
+pub struct Atsr<'a> {
+    pub flags: u8,
+    pub segment: u16,
     pub scopes: DeviceScopes<'a>,
 }
 
@@ -156,6 +184,8 @@ impl<'a> EntryKind<'a> for RemappingKind {
     fn valid(t: &[u8], start: usize, end: usize) -> (r: bool) {
         let scopes = match read_u16(t, start) {
             DRHD => 16,
+            RMRR => 24,
+            ATSR => 8,
             _ => return true,
         };
         end - start >= scopes && entries::validate::<ScopeKind>(t, start + scopes, end)
@@ -174,6 +204,21 @@ impl<'a> EntryKind<'a> for RemappingKind {
                     segment: read_u16(t, start + 6),
                     register_base: read_u64(t, start + 8),
                     scopes: Entries::new(t, start + 16, end),
+                },
+            ),
+            RMRR => RemappingStructure::Rmrr(
+                Rmrr {
+                    segment: read_u16(t, start + 6),
+                    base: read_u64(t, start + 8),
+                    limit: read_u64(t, start + 16),
+                    scopes: Entries::new(t, start + 24, end),
+                },
+            ),
+            ATSR => RemappingStructure::Atsr(
+                Atsr {
+                    flags: t[start + 4],
+                    segment: read_u16(t, start + 6),
+                    scopes: Entries::new(t, start + 8, end),
                 },
             ),
             kind => RemappingStructure::Other { kind },

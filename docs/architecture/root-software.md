@@ -85,8 +85,9 @@ flowchart LR
   it per VP. hv refuses features it can't isolate, but the leaves from `0x4000_0000` belong to the VMM, and `hv1`
   puts the Hyper-V interface there.
 - **The Hyper-V interface:** `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-  messages and events. For reference time, hv reports the TSC frequency and applies a per-partition TSC offset, so
-  the VMM can give children a TSC-based reference page instead of a clock MSR that exits on every read.
+  messages and events. For reference time, hv reports the TSC frequency and applies one TSC offset per partition,
+  which the VMM sets as a partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM
+  can give children a TSC-based reference page instead of a clock MSR that exits on every read.
 - **Guest memory:** the VMM reaches child RAM through its own mappings of the memory it allocated, which `hvdrv`
   pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
