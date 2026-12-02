@@ -45,9 +45,10 @@ const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
-/// and calibrates the TSC from the ACPI tables, builds its frame table, brings VT-d up, moves to
-/// its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI
-/// kicks reach every CPU, logs the DMA faults that VT-d recorded, and then stops.
+/// and calibrates the TSC from the ACPI tables, builds its frame table, brings VT-d up, starts the
+/// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults
+/// that VT-d recorded, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -91,6 +92,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    frames::start(table, boot.hv.deposit_limit);
     paging::enter(paging::build(
         &boot,
         &layout,

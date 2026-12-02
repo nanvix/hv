@@ -241,6 +241,10 @@ sequenceDiagram
   root deposits more and retries, a rep call from the rep that failed, which works while the pool is below its
   capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
   partition.
+- The capacity is `hv.toml`'s `deposit_mib`, which BootInfo carries as the deposit limit, up to the root's RAM, or
+  a 64th of the root's RAM by default. hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv
+  refuses to start if the free list, 8 bytes per page of capacity, doesn't fit in what is left of the boot-time
+  pool.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
@@ -262,8 +266,7 @@ sequenceDiagram
 ## Open points
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
-- The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
-  (`hv-early`, `smp-bringup`, `hypercall-core`).
+- The boot-time pool's share for split tables, and how hv picks it at boot (`smp-bringup`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),

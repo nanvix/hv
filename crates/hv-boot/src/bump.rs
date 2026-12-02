@@ -81,6 +81,17 @@ impl Bump {
         self.next = start + size;
         Some(start)
     }
+
+    /// The bytes that are left to hand out, before any alignment.
+    pub fn left(&self) -> (left: u64)
+        ensures
+            left == self.end() - self.next(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.end - self.next
+    }
 }
 
 } // verus!
