@@ -10,11 +10,11 @@ mod systemd;
 mod vmm;
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{self, Command, ExitCode};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -137,14 +137,7 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
         .with_context(|| format!("invalid manifest {}", path.display()))?;
     let name = manifest.name();
     fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    let installed = dir.join(format!("{name}.toml"));
-    let mut file = (File::options()
-        .write(true)
-        .create_new(true)
-        .open(&installed))
-    .with_context(|| format!("failed to create {}", installed.display()))?;
-    file.write_all(text.as_bytes())
-        .with_context(|| format!("failed to write {}", installed.display()))?;
+    install(&text, &dir.join(format!("{name}.toml")))?;
     if manifest.autostart {
         systemctl(&["enable", &unit(name)])?;
     }
@@ -152,6 +145,16 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
         systemctl(&["start", &unit(name)])?;
     }
     Ok(())
+}
+
+/// Writes `text` to `installed` whole, unless `installed` exists: a temporary file in the same
+/// directory gets the text, and a hard link publishes it under its name, which fails if a file has
+/// it, so a failed write leaves no manifest behind.
+fn install(text: &str, installed: &Path) -> Result<()> {
+    let temporary = installed.with_extension(format!("toml.{}", process::id()));
+    let result = fs::write(&temporary, text).and_then(|()| fs::hard_link(&temporary, installed));
+    fs::remove_file(&temporary).ok();
+    result.with_context(|| format!("failed to create {}", installed.display()))
 }
 
 /// Stops the partition `name`, disables its service, and removes its manifest from `dir`.
@@ -167,12 +170,9 @@ fn console(name: &str) -> Result<()> {
     check_name(name)?;
     let unit = unit(name);
     let mut journal = Command::new("journalctl");
-    journal.args([
-        "--unit", &unit, "--output", "cat", "--follow", "--lines", "all",
-    ]);
-    if let Some(id) = systemd::invocation(&unit)? {
-        journal.arg(format!("_SYSTEMD_INVOCATION_ID={id}"));
-    }
+    // `--invocation=0` selects the unit's latest run, even once systemd has unloaded the unit.
+    journal.args(["--unit", &unit, "--invocation=0", "--output", "cat"]);
+    journal.args(["--follow", "--lines", "all"]);
     let error = journal.exec();
     Err(error).context("failed to run journalctl")
 }

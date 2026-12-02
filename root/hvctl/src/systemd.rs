@@ -81,19 +81,5 @@ fn state(block: &str) -> State {
     State { state, pid }
 }
 
-/// The ID of the service's last run, which tags its journal lines, if it has run.
-pub fn invocation(unit: &str) -> Result<Option<String>> {
-    let mut show = Command::new("systemctl");
-    show.args(["show", "--property", "InvocationID", "--value", unit]);
-    let output = show.output().context("failed to run systemctl show")?;
-    ensure!(
-        output.status.success(),
-        "systemctl show failed ({})",
-        output.status
-    );
-    let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((!id.is_empty()).then_some(id))
-}
-
 #[cfg(test)]
 mod tests;
