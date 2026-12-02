@@ -11,7 +11,7 @@ and the serial logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root
 |---|---|
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
 | `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write |
-| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX, with `-cpu host`; the others get `-cpu host,-vmx` on WHPX or `-cpu max` on TCG |
+| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `qemu-args` | More QEMU arguments, appended last |
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |

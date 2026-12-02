@@ -1,23 +1,120 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The entry points.
+//! The entry points and the boot information they pass on.
 //!
 //! The payload runs at a fixed virtual address in the top 2 GiB, as the target's kernel code model
-//! expects, wherever its loader put it in physical memory (`payloads.ld`). QEMU's `-kernel` loads
-//! it at its preferred physical address and enters `pvh_start` through the Xen PVH note, in 32-bit
-//! protected mode with paging off and EBX pointing at the PVH start info. That code enters long
-//! mode on static page tables that identity-map the first GiB.
+//! expects, wherever its loader put it in physical memory (`payloads.ld`). It has two entries:
 //!
-//! Every entry then reaches `phys64`, which runs at the image's physical address, identity-mapped.
-//! It zeroes `.bss` and builds the boot page tables: the first 4 GiB identity-mapped, and the image
-//! at its virtual address. On those, `virt64` loads the payload's GDT and calls [`crate::start`] on
-//! the boot stack.
+//! - QEMU's `-kernel` loads it at its preferred physical address and enters `pvh_start` through the
+//!   Xen PVH note, in 32-bit protected mode with paging off and EBX pointing at the PVH start info.
+//!   That code enters long mode on static page tables that identity-map the first GiB.
+//! - A Linux boot-protocol loader, such as hv's root loader, enters `linux_start64` ([`linux`]).
+//!
+//! Both reach `phys64`, which runs at the image's physical address, identity-mapped. It zeroes
+//! `.bss` and builds the boot page tables: the first 4 GiB identity-mapped, and the image at its
+//! virtual address. On those, `virt64` loads the payload's GDT and calls [`crate::start`] on the
+//! boot stack.
+
+pub mod linux;
 
 use core::arch::global_asm;
+use core::{fmt, ptr, slice};
 
-/// The boot protocols, as the entry code passes them to [`crate::start`].
+/// The PVH boot protocol, as the entry code passes it to [`crate::start`].
 const PVH: u32 = 1;
+
+/// The PVH start info's magic number.
+const PVH_MAGIC: u32 = 0x336e_c578;
+/// The longest command line that the payload reads.
+const CMDLINE_MAX: usize = 4096;
+
+/// How the loader booted the payload.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Pvh,
+    Linux,
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pvh => "PVH",
+            Self::Linux => "the Linux boot protocol",
+        })
+    }
+}
+
+/// What the loader passed to the payload.
+pub struct Info {
+    pub protocol: Protocol,
+    /// The command line, without its terminating NUL.
+    pub cmdline: &'static [u8],
+}
+
+/// Xen's `hvm_start_info`, the PVH start info, up to the fields that the payload reads.
+#[repr(C)]
+struct StartInfo {
+    magic: u32,
+    _version: u32,
+    _flags: u32,
+    _nr_modules: u32,
+    _modlist_paddr: u64,
+    cmdline_paddr: u64,
+}
+
+impl Info {
+    /// Reads the boot information that `protocol`'s loader left at `info`.
+    pub fn parse(protocol: u32, info: usize) -> Result<Self, &'static str> {
+        match protocol {
+            // SAFETY: the PVH loader passed its start info, which the boot page tables
+            // identity-map, like everything it points at.
+            PVH => unsafe { pvh(info) },
+            // SAFETY: the Linux boot-protocol loader passed its zero page, which the boot page
+            // tables identity-map, like everything it points at.
+            linux::PROTOCOL => unsafe { linux::info(info) },
+            _ => Err("unknown boot protocol"),
+        }
+    }
+}
+
+/// Reads the PVH start info at `start_info`.
+///
+/// # Safety
+///
+/// `start_info` is the start info that the PVH loader passed, mapped like everything it points at.
+unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
+    // SAFETY: the caller guarantees the start info is mapped.
+    let start = unsafe { ptr::read_unaligned(start_info as *const StartInfo) };
+    if start.magic != PVH_MAGIC {
+        return Err("the PVH start info has a bad magic number");
+    }
+    Ok(Info {
+        protocol: Protocol::Pvh,
+        // SAFETY: the start info has no command line, or points at one in mapped memory.
+        cmdline: unsafe { c_string(start.cmdline_paddr as usize) }?,
+    })
+}
+
+/// The string at `address`, up to its terminating NUL, or an empty one if `address` is 0. A string
+/// without a NUL in its first [`CMDLINE_MAX`] bytes is an error.
+///
+/// # Safety
+///
+/// `address` is 0 or points at memory that stays mapped and unchanged up to a NUL, or for
+/// [`CMDLINE_MAX`] bytes if there's none.
+unsafe fn c_string(address: usize) -> Result<&'static [u8], &'static str> {
+    if address == 0 {
+        return Ok(&[]);
+    }
+    let start = address as *const u8;
+    // SAFETY: the caller guarantees the bytes are mapped up to the NUL, where the scan stops, or
+    // up to CMDLINE_MAX.
+    let len = (0..CMDLINE_MAX).find(|&i| unsafe { ptr::read(start.add(i)) } == 0);
+    let len = len.ok_or("the command line has no terminating NUL")?;
+    // SAFETY: the `len` bytes before the NUL are mapped and stay unchanged.
+    Ok(unsafe { slice::from_raw_parts(start, len) })
+}
 
 global_asm!(
     r#"
@@ -55,6 +152,7 @@ pvh_long:
     .set pvh_long_offset, pvh_long - pvh_start
 
     /* EDI: the boot protocol. RSI: its boot information. */
+    .global phys64
 phys64:
     cld
     mov r12d, edi
