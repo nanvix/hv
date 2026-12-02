@@ -181,8 +181,11 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 
 ## Build pipeline
 
-**Builds and tests use plain cargo, which erases the ghost code. `cargo verus verify` is a separate gate
-that every PR passes.** `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
+**Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
+PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
+`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
+([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
+hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
