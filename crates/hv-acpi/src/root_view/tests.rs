@@ -176,8 +176,11 @@ fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
 #[test]
 fn the_view_hides_the_dmar_and_the_parked_processors() {
     for revision in [0, 2] {
-        let mut out = vec![0; 0x200];
-        let view = build(&firmware(revision), RSDP, &[2, 0], &mut out, BASE).unwrap();
+        let memory = firmware(revision);
+        let max = usize::try_from(max_len(&memory, RSDP).unwrap()).unwrap();
+        let mut out = vec![0; max];
+        let view = build(&memory, RSDP, &[2, 0], &mut out, BASE).unwrap();
+        assert!(view.len <= max);
         assert_eq!(view.rsdp, BASE);
         let rsdp = Rsdp::parse(at(&out, view, view.rsdp)).unwrap();
         assert_eq!(u64::from(rsdp.rsdt_address), view.rsdt);

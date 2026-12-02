@@ -11,6 +11,7 @@
 pub mod madt;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod reserved;
 pub mod rsdp;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -299,7 +300,33 @@ fn next_copy(at: usize, len: usize) -> (r: Result<usize, Error>)
 }
 
 /// Where the root's copies start in their memory: after the RSDP, aligned to 8.
-const COPIES: usize = 40;
+pub const COPIES: usize = 40;
+
+/// How much memory `build` needs at most for the root's view of the tables that the firmware's
+/// RSDP at `rsdp` leads to: the RSDP's slot, then room for the firmware's MADT, XSDT, and RSDT,
+/// each copy aligned to 8, since no copy is longer than its source. Fails as `build` does on an
+/// invalid RSDP, MADT, or root table.
+pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<u64, Error>)
+    ensures
+        r matches Ok(n) ==> mem.spec_bytes_at(rsdp) matches Some(bytes) && n == spec::max_len(
+            mem,
+            crate::rsdp::spec::spec_rsdp(bytes),
+        ),
+{
+    let firmware = match mem.bytes_at(rsdp) {
+        Some(bytes) => Rsdp::parse(bytes)?,
+        None => return Err(Error::Address),
+    };
+    let mut len = COPIES as u64 + find(mem, &firmware, &crate::madt::SIGNATURE)?.len() as u64;
+    let xsdt = firmware.xsdt_address.unwrap_or(0);
+    if xsdt != 0 {
+        len += 7 + table(mem, xsdt)?.len() as u64;
+    }
+    if firmware.rsdt_address != 0 {
+        len += 7 + table(mem, firmware.rsdt_address as u64)?.len() as u64;
+    }
+    Ok(len)
+}
 
 /// Copies the root table at `root`, the XSDT if `wide`, to the first multiple of 8 at or after
 /// `at` in `out`, which lies at `base`, with `madt` as the MADT copy's address. Returns the copy's

@@ -6,7 +6,8 @@
 
 use hv_acpi::madt::{Madt, MadtEntry};
 use hv_acpi::root_view::madt::copy_madt;
-use hv_acpi::root_view::{AcpiMemory, build};
+use hv_acpi::root_view::reserved::{PAGE, Reserved, ReservedKind, reserved};
+use hv_acpi::root_view::{AcpiMemory, build, find, max_len};
 use hv_acpi::rsdp::Rsdp;
 use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
@@ -112,19 +113,18 @@ impl AcpiMemory for Firmware {
 /// Where the tests put the root's view: a page that no fixture table uses.
 const BASE: u64 = 0x10_0000;
 
-const VIEW_LEN: usize = 0x1000;
-
 /// The root's memory at `address`: its view at `BASE`, and the firmware's tables everywhere else.
 fn root<'a>(view: &'a [u8], firmware: &'a Firmware, address: u64) -> &'a [u8] {
     match address.checked_sub(BASE) {
-        Some(off) if off < VIEW_LEN as u64 => &view[usize::try_from(off).unwrap()..],
+        Some(off) if off < view.len() as u64 => &view[usize::try_from(off).unwrap()..],
         _ => firmware.bytes_at(address).unwrap(),
     }
 }
 
-/// The root's view of every fixture re-parses: its RSDP leads to an XSDT and an RSDT that list
-/// the firmware's tables in order, without the DMAR and with the MADT copy in place of the MADT;
-/// every table they list is valid; and the MADT copy lists exactly the root vCPUs.
+/// The root's view of every fixture fits in `max_len` and re-parses: its RSDP leads to an XSDT and
+/// an RSDT that list the firmware's tables in order, without the DMAR and with the MADT copy in
+/// place of the MADT; every table they list is valid; and the MADT copy lists exactly the root
+/// vCPUs. The e820 list holds the view's page, since QEMU reports no RMRRs.
 #[test]
 fn the_root_view_hides_the_dmar_and_every_address_resolves() {
     let cases: [(&str, &[u32]); 6] = [
@@ -137,8 +137,10 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
     ];
     for (config, root_vcpus) in cases {
         let (firmware, firmware_rsdp) = Firmware::load(config);
-        let mut out = vec![0; VIEW_LEN];
+        let max = usize::try_from(max_len(&firmware, firmware_rsdp).unwrap()).unwrap();
+        let mut out = vec![0; max];
         let view = build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE).unwrap();
+        assert!(view.len <= max, "{config}");
         let root = |address| root(&out, &firmware, address);
         let rsdp = Rsdp::parse(root(view.rsdp)).unwrap();
         assert_eq!((rsdp.oem_id, rsdp.revision), (*b"BOCHS ", 2), "{config}");
@@ -146,8 +148,8 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
         let rsdt = Rsdt::parse(root(u64::from(rsdp.rsdt_address))).unwrap();
         assert!(xsdt.entries().eq(rsdt.entries()), "{config}");
         let original = Rsdp::parse(&firmware.table(firmware_rsdp)).unwrap();
-        let original = firmware.table(original.xsdt_address.unwrap());
-        let expected: Vec<_> = Xsdt::parse(&original)
+        let firmware_xsdt = firmware.table(original.xsdt_address.unwrap());
+        let expected: Vec<_> = Xsdt::parse(&firmware_xsdt)
             .unwrap()
             .entries()
             .filter_map(|address| match &firmware.table(address)[..4] {
@@ -169,5 +171,18 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
         let madt = Madt::parse(root(view.madt)).unwrap();
         let processors: Vec<_> = madt.entries().filter_map(|e| processor(&e)).collect();
         assert_eq!(processors, root_vcpus, "{config}");
+        let dmar = find(&firmware, &original, b"DMAR").ok();
+        let mut ranges = [Reserved {
+            start: 0,
+            end: 0,
+            kind: ReservedKind::Rmrr,
+        }; 4];
+        let tables = Reserved {
+            start: BASE,
+            end: BASE + PAGE,
+            kind: ReservedKind::Tables,
+        };
+        assert_eq!(reserved(dmar, &view, &mut ranges), Ok(1), "{config}");
+        assert_eq!(ranges[0], tables, "{config}");
     }
 }

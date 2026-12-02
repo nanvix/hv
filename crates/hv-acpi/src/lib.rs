@@ -47,6 +47,8 @@ pub enum Error {
     Address,
     /// A table that hv needs isn't listed.
     Missing,
+    /// A memory range that a table reports isn't aligned to pages.
+    Alignment,
     /// The memory for the root's copies is too small to hold them.
     Space,
 }
