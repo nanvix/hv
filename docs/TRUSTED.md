@@ -61,6 +61,7 @@ boot step that is to run each one in every QEMU scenario; until hv calls a wrapp
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
+| `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
 | `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
 | `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
