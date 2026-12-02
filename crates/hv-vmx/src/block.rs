@@ -2,16 +2,28 @@
 // Licensed under the MIT License.
 
 //! The VMX control block (hv-virt's `ControlBlock`): hv's VMCS shadow, with the guest registers
-//! that the VMCS lacks (CR2, DR0 to DR3, and DR6) beside it.
+//! that the VMCS lacks (CR2, DR0 to DR3, and DR6), the VP's intercept filter, its timer deadline,
+//! and its translation tags beside it.
 //!
 //! hv-virt's view of the block decodes the shadow's fields (`spec`, with `view::spec`), so the
 //! shadow that an entry writes to the VMCS is the state that the view describes. Writing a
 //! register changes exactly that register in the view (`spec::assigned`); it doesn't keep the
 //! block valid for an entry, which the processor checks before it enters a changed block (T8).
+//! Each of hv-virt's setters encodes its change in the shadow (`view`) likewise. An activity that
+//! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
 
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::block::spec::Placement;
+use hv_virt::caps::Intercepts;
+use hv_virt::event::{Interruptibility, Plan};
+#[cfg(verus_only)]
+use hv_virt::filter::spec::Filter as Intercepted;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
@@ -34,6 +46,17 @@ pub struct Block {
     pub(crate) cr2: u64,
     pub(crate) dr: [u64; 4],
     pub(crate) dr6: u64,
+    /// The filter whose bitmaps the controls point at.
+    pub(crate) filter: Filter,
+    pub(crate) timer: Option<u64>,
+    pub(crate) nested_root: u64,
+    pub(crate) vp_tag: u64,
+    /// The CPU on which the VMCS is active.
+    pub(crate) cpu: Option<u32>,
+    /// hv-virt's launch state. It follows the processor's (`vmcs.launched`) except after an entry
+    /// that failed, after which hv-virt counts the block as launched while the processor still
+    /// launches it.
+    pub(crate) launched: bool,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -46,17 +69,25 @@ pub enum Part {
 }
 
 impl Block {
-    /// A VP's block, with its VMCS in the frame at `region`: clear, with the controls that hv
-    /// always sets on `caps`'s processor and the bitmaps of `filter`, and a real-mode guest at
-    /// address 0 with its other registers 0. Its EPT pointer and VPID are 0, which fail the entry
-    /// checks until hv sets the VP's translation. `host` is a placeholder: every entry writes the
-    /// entering processor's host state.
+    /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
+    /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
+    /// its other registers 0, and no injection, window, timer, or translation. Its EPT pointer and
+    /// VPID are 0, which fail the entry checks until `set_translation`. `host` is a placeholder:
+    /// every entry writes the entering processor's host state.
     ///
     /// # Safety
     ///
     /// `region` is a 4-KByte frame of hv's that starts with the VMCS revision identifier
     /// (`Caps::revision`), and no other block uses it.
-    pub unsafe fn new(caps: &Caps, host: VmcsHost, region: u64, filter: &Filter) -> Block {
+    pub unsafe fn new(caps: &Caps, host: VmcsHost, region: u64, filter: &Filter) -> (b: Block)
+        ensures
+            b.placement() == (Placement { id: region, cpu: None, launched: false }),
+            b.guest().filter == filter@,
+            b.guest().injection is None,
+            !b.guest().interrupt_window && !b.guest().nmi_window,
+            b.guest().timer is None,
+            b.guest().nested_root == 0 && b.guest().vp_tag == 0,
+    {
         let pa = filter.pa();
         let choice = Choice {
             external_interrupts: false,
@@ -85,7 +116,21 @@ impl Block {
             cr4_mask: 0,
             cr4_read_shadow: 0,
         };
-        Block { vmcs: Vmcs::new(region, checked, unchecked), cr2: 0, dr: [0;4], dr6: 0 }
+        let mut b = Block {
+            vmcs: Vmcs::new(region, checked, unchecked),
+            cr2: 0,
+            dr: [0;4],
+            dr6: 0,
+            filter: *filter,
+            timer: None,
+            nested_root: 0,
+            vp_tag: 0,
+            cpu: None,
+            launched: false,
+        };
+        b.set_translation(0, 0);
+        b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
+        b
     }
 
     /// Guest register `r` (`spec::reg_view`).
@@ -165,6 +210,26 @@ impl Block {
             Reg::IdtrBase => self.set_idtr_base(v),
             Reg::IdtrLimit => self.set_idtr_limit(v),
         }
+    }
+
+    /// The CPU on which the block's VMCS is active, if any (`Placement::cpu`): the one that must
+    /// clear it before another loads it (§4.4's VMCS migration).
+    pub fn active_on(&self) -> (cpu: Option<u32>)
+        ensures
+            match cpu {
+                Some(c) => self.placement().cpu == Some(c as nat),
+                None => self.placement().cpu is None,
+            },
+    {
+        self.cpu
+    }
+
+    /// An entry ran since the block was last cleared (`Placement::launched`).
+    pub fn launched(&self) -> (launched: bool)
+        ensures
+            launched == self.placement().launched,
+    {
+        self.launched
     }
 
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
@@ -476,6 +541,155 @@ fn single_step(g: &VmcsGuest) -> u64 {
         }
     } else {
         g.pending_debug
+    }
+}
+
+impl ControlBlock for Block {
+    type Filter = Filter;
+
+    open spec fn guest(&self) -> Guest {
+        self.guest_view()
+    }
+
+    open spec fn placement(&self) -> Placement {
+        self.placed()
+    }
+
+    open spec fn filter_view(filter: &Filter) -> Intercepted {
+        filter@
+    }
+
+    open spec fn msr_covered(msr: u32) -> bool {
+        crate::filter::spec::covered(msr)
+    }
+
+    fn reg(&self, r: Reg) -> (v: u64) {
+        proof {
+            spec::lemma_regs(r);
+        }
+        self.read(r)
+    }
+
+    fn set_reg(&mut self, r: Reg, v: u64) {
+        self.write(r, v);
+        proof {
+            reveal(spec::assigned);
+            spec::lemma_regs(r);
+            assert(self.guest().regs =~= old(self).guest().regs.insert(r, v));
+        }
+    }
+
+    fn activity(&self) -> (a: Activity) {
+        view::activity(self.vmcs.checked.guest.activity)
+    }
+
+    fn set_activity(&mut self, a: Activity) {
+        self.vmcs.checked.guest.activity = view::activity_state(a);
+        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn interruptibility(&self) -> (i: Interruptibility) {
+        let g = &self.vmcs.checked.guest;
+        proof {
+            spec::lemma_regs(Reg::Rflags);
+        }
+        Interruptibility {
+            interrupt_flag: g.rflags & 0x200 != 0,
+            shadow: g.interruptibility & 3 != 0,
+            nmi_blocked: g.interruptibility & 8 != 0,
+        }
+    }
+
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+        let g = &self.vmcs.checked.guest;
+        let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
+        self.vmcs.checked.guest.interruptibility = intr;
+        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_plan(&mut self, p: Plan) {
+        let (event, error_code, length) = view::injection_fields(p.inject);
+        let proc1 = view::window_controls(
+            self.vmcs.checked.controls.proc1,
+            p.interrupt_window,
+            p.nmi_window,
+        );
+        self.vmcs.checked.controls.event = event;
+        self.vmcs.checked.controls.event_error_code = error_code;
+        self.vmcs.checked.controls.entry_instruction_length = length;
+        self.vmcs.checked.controls.proc1 = proc1;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_intercepts(&mut self, x: Intercepts) {
+        let c = &self.vmcs.checked.controls;
+        let (pin, proc1, proc2) = view::intercept_controls(c.pin, c.proc1, c.proc2, x);
+        self.vmcs.checked.controls.pin = pin;
+        self.vmcs.checked.controls.proc1 = proc1;
+        self.vmcs.checked.controls.proc2 = proc2;
+        self.vmcs.unchecked.exception_bitmap = x.exceptions;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_filter(&mut self, filter: &Filter) {
+        let pa = filter.pa();
+        self.filter = *filter;
+        self.vmcs.checked.controls.io_bitmap_a = pa;
+        self.vmcs.checked.controls.io_bitmap_b = pa + 0x1000;
+        self.vmcs.checked.controls.msr_bitmap = pa + 0x2000;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+        self.vmcs.unchecked.cr0_mask = cr0.mask;
+        self.vmcs.unchecked.cr0_read_shadow = cr0.shadow;
+        self.vmcs.unchecked.cr4_mask = cr4.mask;
+        self.vmcs.unchecked.cr4_read_shadow = cr4.shadow;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// The deadline stays in the view only: the backend offers no guest timer, so no entry arms
+    /// one.
+    fn set_timer(&mut self, deadline: Option<u64>) {
+        self.timer = deadline;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
+    /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
+    /// entry checks rather than tagging the VP's translations as another's.
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
+        self.nested_root = nested_root;
+        self.vp_tag = vp_tag;
+        self.vmcs.checked.controls.eptp = if nested_root & 0xfff == 0 {
+            nested_root | 0x1e
+        } else {
+            0
+        };
+        self.vmcs.checked.controls.vpid = if vp_tag <= 0xffff {
+            vp_tag as u16
+        } else {
+            0
+        };
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
     }
 }
 

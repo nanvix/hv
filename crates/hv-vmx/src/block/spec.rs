@@ -4,7 +4,9 @@
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::block::spec::Placement;
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, set_int_range};
 
@@ -185,6 +187,9 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.unchecked.cr0_read_shadow == old.vmcs.unchecked.cr0_read_shadow
     &&& new.vmcs.unchecked.cr4_mask == old.vmcs.unchecked.cr4_mask
     &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
+    &&& new.filter == old.filter && new.timer == old.timer
+    &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
+    &&& new.cpu == old.cpu && new.launched == old.launched
 }
 
 impl Block {
@@ -223,6 +228,41 @@ impl Block {
             Reg::GdtrLimit => (g.gdtr_limit & 0xffff) as u64,
             Reg::IdtrBase => g.idtr_base,
             Reg::IdtrLimit => (g.idtr_limit & 0xffff) as u64,
+        }
+    }
+
+    /// hv-virt's view of the block (`ControlBlock::guest`).
+    pub open(crate) spec fn guest_view(&self) -> Guest {
+        let c = self.vmcs.checked.controls;
+        let g = self.vmcs.checked.guest;
+        let u = self.vmcs.unchecked;
+        Guest {
+            regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            activity: view::activity(g.activity),
+            shadow: view::shadow(g.interruptibility),
+            nmi_blocked: view::nmi_blocked(g.interruptibility),
+            injection: view::injection(c.event, c.event_error_code, c.entry_instruction_length),
+            interrupt_window: view::interrupt_window(c.proc1),
+            nmi_window: view::nmi_window(c.proc1),
+            intercepts: view::intercepts(c.pin, c.proc1, c.proc2, u.exception_bitmap),
+            filter: self.filter@,
+            cr0_owned: Owned { mask: u.cr0_mask, shadow: u.cr0_read_shadow },
+            cr4_owned: Owned { mask: u.cr4_mask, shadow: u.cr4_read_shadow },
+            timer: self.timer,
+            nested_root: self.nested_root,
+            vp_tag: self.vp_tag,
+        }
+    }
+
+    /// Where the block stands (`ControlBlock::placement`): its VMCS's address names it.
+    pub open(crate) spec fn placed(&self) -> Placement {
+        Placement {
+            id: self.vmcs.region,
+            cpu: match self.cpu {
+                Some(cpu) => Some(cpu as nat),
+                None => None,
+            },
+            launched: self.launched,
         }
     }
 }
