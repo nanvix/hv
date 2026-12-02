@@ -3,9 +3,10 @@
 # Licensed under the MIT License.
 
 # Builds kernel-hv from the pinned Azure Linux 4 kernel source RPM: the same spec
-# and sources, renamed to kernel-hv, with kernel-hv.config merged into the
-# kernel config, without the out-of-tree kmod subpackages, and with the Rust
-# artifacts that out-of-tree Rust modules need added to kernel-hv-devel.
+# and sources, renamed to kernel-hv, with the patches in patches/ applied, with
+# kernel-hv.config merged into the kernel config, without the out-of-tree kmod
+# subpackages, and with the Rust artifacts that out-of-tree Rust modules need
+# added to kernel-hv-devel.
 #
 # Usage: build.sh <srpm-nevr> <rpm-output-dir>    (runs in the build container)
 set -euo pipefail
@@ -15,6 +16,10 @@ out=$2
 here=$(dirname "$(readlink -f "$0")")
 top=/cache/rpmbuild/kernel-hv
 jobs=${HV_JOBS:-8}
+# kernel-hv's own release, which follows the source RPM's in the build ID .hv<n>.
+# Bump it whenever a change here changes the built kernel, such as a patch or the
+# config overlay, so that the new packages upgrade the old ones.
+release=1
 
 srpm=/cache/srpms/$nevr.src.rpm
 if [[ ! -f $srpm ]]; then
@@ -45,23 +50,30 @@ fi
 cd "$top/SOURCES"
 rpm2cpio "$srpm" | cpio -idm --quiet
 
-# The .hv build ID keeps uname -r and /lib/modules distinct from the stock kernel.
-# The -devel edits add the Rust artifacts, and keep the proc-macro libraries'
-# .rustc metadata through debuginfo stripping; $RPM_BUILD_ROOT and $KernelVer
-# are the spec's.
+# The .hv<n> build ID keeps uname -r and /lib/modules distinct from the stock
+# kernel. The -devel edits add the Rust artifacts, and keep the proc-macro
+# libraries' .rustc metadata through debuginfo stripping; $RPM_BUILD_ROOT and
+# $KernelVer are the spec's.
 spec=$top/SPECS/kernel-hv.spec
 # shellcheck disable=SC2016
 sed -e 's/^%global package_name kernel$/%global package_name kernel-hv/' \
-    -e 's/^# define buildid \.local$/%define buildid .hv/' \
+    -e "s/^# define buildid \\.local\$/%define buildid .hv$release/" \
     -e 's/^%global _find_debuginfo_opts -r -q$/& --keep-section .rustc/' \
     -e '/^    cp -a include \$RPM_BUILD_ROOT\/lib\/modules\/\$KernelVer\/build\/include$/a\
     cp -a --parents rust/*.rmeta rust/*.so $(find rust -name "*generated*.rs") $RPM_BUILD_ROOT/lib/modules/$KernelVer/build/' \
     kernel.spec > "$spec"
 rm kernel.spec
 grep -q '^%global package_name kernel-hv$' "$spec"
-grep -q '^%define buildid \.hv$' "$spec"
+grep -q "^%define buildid \\.hv$release\$" "$spec"
 grep -q '^%global _find_debuginfo_opts -r -q --keep-section \.rustc$' "$spec"
 grep -q '^    cp -a --parents rust/\*\.rmeta' "$spec"
+
+# The patches go in through the spec's hook for local patches: its %prep
+# git-applies linux-kernel-test.patch, which the source RPM leaves empty.
+grep -q '^ApplyOptionalPatch linux-kernel-test\.patch$' "$spec"
+[[ ! -s linux-kernel-test.patch ]]
+cat "$here"/patches/*.patch > linux-kernel-test.patch
+
 for f in kernel-*.config; do
     mv "$f" "kernel-hv-${f#kernel-}"
 done

@@ -27,8 +27,11 @@ flowchart LR
 2. **`kernel-hv`.** The pinned Azure Linux kernel source RPM, rebuilt with its own spec and a
    config overlay (`packaging/rpm/kernel-hv/kernel-hv.config`) that enables Rust-for-Linux, pins
    the QEMU devices on, and adds bare-metal client drivers. The packages are renamed `kernel-hv`,
-   and their release gains `.hv` (as in `6.18.64-1.1.hv.azl4`), so stock kernel updates never
-   replace them and `uname -r` stays distinct from the stock kernel's.
+   and their release gains `.hv<n>`, `kernel-hv`'s own release (as in `6.18.64-1.1.hv1.azl4`), so
+   stock kernel updates never replace them and `uname -r` stays distinct from the stock kernel's.
+   The kernel also gets the one source patch that the owner allowed, from
+   `packaging/rpm/kernel-hv/patches/`, which keeps the root's locked x2APIC usable without
+   interrupt remapping; it's bound for upstream Linux, and `patches/README.md` tracks it.
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against.
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
@@ -122,4 +125,7 @@ console=ttyS0 -serial stdio`.
 
 Azure Linux publishes a kernel about monthly. To move `kernel-hv` to it, update
 `azurelinux.kernel-srpm` (and usually `base-image` with its digest), then run `cargo xtask rpms`.
-The kernel's config check reports any newly visible option that the overlay must decide.
+The kernel's config check reports any newly visible option that the overlay must decide, and the
+build stops if a patch in `packaging/rpm/kernel-hv/patches/` no longer applies; drop a patch once
+the new kernel carries it. When a change to `packaging/rpm/kernel-hv/` changes the built kernel
+without a new source RPM, bump `release` in its `build.sh`.
