@@ -53,7 +53,9 @@ flowchart TB
 
 The interface treats every feature that nested VMX lacks as optional, so hv runs under QEMU/WHPX on its fallbacks:
 - **Intercepts:** a backend may force some exits on (nested VMX forces HLT, MWAIT, and MONITOR exiting) and may lack
-  others (WBINVD exiting). Every control block has the forced intercepts on, and only available ones.
+  others (WBINVD exiting). Every control block has the forced intercepts on, and only available ones. A child's
+  block also has hv's own on, whatever its VMM asks: external interrupts, NMIs, #AC, and #DB
+  ([exits and interrupts](exits-and-interrupts.md)).
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
 - **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
@@ -91,16 +93,21 @@ stateDiagram-v2
 **What an entry requires:**
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
-  exit, and a block exactly as the hardware saved it at an exit passes (the backend's one trusted assumption);
+  exit, and an exit leaves the block passing them without a trusted assumption: the backend checks the state that the
+  hardware saved, and should a check fail, it puts back the state from before the entry and reports an unsupported
+  exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
-- the forced intercepts on, and only available ones.
+- the forced intercepts on, and only available ones;
+- for a child's block, the intercepts that a child can't turn off (external interrupts, NMIs, #AC, and #DB). The
+  backend fixes whether a block is a child's when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
   reported as interrupted by the exit. The controls stay as hv set them;
 - it ends only in an exit that the block's controls enable;
-- the CPU caches translations only under the tag of the block's nested tables.
+- the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
+  it tracks for the CPU.
 
 ## Exits and routing
 
@@ -111,7 +118,7 @@ delivery that the exit interrupted. hv routes it by partition:
 |---|---|---|
 | CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
-| HLT | hv resumes the root halted (forced under nesting) | the VMM |
+| HLT | hv resumes the root halted (forced under nesting) | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
@@ -123,23 +130,35 @@ delivery that the exit interrupted. hv routes it by partition:
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
 | Malformed nested tables | platform reset | platform reset |
 
+Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv
+reflects an exception whose exit interrupted another event's delivery, as every exit of an exception-delivery loop does
+(CVE-2015-5307, CVE-2015-8104), it returns the CPU to the root instead of entering the child again, and injects the
+exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, it returns the CPU to
+the root as well. Either way, DispatchVp returns as it does for a physical interrupt, and the root dispatches the VP
+again.
+
 ```mermaid
 flowchart LR
     P["plan the VP's events"] --> C{"block passes<br/>the checks?"}
     C -- "no" --> R["don't enter"]
     C -- "yes" --> E["enter, run until an exit"]
     E --> X{"route the exit"}
-    X -- "handle" --> H["serve it from the VP's state and policy"] --> P
-    X -- "deliver" --> P
+    X -- "handle" --> H["serve it from the VP's state and policy"]
+    X -- "deliver, drop" --> L{"a child's 64th exit in a row<br/>that hv handled?"}
+    H -- "otherwise" --> L
+    H -- "a child's exception that<br/>cut a delivery short" --> Y["return to the root, which<br/>dispatches the VP again"]
+    L -- "no" --> P
+    L -- "yes" --> Y
     X -- "to the root" --> T["return to the root VP with the exit message"]
     X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]
 ```
 
 ## Events and windows
 
-Each entry injects at most one event: first a delivery that the last exit interrupted, then a pending NMI, then the
-pending interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an
-interrupt or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+Each entry injects at most one event: first an exception that hv reflects or a delivery that the last exit
+interrupted, combined as the CPU combines them (into a double fault, for example), then a pending NMI, then the pending
+interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an interrupt
+or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
 
 Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's
@@ -153,16 +172,23 @@ message, since only the VMM knows the event.
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.
-- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3).
+- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3). The exception is child
+  RAM on a CPU without self-snoop, where hv sets ignore-PAT: the child's uncached or write-combining alias of the
+  VMM's write-back mapping wouldn't stay coherent there ([ABI](../abi.md#calls), "Memory").
 - CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
   flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
   to partitions one to one, and reused only after every CPU has flushed them (T4).
+- Each processor tracks the tags under which its CPU may cache translations, and updates them exactly: an entry adds
+  the block's tag, and a flush removes the tags it names. A backend can't report less than the CPU may hold, so hv
+  knows when no CPU can still use a tag.
 
 ## INIT and SIPI
 
 INIT and SIPI are hv-level signals on every platform (owner decision, 2026-12-01). hv intercepts the root's x2APIC
 ICR writes and delivers INIT and SIPI to the target CPU's root VP itself. It never relies on the wait-for-SIPI
-activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest.
+activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest. An
+INIT for root VP 0, which runs on the bootstrap processor, resets the platform instead, as the root's triple fault
+does; the diagram shows the other root VPs.
 
 ```mermaid
 stateDiagram-v2
@@ -183,8 +209,8 @@ stateDiagram-v2
 ## Verification
 
 - Contracts are stated over a ghost view of each control block and CPU. A backend proves them against the hardware
-  models (VMX: hv-hwspec's VMCS, entry-check, and TLB models), with one trusted assumption: the guest state that an
-  exit saves passes the entry checks.
+  models (VMX: hv-hwspec's VMCS, entry-check, and TLB models), with no trusted assumption: it checks the guest state
+  that an exit saved before it reports the block valid again.
 - Spec hooks tie the interface to the abstract model: each exit's routing agrees with the model's exit relation (an
   exit that hv serves, or one that returns the CPU to the root); a fresh injection is the model's injection of a
   pending event; INIT and SIPI are the model's INIT and SIPI steps; hv enters only VPs that the model lets run; and a

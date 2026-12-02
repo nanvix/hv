@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Spec functions for entry lists.
 use super::{Entries, EntryKind};
 use crate::bytes::spec::*;
