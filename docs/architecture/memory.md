@@ -59,10 +59,17 @@ stateDiagram-v2
     Shared --> Root: unmap completes
 ```
 
-`Hv` and `Reserved` frames never change state after boot. The invariants:
+`Hv` and `Reserved` frames never change state after boot. Root devices may DMA into child RAM: in v0, child RAM
+stays in the root's VT-d domain, because children trust the root, which also lets the VMMs do zero-copy I/O.
+
+The invariants:
 - No EPT or VT-d mapping reaches an `Hv` or `HvPool` frame (T2).
-- The root's mappings cover only `Root`, `Shared`, and permitted `Reserved` frames (T3).
-- A child's EPT maps only frames shared with that child, and a frame is shared with at most one child (T1).
+- The root's mappings cover only `Root` and `Shared` frames, permitted MMIO, and the root-accessible firmware
+  regions (ACPI, RMRR); never `Hv` or `HvPool` frames (T3).
+- No frame is reachable by two children (T1). Child-to-child sharing is excluded, now and in the future, so the
+  `Shared` state always names exactly one child.
+- A child reaches only frames it owns or `Shared(Root, itself)` (T10). v0 has no child-owned frames: all child RAM
+  is `Shared(Root, P)`.
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
@@ -86,7 +93,7 @@ sequenceDiagram
 
 ## Unmap and TLB shootdown
 
-Unmapping (verified, T4) follows a protocol that never leaves a usable stale translation behind:
+Unmapping (verified, T4) follows a protocol after which no CPU or IOTLB can use a stale translation:
 
 ```mermaid
 sequenceDiagram
@@ -110,8 +117,8 @@ sequenceDiagram
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
-EPT and can't be used outside P. An EPT is never reused for another partition while some CPU may still hold
-translations for it. Process teardown follows the same path.
+EPT and can't be used outside P, and EPT and VPID tags are reused only after every CPU has invalidated them (T4).
+Process teardown follows the same path.
 
 ## Deposits and withdrawals
 
@@ -143,15 +150,16 @@ sequenceDiagram
 ## Design rationale
 
 - **Root-allocated child RAM**, as in OpenVMM's other backends: Linux does the allocation and placement, the VMM
-  reaches guest memory directly, and hv needs no allocator for guest RAM. The root can always reach child memory,
-  which matches the trust model.
+  reaches guest memory directly, and hv needs no allocator for guest RAM. The root and its devices can always reach
+  child memory, which matches the trust model.
 - **Long-term pinning:** a frame can't move or be reclaimed while a child's EPT maps it.
 - **Deposits** let hv's metadata grow with the number of partitions without reserving memory at boot.
 
 ## Open points
 
-- Whether a frame may be mapped at several GPAs of one child, and how T1's explicit sharing between children
-  would be expressed; v0 has a single-child `Shared` state (`spec-model`, `hv-abi-v0`).
+- Whether a frame may be mapped at several GPAs of the same child (`spec-model`, `hv-abi-v0`).
+- How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
+  (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
 - How an exhausted pool is reported, so the root can deposit and retry (`hv-abi-v0`).
 - The memory types of child mappings (`ept-manager`).
