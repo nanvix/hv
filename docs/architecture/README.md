@@ -23,8 +23,9 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 
 1. This page, then the [threat model](../threat-model.md).
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
-3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md), and
-   [exits and interrupts](exits-and-interrupts.md): how children run.
+3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
+   [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
+   how children run.
 4. [The hypercall interface](hypercall-interface.md) and [root-side software](root-software.md): how the root
    drives hv.
 5. [Consoles and logging](consoles-and-logging.md).
@@ -75,7 +76,7 @@ flowchart TB
 | Component | Responsibility | Crates |
 |---|---|---|
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
-| Entry and wiring | Entry (trusted assembly), per-CPU setup, composition of the components below | `hv` |
+| Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
@@ -154,9 +155,10 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [glossary.md](glossary.md) | Terms used across these pages | — |
 | [boot.md](boot.md) | Firmware to a running root; VT-d first; BootInfo; INIT/SIPI; the Linux boot contract | §4.2 |
 | [root-partition.md](root-partition.md) | Trust, identity EPT, LAPIC, NMI, memory types, CPUID, intercepts | §4.3 |
-| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, run ownership, state switching, VMCS migration | §4.4 |
+| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
@@ -164,7 +166,8 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
-[testing](../testing.md), [bare metal](../bare-metal.md), and [verification commands](../verification.md).
+[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md), and the
+[Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 
