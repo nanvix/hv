@@ -145,6 +145,13 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 - **Diagnosis:** `--expand-errors` narrows a failing assertion down; `--time` and `--time-expanded`
   break the verification time down; `--profile` reports quantifier instantiations when a query hits its
   rlimit.
+- **xtask's environment:** `cargo xtask verify` and `cargo xtask lint` take Verus and verusfmt from
+  `HV_VERUS_DIR` and `HV_VERUSFMT_DIR` when they're set, and otherwise from
+  `%LOCALAPPDATA%\hv\tools\<tool>\<version>\`. Verus runs one solver thread per CPU unless it gets
+  `--num-threads`, so concurrent runs on a shared machine oversubscribe it. `cargo xtask verify` passes
+  `--num-threads <n>` from its `--threads <n>`, or else from `HV_VERUS_THREADS`; with neither, as in CI,
+  Verus keeps its default. A different thread count is a different set of Verus options, so the crates
+  that get it are verified again.
 
 ## Build pipeline
 
@@ -180,6 +187,8 @@ only direct `verus <file>` runs use them.
   needs more gets `#[verifier::rlimit(<n>)]` and a comment that says why.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
   `assume`, `admit`, `external_body`, and `assume_specification`.
-- **Stability:** a proof must not depend on luck. Nightly CI re-verifies every crate with other Z3 seeds
-  (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with one solver instance per function
-  (`-V spinoff-all`). A proof that fails any of these is fixed before more code builds on it.
+- **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
+  re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
+  one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
+  passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
+  builds on it.
