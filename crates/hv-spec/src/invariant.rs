@@ -1,0 +1,185 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The global invariant: the well-formedness of every reachable state.
+use vstd::prelude::*;
+
+use crate::prim::*;
+use crate::state::*;
+
+verus! {
+
+/// The global invariant. Its first conjunct is the boot preconditions that this state records:
+/// the lock bits and SMT, which hv checks or establishes before it starts the root, and which no
+/// step changes. hv's other boot checks, such as the IOMMUs' drain support and RWBF = 0, are
+/// about the hardware, so hv-hwspec's models state them. The invariant holds in every initial
+/// state, and every step preserves it (`system::proofs`).
+pub open spec fn inv(s: State) -> bool {
+    &&& inv_platform(s)
+    &&& inv_root(s)
+    &&& inv_frames(s)
+    &&& inv_children(s)
+    &&& inv_domains(s)
+    &&& inv_vps(s)
+    &&& inv_interrupts(s)
+    &&& inv_tlbs(s)
+}
+
+/// The platform (§4.2, docs/threat-model.md): the chipset and firmware lock bits are closed, since
+/// hv refuses to start otherwise, and unless SMT was enabled explicitly, no two CPUs are threads
+/// of the same core. No step changes the platform, so these hold from boot on.
+pub open spec fn inv_platform(s: State) -> bool {
+    &&& s.platform.locked
+    &&& s.platform.cores.dom() == s.cpus.dom()
+    &&& !s.platform.smt ==> forall|c1: CpuId, c2: CpuId|
+        #![trigger s.platform.cores[c1], s.platform.cores[c2]]
+        s.platform.cores.contains_key(c1) && s.platform.cores.contains_key(c2)
+            && s.platform.cores[c1] == s.platform.cores[c2] ==> c1 == c2
+}
+
+/// The root exists and is finalized. Its address space is the identity map, with all rights,
+/// over the frames it may access, and it has one VP per CPU, bound to that CPU (§4.2).
+pub open spec fn inv_root(s: State) -> bool {
+    &&& s.partitions.contains_key(ROOT)
+    &&& s.partitions[ROOT].phase is Finalized
+    &&& s.aspace(ROOT) == root_identity(s.frames, Perms::all())
+    &&& s.partitions[ROOT].vps.dom() == s.cpus.dom()
+    &&& forall|c: CpuId| #[trigger]
+        s.cpus.contains_key(c) ==> s.partitions[ROOT].vps[c].run == (RunState::Running { cpu: c })
+}
+
+/// A shared frame is mapped by its child, and a pool frame holds metadata only of a live
+/// partition (§4.5). Run pages are root-owned RAM, never shared or deposited, so hv writes exit
+/// messages only to the root.
+pub open spec fn inv_frames(s: State) -> bool {
+    &&& forall|f: Frame| #[trigger]
+        s.frames.contains_key(f) ==> match s.frames[f] {
+            FrameState::Shared { child } => s.is_child(child) && s.cpu_reaches(child, f),
+            FrameState::HvPool { user: Some(p) } => s.partitions.contains_key(p),
+            _ => true,
+        }
+    &&& forall|v: VpRef, f: Frame|
+        s.has_vp(v) && #[trigger] s.vp(v).run_page.contains(f) ==> s.frames.contains_key(f)
+            && s.frames[f] is Root
+}
+
+/// A child translates only to frames shared with it, with valid rights, and never two of its
+/// guest frames to the same host frame (§4.5). Each of its large pages maps a whole aligned
+/// 2 MiB range.
+pub open spec fn inv_children(s: State) -> bool {
+    &&& forall|p: PartitionId, g: Gfn|
+        #![trigger s.aspace(p)[g]]
+        s.is_child(p) && s.aspace(p).contains_key(g) ==> {
+            &&& s.frames.contains_key(s.aspace(p)[g].frame)
+            &&& s.frames[s.aspace(p)[g].frame] == (FrameState::Shared { child: p })
+            &&& s.aspace(p)[g].perms.wf()
+        }
+    &&& forall|p: PartitionId, g1: Gfn, g2: Gfn|
+        #![trigger s.aspace(p)[g1], s.aspace(p)[g2]]
+        {
+            &&& s.is_child(p)
+            &&& s.aspace(p).contains_key(g1)
+            &&& s.aspace(p).contains_key(g2)
+            &&& s.aspace(p)[g1].frame == s.aspace(p)[g2].frame
+        } ==> g1 == g2
+    &&& forall|p: PartitionId, b: Gfn|
+        #![trigger s.partitions[p].large.contains(b)]
+        s.is_child(p) && s.partitions[p].large.contains(b) ==> large_mapped(s.aspace(p), b)
+}
+
+/// The aligned 2 MiB range from guest frame `b` is one large page in address space `a`: its
+/// guest frames all translate, with the same rights, to the contiguous frames from an aligned
+/// one. It's opaque, so that proofs about other parts of the state carry it over unexamined.
+#[verifier::opaque]
+pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
+    &&& b % LARGE_PAGE_FRAMES == 0
+    &&& a.contains_key(b)
+    &&& a[b].frame % LARGE_PAGE_FRAMES == 0
+    &&& forall|g: Gfn|
+        #![trigger a.contains_key(g)]
+        b <= g < b + LARGE_PAGE_FRAMES ==> {
+            &&& a.contains_key(g)
+            &&& a[g].frame == a[b].frame + (g - b)
+            &&& a[g].perms == a[b].perms
+        }
+}
+
+/// Device domains belong to live partitions and translate only what their owner's address
+/// space translates, with no more rights. The root's identity domain is the identity map, with
+/// DMA rights, over the frames the root may access: its devices reach what its CPUs reach,
+/// child memory included, since children trust the root. Every device uses a live domain
+/// (§4.2).
+pub open spec fn inv_domains(s: State) -> bool {
+    &&& s.domains.contains_key(ROOT_DOMAIN)
+    &&& s.domains[ROOT_DOMAIN].owner == ROOT
+    &&& s.domains[ROOT_DOMAIN].map == root_identity(s.frames, Perms::dma())
+    &&& forall|d: DomainId| #[trigger]
+        s.domains.contains_key(d) ==> s.partitions.contains_key(s.domains[d].owner)
+    &&& forall|d: DomainId, g: Gfn|
+        #![trigger s.domains[d].map.contains_key(g)]
+        #![trigger s.domains[d].map[g]]
+        s.domains.contains_key(d) && s.domains[d].map.contains_key(g) ==> {
+            let a = s.aspace(s.domains[d].owner);
+            &&& a.contains_key(g)
+            &&& a[g].frame == s.domains[d].map[g].frame
+            &&& s.domains[d].map[g].perms.within(a[g].perms)
+        }
+    &&& forall|dev: DeviceId| #[trigger]
+        s.devices.contains_key(dev) ==> s.domains.contains_key(s.devices[dev])
+}
+
+/// Run ownership (§4.4): a CPU runs a child VP exactly when that VP is running on it, and only
+/// VPs of finalized children run.
+pub open spec fn inv_vps(s: State) -> bool {
+    &&& forall|c: CpuId| #[trigger]
+        s.cpus.contains_key(c) && s.cpus[c].mode is Child ==> {
+            let v = s.cpus[c].mode->vp;
+            &&& s.is_child(v.partition)
+            &&& s.partitions[v.partition].phase is Finalized
+            &&& s.has_vp(v)
+            &&& s.vp(v).run == (RunState::Running { cpu: c })
+        }
+    &&& forall|v: VpRef|
+        #![trigger s.vp(v)]
+        s.has_vp(v) && v.partition != ROOT && s.vp(v).run is Running ==> {
+            let c = s.vp(v).run->cpu;
+            s.cpus.contains_key(c) && s.cpus[c].mode == (CpuMode::Child { vp: v })
+        }
+}
+
+/// Interrupts (T5): a route targets a VP of the partition that owns its device, and every
+/// pending interrupt has a permitted source.
+pub open spec fn inv_interrupts(s: State) -> bool {
+    &&& forall|r: IrqRoute| #[trigger]
+        s.routes.contains(r) ==> {
+            &&& s.devices.contains_key(r.device)
+            &&& s.has_vp(r.target)
+            &&& s.device_owner(r.device) == r.target.partition
+        }
+    &&& forall|v: VpRef, e: Event|
+        s.has_vp(v) && #[trigger] s.vp(v).events.contains(e) ==> s.permitted_source(v, e.source)
+}
+
+/// Invalidation (§4.5): no partition has, and no CPU has flushed, a generation newer than the
+/// last one issued. CPUs cache translations only of live partitions, so an identifier that no
+/// partition holds names no cached translation (T4's reuse rule). A CPU holds a stale translation
+/// of a partition only while it doesn't run that partition and its flushed generation is behind,
+/// and the IOTLBs hold only current translations.
+pub open spec fn inv_tlbs(s: State) -> bool {
+    &&& forall|p: PartitionId| #[trigger]
+        s.partitions.contains_key(p) ==> s.partitions[p].ept_gen <= s.last_gen
+    &&& forall|c: CpuId, p: PartitionId|
+        s.cpus.contains_key(c) ==> #[trigger] s.cpus[c].flushed_gen(p) <= s.last_gen
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e)
+            ==> s.partitions.contains_key(e.partition)
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e) && !s.tlb_current(e) ==> {
+            &&& s.running(c).partition != e.partition
+            &&& s.partitions.contains_key(e.partition) ==> s.cpus[c].flushed_gen(e.partition)
+                < s.partitions[e.partition].ept_gen
+        }
+    &&& forall|e: IotlbEntry| #[trigger] s.iotlb.contains(e) ==> s.iotlb_current(e)
+}
+
+} // verus!
