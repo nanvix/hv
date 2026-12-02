@@ -64,7 +64,7 @@ flowchart LR
     VMM["A VMM process<br/>and its threads"]
     F["Its one open file on /dev/hv:<br/>its partitions, named by hv's IDs,<br/>their VPs and run pages,<br/>and the memory pinned for them"]
     TY["Typed operations, for whatever owns<br/>kernel resources or root frames:<br/>hvdrv pins and maps memory,<br/>deposits, and runs VPs"]
-    PT["One pass-through, for value-only calls<br/>encoded with the ABI crate:<br/>hvdrv checks its allowlist<br/>and the partition's owner"]
+    PT["One pass-through, for value-only calls<br/>encoded with the ABI crate:<br/>hvdrv checks its allowlist,<br/>and that a child it names is the file's"]
     HV["hv validates every value"]
     VMM --> F
     F --> TY --> HV
@@ -73,25 +73,32 @@ flowchart LR
 
 - **One file per VMM.** A VMM opens `/dev/hv` once, and its threads share the file. The file owns what the VMM
   creates through it: its partitions, which it names by hv's partition identifiers, their VPs and run pages, and the
-  memory pinned and deposited for them. Another file's partitions don't exist for it. When the file closes, `hvdrv`
-  tears its partitions down ([teardown](hypercall-interface.md#tearing-down-a-child)), so a VMM that dies leaves
-  nothing behind in hv. `hvctl` opens a file of its own to read hv's log and counters.
+  memory pinned for them. Another file's partitions don't exist for it. When the file closes, `hvdrv` tears its
+  partitions down ([teardown](hypercall-interface.md#tearing-down-a-child)), so a VMM that dies leaves no partition,
+  VP, or pinned memory behind. `hvctl` opens a file of its own to read hv's log and counters.
+- **Deposits are `hvdrv`'s, not a file's.** hv's pool serves every partition, and hv picks the frames that a
+  withdrawal returns, so `hvdrv` accounts for its deposits globally. A teardown withdraws as many pages as it
+  deposited for the partition while hv has free pool frames; what other partitions' metadata still holds, later
+  teardowns withdraw, and `hvdrv` withdraws everything left when it unloads.
 - **Typed operations for what `hvdrv` owns.** Everything that owns kernel resources or root frames has its own
   operation: a partition's lifecycle, mapping and unmapping guest memory, VPs with their run pages, a VP's state,
   running a VP, and discovery. `hvdrv` makes the hypercalls for them: it pins the VMM's memory and batches the map
   calls, deposits pool pages when hv runs short, and runs the VP run loop.
 - **One pass-through for values.** The calls whose inputs hold only values share one operation: properties,
   registers, the CPUID and MSR policy, interrupt assertion, the log, and the counters, for example. The VMM encodes
-  the input with the ABI crate, `hvdrv` checks that the call is on its allowlist and that it names one of the file's
-  partitions, and hv validates every value. So a value-only call that a later ABI version adds needs an allowlist
+  the input with the ABI crate. `hvdrv` checks that the call is on its allowlist and that a child that it names is
+  one of the file's; the log, and reads of the root's properties and counters, name none, which is how `hvctl`
+  reads them. hv validates every value. So a value-only call that a later ABI version adds needs an allowlist
   entry, not a new operation.
 - **No root frame comes from user space.** Only `hvdrv` names root frames: those of memory that it pinned for the
   caller's own range, or of its own deposit allocator. The allowlist holds no call whose input names one. hv checks
   that a frame is root RAM, but it can't tell one root process's memory from another's, or from memory that the root
   kernel still uses; a VMM that could name frames could map them into its child or deposit them into hv's pool.
 - **Results.** An operation that makes hypercalls reports the exact status of the one that failed, besides its
-  error number. Running a VP returns to the VMM at an exit for it, and stops early, as an interrupted system call, on
-  a signal or `immediate_exit`. hv's `interrupted` outcome, including its bounds, loops inside `hvdrv`.
+  error number. Deleting a partition is the exception: its teardown can finish after the operation returns, so
+  `hvdrv` logs a failure there instead, and keeps whatever hv might still use. Running a VP returns to the VMM at an
+  exit for it, and stops early, as an interrupted system call, on a signal or `immediate_exit`. hv's `interrupted`
+  outcome, including its bounds, loops inside `hvdrv`.
 
 ## OpenVMM on hv
 
