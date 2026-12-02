@@ -46,6 +46,8 @@ pub unsafe fn init(port: u16) {
     // SAFETY: the caller guarantees that these ports belong to a UART, which only sends serial
     // data in response.
     unsafe {
+        // Clear DLAB first, whatever the firmware left in LCR, so that offset 1 is IER.
+        port::write_u8(port + LCR, LCR_8N1);
         port::write_u8(port + IER, 0);
         port::write_u8(port + LCR, LCR_DLAB);
         port::write_u8(port + THR, divisor_low);
