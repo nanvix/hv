@@ -65,12 +65,12 @@ A command runs as `bash /src/docker/scripts/<command>.sh [arguments]` in a throw
 | `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds, because the container is named after the checkout too and Docker refuses a second one with its name. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts |
 | `/out` | `<repo>/target/images`. Scripts copy only finished artifacts here |
 
-`HV_JOBS` sets the build parallelism (default 8, because the build machine is shared); xtask passes
-on the caller's `HV_JOBS`. `<checkout>` is the checkout directory's name and 8 hex digits of its
-path's SHA-256. A command exits non-zero on failure.
+`HV_JOBS` sets the build parallelism, and xtask always passes it: the caller's `HV_JOBS`, or else every CPU in CI
+(where `CI` is set, as GitHub does) and 5 elsewhere, because the development host is shared. `<checkout>` is the
+checkout directory's name and 8 hex digits of its path's SHA-256. A command exits non-zero on failure.
 
 ```powershell
-docker run --rm --name hv-build-<checkout> -e HV_JOBS=8 `
+docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
   -v <repo>:/src:ro -v hv-cache-<checkout>:/cache -v <repo>\target\images:/out `
   hv-build:<hash> bash /src/docker/scripts/<command>.sh
 ```

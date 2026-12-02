@@ -7,13 +7,19 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::num::NonZeroUsize;
 use std::process::{Command, Stdio};
+use std::thread;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::workspace::Workspace;
 use crate::{process, tools};
+
+/// `HV_JOBS`'s default outside CI: the development host is shared, so a build leaves CPUs to the
+/// others.
+const LOCAL_JOBS: usize = 5;
 
 /// The build arguments, and the tools/versions.toml pins that make up each one (joined by `@`), in
 /// docker/README.md's order.
@@ -118,7 +124,13 @@ pub fn run(workspace: &Workspace, command: &str) -> Result<()> {
         .to_lowercase()
         .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
     let checkout = format!("{name}-{}", &sha256(&[root.as_bytes()])[..8]);
-    let jobs = env::var("HV_JOBS").unwrap_or_else(|_| "8".to_owned());
+    // A CI runner runs one job at a time, so a build there takes every CPU (GitHub sets $CI).
+    let jobs = env::var("HV_JOBS").unwrap_or_else(|_| match env::var_os("CI") {
+        Some(_) => thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .to_string(),
+        None => LOCAL_JOBS.to_string(),
+    });
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
     docker.args(["--env", &format!("HV_JOBS={jobs}")]);
