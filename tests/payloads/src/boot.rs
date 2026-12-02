@@ -394,6 +394,7 @@ boot_gdt:
     .quad 0x00af9b000000ffff        /* 0x08: 64-bit code, accessed */
     .quad 0x00cf93000000ffff        /* 0x10: data, accessed */
 boot_gdt_end:
+    .global boot_gdtr
 boot_gdtr:
     .short boot_gdt_end - boot_gdt - 1
     .quad boot_gdt
