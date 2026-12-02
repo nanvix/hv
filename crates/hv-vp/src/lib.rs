@@ -5,8 +5,8 @@
 //! emulation of its x2APIC ICR writes, which turns INIT and SIPI into those signals, the root's
 //! exits that hv completes in place (`root`), the directory of the children's VPs, with their
 //! run-owner protocol (`directory`), their records (`record`), their runs (`child`),
-//! DispatchVp's hold, run, and park of one (`dispatch`), and the state that hv switches between
-//! partitions (`switch`).
+//! DispatchVp's hold, run, and park of one (`dispatch`), the state that hv switches between
+//! partitions (`switch`), and the speculation mitigations that it applies then (`mitigation`).
 
 #![no_std]
 
@@ -19,6 +19,7 @@ pub mod child;
 pub mod directory;
 pub mod dispatch;
 pub mod icr;
+pub mod mitigation;
 pub mod record;
 pub mod root;
 pub mod signal;
