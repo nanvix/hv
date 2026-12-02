@@ -30,7 +30,12 @@ echo "kernel $(uname -r); THP $(cat /sys/kernel/mm/transparent_hugepage/enabled)
 dmesg --clear
 insmod "$dir/hv_spike.ko"
 loaded=true
-stat -c '%n: %F, mode %a, %U:%G' /dev/hv-spike
+node=$(stat -c '%F, mode %a, %U:%G' /dev/hv-spike)
+echo "/dev/hv-spike: $node"
+if [[ $node != 'character special file, mode 600, root:root' ]]; then
+    echo "hv-spike: /dev/hv-spike isn't a root-only character device"
+    exit 1
+fi
 # The hugetlb cases map two 2 MiB pages at a time.
 echo 2 > "$hugepages"
 for mode in never advise; do
