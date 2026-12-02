@@ -61,8 +61,10 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   counters.
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
-- **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
-  VP in the guest. Otherwise the VP waits in hv.
+- **Halted state:** where the backend has one, hv resumes a halted VP in the guest. VMX's HLT activity state counts
+  only when no hypervisor runs below hv (CPUID.1:ECX[31] clear): WHPX advertises it, but every VM entry in it fails
+  as invalid guest state. Without a halted state, a halted VP re-enters active, past its HLT, so under nesting the
+  root's idle loop spins through HLT exits, which only development and test runs see.
 - **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
   backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
@@ -126,7 +128,7 @@ delivery that the exit interrupted. hv routes it by partition:
 |---|---|---|
 | CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
-| HLT | hv resumes the root halted (forced under nesting) | the VMM, once hv completes the HLT |
+| HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
