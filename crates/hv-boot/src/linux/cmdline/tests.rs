@@ -51,10 +51,33 @@ fn refuses_arguments_for_init() {
         b"ro --",
         b"-- ro",
         b"ro\t--\nx",
+        b"ro \"--\"",
+        b"\"--\" ro",
+        b"ro\xc2\xa0--",
+        b"ro\xa0\"--\"\xa0x",
     ] {
         assert_eq!(line(user, MAX), Err(Error::InitArgs), "{user:?}");
     }
-    for user in [&b"a--b"[..], b"--x", b"x--", b"a --- b", b"-"] {
+    for user in [
+        &b"a--b"[..],
+        b"--x",
+        b"x--",
+        b"a --- b",
+        b"-",
+        b"x\"--\"",
+        b"\"--x\"",
+        b"\"-\"-",
+    ] {
+        assert!(line(user, MAX).is_ok(), "{user:?}");
+    }
+}
+
+#[test]
+fn refuses_an_unpaired_quote() {
+    for user in [&b"foo=\"unfinished"[..], b"\"", b"a=\"b\" c=\"d"] {
+        assert_eq!(line(user, MAX), Err(Error::Quote), "{user:?}");
+    }
+    for user in [&b"acpi_osi=\"!Windows 2020\""[..], b"a=\"\" b=\"c d\""] {
         assert!(line(user, MAX).is_ok(), "{user:?}");
     }
 }
