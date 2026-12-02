@@ -290,6 +290,8 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-partition",
+ "hv-virt",
  "vstd",
 ]
 
