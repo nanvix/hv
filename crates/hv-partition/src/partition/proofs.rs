@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 use hv_mm::table::PARTITIONS;
-use hv_spec::hypercall::partition::{create, finalize};
+use hv_spec::hypercall::partition::{create, delete, finalize};
 use hv_spec::hypercall::{Call, Output, output, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
 use hv_spec::system::init;
@@ -11,17 +12,18 @@ use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
-use crate::ports::spec::{pool_of, retabled};
+use crate::ports::spec::{pool_of, retabled, retired};
 
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames
-/// whose last generation is 0.
-pub(super) proof fn lemma_new<A: AddressSpace>(t: Partitions<A>, s: State)
+/// and CPUs whose last generation is 0.
+pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown>(t: Partitions<A, S>, s: State)
     requires
         init(s),
         t.frames.wf(),
         t.frames@ == s.frames,
+        t.cpus.cpus() == s.cpus,
         s.last_gen == 0,
         t.generation == 0,
         1 <= t.children@.len() <= PARTITIONS,
@@ -40,9 +42,9 @@ pub(super) proof fn lemma_new<A: AddressSpace>(t: Partitions<A>, s: State)
 
 /// A table whose frames changed only in ways that hv-spec doesn't see, such as when an address
 /// space that failed to be created took a frame and gave it back, refines the same state.
-pub(super) proof fn lemma_frames_kept<A: AddressSpace>(
-    before: Partitions<A>,
-    after: Partitions<A>,
+pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
     s: State,
 )
     requires
@@ -71,9 +73,9 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace>(
 
 /// A new child in a free slot makes the table refine the state after CreatePartition, once the
 /// pool frame of its root table is counted, and its identifier is unused.
-pub(super) proof fn lemma_create<A: AddressSpace>(
-    before: Partitions<A>,
-    after: Partitions<A>,
+pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
     pre: State,
     id: PartitionId,
 )
@@ -82,6 +84,7 @@ pub(super) proof fn lemma_create<A: AddressSpace>(
         0 < id < before.children@.len(),
         !before.live(id),
         after.frames.wf(),
+        after.cpus == before.cpus,
         after.generation == before.generation + 1,
         after.children@ == before.children@.update(id as int, after.children@[id as int]),
         after.live(id),
@@ -127,9 +130,9 @@ pub(super) proof fn lemma_create<A: AddressSpace>(
 
 /// Finalizing child `p`, which is in setup, makes the table refine the state after
 /// FinalizePartition.
-pub(super) proof fn lemma_finalize<A: AddressSpace>(
-    before: Partitions<A>,
-    after: Partitions<A>,
+pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
     pre: State,
     p: PartitionId,
 )
@@ -138,6 +141,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace>(
         before.live(p),
         before.child(p).phase == Phase::Setup,
         after.frames == before.frames,
+        after.cpus == before.cpus,
         after.generation == before.generation,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
@@ -166,6 +170,68 @@ pub(super) proof fn lemma_finalize<A: AddressSpace>(
         if q != p {
             assert(after.child(q) == before.child(q));
         }
+    }
+}
+
+/// Deleting child `p`, which maps nothing, once every CPU has retired `p`'s tags, makes the table
+/// refine the state after DeletePartition: `p`'s tables were all of its metadata, and they're free
+/// pool frames again.
+pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
+    child: Child<A>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        before.refines(pre),
+        inv(pre),
+        before.live(p),
+        child == before.child(p),
+        child.space.view().is_empty(),
+        after.frames.wf(),
+        after.cpus.cpus() == retired(before.cpus.cpus(), p, before.generation as nat),
+        after.generation == before.generation,
+        after.children@ == before.children@.update(p as int, None),
+        retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
+    ensures
+        valid(pre, Call::DeletePartition { partition: p }),
+        after.refines(delete(pre, p)),
+{
+    let post = delete(pre, p);
+    let tables = child.space.tables();
+    assert(pool_of(before.frames@, p) == tables);
+    assert(pre.aspace(p) =~= Map::empty());
+    assert forall|q: PartitionId| #[trigger] after.live(q) == (before.live(q) && q != p) by {}
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+        if q == p {
+            assert(pool_of(after.frames@, q) =~= Set::empty());
+        } else {
+            assert forall|f: Frame| #[trigger]
+                pool_of(after.frames@, q).contains(f) == pool_of(before.frames@, q).contains(f) by {
+                if tables.contains(f) {
+                    assert(pool_of(before.frames@, p).contains(f));
+                }
+            }
+            assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
+        }
+    }
+    assert(post.frames =~= after.frames@);
+    assert(post.cpus =~= after.cpus.cpus());
+    assert(post.domains =~= pre.domains);
+    assert(post.devices =~= pre.devices);
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        assert(after.child(q) == before.child(q));
     }
 }
 

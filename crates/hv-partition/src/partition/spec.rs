@@ -46,7 +46,7 @@ pub open spec fn pool_moves(pre: State, post: State) -> bool {
         }
 }
 
-impl<A: AddressSpace> Partitions<A> {
+impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -95,11 +95,12 @@ impl<A: AddressSpace> Partitions<A> {
         self.wf() && self.represents(s)
     }
 
-    /// The table's frames, children, and last generation are `s`'s, and `s` has v0's shape. The
-    /// root's address space, VPs, and properties are other components'.
+    /// The table's frames, children, and last generation, and the CPUs, are `s`'s, and `s` has
+    /// v0's shape. The root's address space, VPs, and properties are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.generation as nat
+        &&& s.cpus == self.cpus.cpus()
         &&& s.partitions.contains_key(ROOT)
         &&& forall|p: PartitionId|
             p != ROOT ==> (#[trigger] s.partitions.contains_key(p) <==> self.live(p))

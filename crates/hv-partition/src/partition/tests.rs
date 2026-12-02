@@ -5,9 +5,10 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
-use crate::ports::mock::Space;
+use crate::ports::Rights;
+use crate::ports::mock::{Cpus, Flush, Space};
 
-type Table = Partitions<Space>;
+type Table = Partitions<Space, Cpus>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200,
 /// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them.
@@ -21,7 +22,7 @@ fn table(capacity: usize, pool: u64) -> Table {
     for frame in 0x80..0x80 + pool {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    Partitions::new(frames, capacity)
+    Partitions::new(frames, capacity, Cpus::default())
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
@@ -30,6 +31,10 @@ fn create(t: &mut Table) -> Result<u64, Error> {
 
 fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {
     t.finalize_partition(p, Ghost::assume_new()).0
+}
+
+fn delete(t: &mut Table, p: u64) -> Result<(), Error> {
+    t.delete_partition(p, Ghost::assume_new()).0
 }
 
 #[test]
@@ -72,5 +77,48 @@ fn calls_on_the_root_or_on_missing_children_fail() {
     for p in [0, 2, 4, u64::MAX] {
         assert_eq!(t.ept(p), None);
         assert_eq!(finalize(&mut t, p), Err(Error::Invalid(Reason::Partition)));
+        assert_eq!(delete(&mut t, p), Err(Error::Invalid(Reason::Partition)));
     }
+}
+
+#[test]
+fn delete_retires_the_child_on_every_cpu_and_returns_its_tables_to_the_pool() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(create(&mut t), Ok(2));
+    let root = t.child_at(1).space.root;
+    assert_eq!(delete(&mut t, 1), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Retire {
+            partition: 1,
+            generation: 2
+        }]
+    );
+    assert_eq!(t.frames.table().owner(root), Owner::Pool { user: None });
+    assert_eq!(t.ept(1), None);
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::Partition)));
+    assert_eq!(create(&mut t), Ok(1));
+}
+
+#[test]
+fn delete_refuses_a_child_that_still_maps_memory() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    let rights = Rights {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    // A mapping straight into the address space, as MapGpaPages makes one.
+    let Some(child) = t.children[1].as_mut() else {
+        unreachable!()
+    };
+    assert_eq!(
+        child.space.map(&mut t.frames, 1, 0x10, 0x20, rights),
+        Ok(())
+    );
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::InUse)));
+    assert!(t.cpus.flushes.is_empty());
+    assert!(t.ept(1).is_some());
 }
