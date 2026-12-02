@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["hv", "hvloader", "xtask", "crates/*"]
+members = ["crates/*", "hv", "hvloader", "xtask"]
 # hv and hvloader only build for their bare-metal targets: `cargo xtask build`.
 default-members = ["xtask"]
 
