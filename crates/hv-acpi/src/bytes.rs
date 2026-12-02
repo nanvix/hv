@@ -27,7 +27,8 @@ pub(crate) fn read_u32(b: &[u8], off: usize) -> (r: u32)
     (read_u16(b, off) as u32) | ((read_u16(b, off + 2) as u32) << 16)
 }
 
-/// Whether `b[off..]` starts with `expected`.
+/// Whether `b[off..]` starts with `expected`. The caller ensures that `b` holds the whole range:
+/// `off + expected.len() <= b.len()`.
 pub(crate) fn starts_with(b: &[u8], off: usize, expected: &[u8]) -> (r: bool)
     requires
         off + expected.len() <= b.len(),
