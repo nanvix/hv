@@ -116,14 +116,63 @@ physical placement from its addresses. The linker layout itself is part of the [
 Before the first root VM entry, hv builds:
 - an **identity EPT** (guest-physical = host-physical) over all RAM except hv-owned frames, with MMIO passed
   through except the IOMMU registers;
-- a **root ACPI view**: root-owned copies of the RSDP, RSDT, and XSDT without DMAR, with fixed checksums and every
-  referenced pointer validated;
+- a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
+  DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
-  the ACPI RSDP address, and the framebuffer description for efifb;
+  the root RSDP's address, and the framebuffer description for efifb;
 - **x2APIC mode** on every LAPIC, so the root starts in x2APIC mode and hv needs to intercept only the x2APIC ICR.
 
 The root's runtime contracts (LAPIC, NMIs, memory types, CPUID, intercepts) are on the [root partition](root-partition.md) page.
+
+### The root's ACPI view
+
+The root reads ACPI through copies that hv builds in a block of the root's memory below 4 GiB, where the RSDT's
+32-bit entries reach them too. The root's boot parameters point at the root's RSDP, and the root follows the
+addresses from there, as it would on bare metal:
+
+```mermaid
+flowchart LR
+    subgraph view["Root memory, reserved in its e820 map"]
+        RSDP["Root RSDP"]
+        XSDT["Root XSDT"]
+        RSDT["Root RSDT"]
+        MADT["Root MADT:<br/>root vCPUs only"]
+    end
+    subgraph firmware["The firmware's ACPI regions"]
+        FADT["FADT"]
+        TABLES["Every other table"]
+        DSDT["DSDT and FACS"]
+        HIDDEN["DMAR and MADT:<br/>never listed"]
+    end
+    RSDP --> XSDT
+    RSDP --> RSDT
+    XSDT --> MADT
+    RSDT --> MADT
+    XSDT --> FADT
+    RSDT --> FADT
+    XSDT --> TABLES
+    RSDT --> TABLES
+    FADT --> DSDT
+```
+
+- **No DMAR.** hv owns the IOMMU, so the root's RSDT and XSDT list the firmware's tables in their order, without
+  the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
+  too.
+- **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
+  processor that isn't a root vCPU: by default, the SMT siblings that hv starts once and then parks. Its list of
+  root vCPUs, by x2APIC ID, is the one that the ICR intercept uses. Every other structure stays as it is, so the
+  root sees the physical APIC IDs.
+- **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
+  the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
+  valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
+  into RAM. Other addresses, such as device registers and AML's operation regions, stay as the firmware wrote them,
+  and the root's EPT keeps hv's memory out of their reach.
+- **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
+  with the pages of the view and the firmware's ACPI regions.
+
+The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
+from QEMU's tables and parse it back with hv's ACPI parsers.
 
 ## AP start: the INIT/SIPI state machine
 
@@ -159,7 +208,7 @@ The setup is verified, and tests cover non-default load addresses, a large initr
 | Area | Contract |
 |---|---|
 | Placement | The kernel is relocatable; hv honors its alignment and its `init_size`, and keeps the command line and the initrd within the kernel's address limits |
-| Boot parameters | e820 from the ownership table (hv's frames are never usable RAM; RMRR and ACPI regions are reserved), with `setup_data` for large maps; command line; initrd; ACPI RSDP address; framebuffer description |
+| Boot parameters | e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the root's ACPI view are reserved), with `setup_data` for large maps; command line; initrd; the root RSDP's address; framebuffer description |
 | Entry state | The 64-bit entry point, with identity paging, a flat GDT, long-mode CR0/CR4/EFER, the LAPIC in x2APIC mode, interrupts disabled, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and SMBIOS needs its own strategy |
 
@@ -177,7 +226,6 @@ and GRUB path, and the root disk keeps its own ESP for recovery boots without hv
   point (`linux-direct-boot`).
 - Which lock bits hv checks, the explicit dev-only override that QEMU needs if q35 leaves them open, and how the
   draining check treats QEMU's VT-d, which reports version 1.0 and drains only on request (`vtd-iommu`).
-- How the root's view of the MADT hides the SMT siblings that hv parks (`acpi-root-view`, `smp-bringup`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
 
