@@ -1,0 +1,230 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VP registers: their names, with the TLFS numbering (`HV_REGISTER_NAME`), and the TLFS formats of
+//! their values, so that OpenVMM's register conversions apply unchanged.
+//!
+//! A value is 128 bits, little-endian, and zero-extended from the register's width. A segment
+//! register's value is a [`SegmentRegister`], a table register's a [`TableRegister`], and the
+//! event registers' are described with their names.
+
+/// A register name. Only the names below are valid; others fail with `UNKNOWN_REGISTER_NAME`.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RegisterName(pub u32);
+
+impl RegisterName {
+    /// TLFS `HV_X64_INTERNAL_ACTIVITY_REGISTER`: bit 0, waiting for a SIPI; bit 1, halted; bit
+    /// 2, idle. In v0 the VMM keeps these states itself (it doesn't dispatch such a VP), so the
+    /// register reads as zero and takes only zero. Writing it makes a VP that a triple fault shut
+    /// down active again, as a reset does.
+    pub const INTERNAL_ACTIVITY_STATE: Self = Self(0x0000_0004);
+    /// The [`PendingInterruption`] that hv delivers at the VP's next entry, such as one whose
+    /// delivery an exit interrupted. Its type can be any of the TLFS's, 0 to 6: an exit can
+    /// interrupt the delivery of a software interrupt or exception (types 4 to 6), so the VMM
+    /// must accept those too, which `virt_mshv`'s conversion doesn't.
+    pub const PENDING_INTERRUPTION: Self = Self(0x0001_0002);
+    /// The [`InterruptState`].
+    pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
+    /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
+    pub const PENDING_EVENT0: Self = Self(0x0001_0004);
+    /// The second half of a TLFS pending event, which an emulator writes along with
+    /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this
+    /// register reads as zero and takes only zero.
+    pub const PENDING_EVENT1: Self = Self(0x0001_0005);
+
+    pub const RAX: Self = Self(0x0002_0000);
+    pub const RCX: Self = Self(0x0002_0001);
+    pub const RDX: Self = Self(0x0002_0002);
+    pub const RBX: Self = Self(0x0002_0003);
+    pub const RSP: Self = Self(0x0002_0004);
+    pub const RBP: Self = Self(0x0002_0005);
+    pub const RSI: Self = Self(0x0002_0006);
+    pub const RDI: Self = Self(0x0002_0007);
+    pub const R8: Self = Self(0x0002_0008);
+    pub const R9: Self = Self(0x0002_0009);
+    pub const R10: Self = Self(0x0002_000a);
+    pub const R11: Self = Self(0x0002_000b);
+    pub const R12: Self = Self(0x0002_000c);
+    pub const R13: Self = Self(0x0002_000d);
+    pub const R14: Self = Self(0x0002_000e);
+    pub const R15: Self = Self(0x0002_000f);
+    pub const RIP: Self = Self(0x0002_0010);
+    pub const RFLAGS: Self = Self(0x0002_0011);
+
+    /// `XMM0 + n` for XMM register `n`, up to 15, so that an emulator reaches all of them. The
+    /// register page holds XMM0 to XMM5 too, and the XSAVE state all 16.
+    pub const XMM0: Self = Self(0x0003_0000);
+
+    pub const CR0: Self = Self(0x0004_0000);
+    pub const CR2: Self = Self(0x0004_0001);
+    pub const CR3: Self = Self(0x0004_0002);
+    pub const CR4: Self = Self(0x0004_0003);
+    pub const CR8: Self = Self(0x0004_0004);
+    /// XCR0.
+    pub const XFEM: Self = Self(0x0004_0005);
+
+    pub const DR0: Self = Self(0x0005_0000);
+    pub const DR1: Self = Self(0x0005_0001);
+    pub const DR2: Self = Self(0x0005_0002);
+    pub const DR3: Self = Self(0x0005_0003);
+    pub const DR6: Self = Self(0x0005_0004);
+    pub const DR7: Self = Self(0x0005_0005);
+
+    pub const ES: Self = Self(0x0006_0000);
+    pub const CS: Self = Self(0x0006_0001);
+    pub const SS: Self = Self(0x0006_0002);
+    pub const DS: Self = Self(0x0006_0003);
+    pub const FS: Self = Self(0x0006_0004);
+    pub const GS: Self = Self(0x0006_0005);
+    pub const LDTR: Self = Self(0x0006_0006);
+    pub const TR: Self = Self(0x0006_0007);
+    pub const IDTR: Self = Self(0x0007_0000);
+    pub const GDTR: Self = Self(0x0007_0001);
+
+    /// The VP's TSC, as the child reads it: the host's TSC plus the partition's `TSC_OFFSET`.
+    /// Writing it sets that offset, which every VP of the partition shares, as in Hyper-V, so
+    /// that this VP's TSC reads as the value written; the VMM reads the new offset with
+    /// `GET_PARTITION_PROPERTY`.
+    pub const TSC: Self = Self(0x0008_0000);
+    pub const EFER: Self = Self(0x0008_0001);
+    pub const KERNEL_GS_BASE: Self = Self(0x0008_0002);
+    pub const PAT: Self = Self(0x0008_0004);
+    pub const SYSENTER_CS: Self = Self(0x0008_0005);
+    pub const SYSENTER_EIP: Self = Self(0x0008_0006);
+    pub const SYSENTER_ESP: Self = Self(0x0008_0007);
+    pub const STAR: Self = Self(0x0008_0008);
+    pub const LSTAR: Self = Self(0x0008_0009);
+    pub const CSTAR: Self = Self(0x0008_000a);
+    pub const SFMASK: Self = Self(0x0008_000b);
+    pub const MTRR_DEF_TYPE: Self = Self(0x0008_000e);
+    /// `MTRR_PHYS_BASE0 + n` for variable range `n`, up to 7.
+    pub const MTRR_PHYS_BASE0: Self = Self(0x0008_0010);
+    /// `MTRR_PHYS_MASK0 + n` for variable range `n`, up to 7.
+    pub const MTRR_PHYS_MASK0: Self = Self(0x0008_0040);
+    /// `MTRR_FIX64K_00000 + n` for the 11 fixed-range MTRRs, from `MTRRfix64K_00000` (n = 0),
+    /// `MTRRfix16K_80000` and `MTRRfix16K_A0000`, to `MTRRfix4K_F8000` (n = 10).
+    pub const MTRR_FIX64K_00000: Self = Self(0x0008_0070);
+    pub const TSC_AUX: Self = Self(0x0008_007b);
+    pub const XSS: Self = Self(0x0008_008b);
+    pub const S_CET: Self = Self(0x0008_008d);
+    pub const SSP: Self = Self(0x0008_008e);
+    pub const INTERRUPT_SSP_TABLE_ADDR: Self = Self(0x0008_0093);
+    /// `IA32_TSC_DEADLINE`. The VMM's APIC (stage A) has no TSC-deadline mode, which the VP's
+    /// CPUID then hides, so in v0 the register reads as zero and takes only zero.
+    pub const TSC_DEADLINE: Self = Self(0x0008_0095);
+}
+
+/// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterAssoc {
+    pub name: RegisterName,
+    /// Zero.
+    pub reserved: [u32; 3],
+    pub value: u128,
+}
+
+/// A segment register's value: TLFS `HV_X64_SEGMENT_REGISTER`. The attributes are those of
+/// the descriptor (bits 8:15 and 20:23 of its high doubleword), as VMX keeps them. VMX's
+/// "unusable" bit has no TLFS attribute: as KVM does, hv reports an unusable segment as not
+/// present (P clear), and makes a segment that is set with P clear unusable.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SegmentRegister {
+    pub base: u64,
+    pub limit: u32,
+    pub selector: u16,
+    pub attributes: u16,
+}
+
+/// A table register's value (GDTR, IDTR): TLFS `HV_X64_TABLE_REGISTER`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableRegister {
+    /// Zero.
+    pub reserved: [u16; 3],
+    pub limit: u16,
+    pub base: u64,
+}
+
+/// An interruption, pending or being delivered: TLFS `HV_X64_PENDING_INTERRUPTION_REGISTER`.
+/// Bit 0: pending; bits 3:1: the type; bit 4: deliver an error code; bits 8:5: the
+/// instruction length; bit 9: nested; bits 31:16: the vector; bits 63:32: the error code.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingInterruption(pub u64);
+
+impl PendingInterruption {
+    pub const PENDING: u64 = 1 << 0;
+    pub const TYPE_SHIFT: u32 = 1;
+    pub const DELIVER_ERROR_CODE: u64 = 1 << 4;
+    pub const VECTOR_SHIFT: u32 = 16;
+    pub const ERROR_CODE_SHIFT: u32 = 32;
+    pub const EXTERNAL_INTERRUPT: u8 = 0;
+    pub const NMI: u8 = 2;
+    pub const EXCEPTION: u8 = 3;
+    pub const SOFTWARE_INTERRUPT: u8 = 4;
+    pub const PRIVILEGED_SOFTWARE_EXCEPTION: u8 = 5;
+    pub const SOFTWARE_EXCEPTION: u8 = 6;
+
+    /// A pending interruption of `kind`, a type above, with `vector`.
+    pub const fn new(kind: u8, vector: u8) -> Self {
+        Self(
+            Self::PENDING
+                | ((kind & 0b111) as u64) << Self::TYPE_SHIFT
+                | (vector as u64) << Self::VECTOR_SHIFT,
+        )
+    }
+
+    pub const fn is_pending(self) -> bool {
+        self.0 & Self::PENDING != 0
+    }
+
+    pub const fn kind(self) -> u8 {
+        (self.0 >> Self::TYPE_SHIFT) as u8 & 0b111
+    }
+
+    pub const fn vector(self) -> u16 {
+        (self.0 >> Self::VECTOR_SHIFT) as u16
+    }
+}
+
+/// TLFS `HV_X64_INTERRUPT_STATE_REGISTER`: bit 0, the STI or MOV SS interrupt shadow; bit 1, NMIs
+/// are blocked.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterruptState(pub u64);
+
+impl InterruptState {
+    pub const INTERRUPT_SHADOW: u64 = 1 << 0;
+    pub const NMI_MASKED: u64 = 1 << 1;
+}
+
+/// An exception to deliver: TLFS `HV_X64_PENDING_EXCEPTION_EVENT`. Bit 0: pending; bits 3:1:
+/// the event type, 0 for an exception; bit 8: deliver an error code; bits 31:16: the vector;
+/// bits 63:32: the error code; bits 127:64: the parameter (CR2 for a page fault).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingException(pub u128);
+
+impl PendingException {
+    pub const PENDING: u128 = 1 << 0;
+    pub const DELIVER_ERROR_CODE: u128 = 1 << 8;
+    pub const VECTOR_SHIFT: u32 = 16;
+    pub const ERROR_CODE_SHIFT: u32 = 32;
+    pub const PARAMETER_SHIFT: u32 = 64;
+}
+
+const _: () = {
+    assert!(size_of::<RegisterName>() == 4);
+    assert!(size_of::<RegisterAssoc>() == 32 && align_of::<RegisterAssoc>() == 16);
+    assert!(size_of::<SegmentRegister>() == 16);
+    assert!(size_of::<TableRegister>() == 16);
+    assert!(size_of::<PendingInterruption>() == 8);
+    assert!(size_of::<InterruptState>() == 8);
+    assert!(size_of::<PendingException>() == 16);
+};
+
+#[cfg(test)]
+mod tests;
