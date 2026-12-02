@@ -138,10 +138,20 @@ pub open spec fn cpl(regs: Regs) -> nat {
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
-/// leaf reports it: hv's choice, below 2^32. hypercall-core defines it.
+/// leaf reports it: 48, since hv maps a child's memory with 4-level EPT.
 #[verifier::opaque]
 pub open spec fn guest_width() -> nat {
-    arbitrary()
+    48
+}
+
+/// hv maps a child's guest frames below 2^36.
+pub proof fn lemma_max_gfn()
+    ensures
+        crate::hypercall::memory::max_gfn() == 0x10_0000_0000,
+{
+    reveal(crate::hypercall::memory::max_gfn);
+    reveal(guest_width);
+    vstd::arithmetic::power2::lemma2_to64_rest();
 }
 
 /// The TSC frequency, in Hz, as the TSC-frequency leaf reports it: the platform's, below 2^64.
