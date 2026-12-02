@@ -205,12 +205,13 @@ sequenceDiagram
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
-  hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
-  page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
-  metadata when no page is free fails the same way, without effect; a rep call keeps the reps it completed. The
-  root deposits more and retries, a rep call from the rep that failed, which works while the pool is below its
-  capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
-  partition.
+  hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
+  the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB, and its
+  free list takes 2 MiB. The capacity bounds every pool page, free or in use: a deposit beyond it fails with an
+  insufficient-memory status. A call that needs metadata when no page is free fails the same way, without effect;
+  a rep call keeps the reps it completed. The root deposits more and retries, a rep call from the rep that failed,
+  which works while the pool is below its capacity. A pool at capacity with every page in use needs metadata freed
+  first, for example by deleting a partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
@@ -232,8 +233,7 @@ sequenceDiagram
 ## Open points
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
-- The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
-  (`hv-early`, `smp-bringup`, `hypercall-core`).
+- The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),

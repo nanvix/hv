@@ -16,9 +16,9 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
-line, and hv's settings, which are the serial port, the log level, and the size of hv's reserved memory (by default
-COM1, `info`, and 256 MiB). Unknown keys are errors, like malformed values, so a typo stops the boot instead of being
-ignored.
+line, and hv's settings, which are the serial port, the log level, the size of hv's reserved memory, and the capacity
+of its deposit pool (by default COM1, `info`, 256 MiB, and 1/64 of the root's RAM frames). Unknown keys are errors,
+like malformed values, so a typo stops the boot instead of being ignored.
 
 ## End-to-end sequence
 
