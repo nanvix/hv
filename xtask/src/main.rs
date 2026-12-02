@@ -40,8 +40,8 @@ enum Command {
     Image(build::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
-    /// List what the verified crates trust (external_body, assume_specification, ...), and fail on
-    /// assume and admit
+    /// List what the verified crates trust (external_body, assume_specification, ...), and check
+    /// it against docs/TRUSTED.md
     TrustReport,
 }
 
