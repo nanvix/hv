@@ -31,8 +31,8 @@ static mut BSP_TABLES: CpuTables = CpuTables::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
-/// BootInfo, starts the GOP console on the framebuffer that validation accepted, moves to its own
-/// page tables, logs a summary of the BootInfo, and then stops.
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, moves to its own page tables, logs a summary of the BootInfo, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
