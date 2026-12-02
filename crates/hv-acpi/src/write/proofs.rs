@@ -33,6 +33,19 @@ pub(super) proof fn lemma_u32(v: u32)
         by (bit_vector);
 }
 
+/// `v`'s low and high halves fit in a `u32`, and put back together they give `v`.
+pub(super) proof fn lemma_u64(v: u64)
+    ensures
+        v & 0xffff_ffff <= 0xffff_ffff,
+        v >> 32 <= 0xffff_ffff,
+        (((v & 0xffff_ffff) as u32) as u64) | ((((v >> 32) as u32) as u64) << 32) == v,
+{
+    assert(v & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+    assert(v >> 32 <= 0xffff_ffff) by (bit_vector);
+    assert((((v & 0xffff_ffff) as u32) as u64) | ((((v >> 32) as u32) as u64) << 32) == v)
+        by (bit_vector);
+}
+
 /// The checksum of `a + b` is the sum of their checksums.
 proof fn lemma_checksum_add(a: Seq<u8>, b: Seq<u8>)
     ensures

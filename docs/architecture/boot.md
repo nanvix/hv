@@ -35,7 +35,7 @@ sequenceDiagram
     Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
-    Note over B: own stack, GDT, TSS, and IDT<br/>serial console and log ring
+    Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
@@ -150,9 +150,9 @@ physical placement from its addresses. The linker layout itself is part of the [
 
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
-whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts the serial
-console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
-hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
+(serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
+live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.
