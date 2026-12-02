@@ -27,7 +27,8 @@ Each scenario is defined in `tests/scenarios/<name>.toml`: the QEMU arguments, t
 timeout, and the expected exit code. `cargo xtask qemu <name>` builds the ESP image, attaches the root disk, runs
 QEMU (with WHPX, or with TCG for a scenario that doesn't need VT-x), captures both serial ports (hv on COM1, the
 root on COM2), and maps the result to pass or fail. A test ends a run by writing a value to the `isa-debug-exit`
-port, and QEMU exits with `(value << 1) | 1`.
+port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on purpose, such as an invalid-opcode
+fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
 OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
