@@ -23,7 +23,8 @@ All of them need root.
 
 ## Manifests
 
-A manifest is a TOML file. Unknown keys are errors, and paths are absolute.
+A manifest is a TOML file. Unknown keys are errors, and paths are absolute. OpenVMM reads disk and firmware
+paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -36,7 +37,7 @@ A manifest is a TOML file. Unknown keys are errors, and paths are absolute.
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
-| `[boot] firmware` | OpenVMM's | `uefi`: the UEFI firmware |
+| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build |
 | `[boot] image` | Required | `flat`: the payload |
 | `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
 | `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |
@@ -74,8 +75,9 @@ image = "/usr/lib/hv/payloads/hello.bin"
 
 `hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
 OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB --com1 stderr`,
-then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi` with `firmware=<firmware>`, then
-`--disk file:<path>[,ro]` for each disk, `--net <backend>` for each NIC, and `args`.
+then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware>`, then `--disk file:<path>[,ro]`
+for each disk, `--net <backend>` for each NIC, and `args`. Disks and NICs are VMBus devices, which need OpenVMM's
+HV#1 interface: UEFI boots enable it, and `hvctl` adds `--hv` to a direct boot that has any, unless `args` does.
 
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's
