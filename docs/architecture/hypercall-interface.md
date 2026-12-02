@@ -139,7 +139,7 @@ sequenceDiagram
     participant D as hvdrv
     participant H as hv
     D->>H: UnmapGpaPages over each range pinned for the child (rep calls)
-    Note over H: the acknowledged shootdown; the frames return to Root
+    Note over H: the acknowledged shootdown,<br/>and the frames return to Root
     D->>H: DeleteVp, for each of the child's VPs (each idle)
     D->>H: DeletePartition, now that the child is empty
     Note over H: the child's remaining metadata frees into the pool
