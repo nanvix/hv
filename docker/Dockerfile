@@ -12,10 +12,11 @@ ARG BINDGEN_CLI
 ARG RUSTUP
 ARG RUSTUP_INIT_SHA256
 ARG RUST_TOOLCHAIN
+ARG OPENVMM_RUST_TOOLCHAIN
 
 # The kernel's Rust toolchain (version-locked: kernel-hv and out-of-tree Rust
 # modules must use the identical rustc and bindgen), the kernel-hv
-# BuildRequires, and the image tooling.
+# BuildRequires, the image tooling, and OpenVMM's build dependencies.
 RUN dnf5 -y install --setopt=install_weak_deps=False \
         "rust-${KERNEL_RUST}" "rust-src-${KERNEL_RUST}" "cargo-${KERNEL_RUST}" \
         "rustfmt-${KERNEL_RUST}" "clippy-${KERNEL_RUST}" "bindgen-cli-${BINDGEN_CLI}" \
@@ -27,6 +28,7 @@ RUN dnf5 -y install --setopt=install_weak_deps=False \
         perl-interpreter pesign python3 python3-devel python3-pyyaml \
         redhat-rpm-config rpm-build tar which xz zstd \
         busybox cpio createrepo_c dosfstools e2fsprogs jq mtools util-linux \
+        pkgconf-pkg-config protobuf-compiler protobuf-devel \
     && dnf5 versionlock add rust rust-std-static rust-src cargo rustfmt clippy \
         bindgen-cli clang clang-libs llvm llvm-libs lld \
     && dnf5 clean all
@@ -49,3 +51,10 @@ RUN curl -fsSLo /tmp/rustup-init \
     && rustc --version | grep -F "rustc ${KERNEL_RUST} " \
     && bindgen --version | grep -F "bindgen ${BINDGEN_CLI}" \
     && rustup run "${RUST_TOOLCHAIN}" rustc --version | grep -F "rustc ${RUST_TOOLCHAIN} "
+
+# OpenVMM pins its own toolchain ([openvmm] in tools/versions.toml), and it builds
+# with the distribution's protoc and OpenSSL, as upstream's distribution build does.
+ENV PROTOC=/usr/bin/protoc OPENSSL_NO_VENDOR=1
+RUN rustup toolchain install "${OPENVMM_RUST_TOOLCHAIN}" --profile minimal \
+    && rustup run "${OPENVMM_RUST_TOOLCHAIN}" rustc --version \
+        | grep -F "rustc ${OPENVMM_RUST_TOOLCHAIN} "
