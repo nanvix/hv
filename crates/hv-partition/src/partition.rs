@@ -35,7 +35,7 @@ use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, pends, pool_moves};
+use spec::{abi_properties, map_refused, pends, pool_moves, root_ram};
 
 pub mod memory;
 pub mod pool;

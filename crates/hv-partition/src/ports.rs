@@ -231,6 +231,16 @@ pub trait AddressSpace: Sized {
             },
     ;
 
+    /// Whether any guest frame of the large page from guest frame `gfn` on is mapped.
+    fn maps_any(&self, gfn: u64) -> (r: bool)
+        requires
+            self.wf(),
+            gfn % LARGE_PAGE == 0,
+        ensures
+            r == exists|g: nat|
+                spec::large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g),
+    ;
+
     /// Maps the large page of child `p` from guest frame `gfn` on, none of whose guest frames is
     /// mapped, to the frames from `frame` on with rights `rights`, which are readable, as one
     /// whole: a 2 MiB leaf, or a table of 512 4 KiB entries (`LARGE_PAGE`). Both are multiples of

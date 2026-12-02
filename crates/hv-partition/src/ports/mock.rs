@@ -93,6 +93,11 @@ impl AddressSpace for Space {
         self.large.contains(&base).then_some(base)
     }
 
+    fn maps_any(&self, gfn: u64) -> bool {
+        assert!(gfn.is_multiple_of(LARGE_PAGE));
+        Self::run(gfn).any(|g| self.translations.contains_key(&g))
+    }
+
     fn map_large(
         &mut self,
         frames: &mut Frames,
