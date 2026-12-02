@@ -375,6 +375,21 @@ pub trait Vps: Sized {
     /// The host's TSC, now.
     fn tsc(&self) -> u64;
 
+    /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
+    /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
+    /// still, would in the VP's state: the walk's result code (hv-abi's `TranslateResult`) and, if
+    /// it succeeds, the guest-physical page. The walk reads the VP's guest page tables through the
+    /// child's EPT and changes nothing, not even their accessed and dirty bits.
+    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            flags < 16,
+    ;
+
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
     fn set_tsc_offset(&mut self, p: u16, offset: u64)
         requires

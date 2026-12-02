@@ -582,6 +582,96 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
     }
 
+    /// TranslateGva: translates guest-virtual page `gva_page` as an access with the checks `flags`
+    /// by VP `index` of child `p` would in the VP's state: the walk's result, hv-abi's
+    /// `TranslateResult`, and the guest-physical page if it succeeds. The walk reads the VP's guest
+    /// page tables and changes nothing, so a failed walk is still a successful call. The call holds
+    /// a finalized child's VP while it walks, and fails if a dispatch runs it; it takes effect in
+    /// `r.1`, where the VP is as the hold found it. The decoding refuses the reserved flags, the
+    /// accessed and dirty update's among them (an owner decision).
+    pub fn translate_gva(
+        &mut self,
+        p: u64,
+        index: u32,
+        gva_page: u64,
+        flags: u64,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(u32, u64), Error>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            flags < 16,
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let call = Call::TranslateGva { vp: v, gva: gva_page as nat };
+                match r.0 {
+                    Ok(_) => {
+                        &&& refreshed(pre@, r.1@, v)
+                        &&& inv(r.1@)
+                        &&& valid(r.1@, call)
+                    },
+                    Err(e) => {
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
+                                && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
+                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        let slot = i as u16;
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(slot, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+        }
+        let ghost before = *self;
+        let held = match self.child_at(i).phase {
+            Phase::Setup => false,
+            Phase::Finalized => {
+                if self.vps.hold(slot, index).is_err() {
+                    proof {
+                        assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
+                            if q != p {
+                            }
+                        }
+                        proofs::lemma_kept(before, *self, pre@);
+                    }
+                    return (Err(Error::Invalid(Reason::VpState)), pre);
+                }
+                true
+            },
+        };
+        let result = self.vps.translate(slot, index, gva_page, flags);
+        if held {
+            self.vps.release();
+        }
+        let ghost lin = pre@.with_vp(v, self.vps.vps(p as nat)[index as nat]);
+        proof {
+            if held {
+                proofs::lemma_refreshed(before, *self, pre@, v);
+            } else {
+                proofs::lemma_unrefreshed(pre@, v);
+                assert(self.vps.vps(p as nat)[index as nat] == pre@.vp(v));
+            }
+            assert(lin.partitions[p as nat] == self.child_view(p as nat));
+        }
+        (Ok(result), Ghost(lin))
+    }
+
     /// Whether root frame `frame` can be in a new VP's run page: the root's RAM, not shared, and no
     /// VP's run page.
     fn run_page_frame(&self, frame: u64) -> (r: Result<(), Reason>)
