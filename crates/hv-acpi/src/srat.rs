@@ -76,7 +76,8 @@ impl<'a> Srat<'a> {
     }
 }
 
-/// An affinity structure (ACPI 6.5 §5.2.16.1 to §5.2.16.3).
+/// An affinity structure (ACPI 6.5 §5.2.16.1 to §5.2.16.3). In a revision-1 SRAT, proximity domains
+/// are 8 bits wide, and the bytes that later revisions use for bits 31:8 are reserved and ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SratEntry {
     /// Type 0.
@@ -138,15 +139,23 @@ impl<'a> EntryKind<'a> for SratKind {
         let s = start;
         match t[s] {
             0 => SratEntry::LocalApicAffinity {
-                proximity_domain: (t[s + 2] as u32) | ((t[s + 9] as u32) << 8) | ((t[s + 10] as u32)
-                    << 16) | ((t[s + 11] as u32) << 24),
+                proximity_domain: if t[8] >= 2 {
+                    (t[s + 2] as u32) | ((t[s + 9] as u32) << 8) | ((t[s + 10] as u32) << 16) | ((
+                    t[s + 11] as u32) << 24)
+                } else {
+                    t[s + 2] as u32
+                },
                 apic_id: t[s + 3],
                 flags: read_u32(t, s + 4),
                 sapic_eid: t[s + 8],
                 clock_domain: read_u32(t, s + 12),
             },
             1 => SratEntry::MemoryAffinity {
-                proximity_domain: read_u32(t, s + 2),
+                proximity_domain: if t[8] >= 2 {
+                    read_u32(t, s + 2)
+                } else {
+                    t[s + 2] as u32
+                },
                 base: read_u64(t, s + 8),
                 length: read_u64(t, s + 16),
                 flags: read_u32(t, s + 28),
