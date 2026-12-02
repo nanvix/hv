@@ -213,7 +213,7 @@ What the requirements mean here:
 |---|---|
 | rustup / cargo | Installed. Default `stable` is 1.98.0. Also installed: 1.89, 1.93, 1.95.0, 1.97.1, 1.98.1, 1.99.1, **1.100.0** (the Verus pin), nightly-2026-07-09, nightly-2026-09-26. Targets on `stable`: x86_64-unknown-none, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-*. **Missing:** `x86_64-unknown-uefi`; the targets on 1.100.0 weren't checked. *2026-12-01: `x86_64-unknown-none` and `x86_64-unknown-uefi` installed on 1.100.0* |
 | Verus, Z3, verusfmt | *2026-12-01:* Verus `0.2026.11.29.f823b28` with Z3 4.16.0, and verusfmt 0.7.4, under `%LOCALAPPDATA%\hv\tools\` (`docs/dev-setup.md`) |
-| QEMU | *2026-12-01:* 11.1.0 under `%LOCALAPPDATA%\hv\tools\qemu\`; an 11.2 build is preferred once its installer is published |
+| QEMU | *2026-12-01:* 11.2.0-rc0 (version 11.1.90), with 11.1.0 as the fallback, under `%LOCALAPPDATA%\hv\tools\qemu\` (§7.2) |
 | Windows Hypervisor Platform | *2026-12-01: functional.* `WHvGetCapability` reports the hypervisor present and `NestedVirtSupport=1`; `Win32_OptionalFeature` misreports the feature as disabled |
 | Docker Desktop | 29.7.2, Linux engine on WSL2 (kernel 6.18.58.1-microsoft-standard-WSL2), 20 CPUs, about 31 GiB (`.wslconfig`: memory 32 GiB, default VHD 256 GiB). *2026-12-01:* privileged containers can use loop devices |
 | git, gh, Python | git, an authenticated `gh` CLI, Python 3.14 |
@@ -746,23 +746,26 @@ the source of truth.
 | Component | Pin | Notes |
 |---|---|---|
 | Verus | `0.2026.11.29.f823b28` (latest release, 2026-11-30) | Assets include `x86-win`, `x86-linux`, `arm64-*`. A rolling pre-release `0.2026.12.01.c564829` also exists |
+| verusfmt | **0.7.4** | The latest release; it ships Windows and Linux binaries |
 | Rust for hv, hvloader, xtask, root user-space tools | **1.100.0** | `rust-toolchain.toml` at that Verus release tag; already installed locally |
 | Rust for `hvdrv` and `kernel-hv` | **1.94.1** + matching `rust-src` and `bindgen-cli`; LLVM/clang 21 | From the Azure Linux 4 kernel config. Kernel and module must use the identical toolchain |
-| QEMU for Windows | 11.2 (rc or final) preferred; 11.1.0 acceptable to start | §7.4 |
+| QEMU for Windows | **11.2.0-rc0**: installer `20261201`, version 11.1.90 (`v11.2.0-rc0-12131-gc96bb3027c-dirty`), plus four files from 11.1.0 that it lacks or breaks: `SDL2.dll`, the OpenSSL 3 DLLs, and `share\edk2-i386-vars.fd`. Fallback: **11.1.0** (installer `20260811`) | Pin the first complete 11.2 installer once it ships, and drop the copied files. 11.1.0 boots OVMF only with `-cpu host,-vmx`, so xtask refuses VT-x scenarios on it (§7.4) |
 | Azure Linux build container | `mcr.microsoft.com/azurelinux/core:4-2026113001` (floating tag: `:4`) | The `azurelinux/base/core` repository only has 3.0 tags |
 | Azure Linux base VM image | `mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001` | OCI artifact used as the Image Customizer input; how to fetch it is still to be verified |
 | Image Customizer | `mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3` | Itself built on Azure Linux 3.0; whether it accepts Azure Linux 4 input is still to be verified |
 | Azure Linux kernel | 6.18 LTS; exact version taken from the Azure Linux 4 repo at build time | Config at `specs/k/kernel/6.18-x86_64-azl.config` in `microsoft/azurelinux` |
-| OpenVMM | Pin a commit when forking | Use the fork's own `rust-toolchain.toml` for OpenVMM builds |
+| OpenVMM | `nanvix/openvmm` `hv/main` at a pinned commit (the submodule) | Rust **1.97.1**, from flowey's `flowey_lib_hvlite/src/cfg_rustup_version.rs`: OpenVMM has no `rust-toolchain.toml`. Builds also need `protobuf-compiler` and `protobuf-devel`, `PROTOC`, and `OPENSSL_NO_VENDOR=1` |
 
 ### 7.3 Linux-side builds (Docker)
 - **Commands:** `cargo xtask rpms`, `cargo xtask images`, and `cargo xtask openvmm` run in `docker/`'s image,
   which is based on `mcr.microsoft.com/azurelinux/core:4-2026113001`.
 - **Packages (dnf5):** rpm-build, the kernel build dependencies, clang/LLVM 21 and lld, bindgen-cli, and rustc
   1.94.1 with `rust-src`. Prefer Azure Linux packages; fall back to rustup-installed 1.94.1 with `rust-src`, plus
-  `cargo install bindgen-cli --locked`.
+  `cargo install bindgen-cli --locked`. *2026-12-01:* the Azure Linux 4 repositories have them all, and the build
+  image version-locks them (`docker/Dockerfile`).
 - **Additional rustup toolchains:** 1.100.0 (`x86_64-unknown-linux-gnu`) for `libhv`/`hvctl`/`hv-testvmm`, and
-  whatever OpenVMM pins.
+  OpenVMM's 1.97.1 (§7.2), which builds `virt_hv` and the `libhv` it links: `libhv` builds with both
+  (decided 2026-12-01).
 - **Outputs:** the `kernel-hv` / `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv` RPMs go into a
   local repo.
 - **`kernel-hv` packaging:** rebuild the Azure Linux 4 kernel source RPM with the config overlay. Either rename
@@ -786,30 +789,40 @@ the source of truth.
 ### 7.4 QEMU for Windows (WHPX)
 - **Source:** Stefan Weil's installers (<https://qemu.weilnetz.de/w64/>), built from QEMU master, or a master
   build via MSYS2.
-  - The newest published installer is `qemu-w64-setup-20260811.exe` (11.1.0).
-  - A `20261130` build was being uploaded on 2026-12-01; QEMU master is 11.1.92, that is 11.2.0-rc2.
+  - *2026-12-01:* the newest installer, `qemu-w64-setup-20261201.exe` (11.2.0-rc0, version 11.1.90), is
+    incomplete. Its `SDL2.dll` is the sdl2-compat shim without `SDL3.dll`, two of its libraries import OpenSSL 3
+    DLLs that it doesn't ship, and `share\edk2-i386-vars.fd` is missing. The pin copies those files from the
+    `20260811` installer (11.1.0); `20261130` has only an empty `.sha512`.
 - **11.1.0 already has** the nested-virtualization enablement and the VMX capability MSR plumbing (checked in
   `target/i386/whpx/whpx-all.c` at `v11.1.0`).
 - **11.2 adds:**
+  - the fix for OVMF's `IA32_FEATURE_CONTROL` write (`32452bac6d`, 2026-08-12). On 11.1.0, QEMU hands OVMF the
+    value 0x5 through fw_cfg (`etc/msr_feature_control`), OVMF writes it on every CPU, and Hyper-V raises #GP
+    because the MSR is already locked, so OVMF hangs in PEI whenever CPUID shows VMX;
   - WHPX processor-reset handling (`6275714a72`, 2026-08-18);
   - the VMX capability-MSR feature-word fix (`dbad633420`, 2026-09-28). It affected QEMU's CPU model and
     warnings, not what the guest reads;
   - the CPUID[0xD] dynamic-EBX fix (`b63d6420ad`, 2026-10-16), which affects XSAVE sizes;
   - fallbacks for legacy Windows hosts (`1438ae570d`, `1e682edf3f`).
 
-  So **prefer 11.2**.
+  So **11.1.0 isn't acceptable with VMX visible**. It boots OVMF only with `-cpu host,-vmx`, which clears the
+  CPUID VMX bit that hv's VMX discovery checks, so VT-x work needs 11.2 (§7.2).
 - **When nested virtualization turns on:** QEMU sets the WHP partition property `NestedVirtualization` only if
   the in-kernel irqchip (Hyper-V's APIC) is in use and Hyper-V reports `ProcessorFeatures.Bank1.NestedVirtSupport`.
   - If setting the property fails, initialization aborts with "WHPX: Failed to enable nested virtualization,
     hr=…". A third party reported `hr=0x80370302` on a Meteor Lake laptop running Windows 11 23H2.
   - Don't set `kernel-irqchip` manually: QEMU's docs call it a debugging option, and Windows 11 defaults to the
-    in-kernel APIC.
-- **VMX capabilities:** the guest (hv) reads the VMX capability MSRs from Hyper-V, not from QEMU.
+    in-kernel APIC. The probe confirmed that nesting **requires the in-kernel APIC**: with `kernel-irqchip=off`,
+    QEMU doesn't enable nesting, and reading `IA32_VMX_BASIC` raises #GP.
+- **VMX capabilities:** the guest (hv) reads the VMX capability MSRs from Hyper-V, not from QEMU, so they're the
+  same on 11.1.0 and 11.2.
 - **Options and limitations:**
   - `-accel whpx,ssd=off` skips the BTB flush on guest entry and exit, which makes MMIO faster and mitigations
     weaker. That's fine for local tests.
   - QEMU's x86 emulator can't emulate MMX/SSE/AVX accesses to MMIO, so hv and test payloads must use scalar
     MMIO accesses.
+  - `-kernel` boots a PVH ELF directly, without OVMF or hvloader: a quick path for early hv tests
+    (`docs/verification.md`). QEMU's PVH option ROM still runs under its default BIOS.
 - **Illustrative command** (`cargo xtask qemu` generates it; the probe fixes the exact flags):
 
 ```powershell
@@ -825,7 +838,7 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
 
   Notes on the command:
   - `ovmf-vars.fd` is a per-run copy of `edk2-i386-vars.fd`.
-  - Use `-cpu host`, or `max` if `host` is unavailable under WHPX; the probe decides.
+  - `-cpu host` and `-cpu max` behave the same under WHPX, so use `host`. On 11.1.0, xtask uses `host,-vmx`.
   - Put `-device intel-iommu` before the other PCI devices.
   - `isa-debug-exit` makes QEMU exit with code `(value << 1) | 1`, which xtask maps to pass or fail.
   - xtask builds the ESP image with the `fatfs` crate, holding `\EFI\BOOT\BOOTX64.EFI` (= hvloader), `hv.elf`,
@@ -834,9 +847,7 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
 
 ### 7.5 Nesting depth and the M0 hard gate
 - The chain is Hyper-V (L0) → QEMU/WHPX running hv (L1) → partitions (L2). The root and the children are both L2.
-- Expect EPT, VPID, unrestricted guest, and MSR bitmaps. APICv, posted interrupts, VMCS shadowing, the preemption
-  timer, and wait-for-SIPI are unknown under nesting, as is `intel-iommu` under WHPX. Hyper-V's *enlightened VMCS*
-  is an optional later speedup for running hv nested.
+- Hyper-V's *enlightened VMCS* (L1 is offered version 1) is an optional later speedup for running hv nested.
 - **Hard gate (`nested-vmx-probe`):** before M2 starts, a throwaway probe must show the following:
   - Hyper-V reports nested virtualization support, and the VMX capability MSRs read back;
   - VMXON and a real VM entry, using EPT;
@@ -846,9 +857,33 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
   - guest reset;
   - a multi-vCPU L2 payload.
 - If anything essential fails, set up a bare-metal Linux KVM runner and record each fallback.
+- **Result (2026-12-01): GO for M2** (`docs/nested-probe.md`; the probe is reference code on the `probe/nested-vmx`
+  branch). The bare-metal KVM runner isn't needed.
+  - **Passed:** nested support, with readable VMX capability MSRs; VMXON; EPT with unrestricted guest; INVEPT and
+    INVVPID; external-interrupt and NMI exits, including cross-CPU NMIs; MSR and I/O bitmaps; `intel-iommu` DMA
+    remapping, with a blocked DMA that faults; guest reset, with the caveats below; VMCS migration between CPUs;
+    4 vCPUs running L2 at once.
+  - **Mandatory fallbacks under nesting:**
+    - no VMX preemption timer: hv needs another way to bound guest time;
+    - no wait-for-SIPI activity state, and an INIT IPI to a CPU that runs L2 is dropped: hv parks APs and
+      intercepts the root's ICR writes, re-INIT included (§4.2);
+    - HLT, MWAIT, and MONITOR exiting are forced on: hv resumes the root in the HLT activity state and hides
+      MONITOR and MWAIT from its CPUID (§4.3);
+    - no APIC virtualization or posted interrupts; no VMCS shadowing, PML, VMFUNC, monitor trap flag, or
+      PAUSE-loop exiting; no WBINVD exiting, so WBINVD can't be intercepted; no CR3-target values; and EPT
+      paging structures must be write-back;
+    - an L1 triple fault hangs QEMU, so hv's panic path resets explicitly (port 0xcf9, or `isa-debug-exit`), and
+      xtask keeps its timeouts;
+    - QEMU's DMAR lists explicit device scopes (no INCLUDE_PCI_ALL), its VT-d keeps one fault record, and
+      interrupt remapping isn't available under WHPX (no split irqchip).
+  - QEMU hides the hybrid P/E-core topology, so CPUID normalization (§3.3) can only be tested on bare metal.
 
-### 7.6 AMD and TCG
+### 7.6 TCG, CI, and AMD
 - QEMU's software emulator (TCG) can't emulate VT-x.
+- **CI runs the scenarios that don't need VT-x under TCG** on hosted runners, starting with `boot-smoke`; those
+  that need VT-x run locally under WHPX (`docs/ci.md`). The KVM evaluation on 24 hosted runners (2026-12-01):
+  all of them expose KVM with nested virtualization, but 3 in 4 are AMD, and OVMF hung in 33 of 172 KVM boots
+  (about 1 in 5). All 52 TCG boots passed, and just as fast (about 1.4 s each).
 - Once the SVM backend exists, hosted CI runners can *probably* run QEMU TCG with `+svm` and nested paging. Prove
   that with its own probe before CI depends on it.
 
@@ -865,9 +900,10 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
 - Every verified crate must pass in CI, and `trust-report` must not grow without review.
 
 ### 8.2 QEMU scenarios
-Scenarios run with `cargo xtask qemu <name>`, natively on Windows with QEMU/WHPX against Docker-built images. Each
-one is defined in `tests/scenarios/<name>.toml`: QEMU arguments, expected serial markers, a timeout, and an
-expected `isa-debug-exit` code.
+Scenarios run with `cargo xtask qemu <name>`, natively on Windows with QEMU/WHPX against Docker-built images. The
+ones that don't need VT-x also run in CI under TCG (§7.6); a PR that affects a VT-x scenario runs it locally and
+reports the result under "How verified". Each one is defined in `tests/scenarios/<name>.toml`: QEMU arguments,
+expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
@@ -1076,7 +1112,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - pass/fail per item;
   - a go/no-go decision for M2, with the list of required fallbacks.
 
-  If anything essential fails, a bare-metal Linux KVM runner is planned before M2.
+  If anything essential fails, a bare-metal Linux KVM runner is planned before M2. *2026-12-01:* GO, and no runner
+  is needed (§7.5).
 
 #### `design-docs` — Writing architecture and threat-model docs
 - **Depends on:** `repo-scaffold`
@@ -1117,7 +1154,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
       change, and nightly.
   - No self-hosted runner (decision 2026-12-01): QEMU/WHPX scenarios run locally through `cargo xtask qemu`.
-    Evaluate whether hosted Linux runners with KVM can run the scenarios that don't need VT-x.
+    Evaluate whether hosted Linux runners with KVM can run the scenarios that don't need VT-x. *Done
+    2026-12-01:* KVM hangs OVMF too often, so CI runs them under TCG (§7.6).
 - **Done when:**
   - The PR workflow is green.
   - The Linux-artifact job runs once `azurelinux-images` lands.
@@ -1504,7 +1542,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Depends on:** `child-tests`
 - **Work:** a verified vLAPIC inside hv:
   - x2APIC and xAPIC modes, using APIC-access page and APIC-write exits, with a verified MOV-decoder fallback;
-  - TSC-deadline timers on the VMX preemption timer;
+  - TSC-deadline timers on the VMX preemption timer, with another path where nested VMX lacks it (§7.5);
   - IPIs, including INIT/SIPI;
   - priorities, TPR, and EOI;
   - APICv and posted interrupts when available;
@@ -1622,10 +1660,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **WHPX nested VT-x is new (2026 QEMU work)** and may have gaps: APICv, VMCS shadowing, the preemption timer,
   `intel-iommu` under WHPX, reset handling. Mitigations: pin a known-good QEMU build, run the M0 probe gate, keep
   fallbacks (no APICv, an x2APIC ICR intercept), and use a bare-metal Linux KVM host if something essential is
-  missing.
+  missing. *2026-12-01:* the gate passed; the gaps and their fallbacks are in §7.5.
 - **QEMU build availability.** The newest Windows installer (11.1.0) predates the WHPX reset handling and the
   CPUID[0xD] fix. Mitigations: use the 11.2 build (installer `20261130` or later) or build master with MSYS2,
-  and record the choice in `tools/versions.toml`.
+  and record the choice in `tools/versions.toml`. *2026-12-01:* the only 11.2 installer is incomplete, so the pin
+  adds four files from 11.1.0 (§7.2) until a complete one ships.
 - **Docker on Windows:** NTFS bind mounts are slow. Mitigation: keep kernel trees and build directories in named
   volumes; only artifacts cross over to Windows.
 - **Image Customizer and Azure Linux 4:** Image Customizer 1.7.0-3 is built on Azure Linux 3.0, so Azure Linux 4
