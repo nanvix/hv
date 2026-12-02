@@ -431,6 +431,7 @@ header: the VP index, the instruction length, the access type, the execution sta
 In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it doesn't offload it:
 
 - hv forwards every VMCALL from a child and the synthetic MSRs (`4000_0000h` and up) to the VMM.
+  hv's own calls (§6) use the same TLFS convention, but only the root makes them.
   `hv1_emulator` (`vm/hv1/hv1_emulator`) implements the guest OS ID, the hypercall page, the VP
   index, the reference counter, the reference TSC page, the TSC frequency MSR, the VP assist page
   (with lazy EOI), and the SynIC MSRs and synthetic timers. The hypercall page it writes contains a
@@ -493,7 +494,7 @@ read-only.
 
 What OpenVMM needs from hv:
 1. Exit messages and a register page in the TLFS layouts, and TLFS register names for
-   `Get/SetVpRegisters`.
+   `Get/SetVpRegisters` (owner decision, §2).
 2. A two-page run page per VP, with `immediate_exit`, interrupt and NMI injection, and window
    requests.
 3. A dispatch in hvdrv that returns `-EINTR` on `immediate_exit` or a pending signal, and loops
@@ -506,6 +507,9 @@ What OpenVMM needs from hv:
 7. In stage A, forwarding of APIC MMIO, `IA32_APIC_BASE`, the x2APIC MSRs, the synthetic MSRs,
    VMCALL, and HLT; in stage B, hv's vLAPIC and `AssertVirtualInterrupt`.
 8. The TSC frequency and a per-partition TSC offset, for reference time.
+
+The calling convention is fixed as well (owner decision, §6): the TLFS control word, with
+time-bounded rep calls that continue when the root executes the same `VMCALL` again.
 
 Costs to expect in stage A: an IPI takes an MSR exit on the sender and a kick to the target; a
 wakeup from HLT costs one cancelled dispatch; every exit copies about 400 bytes of registers into
