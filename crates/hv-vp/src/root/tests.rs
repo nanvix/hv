@@ -67,6 +67,8 @@ impl ControlBlock for Block {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
 }
 
 /// A CPU that answers CPUID with all ones and records what hv does on the root's behalf.

@@ -73,6 +73,8 @@ pub struct Block {
     /// The CPU on which the block is active.
     pub cpu: Option<u32>,
     pub launched: bool,
+    /// The block holds a child's VP.
+    child: bool,
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     shadow: bool,
@@ -85,6 +87,8 @@ pub struct Block {
     cr0_owned: Owned,
     cr4_owned: Owned,
     timer: Option<u64>,
+    /// The guest's TSC offset, which every new block starts at 0.
+    pub tsc_offset: u64,
     nested_root: u64,
     vp_tag: u64,
     /// The activity in which each entry found the block.
@@ -94,14 +98,15 @@ pub struct Block {
 }
 
 impl Block {
-    /// A block at `id` for a VP with tag 1, active and with IF set, which runs with `intercepts`.
-    /// Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
+    /// A root VP's block at `id`, for a VP with tag 1, active and with IF set, which runs with
+    /// `intercepts`. Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
     pub fn new(id: u64, intercepts: Intercepts) -> Self {
         let unowned = Owned { mask: 0, shadow: 0 };
         Self {
             id,
             cpu: None,
             launched: false,
+            child: false,
             regs: vec![(Reg::Rflags, IF | 2)],
             activity: Activity::Active,
             shadow: false,
@@ -114,10 +119,19 @@ impl Block {
             cr0_owned: unowned,
             cr4_owned: unowned,
             timer: None,
+            tsc_offset: 0,
             nested_root: 0,
             vp_tag: 1,
             entered: Vec::new(),
             injected: Vec::new(),
+        }
+    }
+
+    /// A child VP's block, otherwise as `new`.
+    pub fn for_child(id: u64, intercepts: Intercepts) -> Self {
+        Self {
+            child: true,
+            ..Self::new(id, intercepts)
         }
     }
 
@@ -142,13 +156,15 @@ impl Block {
             Exit::Monitor => x.monitor,
             Exit::Pause => x.pause,
             Exit::Wbinvd => x.wbinvd,
+            Exit::Rdpmc => x.rdpmc,
+            Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
@@ -212,6 +228,10 @@ impl ControlBlock for Block {
 
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+    }
+
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.tsc_offset = offset;
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -308,19 +328,30 @@ impl Processor for Cpu {
         assert!(block.valid(), "enter an invalid block");
         assert!(block.activity.enterable(self.caps));
         assert!(self.caps.allows(block.intercepts));
+        assert!(block.intercepts.nmi, "enter a block without NMI exits");
+        assert!(
+            !block.child || block.intercepts.child_safe(),
+            "enter a child's block without the child's intercepts"
+        );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        if run.exit.exit == Exit::Gated {
+            return ExitInfo {
+                interrupted: block.injection.take(),
+                ..run.exit
+            };
+        }
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
         for (r, v) in run.writes {
             block.set_reg(r, v);
-        }
-        if !self.cached.contains(&block.nested_root) {
-            self.cached.push(block.nested_root);
         }
         block.launched = true;
         run.exit

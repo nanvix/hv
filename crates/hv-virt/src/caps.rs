@@ -9,6 +9,8 @@
 
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,8 @@ verus! {
 pub struct Intercepts {
     /// A physical interrupt arrives (VMX: external-interrupt exiting; SVM: the INTR intercept).
     pub external_interrupt: bool,
+    /// An NMI arrives (VMX: NMI exiting, with virtual NMIs; SVM: the NMI intercept). hv owns
+    /// physical NMIs, so every block has it on (`Processor::enter`).
     pub nmi: bool,
     pub hlt: bool,
     pub mwait: bool,
@@ -28,7 +32,21 @@ pub struct Intercepts {
     pub pause: bool,
     /// WBINVD and WBNOINVD.
     pub wbinvd: bool,
+    /// RDPMC (VMX: RDPMC exiting; SVM: the RDPMC intercept), which reads performance counters at
+    /// CPL 0 whatever CR4.PCE says.
+    pub rdpmc: bool,
+    /// Moves to and from CR8 (VMX: CR8-load and CR8-store exiting; SVM: the CR8 read and write
+    /// intercepts). Without them, a guest's CR8 is the CPU's TPR.
+    pub cr8: bool,
+    /// The exceptions that exit, a bit per vector (VMX: the exception bitmap; SVM: the exception
+    /// intercepts). NMIs follow `nmi` instead.
+    pub exceptions: u32,
 }
+
+/// The exceptions that a child's VPs always intercept: #DB (1) and #AC (17). Otherwise a guest can
+/// hang its CPU in an endless delivery of one of them, with no exit (CVE-2015-5307,
+/// CVE-2015-8104), so a child's VMM can't turn them off. hv reflects them into the guest.
+pub const CHILD_EXCEPTIONS: u32 = (1 << 1) | (1 << 17);
 
 impl Intercepts {
     /// Every exit in this set is also in `other`.
@@ -40,6 +58,9 @@ impl Intercepts {
         &&& self.monitor ==> other.monitor
         &&& self.pause ==> other.pause
         &&& self.wbinvd ==> other.wbinvd
+        &&& self.rdpmc ==> other.rdpmc
+        &&& self.cr8 ==> other.cr8
+        &&& self.exceptions & !other.exceptions == 0
     }
 
     #[verifier::when_used_as_spec(spec_within)]
@@ -54,7 +75,57 @@ impl Intercepts {
         let monitor = !self.monitor || other.monitor;
         let pause = !self.pause || other.pause;
         let wbinvd = !self.wbinvd || other.wbinvd;
-        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd
+        let rdpmc = !self.rdpmc || other.rdpmc;
+        let cr8 = !self.cr8 || other.cr8;
+        let exceptions = self.exceptions & !other.exceptions == 0;
+        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd && rdpmc && cr8
+            && exceptions
+    }
+
+    /// A child's VP may run with these intercepts: physical interrupts and NMIs end its runs
+    /// (§4.4, and hv's NMI kicks), #DB and #AC exit, and so does RDPMC, since the PMU is hidden
+    /// from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or sets
+    /// the CPU's TPR, which belongs to the root.
+    pub open spec fn spec_child_safe(self) -> bool {
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+    }
+
+    #[verifier::when_used_as_spec(spec_child_safe)]
+    pub fn child_safe(self) -> (r: bool)
+        ensures
+            r == self.child_safe(),
+    {
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+    }
+
+    /// These intercepts with those that every child needs added: what hv runs a child's VP with,
+    /// whatever the child's VMM asked for.
+    pub fn for_child(self) -> (r: Intercepts)
+        ensures
+            r.child_safe(),
+            self.within(r),
+            r == (Intercepts {
+                external_interrupt: true,
+                nmi: true,
+                rdpmc: true,
+                cr8: true,
+                exceptions: self.exceptions | CHILD_EXCEPTIONS,
+                ..self
+            }),
+    {
+        proof {
+            proofs::lemma_add_child_exceptions(self.exceptions);
+        }
+        Intercepts {
+            external_interrupt: true,
+            nmi: true,
+            rdpmc: true,
+            cr8: true,
+            exceptions: self.exceptions | CHILD_EXCEPTIONS,
+            ..self
+        }
     }
 }
 

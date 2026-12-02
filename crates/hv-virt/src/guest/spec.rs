@@ -31,8 +31,14 @@ pub struct Guest {
     /// The bits of CR0 and CR4 that hv owns. `regs` holds the registers' actual values.
     pub cr0_owned: Owned,
     pub cr4_owned: Owned,
-    /// The guest timer's deadline, in TSC ticks, if hv armed it.
+    /// The guest timer's deadline, in the CPU's TSC ticks (not the guest's), if hv armed it.
     pub timer: Option<u64>,
+    /// What the guest's TSC adds to the CPU's, modulo 2^64 (VMX: TSC offsetting; SVM:
+    /// TSC_OFFSET): RDTSC, RDTSCP, and reads of IA32_TIME_STAMP_COUNTER that don't exit return the
+    /// CPU's TSC plus the offset. A child's offset is its partition's, and the root's is 0. Writes
+    /// aren't offset (VMX: one that doesn't exit sets the CPU's TSC), so a child's filter
+    /// intercepts them.
+    pub tsc_offset: u64,
     /// The physical address of the root of the partition's nested tables, which is also the tag
     /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
     pub nested_root: u64,
@@ -74,8 +80,8 @@ impl Guest {
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
-    /// only where the filter intercepts them, and control-register accesses only to CR8, or to
-    /// CR0 or CR4 while hv owns some of its bits.
+    /// only where the filter intercepts them, and control-register accesses only to CR8 while its
+    /// exits are on, or to CR0 or CR4 while hv owns some of its bits.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -85,13 +91,16 @@ impl Guest {
             Exit::Monitor => self.intercepts.monitor,
             Exit::Pause => self.intercepts.pause,
             Exit::Wbinvd => self.intercepts.wbinvd,
+            Exit::Rdpmc => self.intercepts.rdpmc,
+            Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
+                << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,
             Exit::Msr { msr, write } => (self.filter.msr)(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io_exits(port, size),
             Exit::CrAccess { cr, .. } => {
-                ||| cr == 8
+                ||| cr == 8 && self.intercepts.cr8
                 ||| cr == 0 && self.cr0_owned.mask != 0
                 ||| cr == 4 && self.cr4_owned.mask != 0
             },
@@ -112,6 +121,7 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.cr0_owned == pre.cr0_owned
     &&& post.cr4_owned == pre.cr4_owned
     &&& post.timer == pre.timer
+    &&& post.tsc_offset == pre.tsc_offset
     &&& post.nested_root == pre.nested_root
     &&& post.vp_tag == pre.vp_tag
 }

@@ -9,14 +9,16 @@ use hv_spec::state::{State, Vp};
 
 use crate::guest::Reg;
 use crate::guest::spec::Guest;
+use crate::reflect::DEBUG_CONDITIONS;
 
 use super::*;
 
 verus! {
 
 impl Exit {
-    /// An exit as a backend decodes it: general registers numbered 0 to 15, and port I/O of 1, 2,
-    /// or 4 bytes.
+    /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
+    /// or 4 bytes, and exception vectors below 32. Only #DB and #PF carry a payload, and #DB's
+    /// holds only debug conditions. Only INT1, INT3, and INTO are software exceptions.
     pub open spec fn wf(self) -> bool {
         match self {
             Exit::CrAccess { op, .. } => match op {
@@ -25,6 +27,13 @@ impl Exit {
                 _ => true,
             },
             Exit::PortIo { size, .. } => size == 1 || size == 2 || size == 4,
+            Exit::Exception { vector, error_code, payload, software } => {
+                &&& vector < 32
+                &&& vector == 1 ==> payload & !DEBUG_CONDITIONS == 0
+                &&& vector != 1 && vector != 14 ==> payload == 0
+                &&& software ==> (vector == 1 || vector == 3 || vector == 4) && error_code is None
+                    && payload == 0
+            },
             _ => true,
         }
     }
@@ -38,13 +47,21 @@ impl ExitInfo {
 }
 
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
-/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR, and `insn`
-/// holds the instruction bytes that hv fetched for a child's nested fault. The other exits are no
-/// exit step: a window only leads to injections, hv drops a native INIT, the root's NMIs are
-/// mailbox work, its hypercalls are the dispatcher's steps, and a reset ends the system.
-pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: Seq<u8>) -> Option<
-    model::Exit,
-> {
+/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
+/// `vmm_window` whether a child's window is one that its VMM asked for, and `insn` holds the
+/// instruction bytes that hv fetched for a child's nested fault. A child's entry that the gate held
+/// back returns the CPU to the root as hv's own `Exit::Yield`. The other exits are no exit step: a
+/// window of hv's own only leads to injections, hv drops a native INIT, the root's NMIs and gated
+/// entries are mailbox work, its hypercalls are the dispatcher's steps, and a reset ends the
+/// system.
+pub open spec fn model_exit(
+    e: Exit,
+    g: Guest,
+    root: bool,
+    covered: bool,
+    vmm_window: bool,
+    insn: Seq<u8>,
+) -> Option<model::Exit> {
     match e {
         Exit::Cpuid => Some(
             model::Exit::Cpuid {
@@ -52,6 +69,11 @@ pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: 
                 subleaf: (g.reg(Reg::Gpr(1)) & 0xffff_ffff) as nat,
             },
         ),
+        Exit::InterruptWindow | Exit::NmiWindow => if !root && vmm_window {
+            Some(model::Exit::Deliverable)
+        } else {
+            None
+        },
         Exit::Xsetbv => Some(model::Exit::Xsetbv),
         Exit::CrAccess { .. } => Some(model::Exit::CrAccess),
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
@@ -71,6 +93,7 @@ pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: 
         | Exit::Pause
         | Exit::Invd
         | Exit::Wbinvd
+        | Exit::Rdpmc
         | Exit::Getsec => Some(
             if root {
                 model::Exit::RootIntercept
@@ -119,6 +142,11 @@ pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: 
         } else {
             Some(model::Exit::TripleFault)
         },
+        Exit::Gated => if root {
+            None
+        } else {
+            Some(model::Exit::Yield)
+        },
         _ => None,
     }
 }
@@ -146,7 +174,8 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
 /// about it (`info`): return the CPU to the root, or serve the exit and keep the VP running. A
-/// window, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit step.
+/// window of hv's own, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit
+/// step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,
@@ -178,6 +207,34 @@ pub open spec fn agrees(
         ),
         _ => x is None,
     }
+}
+
+/// The state once hv has handled exit `x` of the VP that `cpu` runs, which keeps running:
+/// hv-spec's step for `x` (`served`), or none for a window of hv's own, as `agrees` has it for
+/// `Handle` and `Deliver`.
+pub open spec fn after_handled(
+    s: State,
+    cpu: CpuId,
+    x: Option<model::Exit>,
+    info: model::ExitInfo,
+) -> State {
+    match x {
+        Some(step) => served(s, cpu, step, info),
+        None => s,
+    }
+}
+
+/// The state once hv has handled exit `x` of the child that `cpu` runs and then returned the CPU
+/// to the root on its own: hv-spec's `Exit::Yield`, with the same `info`. hv does so after it
+/// reflects an exception whose exit interrupted a delivery (`reflect::reflection`'s `to_root`),
+/// and after `HANDLED_LIMIT` exits in a row that it handled itself.
+pub open spec fn yielded(
+    s: State,
+    cpu: CpuId,
+    x: Option<model::Exit>,
+    info: model::ExitInfo,
+) -> State {
+    model::to_root(after_handled(s, cpu, x, info), cpu, model::Exit::Yield, info)
 }
 
 } // verus!
