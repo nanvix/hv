@@ -7,8 +7,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
-  layout, and the components listed below.
+  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
+  hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -32,14 +32,23 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
-it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
+of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
+drivers.
 
 ### Assembly entry, exit, and trampolines
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §28.5 and §32.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
+
+### hv wiring
+
+Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
+exception dispatch, and the boot sequence that composes the verified components.
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
 
 ### Instruction wrappers
 
@@ -115,6 +124,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 | `hv_hwspec::vmx::entry` | `crates/hv-hwspec/src/vmx/entry.rs` | `vm_entry_checks_pass`, the VM-entry checks as a whole, which T8 is stated with, for VM entries in 64-bit mode at CPL 0 outside SMM and SEAM, without blocking by MOV SS, and with a current VMCS that isn't a shadow VMCS. Assumed sound in one direction: such a VMCS that passes the modeled checks passes the hardware's | Review against SDM Vol. 3C §29.1 to §29.3 |
 | `hv_hwspec::apic` | `crates/hv-hwspec/src/apic.rs` | x2APIC IPIs: the ICR fields and reserved bits, the delivery modes, which local APICs an IPI addresses, and what an accepted IPI does in VMX root and non-root operation, including blocking by NMI and virtual NMIs. xAPIC mode, lowest-priority delivery, and SMIs are left out. The model keeps the architectural INIT VM exit; under the nested VT-x setup that docs/nested-probe.md tested (QEMU with WHPX), INIT IPIs to a CPU that runs a guest were dropped instead, so hv doesn't rely on INIT exits there, a limitation of that deployment | Review against SDM Vol. 3A §13.6, §13.12.1.3, §13.12.9, and §13.12.10, and Vol. 3C §26.8, §28.2, and Tables 27-3 and 27-5 |
 | `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
+| `hv_hwspec::init` | `crates/hv-hwspec/src/init.rs` | The processor state after INIT and after a SIPI: the value that INIT gives each register or that it keeps, with the LDTR and TR attribute types, MPX's BNDCSR state component, the shadow-stack pointer, and the CET MSRs left open, since the SDM doesn't give them; that an AP waits for a SIPI after INIT and the BSP doesn't; and the real-mode start (CS and RIP) that a SIPI gives. The local APIC's registers after INIT aren't modeled | Review against SDM Vol. 3A §12.1, Table 12-1 row by row, §11.4, §13.4.7.3, and §13.12.5.1; `init::proofs` shows that INIT is idempotent and overwrites what a SIPI sets |
 
 ### Linker layout
 

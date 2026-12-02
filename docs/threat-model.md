@@ -103,6 +103,7 @@ flowchart LR
 | Malformed hypercall or exit inputs | Verified dispatcher and handlers; inputs copied in once | T7, T9; fuzzing; `isolation-negative` |
 | Crafted state breaks VM entry | A typed VMCS shadow, checked against the modeled entry checks | T8 |
 | A child crashes or stalls hv | Panic freedom; any physical interrupt ends a child's dispatch | T9; `child-tests` |
+| A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv | Verified exit handlers |
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions | IBPB, VERW where needed, RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
@@ -113,8 +114,8 @@ flowchart LR
 ## Residual risks and known limitations
 
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
-  CPU. hv treats an NMI that no mailbox explains as the root's, and an INIT reaches the INIT/SIPI state machine, so
-  this threatens the root's availability, not hv's memory.
+  CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
+  and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
