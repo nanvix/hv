@@ -19,12 +19,17 @@ pub struct Scenario {
     pub debug_exit: u8,
     pub smp: Option<u32>,
     pub memory_mib: Option<u32>,
+    /// Cargo features to build hv with, such as a test hook.
+    #[serde(default)]
+    pub hv_features: Vec<String>,
     #[serde(default)]
     pub qemu_args: Vec<String>,
     #[serde(default)]
     pub esp: Esp,
     /// A bare-metal package that QEMU boots directly, instead of firmware and an ESP.
     pub kernel: Option<Kernel>,
+    /// The root partition's disk, whose kernel hv boots from the ESP.
+    pub root: Option<Root>,
     #[serde(default)]
     pub serial: Serial,
 }
@@ -67,6 +72,20 @@ pub struct Kernel {
     pub initrd: Option<String>,
 }
 
+/// A root disk, as `cargo xtask images` builds it: QEMU attaches it, and hv boots its kernel and
+/// initramfs, which the image build copied out of it, with its command line.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    /// The disk image, relative to the repository root.
+    pub disk: String,
+    /// The directory with the disk's `vmlinuz`, `initramfs.img`, and `cmdline`, relative to the
+    /// repository root.
+    pub boot: String,
+    /// Arguments that follow the disk's command line.
+    pub cmdline: Option<String>,
+}
+
 impl Scenario {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
@@ -74,8 +93,10 @@ impl Scenario {
         Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
     }
 
+    /// Parses and checks a scenario, with its hv features sorted and deduplicated, so that equal
+    /// sets build hv the same way.
     fn parse(text: &str) -> Result<Self> {
-        let scenario: Self = toml::from_str(text)?;
+        let mut scenario: Self = toml::from_str(text)?;
         // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
         ensure!(
             (1..0x80).contains(&scenario.debug_exit),
@@ -87,6 +108,21 @@ impl Scenario {
                 || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
             "a [kernel] scenario boots without an ESP"
         );
+        ensure!(
+            scenario.kernel.is_none() || scenario.root.is_none(),
+            "a [kernel] scenario boots without a root disk"
+        );
+        for feature in &scenario.hv_features {
+            ensure!(
+                !feature.is_empty()
+                    && feature
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        scenario.hv_features.sort();
+        scenario.hv_features.dedup();
         Ok(scenario)
     }
 }
