@@ -3,8 +3,9 @@
 
 //! MTRRs. hv virtualizes the root's MTRR reads and writes and folds them into the EPT memory types
 //! (docs/PLAN.md section 4.3): the root reads back what it wrote, and hv refuses invalid values.
+//! Every write follows the SDM's update procedure, as Linux's does on every CPU at boot.
 
-use crate::catch::{self, GP};
+use crate::catch::{self, Exception, GP};
 use crate::harness::Harness;
 use crate::x86;
 
@@ -19,8 +20,13 @@ const IA32_MTRR_FIX64K_00000: u32 = 0x250;
 const IA32_MTRR_DEF_TYPE: u32 = 0x2ff;
 /// IA32_MTRRCAP's count of variable MTRRs.
 const VCNT: u64 = 0xff;
+/// IA32_MTRR_DEF_TYPE's enables: the MTRRs, and the fixed-range ones.
+const ENABLES: u64 = 1 << 11 | 1 << 10;
 /// IA32_MTRR_PHYSMASKn's valid flag.
 const VALID: u64 = 1 << 11;
+/// CR0's cache disable and not-write-through.
+const CD: u64 = 1 << 30;
+const NW: u64 = 1 << 29;
 /// The memory types UC and WB, and 2, which is reserved.
 const UC: u64 = 0;
 const WB: u64 = 6;
@@ -59,15 +65,14 @@ pub fn run(h: &mut Harness) {
         keeps(base(n), |_| BASE | UC),
     );
     // SAFETY: while the mask is valid, the MTRR covers a range that is UC already.
-    let covered =
-        unsafe { catch::wrmsr(base(n), BASE | UC) }.is_ok() && keeps(mask(n), |_| range | VALID);
+    let covered = unsafe { write(base(n), BASE | UC) }.is_ok() && keeps(mask(n), |_| range | VALID);
     h.check("a variable MTRR's mask keeps a value", covered);
     // SAFETY: the free MTRR gets its base back.
-    let _ = unsafe { catch::wrmsr(base(n), original) };
+    let _ = unsafe { write(base(n), original) };
     h.check_under_hv("a reserved memory type raises #GP", || {
         // SAFETY: the write should fault; if it doesn't, the MTRR stays free.
-        let write = unsafe { catch::wrmsr(base(n), BASE | RESERVED) };
-        write.is_err_and(|exception| exception.vector == GP)
+        let result = unsafe { write(base(n), BASE | RESERVED) };
+        result.is_err_and(|exception| exception.vector == GP)
     });
 }
 
@@ -81,15 +86,46 @@ fn mask(n: u32) -> u32 {
 }
 
 /// Whether the MTRR `msr` reads back `change(value)` once written with it. `value` is restored.
-fn keeps(msr: u32, change: impl Fn(u64) -> u64) -> bool {
+fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let Ok(value) = catch::rdmsr(msr) else {
         return false;
     };
+    let changed = change(value);
     // SAFETY: the callers' changes only touch memory types of memory that the payload doesn't
     // use, or that is UC already, and get undone.
-    let kept = unsafe { catch::wrmsr(msr, change(value)) }.is_ok()
-        && catch::rdmsr(msr) == Ok(change(value));
+    let kept = unsafe { write(msr, changed) }.is_ok() && catch::rdmsr(msr) == Ok(changed);
     // SAFETY: the MTRR gets back the value it had.
-    let _ = unsafe { catch::wrmsr(msr, value) };
+    let _ = unsafe { write(msr, value) };
     kept
+}
+
+/// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
+/// the caches in no-fill mode and flushed, the TLBs flushed, and the MTRRs disabled around the
+/// write. Linux's `cache_disable` and `cache_enable` do the same. The payload runs with interrupts
+/// off, and the other CPUs don't touch the memory whose type changes.
+///
+/// # Safety
+///
+/// The write must only change the memory types of memory that the payload doesn't use.
+unsafe fn write(msr: u32, value: u64) -> Result<(), Exception> {
+    let def_type = catch::rdmsr(IA32_MTRR_DEF_TYPE)?;
+    let cr0 = x86::cr0();
+    // SAFETY: no-fill mode and the flushes keep memory as it is, and the MTRRs come back on as
+    // they were, or as the caller's write to IA32_MTRR_DEF_TYPE sets them.
+    unsafe {
+        x86::write_cr0(cr0 & !NW | CD);
+        x86::wbinvd();
+        x86::flush_tlb();
+        let _ = catch::wrmsr(IA32_MTRR_DEF_TYPE, def_type & !ENABLES);
+        let written = catch::wrmsr(msr, value);
+        let enable = match written {
+            Ok(()) if msr == IA32_MTRR_DEF_TYPE => value,
+            _ => def_type,
+        };
+        let _ = catch::wrmsr(IA32_MTRR_DEF_TYPE, enable);
+        x86::wbinvd();
+        x86::flush_tlb();
+        x86::write_cr0(cr0);
+        written
+    }
 }
