@@ -199,4 +199,79 @@ pub open spec fn controls_allowed(caps: VmxCaps, c: VmcsControls) -> bool {
     &&& allowed_settings(caps.exit, c.exit) && allowed_settings(caps.entry, c.entry)
 }
 
+/// Whether `addr` is 4-KByte aligned and below MAXPHYADDR, as a bitmap address must be
+/// (§29.2.1.1).
+pub open spec fn page_addr_ok(caps: VmxCaps, addr: u64) -> bool {
+    addr & 0xfff == 0 && phys_addr_ok(caps, addr)
+}
+
+/// Whether the EPT pointer passes the VM-entry checks (§29.2.1.1, Table 27-9, A.10): a memory
+/// type and a page-walk length that the processor supports, accessed and dirty flags only if
+/// supported, reserved bits 11:7 clear, and an address below MAXPHYADDR.
+pub open spec fn eptp_ok(caps: VmxCaps, eptp: u64) -> bool {
+    let memory_type = bits(eptp, 2, 0);
+    let walk = bits(eptp, 5, 3);
+    &&& (memory_type == 0 && bit(caps.ept_vpid_cap, 8)) || (memory_type == 6 && bit(
+        caps.ept_vpid_cap,
+        14,
+    ))
+    &&& (walk == 3 && bit(caps.ept_vpid_cap, 6)) || (walk == 4 && bit(caps.ept_vpid_cap, 7))
+    &&& bit(eptp, 6) ==> bit(caps.ept_vpid_cap, 21)
+    &&& eptp & mask(11, 7) == 0 && phys_addr_ok(caps, eptp & mask(63, 12))
+}
+
+/// Whether the VM-execution and VM-exit control fields pass the checks of §29.2.1.1 and
+/// §29.2.1.2 that apply to the modeled controls. The CR3-target count is also kept within the
+/// number that IA32_VMX_MISC[24:16] reports.
+pub open spec fn execution_controls_ok(caps: VmxCaps, c: VmcsControls) -> bool {
+    &&& c.cr3_target_count <= 4 && c.cr3_target_count as u64 <= bits(caps.misc, 24, 16)
+    &&& c.io_bitmaps() ==> page_addr_ok(caps, c.io_bitmap_a) && page_addr_ok(caps, c.io_bitmap_b)
+    &&& c.msr_bitmaps() ==> page_addr_ok(caps, c.msr_bitmap)
+    &&& c.virtual_nmis() ==> c.nmi_exiting()
+    &&& c.nmi_window_exiting() ==> c.virtual_nmis()
+    &&& c.vpid_enabled() ==> c.vpid != 0
+    &&& c.ept() ==> eptp_ok(caps, c.eptp)
+    &&& c.unrestricted_guest() ==> c.ept()
+    &&& c.tsc_scaling() ==> c.tsc_multiplier != 0
+    &&& c.save_preemption_timer() ==> c.preemption_timer()
+}
+
+/// Whether a hardware exception with `vector` delivers an error code: #DF, #TS, #NP, #SS, #GP,
+/// #PF, and #AC (vectors 8, 10 to 14, and 17).
+pub open spec fn exception_has_error_code(vector: u64) -> bool {
+    vector == 8 || (10 <= vector <= 14) || vector == 17
+}
+
+/// Whether the event-injection fields pass the checks of §29.2.1.3 (Table 27-18), for a guest
+/// whose CR0 field is `guest_cr0`. With FRED transitions off, an "other event" can only be a
+/// pending MTF VM exit, which needs the 1-setting of "monitor trap flag" (bit 59 of the primary
+/// capability MSR).
+pub open spec fn event_injection_ok(caps: VmxCaps, c: VmcsControls, guest_cr0: u64) -> bool {
+    let e = c.event as u64;
+    let kind = bits(e, 10, 8);
+    let vector = bits(e, 7, 0);
+    let error_code = bit(e, 11);
+    let real_mode = c.unrestricted_guest() && !bit(guest_cr0, 0);
+    bit(e, 31) ==> {
+        &&& kind != 1 && (kind == 2 ==> vector == 2) && (kind == 3 ==> vector <= 31)
+        &&& kind == 7 ==> vector == 0 && bit(caps.procbased, 59)
+        &&& (kind != 3 || real_mode) ==> !error_code
+        &&& (kind == 3 && !real_mode && !bit(caps.basic, 56)) ==> error_code
+            == exception_has_error_code(vector)
+        &&& bit(e, 13) ==> kind == 3 && bit(caps.basic, 58)
+        &&& e & mask(30, 14) == 0 && !bit(e, 12)
+        &&& error_code ==> c.event_error_code >> 16 == 0
+        &&& 4 <= kind <= 6 ==> c.entry_instruction_length <= 15 && (c.entry_instruction_length != 0
+            || bit(caps.misc, 30))
+    }
+}
+
+/// Whether the control fields pass the checks of §29.2.1, for a guest whose CR0 field is
+/// `guest_cr0`.
+pub open spec fn controls_ok(caps: VmxCaps, c: VmcsControls, guest_cr0: u64) -> bool {
+    &&& controls_allowed(caps, c)
+    &&& execution_controls_ok(caps, c)
+    &&& event_injection_ok(caps, c, guest_cr0)
+}
+
 } // verus!
