@@ -6,18 +6,25 @@
 //! Each CPU has a mailbox that other CPUs post requests to. A request is a nonzero mask of kinds,
 //! which hv assigns: posting ORs it into the mailbox's pending kinds and gives the request the
 //! next generation. The target serves its mailbox in rounds: a round takes every pending kind at
-//! once, the target handles them, and then it acks the round's generation. A request is acked
+//! once, and the target acks the round's generation once it's done with them. A request is acked
 //! once an ack reaches its generation, so by then a round that took its kinds after it was posted
-//! has been handled. Requests that merge into one round are all handled once, which suits NMI
-//! kicks: NMIs merge too, so a kick only makes the target serve its mailbox, and senders kick
-//! again until their request is acked.
+//! has finished. Requests that merge into one round are all taken at once, which suits NMI kicks:
+//! NMIs merge too, so a kick only makes the target serve its mailbox, and senders kick again until
+//! their request is acked.
 //!
 //! The mailbox follows the `MailboxProtocol` state machine, whose invariants say that the kinds of
 //! every request that isn't acked are still pending or in the round in progress: an ack never
-//! covers a request whose kinds weren't handed to the target. A busy flag lets only one service
-//! run at a time, so an NMI that arrives during a service on the same CPU can't take or ack a
-//! round under it: `begin` refuses. The running service sees the NMI's request instead, provided
-//! that it takes rounds until one comes back empty, and checks `has_pending` after `end`.
+//! covers a request whose kinds weren't handed to the target. That's all that an ack proves. hv's
+//! wiring acts on a round's kinds before it acks the round, but nothing here checks what the
+//! target did with them. So a guarantee that rests on the target's action comes from that action's
+//! own protocol: T4's TLB invalidation rests on the invariants of `hv-shootdown`, where each CPU
+//! publishes the EPT generation that it last flushed, and kicks only bound how long a shootdown
+//! waits.
+//!
+//! A busy flag lets only one service run at a time, so an NMI that arrives during a service on the
+//! same CPU can't take or ack a round under it: `begin` refuses. The running service sees the
+//! NMI's request instead, provided that it takes rounds until one comes back empty, and checks
+//! `has_pending` after `end`.
 //!
 //! The word packs the generation (the upper 48 bits) and the pending kinds (the lower 16), so
 //! posting and taking are single atomic operations. Generations never wrap: posting stops at
@@ -236,7 +243,7 @@ impl<'a> Request<'a> {
         &&& self.token@.key() == self.generation as nat
     }
 
-    /// Whether the target has acked the request.
+    /// Whether the target has acked the request: a round that took its kinds has finished.
     pub fn is_acked(&self) -> bool {
         proof {
             use_type_invariant(self);
@@ -305,7 +312,8 @@ impl<'a> Round<'a> {
         &&& self.tokens@.1.value() is Some
     }
 
-    /// Acks the round, once its kinds are handled, and returns the service.
+    /// Acks the round, once the target is done with its kinds, and returns the service. Nothing
+    /// checks what the target did with them.
     pub fn ack(self) -> (service: Service<'a>)
         ensures
             service.mailbox() == self.mailbox(),
