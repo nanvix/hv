@@ -91,8 +91,8 @@ flowchart LR
   pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
 - **Build:** OpenVMM builds in the pinned Azure Linux 4 container with its own toolchain, the distribution's `protoc`,
-  and the system OpenSSL, and it ships as the `openvmm-hv` package. At run time, it needs OpenSSL 3 and zlib besides
-  glibc, all from the root image.
+  and the system OpenSSL, and it ships as the `openvmm-hv` package. At run time, it needs OpenSSL 3, zlib, and
+  `libgcc_s` besides glibc, all from the root image.
 - **Code:** `virt_hv` lands on the fork's `hv/main` through reviewed PRs (`openvmm-virt-hv`, M5). The spike's
   skeleton stays on the `hv/virt-hv-spike` branch as a reference.
 
