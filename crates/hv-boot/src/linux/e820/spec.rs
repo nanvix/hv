@@ -1,11 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What an e820 map is, and when two maps describe the same memory.
+//! What an e820 map is, when two maps describe the same memory, and how the boot parameters and
+//! `setup_data` hold a map.
 
 use vstd::prelude::*;
 
-use super::{Kind, Region};
+use super::{
+    ENTRY_SIZE, Kind, Region, SETUP_E820_EXT, SETUP_HEADER_SIZE, ZEROPAGE_COUNT, ZEROPAGE_ENTRIES,
+    ZEROPAGE_TABLE,
+};
+use crate::bytes::spec::{le_u32, le_u64};
 
 verus! {
 
@@ -55,6 +60,41 @@ pub open spec fn same(xs: Seq<Region>, ys: Seq<Region>) -> bool {
         #![trigger has(xs, a, k)]
         #![trigger has(ys, a, k)]
         has(xs, a, k) == has(ys, a, k)
+}
+
+/// The e820 entry at `off` in `s` describes `r`: its address, its size, and its type.
+pub open spec fn entry(s: Seq<u8>, off: int, r: Region) -> bool {
+    &&& le_u64(s, off) == r.start
+    &&& le_u64(s, off + 8) as int == r.end - r.start
+    &&& le_u32(s, off + 16) == code(r.kind)
+}
+
+/// The boot parameters `new` are `old` except for the number of entries and the first `count`
+/// entries.
+pub open spec fn zeropage_unchanged(old: Seq<u8>, new: Seq<u8>, count: int) -> bool {
+    &&& new.len() == old.len()
+    &&& forall|i: int|
+        0 <= i < old.len() && i != ZEROPAGE_COUNT && !(ZEROPAGE_TABLE <= i < ZEROPAGE_TABLE + count
+            * ENTRY_SIZE) ==> #[trigger] new[i] == old[i]
+}
+
+/// The size of the `SETUP_E820_EXT` node for a map of `len` entries.
+pub open spec fn ext_size(len: int) -> int {
+    SETUP_HEADER_SIZE + (len - ZEROPAGE_ENTRIES) * ENTRY_SIZE
+}
+
+/// `s` holds, at `off`, the `SETUP_E820_EXT` node of `map`: a header with no next node, the type,
+/// and the length of the data, then the entries past the boot parameters' ones.
+pub open spec fn ext(s: Seq<u8>, off: int, map: Seq<Region>) -> bool {
+    &&& le_u64(s, off) == 0
+    &&& le_u32(s, off + 8) == SETUP_E820_EXT
+    &&& le_u32(s, off + 12) as int == (map.len() - ZEROPAGE_ENTRIES) * ENTRY_SIZE
+    &&& forall|j: int|
+        ZEROPAGE_ENTRIES <= j < map.len() ==> #[trigger] entry(
+            s,
+            off + SETUP_HEADER_SIZE + (j - ZEROPAGE_ENTRIES) * ENTRY_SIZE,
+            map[j],
+        )
 }
 
 } // verus!

@@ -1,14 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Little-endian reads of the fields of byte-level records, such as the firmware's memory map.
+//! Little-endian reads and writes of the fields of byte-level records, such as the firmware's
+//! memory map and the root kernel's boot parameters.
 
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 #[cfg(verus_only)]
-use spec::{le_u16, le_u32, le_u64};
+use spec::{le_u16, le_u32, le_u64, unchanged};
 
 verus! {
 
@@ -40,6 +45,62 @@ pub fn read_u64(b: &[u8], off: usize) -> (r: u64)
         r == le_u64(b@, off as int),
 {
     (read_u32(b, off) as u64) | ((read_u32(b, off + 4) as u64) << 32)
+}
+
+/// Writes `v` to `b[off]`, and leaves the other bytes alone.
+pub fn write_u8(b: &mut [u8], off: usize, v: u8)
+    requires
+        off < old(b).len(),
+    ensures
+        final(b)@[off as int] == v,
+        unchanged(old(b)@, final(b)@, off as int, 1),
+{
+    b[off] = v;
+}
+
+/// Writes `v` to `b[off..off + 2]`, little-endian, and leaves the other bytes alone.
+pub fn write_u16(b: &mut [u8], off: usize, v: u16)
+    requires
+        off + 2 <= old(b).len(),
+    ensures
+        le_u16(final(b)@, off as int) == v,
+        unchanged(old(b)@, final(b)@, off as int, 2),
+{
+    b[off] = v as u8;
+    b[off + 1] = (v >> 8) as u8;
+    proof {
+        proofs::lemma_u16(v);
+    }
+}
+
+/// Writes `v` to `b[off..off + 4]`, little-endian, and leaves the other bytes alone.
+pub fn write_u32(b: &mut [u8], off: usize, v: u32)
+    requires
+        off + 4 <= old(b).len(),
+    ensures
+        le_u32(final(b)@, off as int) == v,
+        unchanged(old(b)@, final(b)@, off as int, 4),
+{
+    write_u16(b, off, v as u16);
+    write_u16(b, off + 2, (v >> 16) as u16);
+    proof {
+        proofs::lemma_u32(v);
+    }
+}
+
+/// Writes `v` to `b[off..off + 8]`, little-endian, and leaves the other bytes alone.
+pub fn write_u64(b: &mut [u8], off: usize, v: u64)
+    requires
+        off + 8 <= old(b).len(),
+    ensures
+        le_u64(final(b)@, off as int) == v,
+        unchanged(old(b)@, final(b)@, off as int, 8),
+{
+    write_u32(b, off, v as u32);
+    write_u32(b, off + 4, (v >> 32) as u32);
+    proof {
+        proofs::lemma_u64(v);
+    }
 }
 
 } // verus!
