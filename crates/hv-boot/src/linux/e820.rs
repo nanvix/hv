@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use crate::bytes::{write_u8, write_u32, write_u64};
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -211,6 +211,7 @@ pub fn write_zeropage(bp: &mut [u8], map: &[Region]) -> (count: usize)
             ZEROPAGE_ENTRIES
         },
         final(bp)@[ZEROPAGE_COUNT as int] == count,
+        count * ENTRY_SIZE <= ZEROPAGE_ENTRIES * ENTRY_SIZE,
         forall|j: int|
             0 <= j < count ==> #[trigger] spec::entry(
                 final(bp)@,
@@ -224,6 +225,11 @@ pub fn write_zeropage(bp: &mut [u8], map: &[Region]) -> (count: usize)
     } else {
         ZEROPAGE_ENTRIES
     };
+    proof {
+        if count < ZEROPAGE_ENTRIES {
+            proofs::lemma_offsets(count as int, ZEROPAGE_ENTRIES as int, ZEROPAGE_ENTRIES as int);
+        }
+    }
     write_u8(bp, ZEROPAGE_COUNT, count as u8);
     write_entries(bp, ZEROPAGE_TABLE, map, 0, count);
     proof {

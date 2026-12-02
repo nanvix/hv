@@ -101,7 +101,7 @@ pub enum Error {
 /// are.
 fn write_efi_info(bp: &mut [u8], info: Info)
     requires
-        old(bp)@.len() == SIZE,
+        old(bp)@.len() >= SIZE,
     ensures
         spec::efi_info(final(bp)@, info),
         unchanged(old(bp)@, final(bp)@, EFI_LOADER_SIGNATURE as int, 0x20),
@@ -116,10 +116,10 @@ fn write_efi_info(bp: &mut [u8], info: Info)
     write_u32(bp, EFI_MEMMAP_HI, (info.memmap >> 32) as u32);
 }
 
-/// Fills in the boot parameters `bp`, which are all zeros, for the kernel `image` whose setup
-/// header is `header`: the header itself, the loader's fields and `efi_info` from `ptrs`, the
-/// framebuffer `fb`, the RSDP's address, and the e820 map's first entries. On an error, `bp` is
-/// unchanged.
+/// Fills in the boot parameters at the start of `bp`, whose first [`SIZE`] bytes are zeros, for
+/// the kernel `image` whose setup header is `header`: the header itself, the loader's fields and
+/// `efi_info` from `ptrs`, the framebuffer `fb`, the RSDP's address, and the e820 map's first
+/// entries. Leaves the other bytes alone, and on an error, `bp` is unchanged.
 pub fn write(
     bp: &mut [u8],
     image: &[u8],
@@ -129,7 +129,7 @@ pub fn write(
     fb: &Framebuffer,
 ) -> (r: Result<(), Error>)
     requires
-        old(bp)@.len() == SIZE,
+        old(bp)@.len() >= SIZE,
         forall|i: int| 0 <= i < SIZE ==> #[trigger] old(bp)@[i] == 0,
         header.wf(image@.len()),
         e820::spec::sorted(map@),
@@ -137,6 +137,7 @@ pub fn write(
         r is Ok <==> map@.len() >= 2,
         r is Ok ==> spec::valid(final(bp)@, image@, *header, ptrs, map@, *fb),
         r is Err ==> final(bp)@ == old(bp)@,
+        unchanged(old(bp)@, final(bp)@, 0, SIZE as int),
 {
     if map.len() < 2 {
         return Err(Error::Map);

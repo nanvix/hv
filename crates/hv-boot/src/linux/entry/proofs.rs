@@ -172,4 +172,40 @@ pub proof fn lemma_tables(
     }
 }
 
+/// The page tables at `off` in `b` are still there in `c`, which holds the same bytes there.
+pub proof fn lemma_tables_kept(b: Seq<u8>, c: Seq<u8>, off: int, phys: int, w: Span)
+    requires
+        window(w),
+        0 <= off,
+        off + TABLES_SIZE <= b.len(),
+        b.len() == c.len(),
+        tables(b, off, phys, w),
+        forall|i: int| off <= i < off + TABLES_SIZE ==> #[trigger] c[i] == b[i],
+    ensures
+        tables(c, off, phys, w),
+{
+    if w.end > END_4G {
+        lemma_pds(w);
+    }
+    assert(le_u64(c, off) == le_u64(b, off));
+    assert forall|p: int| 0 <= p < pds(w) implies #[trigger] le_u64(
+        c,
+        off + PDPT + 8 * region(w, p),
+    ) == phys + PD + 0x1000 * p + TABLE by {
+        lemma_region(w, p);
+        assert(le_u64(c, off + PDPT + 8 * region(w, p)) == le_u64(
+            b,
+            off + PDPT + 8 * region(w, p),
+        ));
+    }
+    assert forall|s: int| 0 <= s < 512 * pds(w) implies #[trigger] le_u64(c, off + PD + 8 * s)
+        == large(w, s) * 0x20_0000 + LARGE by {
+        assert(le_u64(c, off + PD + 8 * s) == le_u64(b, off + PD + 8 * s));
+    }
+    assert forall|i: int|
+        0 <= i < TABLES_SIZE && !super::spec::written(w, i) implies #[trigger] c[off + i] == 0 by {
+        assert(c[off + i] == b[off + i]);
+    }
+}
+
 } // verus!

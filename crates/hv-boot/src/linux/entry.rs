@@ -19,7 +19,7 @@ use super::place::Span;
 use crate::bytes::write_u64;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -194,12 +194,13 @@ fn region(high: u64, p: usize) -> (r: u64)
 }
 
 /// Writes the page tables at `off` in `b`, whose [`TABLES_SIZE`] bytes there are zeros and lie
-/// at the physical address `phys`: they map the first 4 GiB and the 1 GiB regions of `window`,
-/// the kernel's window, to themselves.
+/// at the page-aligned physical address `phys`: they map the first 4 GiB and the 1 GiB regions
+/// of `window`, the kernel's window, to themselves.
 pub fn write_tables(b: &mut [u8], off: usize, phys: u64, window: Span)
     requires
         off + TABLES_SIZE <= old(b).len(),
         forall|i: int| off <= i < off + TABLES_SIZE ==> #[trigger] old(b)@[i] == 0,
+        phys % 0x1000 == 0,
         phys + TABLES_SIZE <= END_4G,
         spec::window(window),
     ensures
