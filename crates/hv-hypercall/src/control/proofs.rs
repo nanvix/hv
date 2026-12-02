@@ -51,6 +51,14 @@ pub(super) proof fn lemma_fields(x: u64)
         * 0x1_0000_0000 + s * 0x1_0000_0000_0000);
 }
 
+/// An address is page aligned exactly when its bits below the page are clear.
+pub(super) proof fn lemma_aligned(x: u64)
+    ensures
+        (x & 0xfff == 0) == (x as nat % 4096 == 0),
+{
+    assert((x & 0xfff == 0) == (x % 4096 == 0)) by (bit_vector);
+}
+
 /// Replacing the rep start index of well-formed control word `x` with `s` gives the control word
 /// with `x`'s other fields and rep start index `s`.
 pub(super) proof fn lemma_with_start(x: u64, s: u16)
