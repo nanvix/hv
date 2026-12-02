@@ -47,9 +47,16 @@ function Get-SevenZipProblem([string] $Dir) {
     if ($null -ne $problem) {
         return $problem
     }
-    $banner = & (Join-Path $Dir '7z.exe') i | Select-Object -First 2 | Out-String
-    if ($banner -notmatch "7-Zip $([regex]::Escape($sevenZip['version'])) ") {
-        return "7z.exe isn't version $($sevenZip['version']): $($banner.Trim())"
+    $probe = Invoke-HvProbe (Join-Path $Dir '7z.exe') 'i'
+    if ($null -ne $probe.Problem) {
+        return $probe.Problem
+    }
+    if ($probe.Output -notmatch "7-Zip $([regex]::Escape($sevenZip['version'])) ") {
+        return "7z.exe isn't version $($sevenZip['version']): $(($probe.Output.Trim() -split "`r?`n")[0])"
+    }
+    # 7z.dll provides the formats that `7z i` lists, NSIS among them.
+    if ($probe.Output -notmatch '\sNsis\s') {
+        return "7z.exe i lists no NSIS format, so 7z.dll is damaged"
     }
     $null
 }
@@ -61,9 +68,12 @@ function Get-QemuProblem([string] $Dir) {
     }
     # $Pins is the build that Install-Qemu is installing.
     $expected = "version $($Pins['version']) ($($Pins['build']))"
-    $output = & (Join-Path $Dir 'qemu-system-x86_64.exe') --version 2>&1 | Out-String
-    if (-not $output.Contains($expected)) {
-        return "qemu-system-x86_64 --version doesn't report $expected`: $($output.Trim())"
+    $probe = Invoke-HvProbe (Join-Path $Dir 'qemu-system-x86_64.exe') '--version'
+    if ($null -ne $probe.Problem) {
+        return $probe.Problem
+    }
+    if (-not $probe.Output.Contains($expected)) {
+        return "qemu-system-x86_64 --version doesn't report $expected`: $($probe.Output.Trim())"
     }
     $null
 }
