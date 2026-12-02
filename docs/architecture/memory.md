@@ -47,9 +47,9 @@ The table covers all RAM, and every frame is in exactly one state. It's the core
 
 hv builds the table at boot, before it allocates anything. It starts from the firmware's memory map, once
 validated: RAM is the root's, hv's own memory is `Hv`, and everything else is `Reserved`. Then it marks the
-RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 bytes per frame of the first
-4 GiB and of the memory map's span; every frame above is `Reserved`, so holes cost nothing, and 64 GiB of RAM
-takes 32 MiB.
+RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 bytes per frame of its span:
+the first 4 GiB, or up to the end of the memory map if that's higher, holes included. Every frame above the
+span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB.
 
 ```mermaid
 stateDiagram-v2
@@ -154,9 +154,11 @@ sequenceDiagram
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
-  hypercall path never allocates, and returning a page to the pool can't fail. A deposit beyond the capacity
-  fails with an insufficient-memory status, and so does a call that needs metadata when no page is free: the
-  root deposits more and retries.
+  hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
+  page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
+  metadata when no page is free fails the same way; the root deposits more and retries, which works while the
+  pool is below its capacity. A pool at capacity with every page in use needs metadata freed first, for
+  example by deleting a partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain.
 - Deleting a partition returns its metadata pages to the pool, not to the root.
