@@ -144,6 +144,8 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     ensures
         final(block).placement() == old(block).placement(),
         final(block).guest().intercepts == old(block).guest().intercepts,
+        final(block).guest().cr0_owned == old(block).guest().cr0_owned,
+        final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().activity == old(block).guest().activity,
 {
     block.set_reg(Reg::Rflags, r.rflags);
