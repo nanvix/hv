@@ -167,6 +167,9 @@ Each protocol is a state machine whose global state is split into tokens, held b
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
 say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
+EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
+([world switch](partitions-and-world-switch.md#vmcs-migration)).
 
 ## What the proofs don't cover
 
