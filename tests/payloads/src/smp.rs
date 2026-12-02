@@ -384,7 +384,8 @@ global_asm!(
     .code16
     .global ap_trampoline
 ap_trampoline:
-    /* What INIT left, before anything changes it: EDX, then EFLAGS through a stack in the page. */
+    /* Record what INIT left before the trampoline changes it: EDX first, then EFLAGS through a
+       stack in the page, which loading SS and SP leaves alone, then the registers below. */
     mov dword ptr cs:[t_edx], edx
     mov ax, cs
     mov ss, ax
@@ -407,7 +408,9 @@ ap_trampoline:
     mov ecx, 0x1b                   /* IA32_APIC_BASE */
     rdmsr
     mov dword ptr cs:[t_apic_base], eax
-    mov word ptr cs:[t_cs], cs
+    xor ecx, ecx
+    mov cx, cs
+    mov dword ptr cs:[t_cs], ecx
     test eax, 1 << 10               /* x2APIC mode, where the SVR is an MSR */
     jz 3f
     mov ecx, 0x80f                  /* the x2APIC SVR */
