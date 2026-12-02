@@ -26,10 +26,11 @@ fn elf(kind: u16, entry: u64, headers: &[Header]) -> Vec<u8> {
     file.resize(16, 0);
     file.extend(kind.to_le_bytes());
     file.extend(EM_X86_64.to_le_bytes());
-    file.extend([0; 4]);
+    file.extend(EV_CURRENT.to_le_bytes());
     file.extend(entry.to_le_bytes());
     file.extend((HEADER_SIZE as u64).to_le_bytes());
-    file.resize(54, 0);
+    file.resize(52, 0);
+    file.extend((HEADER_SIZE as u16).to_le_bytes());
     file.extend((PROGRAM_HEADER_SIZE as u16).to_le_bytes());
     file.extend((headers.len() as u16).to_le_bytes());
     file.resize(HEADER_SIZE, 0);
@@ -115,6 +116,8 @@ fn rejects_other_files() {
     assert_eq!(corrupt(4, 1), not_elf, "ELF32");
     assert_eq!(corrupt(5, 2), not_elf, "big endian");
     assert_eq!(corrupt(18, 3), not_elf, "i386");
+    assert_eq!(corrupt(20, 0), not_elf, "e_version");
+    assert_eq!(corrupt(52, 52), not_elf, "ELF32 header size");
     assert_eq!(corrupt(54, 32), not_elf, "program header size");
     assert_eq!(Image::parse(&file[..HEADER_SIZE - 1]).unwrap_err(), not_elf);
     let pie = Image::parse(&elf(3, BASE + 4, &SEGMENTS)).unwrap_err();
