@@ -127,8 +127,9 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         unverified == 0,
         "a verified crate's code belongs in verus!: move each UNVERIFIED item into it (with \
          #[verifier::external_body] and a docs/TRUSTED.md entry if it can't be verified), into a \
-         #[cfg(test)] module, or out of the crate; and rename each UNVERIFIED macro or import that \
-         takes the name of one that the report trusts"
+         #[cfg(test)] module, or out of the crate; rename each UNVERIFIED macro or import that \
+         takes the name of one that the report trusts, or a name that a macro generates; and \
+         replace each include!, and each import of it, with a module"
     );
     ensure!(
         foreign == 0,
@@ -172,12 +173,19 @@ fn inventory(workspace: &Workspace, members: &[&Package]) -> Result<Vec<(String,
     for package in members {
         inventory.extend(macros(workspace, package)?);
     }
-    // A macro that takes a trusted name outside `verus!` in a verified crate is reported twice.
+    dedup_unverified(&mut inventory);
+    Ok(inventory)
+}
+
+/// Sorts `inventory`, and keeps one of each UNVERIFIED finding: a macro that takes a trusted name
+/// outside `verus!` in a verified crate is both code outside `verus!` and a blind spot. Trust
+/// annotations stay apart even when they look alike, such as `#[cfg]` alternatives on one line, so
+/// that the SHARED check sees them.
+fn dedup_unverified(inventory: &mut Vec<(String, Finding)>) {
     inventory.sort_by(|(l1, f1), (l2, f2)| {
         (l1, f1.line, f1.kind, &f1.item).cmp(&(l2, f2.line, f2.kind, &f2.item))
     });
-    inventory.dedup();
-    Ok(inventory)
+    inventory.dedup_by(|later, earlier| later.1.kind == UNVERIFIED && later == earlier);
 }
 
 /// What the verified crates build on, directly or through workspace packages.
@@ -233,7 +241,7 @@ fn foundations(packages: &[Package]) -> Foundations<'_> {
 /// crate builds on, and what the report can't see through there ([`blind_spots`]): its macros
 /// expand in the verified crate.
 fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
-    // The walk checks that every module's file is in `src`, which the scans below read.
+    // The walk checks that every file that the package compiles is one that the scans below read.
     walk(workspace, package)?;
     // Inside a `macro_rules!`, an item's path is the macro's: `crate::module::name!`.
     let mut found = findings(workspace, package)?;
@@ -295,20 +303,32 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
 }
 
 /// The files that `package` compiles outside tests, each with its repository-relative location
-/// and what [`outside`] finds in it: its roots, `lib.rs` and `main.rs`, and the file of each module
-/// that one of those files declares outside `#[cfg(test)]`, and so on. Every module's file must be
-/// in the package's `src`, which the report's other scans read.
+/// and what [`outside`] finds in it: its crate roots ([`Package::roots`]), and the file of each
+/// module that one of those files declares outside `#[cfg(test)]`, and so on. Each must be one of
+/// the files that the report's other scans read ([`readable`]).
 fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside)>> {
     let src = package.dir.join("src");
-    let real_src =
-        fs::canonicalize(&src).with_context(|| format!("failed to find {}", src.display()))?;
+    let readable = readable(&src)?;
+    let check = |file: &Path, what: &str| -> Result<()> {
+        // Past `..` and symbolic links.
+        let real =
+            fs::canonicalize(file).with_context(|| format!("failed to find {}", file.display()))?;
+        ensure!(
+            readable.contains(&real),
+            "{what} {} isn't a file that the trust report reads, a .rs file in {} outside any \
+             directory named target: move or rename it",
+            file.display(),
+            src.display()
+        );
+        Ok(())
+    };
     let root = vec![package.name.replace('-', "_")];
     // Each file to scan, with its module, and whether its submodules' files sit beside it.
-    let mut files: Vec<_> = (["lib.rs", "main.rs"].iter())
-        .map(|file| src.join(file))
-        .filter(|file| file.is_file())
-        .map(|file| (file, root.clone(), true))
-        .collect();
+    let mut files = Vec::new();
+    for file in &package.roots {
+        check(file, &format!("{}'s crate root", package.name))?;
+        files.push((file.clone(), root.clone(), true));
+    }
     let (mut scanned, mut walked) = (BTreeSet::new(), Vec::new());
     while let Some((file, module, mod_rs)) = files.pop() {
         // A file reached as a mod-rs file and as another one has submodules in both places.
@@ -323,17 +343,10 @@ fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside
             outside(&source, &module).with_context(|| format!("failed to scan {location}"))?;
         for declaration in &outside.modules {
             let (child, child_mod_rs) = module_file(&file, mod_rs, declaration)?;
-            // Past `..` and symbolic links.
-            let real = fs::canonicalize(&child)
-                .with_context(|| format!("failed to find {}", child.display()))?;
-            ensure!(
-                real.starts_with(&real_src),
-                "{location}: module {}'s file {} isn't in {}, which the trust report reads: move it \
-                 there",
-                declaration.name,
-                child.display(),
-                src.display()
-            );
+            check(
+                &child,
+                &format!("{location}: module {}'s file", declaration.name),
+            )?;
             let mut path = module.clone();
             path.extend(declaration.inline.iter().cloned());
             path.push(declaration.name.clone());
@@ -342,6 +355,15 @@ fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside
         walked.push((location, outside));
     }
     Ok(walked)
+}
+
+/// The files in `src` that the report's scans read ([`workspace::rust_files`]), canonicalized.
+fn readable(src: &Path) -> Result<BTreeSet<PathBuf>> {
+    (workspace::rust_files(src)?.iter())
+        .map(|file| {
+            fs::canonicalize(file).with_context(|| format!("failed to find {}", file.display()))
+        })
+        .collect()
 }
 
 /// The file of the module that `declaration` declares in `file`, by Rust's rules, and whether that

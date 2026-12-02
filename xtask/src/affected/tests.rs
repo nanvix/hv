@@ -21,6 +21,7 @@ fn workspace() -> Vec<Package> {
         dependencies: dependencies.iter().map(|&d| d.to_owned()).collect(),
         builds_on: Vec::new(),
         proc_macro: false,
+        roots: Vec::new(),
     };
     vec![
         package("hv-abi", "crates/hv-abi", &[]),

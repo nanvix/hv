@@ -1,12 +1,12 @@
 //! The cargo workspace: its root and its member packages.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use crate::process;
@@ -40,11 +40,15 @@ pub struct Package {
     pub verus_sync: bool,
     /// The workspace packages that it depends on, of any kind (path dependencies).
     pub dependencies: Vec<String>,
-    /// The packages that it builds on: its normal and build dependencies, not its
-    /// dev-dependencies, which only its tests use. Each comes with where it comes from.
+    /// The packages that it builds on, as cargo resolves them, after any `[patch]` or `[replace]`:
+    /// those of its normal and build dependencies, not its dev-dependencies, which only its tests
+    /// use. Each comes with where it comes from. Empty until [`Workspace::resolve`].
     pub builds_on: Vec<(String, Origin)>,
     /// Whether it's a procedural macro crate.
     pub proc_macro: bool,
+    /// The root files of its library and binaries, whose modules hold what it compiles outside its
+    /// tests, examples, and build script.
+    pub roots: Vec<PathBuf>,
 }
 
 /// Where a dependency comes from.
@@ -64,6 +68,18 @@ const CRATES_IO: [&str; 2] = [
     "sparse+https://index.crates.io/",
 ];
 
+/// The kinds of the targets whose code a package compiles for its users: its library, in any of
+/// its forms, and its binaries.
+const CRATE_KINDS: [&str; 7] = [
+    "lib",
+    "rlib",
+    "dylib",
+    "cdylib",
+    "staticlib",
+    "proc-macro",
+    "bin",
+];
+
 impl Workspace {
     pub fn load() -> Result<Self> {
         let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -81,6 +97,14 @@ impl Workspace {
     /// Limits `build`, `test`, `lint`, and `verify` to `packages`, or lifts the limit with `None`.
     pub fn limit(&mut self, packages: Option<BTreeSet<String>>) {
         self.scope = packages;
+    }
+
+    /// Fills in what each package builds on ([`Package::builds_on`]) from cargo's resolution of the
+    /// workspace with all its features.
+    pub fn resolve(&mut self) -> Result<()> {
+        let metadata = ["metadata", "--format-version=1", "--all-features"];
+        let json = process::stdout(self.cargo().args(metadata))?;
+        parse_builds_on(&mut self.packages, &json)
     }
 
     /// Whether the commands work on `package`: always, unless [`Workspace::limit`] excluded it.
@@ -172,6 +196,13 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         proc_macro: (package["targets"].as_array().into_iter().flatten())
             .flat_map(|target| target["kind"].as_array().into_iter().flatten())
             .any(|kind| kind == "proc-macro"),
+        roots: (package["targets"].as_array().into_iter().flatten())
+            .filter(|target| {
+                (target["kind"].as_array().into_iter().flatten())
+                    .any(|kind| CRATE_KINDS.contains(&kind.as_str().unwrap_or_default()))
+            })
+            .filter_map(|target| target["src_path"].as_str().map(PathBuf::from))
+            .collect(),
     };
     let mut members: Vec<_> = packages.iter().map(package).collect();
     // A dependency on a member is a path dependency whose path is the member's directory.
@@ -186,24 +217,75 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
     };
     for (member_package, package) in members.iter_mut().zip(packages) {
         let dependencies = package["dependencies"].as_array().into_iter().flatten();
-        member_package.dependencies = dependencies.clone().filter_map(member).cloned().collect();
-        member_package.builds_on = (dependencies.filter(|dependency| dependency["kind"] != "dev"))
-            .map(|dependency| match member(dependency) {
-                Some(name) => (name.clone(), Origin::Member),
-                None => {
-                    let source = dependency["source"].as_str().unwrap_or_default();
-                    let origin = if CRATES_IO.contains(&source) {
-                        Origin::CratesIo
-                    } else {
-                        Origin::Other
-                    };
-                    let name = dependency["name"].as_str().unwrap_or_default();
-                    (name.to_owned(), origin)
-                }
-            })
-            .collect();
+        member_package.dependencies = dependencies.filter_map(member).cloned().collect();
     }
     Ok(members)
+}
+
+/// Fills in what each of `packages`, the workspace's, builds on from `json`, `cargo metadata`'s
+/// output with its resolve graph. That graph names the package that cargo builds for each
+/// dependency, which a `[patch]` or `[replace]` may have swapped for another: a `vstd` from a path
+/// is no longer crates.io's.
+fn parse_builds_on(packages: &mut [Package], json: &[u8]) -> Result<()> {
+    let metadata: Value = serde_json::from_slice(json).context("failed to parse cargo metadata")?;
+    let members: BTreeSet<_> = (metadata["workspace_members"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .filter_map(Value::as_str)
+    .collect();
+    // Each package's name and source, by ID.
+    let known: BTreeMap<_, _> = (metadata["packages"].as_array().into_iter().flatten())
+        .filter_map(|package| {
+            let name = package["name"].as_str()?;
+            Some((package["id"].as_str()?, (name, package["source"].as_str())))
+        })
+        .collect();
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .context("cargo metadata has no resolve graph")?;
+    let mut resolved = BTreeSet::new();
+    for node in nodes {
+        let id = node["id"].as_str().unwrap_or_default();
+        if !members.contains(id) {
+            continue;
+        }
+        let (name, _) = known
+            .get(id)
+            .context("cargo metadata lacks a member's package")?;
+        let Some(package) = packages.iter_mut().find(|package| package.name == *name) else {
+            continue;
+        };
+        let mut builds_on = Vec::new();
+        for dependency in node["deps"].as_array().into_iter().flatten() {
+            let kinds = dependency["dep_kinds"].as_array().into_iter().flatten();
+            if !kinds.clone().any(|kind| kind["kind"] != "dev") {
+                continue;
+            }
+            let id = dependency["pkg"].as_str().unwrap_or_default();
+            let (name, source) = known
+                .get(id)
+                .with_context(|| format!("cargo metadata lacks the package {id}"))?;
+            let origin = if members.contains(id) {
+                Origin::Member
+            } else if source.is_some_and(|source| CRATES_IO.contains(&source)) {
+                Origin::CratesIo
+            } else {
+                Origin::Other
+            };
+            builds_on.push(((*name).to_owned(), origin));
+        }
+        package.builds_on = builds_on;
+        resolved.insert(package.name.clone());
+    }
+    for package in packages.iter() {
+        ensure!(
+            resolved.contains(&package.name),
+            "cargo metadata doesn't resolve the package {}",
+            package.name
+        );
+    }
+    Ok(())
 }
 
 /// The Rust source files under `dir`, except build outputs, sorted.

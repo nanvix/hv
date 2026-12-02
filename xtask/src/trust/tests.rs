@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use super::outside::Module;
-use super::scan::scan;
-use super::{entries, foundations, module, module_file, repeated};
+use super::scan::{Finding, scan};
+use super::{UNVERIFIED, dedup_unverified, entries, foundations, module, module_file, repeated};
 use crate::workspace::{Origin, Package};
 
 const TRUSTED: &str = "\
@@ -157,6 +157,7 @@ fn verified_crates_build_only_on_the_workspace_and_verus() {
                 .map(|&(name, origin)| (name.to_owned(), origin))
                 .collect(),
             proc_macro,
+            roots: Vec::new(),
         };
     let packages = [
         package(
@@ -229,4 +230,25 @@ fn reset() {}
     let findings = scan(source, &["hv_x".to_owned()]).unwrap();
     let shared = repeated(findings.iter().map(|finding| (&finding.item, &location)));
     assert_eq!(shared, [((&item, &location), 2)]);
+}
+
+#[test]
+fn only_unverified_findings_merge() {
+    // `#[cfg]` alternatives on one line are two trusted items still, which the SHARED check counts.
+    let source = "#[cfg(a)] #[verifier::external_body] fn reset() {} \
+                  #[cfg(not(a))] #[verifier::external_body] fn reset() {}";
+    let location = "crates/hv-x/src/lib.rs".to_owned();
+    let mut inventory: Vec<_> = (scan(source, &["hv_x".to_owned()]).unwrap().into_iter())
+        .map(|finding| (location.clone(), finding))
+        .collect();
+    // A macro named `verus` outside `verus!` is both code outside it and a blind spot.
+    let verus = || Finding {
+        kind: UNVERIFIED,
+        item: "hv_x::verus!".to_owned(),
+        line: 1,
+    };
+    inventory.extend([(location.clone(), verus()), (location.clone(), verus())]);
+    dedup_unverified(&mut inventory);
+    let kinds: Vec<_> = inventory.iter().map(|(_, finding)| finding.kind).collect();
+    assert_eq!(kinds, ["external_body", "external_body", UNVERIFIED]);
 }

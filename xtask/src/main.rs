@@ -95,7 +95,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Verify(args) => verify::run(&workspace, &args),
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
-        Command::TrustReport => trust::run(&workspace),
+        Command::TrustReport => {
+            workspace.resolve()?;
+            trust::run(&workspace)
+        }
         Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
         Command::Rpms => docker::run(&workspace, "rpms", &[]),
         Command::Images => docker::images(&workspace),

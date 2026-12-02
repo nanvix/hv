@@ -484,6 +484,10 @@ pub fn widen(x: u8) -> u64 { x as u64 }
 macro_rules! limit { () => { 1 } }
 macro_rules! define { ($name:ident) => { macro_rules! $name { () => {} } use $crate::x as $alias; } }
 macro_rules! r#state_machine { () => {} }
+macro_rules! cast { ($value:expr, $ty:ty) => { $value as $ty } }
+pub use core::include as load;
+macro_rules! import { ($path:path) => { use $path as imported; } }
+macro_rules! reexport { () => { pub use $crate::widen as widened; } }
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -491,12 +495,15 @@ include!("../macros.rs");
         .into_iter())
     .map(|(item, _)| item)
     .collect();
+    // A cast isn't a `use`, and `$crate` is the crate's own root.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
         "hv_abi::$name!",
         "hv_abi::$alias!",
         "hv_abi::r#state_machine!",
+        "hv_abi::load!",
+        "hv_abi::imported!",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);
