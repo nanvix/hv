@@ -122,6 +122,13 @@ pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
     forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
 }
 
+/// `va` with index `i` at `level`: the address that selects entry `i` in a table at `level`, and
+/// the same entries as `va` at the other levels.
+pub open spec fn with_index(va: u64, level: nat, i: u64) -> u64 {
+    let shift = hv_hwspec::table::level_shift(level);
+    (va & !(0x1ffu64 << shift)) | (i << shift)
+}
+
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
 /// at `target`.
 pub open spec fn visits<F: Format>(
@@ -242,6 +249,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         exists|t: u64| #[trigger] self.slot_at(va, level, t)
     }
 
+    /// Whether every entry of table `t` is absent.
+    pub open(super) spec fn empty(&self, t: u64) -> bool {
+        forall|i: int|
+            0 <= i < 512 ==> #[trigger] F::interp(
+                self.contents()[t][i],
+                self.nodes@[t].level,
+            ) is Absent
+    }
+
+    /// Whether no table but the root is empty: the tree holds only tables that map something.
+    pub open(super) spec fn pruned(&self) -> bool {
+        forall|t: u64| #[trigger] self.nodes@.contains_key(t) && t != self.root ==> !self.empty(t)
+    }
+
+    /// Whether every empty table but the root is on the walk of `va`, where `prune` removes them.
+    pub open(super) spec fn pruned_but(&self, va: u64) -> bool {
+        forall|t: u64| #[trigger]
+            self.nodes@.contains_key(t) && t != self.root && self.empty(t) ==> visits::<F>(
+                self.contents(),
+                self.root,
+                self.levels as nat,
+                va,
+                t,
+            )
+    }
+
     /// `new` holds every table of the tree that has an entry that references a table, with that
     /// entry.
     pub open(super) spec fn keeps_links(&self, new: Map<u64, Seq<u64>>) -> bool {
@@ -318,6 +351,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         &&& forall|t: u64| #[trigger] self.nodes@.contains_key(t) ==> self.node_ok(t)
         &&& forall|t: u64, i: int|
             self.nodes@.contains_key(t) && 0 <= i < 512 ==> #[trigger] self.entry_ok(t, i)
+    }
+}
+
+impl Reserve {
+    /// The frames that the reserve holds, in the order that it took them.
+    pub(super) open spec fn held(&self) -> Seq<u64> {
+        self.frames@.subrange(0, self.len as int)
     }
 }
 

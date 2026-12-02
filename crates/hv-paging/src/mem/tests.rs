@@ -50,3 +50,23 @@ fn direct_mem_reaches_each_frame_at_its_offset() {
     // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
     unsafe { dealloc(base as *mut u8, layout) };
 }
+
+#[test]
+fn direct_load_reads_through_the_same_mapping() {
+    let layout = Layout::from_size_align(0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    // SAFETY: frame 0x5000, the only one that the memory adopts, is the buffer.
+    let mut mem = unsafe { DirectMem::new(base - 0x5000) };
+    mem.adopt(0x5000);
+    mem.write(0x5000, 3, 0x1234);
+    // SAFETY: the loads below reach only frame 0x5000, which stays the buffer.
+    let loads = unsafe { mem.loads() };
+    assert_eq!((loads.load(0x5000, 3), loads.load(0x5000, 4)), (0x1234, 0));
+    mem.write(0x5000, 3, 7);
+    assert_eq!(loads.load(0x5000, 3), 7);
+    mem.forget(0x5000);
+    // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
+    unsafe { dealloc(base as *mut u8, layout) };
+}

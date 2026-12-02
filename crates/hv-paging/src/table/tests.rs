@@ -292,6 +292,46 @@ fn split_fails_without_a_table_and_changes_nothing() {
 }
 
 #[test]
+fn map_table_maps_the_pages_one_level_down() {
+    let (mut t, mut a) = table(5);
+    t.map_table(&mut a, 0x40_1234, 2, 0x20_0000, 2).unwrap();
+    assert_eq!(t.lookup(0x40_0000), leaf(0x20_0000, 1, 2));
+    assert_eq!(t.lookup(0x40_1234), leaf(0x20_1000, 1, 2));
+    assert_eq!(t.lookup(0x5f_ffff), leaf(0x3f_f000, 1, 2));
+    assert_eq!(t.lookup(0x3f_ffff), None);
+    assert_eq!(t.lookup(0x60_0000), None);
+    t.map_table(&mut a, 0xbfff_ffff, 3, 0x4000_0000, 5).unwrap();
+    assert_eq!(t.lookup(0x8000_0000), leaf(0x4000_0000, 2, 5));
+    assert_eq!(t.lookup(0xbfff_ffff), leaf(0x7fe0_0000, 2, 5));
+    assert_eq!(t.lookup(0x7fff_ffff), None);
+    assert_eq!(t.mem.frames.len(), 5);
+}
+
+#[test]
+fn map_table_refuses_occupied_places() {
+    let (mut t, mut a) = table(6);
+    t.map(&mut a, 0x20_3000, 1, 0x5000, 0).unwrap();
+    t.map(&mut a, 0x4000_0000, 3, 0x4000_0000, 0).unwrap();
+    let occupied = Err(Error::Occupied);
+    assert_eq!(t.map_table(&mut a, 0x20_0000, 2, 0x40_0000, 0), occupied);
+    assert_eq!(t.map_table(&mut a, 0x0, 3, 0x4000_0000, 0), occupied);
+    assert_eq!(t.map_table(&mut a, 0x4020_0000, 2, 0x40_0000, 0), occupied);
+    assert_eq!(t.lookup(0x20_0000), None);
+    assert_eq!(t.lookup(0x20_3000), leaf(0x5000, 1, 0));
+    assert_eq!(t.lookup(0x4020_0000), leaf(0x4000_0000, 3, 0));
+    assert_eq!(t.mem.frames.len(), 4);
+}
+
+#[test]
+fn map_table_fails_without_a_table_and_changes_nothing() {
+    let (mut t, mut a) = table(3);
+    let failed = Err(Error::OutOfMemory);
+    assert_eq!(t.map_table(&mut a, 0x40_0000, 2, 0x40_0000, 0), failed);
+    assert_eq!(t.lookup(0x40_0000), None);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 2));
+}
+
+#[test]
 fn map_range_uses_the_largest_pages_that_fit() {
     let (mut t, mut a) = table(6);
     let (va, pa) = (0x3fdf_e000, 0x1_3fdf_e000);
@@ -378,4 +418,52 @@ fn remap_works_at_every_level_that_holds_pages() {
     t.remap(0x20_0000, 2, 0x60_0000, 4);
     assert_eq!(t.lookup(0x3f_ffff), leaf(0x60_0000, 2, 4));
     assert_eq!(t.mem.frames.len(), 3);
+}
+
+#[test]
+fn prune_gives_back_the_tables_that_map_nothing() {
+    let (mut t, mut a) = table(4);
+    t.prune(&mut a, 0x1000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 0));
+    t.map(&mut a, 0x1000, 1, 0x5000, 0).unwrap();
+    t.map(&mut a, 0x2000, 1, 0x6000, 0).unwrap();
+    t.map(&mut a, 0x4000_0000, 3, 0x4000_0000, 1).unwrap();
+    t.unmap(0x1000, 1);
+    t.prune(&mut a, 0x1000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (4, 0));
+    assert_eq!(t.lookup(0x2000), leaf(0x6000, 1, 0));
+    t.unmap(0x2000, 1);
+    t.prune(&mut a, 0x2fff);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (2, 2));
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x4000_0000, 3, 1));
+    t.unmap(0x4000_0000, 3);
+    t.prune(&mut a, 0x4000_0000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 3));
+    assert!(t.mem.frames.contains_key(&t.root()));
+}
+
+#[test]
+fn a_map_that_fails_adds_no_table() {
+    let (mut t, mut a) = table(3);
+    assert_eq!(t.map(&mut a, 0x1000, 1, 0x1000, 0), Err(Error::OutOfMemory));
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 2));
+    t.map(&mut a, 0x20_0000, 2, 0x20_0000, 0).unwrap();
+    assert_eq!(t.lookup(0x3f_ffff), leaf(0x20_0000, 2, 0));
+}
+
+#[test]
+fn is_empty_reads_the_root() {
+    let (mut t, mut a) = table(4);
+    assert!(t.is_empty());
+    t.map(&mut a, 0x7fff_ffff_f000, 1, 0x5000, 0).unwrap();
+    assert!(!t.is_empty());
+    t.unmap(0x7fff_ffff_f000, 1);
+    t.prune(&mut a, 0x7fff_ffff_f000);
+    assert!(t.is_empty());
+    let mut a = Frames::new(0x10_0000, 1);
+    let mut t = PageTable::<Toy, _>::new(MapMem::default(), &mut a, 3, 3, MAX_PHYS).unwrap();
+    t.map(&mut a, 0x40_0000_0000, 3, 0x4000_0000, 0).unwrap();
+    assert!(!t.is_empty());
+    t.unmap(0x40_0000_0000, 3);
+    assert!(t.is_empty());
 }

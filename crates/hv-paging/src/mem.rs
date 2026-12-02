@@ -11,7 +11,7 @@ mod direct;
 mod tests;
 
 pub use bump::Bump;
-pub use direct::DirectMem;
+pub use direct::{DirectLoad, DirectMem};
 
 verus! {
 
@@ -109,6 +109,16 @@ pub trait FrameAlloc {
         ensures
             final(self).inv(),
             final(self).used() == old(self).used().remove(frame),
+    ;
+}
+
+/// Memory whose tables other processors may be changing while it reads them, without a lock: each
+/// load reads an entry whole, but says nothing about what the entry holds.
+pub trait Load {
+    /// Entry `index` of the table at `frame`, in one 8-byte load.
+    fn load(&self, frame: u64, index: u64) -> (entry: u64)
+        requires
+            index < 512,
     ;
 }
 

@@ -96,9 +96,45 @@ keeps its slot. Neither invalidates what processors cache; their callers do.
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
 undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
-allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped: only the large pages
-that cross a run's ends are split, with tables from hv's own memory, and the leaves in between are rewritten. If
-hv runs out of memory, no type changes. Hidden frames keep their slots and take the new type when they come back.
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped in two steps, each
+followed by an invalidation of the root's translations on every processor. First, only the large pages that cross a
+run's ends are split, with tables from hv's own memory, and every frame keeps its type. Then the leaves in between
+are rewritten. No processor may hold a split page's translation together with translations of its parts of another
+type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
+type when they come back.
+
+## Children's address spaces
+
+Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
+rights that the mapping call gives (always including read). A mapping is either one 4 KiB page or, with the
+large-page flag, a large page: 512 guest frames from a multiple of 512 to as many contiguous host frames from a
+multiple of 512, as one 2 MiB leaf. On processors that iTLB multihit affects (CVE-2018-12207), a large page is
+instead one table of 512 4 KiB leaves, each with the mapping's rights, which the page's map adds and its unmap
+gives back. Either way, the large page's leaves carry the EPT's software mark (bit 11, which the processor
+ignores), which tells them from 4 KiB pages. A large page is one whole mapping. It's protected and unmapped
+whole, never split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't touch a frame inside it.
+Every page is write-back. The child's PAT combines with that type only on processors that self-snoop; elsewhere
+IPAT is set and every access is write-back, because a child's uncached alias of the root's write-back mapping
+wouldn't stay coherent ([ABI](../abi.md), "Memory").
+
+The tables are child metadata in hv's pool. A mapping takes every table that it needs from the pool before it
+links any, so a mapping that runs out of pool frames changes nothing, and an unmapping gives back the tables
+that it leaves empty. A table thus leaves the EPT only in an unmapping, and the hypercall that unmaps
+invalidates the partition's translations (below) before the pool can hand the frame out again: processors may
+cache a pointer to a table even when none of its entries is present. So an address space that maps nothing holds
+only its root table, which deleting the partition returns, and no call does more than a fixed amount of work.
+What's verified: the address space's view, guest frame to host frame and rights, changes exactly as each call
+says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
+accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
+address alike through hardware's walk, to the same host address with the same rights and memory type; only the
+size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what
+processors cache: the partition's generation and the shootdown do (below).
+
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
+`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
+filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
+unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
 
 ## The frame ownership table
 
@@ -321,7 +357,6 @@ sequenceDiagram
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
-- The memory types of child mappings (`ept-manager`).
 - Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
   between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
   guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,

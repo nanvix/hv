@@ -13,6 +13,7 @@ fn attrs(write: bool, execute: bool, memtype: u8, ipat: bool) -> Attrs {
         execute,
         memtype,
         ipat,
+        mark: false,
     }
 }
 
@@ -38,12 +39,38 @@ fn entries_have_the_architectural_bits() {
 }
 
 #[test]
+fn the_mark_is_bit_11_of_a_pages_entry() {
+    let marked = Entry::Page {
+        addr: 0x1234_5000,
+        attrs: Attrs {
+            mark: true,
+            ..attrs(true, true, 6, false)
+        },
+    };
+    assert_eq!(Ept::encode(marked, 1), 0x1234_5837);
+    assert_eq!(Ept::decode(0x1234_5837, 1), marked);
+    assert_eq!(
+        Ept::decode(0x4000_08b7, 2),
+        Entry::Page {
+            addr: 0x4000_0000,
+            attrs: Attrs {
+                mark: true,
+                ..attrs(true, true, 6, false)
+            },
+        }
+    );
+}
+
+#[test]
 fn decoding_an_encoding_gives_the_entry_back() {
     let mut entries = std::vec![Entry::Absent];
     for level in 1..=3 {
         for memtype in [0, 1, 4, 5, 6] {
-            for flags in 0..8 {
-                let a = attrs(flags & 1 != 0, flags & 2 != 0, memtype, flags & 4 != 0);
+            for flags in 0..16 {
+                let a = Attrs {
+                    mark: flags & 8 != 0,
+                    ..attrs(flags & 1 != 0, flags & 2 != 0, memtype, flags & 4 != 0)
+                };
                 entries.push(Entry::Page {
                     addr: 0x4000_0000 << level,
                     attrs: a,

@@ -30,12 +30,16 @@ pub struct Attrs {
     pub memtype: u8,
     /// Bit 6, IPAT: the page's memory type ignores the guest's PAT.
     pub ipat: bool,
+    /// Bit 11, which the processor ignores (§31.3.2): a mark that software keeps in the page's
+    /// entry, such as the one that tells a large mapping's pages from 4 KiB mappings.
+    pub mark: bool,
 }
 
 /// The entries of 4-level EPT. Entries that reference a table permit every access, so that a
 /// page's permissions are those of its own entry. A page's entry permits reads, which rules out
 /// write-only pages, which the processor never supports, and execute-only ones, which it may not.
-/// The accessed and dirty flags stay clear: hv's EPT pointers don't enable them.
+/// The accessed and dirty flags stay clear: hv's EPT pointers don't enable them. Bit 11 of a
+/// page's entry, which the processor ignores, carries software's mark.
 pub struct Ept;
 
 /// Read, write, and execute: an entry that references a table.
@@ -90,7 +94,12 @@ fn page_flags(attrs: Attrs, level: u64) -> (flags: u64)
     } else {
         0x80
     };
-    read | write | execute | ((attrs.memtype as u64) << 3) | ipat | size
+    let mark: u64 = if attrs.mark {
+        0x800
+    } else {
+        0
+    };
+    read | write | execute | ((attrs.memtype as u64) << 3) | ipat | size | mark
 }
 
 impl Format for Ept {
@@ -118,6 +127,7 @@ impl Format for Ept {
                 execute: entry & 0x4 != 0,
                 memtype: ((entry >> 3) & 7) as u8,
                 ipat: entry & 0x40 != 0,
+                mark: entry & 0x800 != 0,
             };
             Entry::Page { addr: entry & page_addr_mask(level), attrs }
         } else {

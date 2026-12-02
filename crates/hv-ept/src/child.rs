@@ -1,0 +1,915 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The children's address spaces: EPTs whose 4 KiB and 2 MiB pages translate guest frames to host
+//! frames, with tables that come and go as the mappings need them.
+
+use vstd::prelude::*;
+
+use hv_paging::ept::{Attrs, Ept};
+use hv_paging::format::{Entry, Format};
+use hv_paging::mem::{FrameAlloc, Load, TableMem};
+use hv_paging::table::{PageTable, index};
+
+use crate::root::GPA_END;
+#[cfg(verus_only)]
+use hv_paging::table::{Leaf, spec::same_page};
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+broadcast use vstd::set_lib::range_set_properties;
+
+/// The end of a child's guest frames: 4-level EPT translates guest-physical addresses below
+/// 256 TiB.
+pub const MAX_GFN: u64 = 0x10_0000_0000;
+
+/// The access rights of a guest page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rights {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+/// What a guest frame translates to: a host frame, with its rights.
+pub struct Page {
+    pub frame: nat,
+    pub rights: Rights,
+}
+
+/// The allocator has no frame left for a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMemory;
+
+/// A child's address space: an EPT whose pages translate guest frames to host frames, 4 KiB at a
+/// time or as large pages, each of which maps 512 contiguous guest frames, from a multiple of
+/// 512, to as many contiguous host frames from a multiple of 512, and is never split. A large
+/// page is one 2 MiB leaf, or, where processors may machine-check when a translation's page size
+/// changes (iTLB multihit), one table of 512 4 KiB leaves; either way, its leaves carry the EPT's
+/// software mark. Its pages are write-back, and the child's PAT applies to them only on
+/// processors that self-snoop; elsewhere IPAT is set (docs/abi.md, "Memory"). Its tables come
+/// from the allocator that each change takes, and go back to it when they empty, so an address
+/// space that maps nothing holds only its root table. It never invalidates what processors
+/// cache.
+pub struct ChildEpt<M: TableMem> {
+    table: PageTable<Ept, M>,
+    guest_pat: bool,
+    large_leaves: bool,
+    /// The translations, by guest frame, those of the large pages included.
+    #[allow(dead_code)]
+    pages: Ghost<Map<nat, Page>>,
+    /// The first guest frames of the large pages.
+    #[allow(dead_code)]
+    large: Ghost<Set<nat>>,
+}
+
+/// The attributes of a child's page with `rights`, marked if it belongs to a large page.
+fn attrs(rights: Rights, guest_pat: bool, mark: bool) -> (a: Attrs)
+    ensures
+        a == spec::attrs(rights, guest_pat, mark),
+{
+    Attrs {
+        read: rights.read,
+        write: rights.write,
+        execute: rights.execute,
+        memtype: 6,
+        ipat: !guest_pat,
+        mark,
+    }
+}
+
+/// Unmaps, one at a time, the 512 4 KiB pages of `table` that the large page from guest frame
+/// `gfn` covers, which a table of their own holds. That table empties, for `prune` to give back.
+fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
+    requires
+        old(table).wf(),
+        old(table).pruned(),
+        old(table).spec_levels() == 4,
+        gfn % 512 == 0,
+        gfn + 512 <= MAX_GFN,
+        forall|x: u64|
+            x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
+                x,
+            ) is Some && old(table)@(x)->0.level == 1,
+    ensures
+        final(table).wf(),
+        final(table).same_shape(old(table)),
+        final(table).frames() == old(table).frames(),
+        final(table).pruned_but((gfn * 0x1000) as u64),
+        forall|x: u64|
+            x < GPA_END ==> #[trigger] final(table)@(x) == if spec::large_base(spec::gfn(x))
+                == gfn {
+                None
+            } else {
+                old(table)@(x)
+            },
+{
+    let gpa = gfn * 0x1000;
+    let mut j: u64 = 0;
+    while j < 512
+        invariant
+            table.wf(),
+            table.same_shape(old(table)),
+            table.frames() == old(table).frames(),
+            table.spec_levels() == 4,
+            gfn % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            gpa == gfn * 0x1000,
+            j <= 512,
+            j == 0 ==> table.pruned(),
+            j > 0 ==> table.pruned_but(gpa),
+            forall|x: u64|
+                x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
+                    x,
+                ) is Some && old(table)@(x)->0.level == 1,
+            forall|x: u64|
+                x < GPA_END ==> #[trigger] table@(x) == if spec::large_base(spec::gfn(x)) == gfn
+                    && spec::gfn(x) % 512 < j {
+                    None
+                } else {
+                    old(table)@(x)
+                },
+        decreases 512 - j,
+    {
+        let v = gpa + j * 0x1000;
+        proof {
+            proofs::lemma_gpa((gfn + j) as u64);
+            proofs::lemma_large_base((gfn + j) as nat, gfn as nat);
+            proofs::lemma_same_large(v, gfn);
+            assert(same_page(gpa, v, 2, 4));
+        }
+        table.unmap(v, 1);
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] table@(x) == if spec::large_base(
+                spec::gfn(x),
+            ) == gfn && spec::gfn(x) % 512 < j + 1 {
+                None
+            } else {
+                old(table)@(x)
+            } by {
+                proofs::lemma_same_gfn(x, (gfn + j) as u64);
+                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+            }
+        }
+        j += 1;
+    }
+}
+
+/// Gives the 512 4 KiB pages of `table` that the large page from guest frame `gfn` covers, which
+/// a table of their own holds, the attributes `a`, one at a time.
+fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs)
+    requires
+        old(table).wf(),
+        old(table).pruned(),
+        old(table).spec_levels() == 4,
+        gfn % 512 == 0,
+        gfn + 512 <= MAX_GFN,
+        a.read,
+        a.memtype == 6,
+        forall|x: u64|
+            x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
+                x,
+            ) is Some && old(table)@(x)->0.level == 1,
+    ensures
+        final(table).wf(),
+        final(table).same_shape(old(table)),
+        final(table).frames() == old(table).frames(),
+        final(table).pruned(),
+        forall|x: u64|
+            x < GPA_END ==> #[trigger] final(table)@(x) == if spec::large_base(spec::gfn(x))
+                == gfn {
+                Some(Leaf { addr: old(table)@(x)->0.addr, level: 1, attrs: a })
+            } else {
+                old(table)@(x)
+            },
+{
+    let gpa = gfn * 0x1000;
+    let mut j: u64 = 0;
+    while j < 512
+        invariant
+            table.wf(),
+            table.same_shape(old(table)),
+            table.frames() == old(table).frames(),
+            table.pruned(),
+            table.spec_levels() == 4,
+            old(table).wf(),
+            gfn % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            gpa == gfn * 0x1000,
+            j <= 512,
+            a.read,
+            a.memtype == 6,
+            forall|x: u64|
+                x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
+                    x,
+                ) is Some && old(table)@(x)->0.level == 1,
+            forall|x: u64|
+                x < GPA_END ==> #[trigger] table@(x) == if spec::large_base(spec::gfn(x)) == gfn
+                    && spec::gfn(x) % 512 < j {
+                    Some(Leaf { addr: old(table)@(x)->0.addr, level: 1, attrs: a })
+                } else {
+                    old(table)@(x)
+                },
+        decreases 512 - j,
+    {
+        let v = gpa + j * 0x1000;
+        proof {
+            proofs::lemma_gpa((gfn + j) as u64);
+            proofs::lemma_large_base((gfn + j) as nat, gfn as nat);
+        }
+        table.protect(v, 1, a);
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] table@(x) == if spec::large_base(
+                spec::gfn(x),
+            ) == gfn && spec::gfn(x) % 512 < j + 1 {
+                Some(Leaf { addr: old(table)@(x)->0.addr, level: 1, attrs: a })
+            } else {
+                old(table)@(x)
+            } by {
+                proofs::lemma_same_gfn(x, (gfn + j) as u64);
+                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                if spec::gfn(x) == gfn + j {
+                    old(table).lemma_same_leaf(v, x);
+                }
+            }
+        }
+        j += 1;
+    }
+}
+
+impl<M: TableMem> ChildEpt<M> {
+    /// An empty address space in `mem`, which holds no table, with its root table from `alloc`.
+    /// Its tables and the frames that it maps lie below 2^`maxphyaddr`. `guest_pat` says whether
+    /// the child's PAT applies: whether the processor self-snoops. `large_leaves` says whether a
+    /// large page may be one 2 MiB leaf: whether every processor that runs the child enumerates
+    /// PSCHANGE_MC_NO, so that none machine-checks when a translation's page size changes.
+    pub fn new<A: FrameAlloc>(
+        mem: M,
+        alloc: &mut A,
+        maxphyaddr: u64,
+        guest_pat: bool,
+        large_leaves: bool,
+    ) -> (r: Result<Self, NoMemory>)
+        requires
+            mem.inv(),
+            mem.contents().dom() =~= Set::<u64>::empty(),
+            old(alloc).inv(),
+            36 <= maxphyaddr <= 52,
+        ensures
+            final(alloc).inv(),
+            r matches Ok(c) ==> {
+                &&& c.wf()
+                &&& c.view().is_empty()
+                &&& c.max_frame() == spec::frames_below(maxphyaddr)
+                &&& c.tables() == Set::<u64>::empty().insert(c.spec_root())
+                &&& !old(alloc).used().contains(c.spec_root())
+                &&& final(alloc).used() == old(alloc).used().insert(c.spec_root())
+            },
+            r is Err ==> final(alloc).used() == old(alloc).used(),
+    {
+        proof {
+            proofs::lemma_frames_below(maxphyaddr);
+        }
+        let max_phys = 1u64 << maxphyaddr;
+        match PageTable::new(mem, alloc, 4, 2, max_phys) {
+            Ok(table) => {
+                let c = ChildEpt {
+                    table,
+                    guest_pat,
+                    large_leaves,
+                    pages: Ghost(Map::empty()),
+                    large: Ghost(Set::empty()),
+                };
+                proof {
+                    assert(c.pages@.is_empty());
+                }
+                Ok(c)
+            },
+            Err(_) => Err(NoMemory),
+        }
+    }
+
+    /// The physical address of the root table, which the EPT pointer names.
+    pub fn root(&self) -> (root: u64)
+        ensures
+            root == self.spec_root(),
+    {
+        self.table.root()
+    }
+
+    /// Whether the address space translates no guest frame.
+    pub fn is_empty(&self) -> (r: bool)
+        requires
+            self.wf(),
+        ensures
+            r == self.view().is_empty(),
+    {
+        proof {
+            self.lemma_view_empty();
+        }
+        self.table.is_empty()
+    }
+
+    /// The host frame that guest frame `gfn` translates to, and its rights, if it's mapped, by a
+    /// 4 KiB page or a large one.
+    pub fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some((frame, rights)) => {
+                    &&& self.view().contains_key(gfn as nat)
+                    &&& self.view()[gfn as nat] == (Page { frame: frame as nat, rights })
+                },
+                None => !self.view().contains_key(gfn as nat),
+            },
+    {
+        if gfn >= MAX_GFN {
+            proof {
+                proofs::lemma_large_base(gfn as nat, 0);
+            }
+            return None;
+        }
+        let gpa = gfn * 0x1000;
+        proof {
+            proofs::lemma_gpa(gfn);
+            proofs::lemma_large_base(gfn as nat, 0);
+        }
+        let leaf = self.table.lookup(gpa)?;
+        let rights = Rights {
+            read: leaf.attrs.read,
+            write: leaf.attrs.write,
+            execute: leaf.attrs.execute,
+        };
+        if leaf.level == 2 {
+            Some((leaf.addr / 0x1000 + gfn % 512, rights))
+        } else {
+            Some((leaf.addr / 0x1000, rights))
+        }
+    }
+
+    /// Maps guest frame `gfn`, which isn't mapped, to host frame `frame` with `rights`, which
+    /// include read. The tables that it adds come from `alloc`, which it takes them all from
+    /// before it links any. It fails with `NoMemory`, and changes nothing, if `alloc` runs out,
+    /// or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
+    pub fn map<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64, frame: u64, rights: Rights) -> (r:
+        Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+            gfn < MAX_GFN,
+            !old(self).view().contains_key(gfn as nat),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            r is Ok ==> final(self).view() == old(self).view().insert(
+                gfn as nat,
+                Page { frame: frame as nat, rights },
+            ),
+            r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
+            frame >= old(self).max_frame() ==> r is Err,
+    {
+        if frame >= self.table.max_phys() / 0x1000 {
+            return Err(NoMemory);
+        }
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat, false);
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        if self.table.map(alloc, gpa, 1, frame * 0x1000, a).is_err() {
+            return Err(NoMemory);
+        }
+        self.pages = Ghost(self.pages@.insert(gfn as nat, Page { frame: frame as nat, rights }));
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
+        Ok(())
+    }
+
+    /// Unmaps guest frame `gfn`, if it's mapped, which a large page doesn't, and returns the host
+    /// frame that it translated to. It needs no memory, and gives the tables that empty back to
+    /// `alloc`.
+    pub fn unmap<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64) -> (r: Option<u64>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+            !old(self).large().contains(spec::large_base(gfn as nat)),
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= old(self).tables(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            final(self).view() == old(self).view().remove(gfn as nat),
+            match r {
+                Some(frame) => {
+                    &&& old(self).view().contains_key(gfn as nat)
+                    &&& old(self).view()[gfn as nat].frame == frame as nat
+                },
+                None => !old(self).view().contains_key(gfn as nat),
+            },
+    {
+        proof {
+            assert(!self.pages@.contains_key(gfn as nat) ==> self.pages@.remove(gfn as nat)
+                =~= self.pages@);
+        }
+        if gfn >= MAX_GFN {
+            return None;
+        }
+        let gpa = gfn * 0x1000;
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        let leaf = self.table.lookup(gpa)?;
+        self.table.unmap(gpa, 1);
+        self.table.prune(alloc, gpa);
+        self.pages = Ghost(self.pages@.remove(gfn as nat));
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
+        Some(leaf.addr / 0x1000)
+    }
+
+    /// Gives guest frame `gfn`, which is mapped, and not by a large page, the rights `rights`,
+    /// which include read. It needs no memory.
+    pub fn protect(&mut self, gfn: u64, rights: Rights)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(gfn as nat),
+            !old(self).large().contains(spec::large_base(gfn as nat)),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(self).tables() == old(self).tables(),
+            final(self).view() == old(self).view().insert(
+                gfn as nat,
+                Page { frame: old(self).view()[gfn as nat].frame, rights },
+            ),
+    {
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat, false);
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        self.table.protect(gpa, 1, a);
+        self.pages = Ghost(
+            self.pages@.insert(gfn as nat, Page { frame: self.pages@[gfn as nat].frame, rights }),
+        );
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
+    }
+
+    /// Maps the 512 guest frames from `gfn`, none of which is mapped, to the 512 host frames from
+    /// `frame`, with `rights`, which include read, as one large page: `gfn` and `frame` are
+    /// multiples of 512. The tables that it adds come from `alloc`, the one that holds the large
+    /// page's 4 KiB leaves included, which it takes them all from before it links any. It fails
+    /// with `NoMemory`, and changes nothing, if `alloc` runs out, or if the host frames reach
+    /// 2^MAXPHYADDR, where the EPT can't reach them.
+    pub fn map_large<A: FrameAlloc>(
+        &mut self,
+        alloc: &mut A,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+    ) -> (r: Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+            gfn % 512 == 0,
+            frame % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            forall|g: nat| gfn <= g < gfn + 512 ==> !#[trigger] old(self).view().contains_key(g),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            r is Ok ==> {
+                &&& final(self).view() == old(self).view().union_prefer_right(
+                    spec::large_pages(gfn as nat, frame as nat, rights),
+                )
+                &&& final(self).large() == old(self).large().insert(gfn as nat)
+            },
+            r is Err ==> final(self).view() == old(self).view() && final(self).large() == old(
+                self,
+            ).large(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
+            frame + 512 > old(self).max_frame() ==> r is Err,
+    {
+        let frames = self.table.max_phys() / 0x1000;
+        if frame >= frames || frames - frame < 512 {
+            return Err(NoMemory);
+        }
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat, true);
+        proof {
+            proofs::lemma_gpa(gfn);
+            assert(frame * 0x1000 + 0x20_0000 <= self.table.spec_max_phys());
+        }
+        // No table is in the way, since the guest frames are unmapped and the tables pruned, so
+        // the engine fails only when `alloc` runs out; its contract doesn't say so, and either
+        // failure is reported as `NoMemory`.
+        let ghost pages = self.pages@.union_prefer_right(
+            spec::large_pages(gfn as nat, frame as nat, rights),
+        );
+        let ghost large = self.large@.insert(gfn as nat);
+        if self.large_leaves {
+            if self.table.map(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
+        } else {
+            if self.table.map_table(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_index_1(x);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
+        }
+        self.pages = Ghost(pages);
+        self.large = Ghost(large);
+        proof {
+            assert(!old(self).large@.contains(gfn as nat)) by {
+                assert(!old(self).view().contains_key(gfn as nat));
+            }
+            assert forall|g: nat| #[trigger]
+                self.large@.contains(spec::large_base(g)) implies self.pages@.contains_key(g)
+                && self.pages@[g] == (Page {
+                frame: self.pages@[spec::large_base(g)].frame + g % 512,
+                rights: self.pages@[spec::large_base(g)].rights,
+            }) by {
+                proofs::lemma_large_base(g, gfn as nat);
+                proofs::lemma_large_base(spec::large_base(g), gfn as nat);
+            }
+        }
+        Ok(())
+    }
+
+    /// Unmaps the large page from guest frame `gfn`, if there's one, and returns its first host
+    /// frame. It needs no memory, and gives the tables that empty back to `alloc`.
+    pub fn unmap_large<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64) -> (r: Option<u64>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= old(self).tables(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            match r {
+                Some(frame) => {
+                    &&& old(self).large().contains(gfn as nat)
+                    &&& old(self).view()[gfn as nat].frame == frame as nat
+                    &&& final(self).view() == old(self).view().remove_keys(
+                        spec::large_range(gfn as nat),
+                    )
+                    &&& final(self).large() == old(self).large().remove(gfn as nat)
+                },
+                None => {
+                    &&& !old(self).large().contains(gfn as nat)
+                    &&& final(self).view() == old(self).view()
+                    &&& final(self).large() == old(self).large()
+                },
+            },
+    {
+        proof {
+            assert(gfn & 0x1ff == 0 <==> gfn % 512 == 0) by (bit_vector);
+        }
+        if gfn >= MAX_GFN || gfn & 0x1ff != 0 {
+            return None;
+        }
+        let gpa = gfn * 0x1000;
+        proof {
+            proofs::lemma_gpa(gfn);
+            proofs::lemma_large_base(gfn as nat, gfn as nat);
+        }
+        let leaf = self.table.lookup(gpa)?;
+        if !leaf.attrs.mark {
+            return None;
+        }
+        if self.large_leaves {
+            self.table.unmap(gpa, 2);
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x)
+                    == if spec::large_base(spec::gfn(x)) == gfn {
+                    None
+                } else {
+                    old(self).table@(x)
+                } by {
+                    proofs::lemma_same_large(x, gfn);
+                }
+            }
+        } else {
+            proof {
+                assert forall|x: u64|
+                    x < GPA_END && spec::large_base(spec::gfn(x))
+                        == gfn implies #[trigger] self.table@(x) is Some && self.table@(x)->0.level
+                    == 1 by {}
+            }
+            unmap_leaves(&mut self.table, gfn);
+        }
+        self.table.prune(alloc, gpa);
+        self.pages = Ghost(self.pages@.remove_keys(spec::large_range(gfn as nat)));
+        self.large = Ghost(self.large@.remove(gfn as nat));
+        proof {
+            assert forall|g: nat| #[trigger]
+                self.large@.contains(spec::large_base(g)) implies self.pages@.contains_key(g)
+                && self.pages@[g] == (Page {
+                frame: self.pages@[spec::large_base(g)].frame + g % 512,
+                rights: self.pages@[spec::large_base(g)].rights,
+            }) by {
+                proofs::lemma_large_base(g, gfn as nat);
+                proofs::lemma_large_base(spec::large_base(g), gfn as nat);
+            }
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+            }
+        }
+        Some(leaf.addr / 0x1000)
+    }
+
+    /// Gives the large page from guest frame `gfn` the rights `rights`, which include read. It
+    /// needs no memory.
+    pub fn protect_large(&mut self, gfn: u64, rights: Rights)
+        requires
+            old(self).wf(),
+            old(self).large().contains(gfn as nat),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(self).tables() == old(self).tables(),
+            final(self).large() == old(self).large(),
+            final(self).view() == old(self).view().union_prefer_right(
+                spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights),
+            ),
+    {
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat, true);
+        proof {
+            proofs::lemma_gpa(gfn);
+            proofs::lemma_large_base(gfn as nat, gfn as nat);
+        }
+        if self.large_leaves {
+            self.table.protect(gpa, 2, a);
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x)
+                    == if spec::large_base(spec::gfn(x)) == gfn {
+                    Some(Leaf { addr: old(self).table@(gpa)->0.addr, level: 2, attrs: a })
+                } else {
+                    old(self).table@(x)
+                } by {
+                    proofs::lemma_same_large(x, gfn);
+                }
+            }
+        } else {
+            proof {
+                assert forall|x: u64|
+                    x < GPA_END && spec::large_base(spec::gfn(x))
+                        == gfn implies #[trigger] self.table@(x) is Some && self.table@(x)->0.level
+                    == 1 by {}
+            }
+            protect_leaves(&mut self.table, gfn, a);
+        }
+        let ghost pages = spec::large_pages(gfn as nat, self.pages@[gfn as nat].frame, rights);
+        self.pages = Ghost(self.pages@.union_prefer_right(pages));
+        proof {
+            assert forall|g: nat| #[trigger]
+                self.pages@.contains_key(g) implies self.pages@[g].frame < self.max_frame() by {
+                proofs::lemma_large_base(g, gfn as nat);
+                if pages.contains_key(g) {
+                    assert(old(self).large@.contains(spec::large_base(g)));
+                }
+            }
+            assert forall|g: nat| #[trigger]
+                self.large@.contains(spec::large_base(g)) implies self.pages@.contains_key(g)
+                && self.pages@[g] == (Page {
+                frame: self.pages@[spec::large_base(g)].frame + g % 512,
+                rights: self.pages@[spec::large_base(g)].rights,
+            }) by {
+                proofs::lemma_large_base(g, gfn as nat);
+                proofs::lemma_large_base(spec::large_base(g), gfn as nat);
+            }
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_large(x, gfn);
+                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+            }
+        }
+    }
+
+    /// The first guest frame of the large page that maps guest frame `gfn`, if a large page does.
+    pub fn large_base(&self, gfn: u64) -> (r: Option<u64>)
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some(base) => {
+                    &&& base as nat == spec::large_base(gfn as nat)
+                    &&& self.large().contains(base as nat)
+                },
+                None => !self.large().contains(spec::large_base(gfn as nat)),
+            },
+    {
+        proof {
+            proofs::lemma_large_base(gfn as nat, 0);
+        }
+        if gfn >= MAX_GFN {
+            return None;
+        }
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        let leaf = self.table.lookup(gfn * 0x1000)?;
+        if leaf.attrs.mark {
+            Some(gfn - gfn % 512)
+        } else {
+            None
+        }
+    }
+
+    /// Whether any of the 512 guest frames from `gfn`, a multiple of 512, is mapped, by a large
+    /// page or by 4 KiB pages. It reads one entry per level at most, rather than looking each
+    /// frame up.
+    pub fn maps_any(&self, gfn: u64) -> (r: bool)
+        requires
+            self.wf(),
+            gfn % 512 == 0,
+        ensures
+            r == exists|g: nat|
+                spec::large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g),
+    {
+        if gfn >= MAX_GFN {
+            proof {
+                assert forall|g: nat|
+                    spec::large_range(gfn as nat).contains(
+                        g,
+                    ) implies !#[trigger] self.view().contains_key(g) by {}
+            }
+            return false;
+        }
+        proof {
+            proofs::lemma_gpa(gfn);
+            self.lemma_maps_any(gfn);
+        }
+        self.table.maps_any(gfn * 0x1000, 2)
+    }
+
+    /// Gives the root table back to `alloc`: an address space that maps nothing holds no other
+    /// table.
+    pub fn destroy<A: FrameAlloc>(self, alloc: &mut A)
+        requires
+            self.wf(),
+            self.view().is_empty(),
+            old(alloc).inv(),
+            self.tables() <= old(alloc).used(),
+        ensures
+            final(alloc).inv(),
+            final(alloc).used() == old(alloc).used().difference(self.tables()),
+    {
+        proof {
+            self.lemma_empty();
+        }
+        alloc.release(self.table.root());
+        proof {
+            assert(alloc.used() =~= old(alloc).used().difference(self.tables()));
+        }
+    }
+}
+
+/// Whether the child's EPT, whose root table is at `root`, lets it access `gpa` with every right in
+/// `access`: whether the walk of `gpa` ends in a page whose rights include them. It loads one entry
+/// per level from `mem` and takes no lock, for the child's VP to tell whether an EPT violation
+/// is spurious while other processors change the tables.
+///
+/// The answer is what the EPT said when the walk loaded its last entry. That holds because:
+/// - each entry of a child's EPT changes in one store;
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, so every
+///   table on the walk's path still holds the next link or the page then;
+/// - the caller keeps the pool from handing out an unlinked table again before the walk ends
+///   ([`hv_paging::mem::DirectMem::loads`]).
+pub fn allows<L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
+    if gpa >= GPA_END {
+        return false;
+    }
+    let mut table = root;
+    let mut level: u64 = 4;
+    loop
+        invariant
+            1 <= level <= 4,
+        decreases level,
+    {
+        match Ept::decode(mem.load(table, index(gpa, level)), level) {
+            Entry::Page { attrs, .. } => {
+                return (attrs.read || !access.read) && (attrs.write || !access.write) && (
+                attrs.execute || !access.execute);
+            },
+            Entry::Absent => return false,
+            Entry::Table { addr } => {
+                if level == 1 {
+                    return false;
+                }
+                table = addr;
+                level -= 1;
+            },
+        }
+    }
+}
+
+} // verus!
