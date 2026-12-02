@@ -109,7 +109,8 @@ fn deliver(
     let sent = unsafe { apic::send(destination, mode | irq::VECTOR as u32) }.is_ok();
     x86::sti();
     let arrived = time::wait_for(READY_US, || taken(false));
-    time::delay(QUIET_US);
+    // An interrupt beyond the expected ones would show by the end of the wait.
+    let quiet = time::delay(QUIET_US).is_ok();
     x86::cli();
-    h.check(what, sent && arrived && taken(true));
+    h.check(what, sent && arrived && quiet && taken(true));
 }
