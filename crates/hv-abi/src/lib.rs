@@ -1,0 +1,11 @@
+//! hv's ABI. The [`boot`] module defines the boot protocol between hvloader and hv.
+//!
+//! This crate is plain Rust with no dependencies, because hv, hvloader, `libhv`, and `hvdrv` all
+//! share it. `hvdrv` includes its modules with `#[path]` and builds them with the kernel's rustc and
+//! edition 2021, so the code stays `no_std`, free of Verus, edition-neutral, and within
+//! `rust-version`. `hv-spec` specifies the ABI's semantics.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod boot;
