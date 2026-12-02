@@ -1,6 +1,7 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod build;
+mod elf;
 mod esp;
 mod image;
 mod lint;
