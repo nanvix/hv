@@ -207,6 +207,8 @@ What the requirements mean here:
 | Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. All children share one VPID, and the root keeps its own: a dispatch flushes that VPID on its CPU unless the VP was the last child to run there and, since then, hasn't run elsewhere nor had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP in v0 (`perf-hardening` may revisit it); no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
 | Root IOAPIC without interrupt remapping (2026-12-02, owner) | `kernel-hv` carries one small, upstream-bound source patch: a locked x2APIC without interrupt remapping falls back to physical mode with APIC IDs ≤ 255. `linux-direct-boot` writes it in `git format-patch` form under `packaging/rpm/kernel-hv/`, it's rebased on each pinned-kernel bump, and the owner submits it upstream. Until it ships, tests boot the root with `noapic` (§4.3, §7.3) | Showing the root a recognized hypervisor; a virtual interrupt-remapping unit for the root (possible later); permanent `noapic` | Linux 6.18 crashes in `setup_IO_APIC` on hv's root: its x2APIC-without-remapping path runs only under a recognized hypervisor, and hv hides the hypervisor bit. A recognized hypervisor would break the root's bare-metal behavior, a virtual remapping unit is large, and `noapic` loses the IOAPIC pins above 15, such as GPIO and I2C devices. This one patch relaxes the rule that `kernel-hv` is only a configuration change |
 | Trusted-base approvals (2026-12-02, owner) | The owner delegates routine `docs/TRUSTED.md` additions to the orchestrator, who approves each explicitly: assembly, thin hardware-access wrappers, wiring that only connects verified components, boot glue and the linker layout, external type specifications for plain data, and test-only items. Novel additions still go to the owner: new axioms or library specifications, new or changed hardware models, and trusted code that makes an isolation or security decision by itself. A widened entry is judged by what it adds: routine if the added trust falls in a routine category, the owner's if it adds a new kind of assumption (orchestrator clarification). A PR's "Trusted base" section records the approval, and the owner gets a daily digest of the rows added on `main` (§6.4) | The owner approving every addition | Entries widen as hv's glue grows |
+| Partition-table capacity (2026-12-02) | 256 partitions by default, with an `hv.toml` key to raise it up to `hv-mm`'s limit of 16,384 (§4.5) | | Each slot costs boot-pool memory and shootdown state; reversible |
+| `hvctl stats` in v0 (2026-12-02) | hv-wide counters only. A partition's own counters stay readable only through its VMM's `/dev/hv` file, under the one-file-per-VMM rule (§4.9) | | VMM-served stats, or a read-only `STATS` for any opener, can come later if operators need them. As `libhv-hvctl` recommended; reversible |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -521,7 +523,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **hv metadata** (EPT tables, VMCS, VP state) comes from a boot-time pool plus **pages the root deposits**.
   Children's metadata comes only from deposits, and free frames sit on a fixed-capacity stack. Its capacity is 1/64
   of the root's RAM frames by default (with 64 GiB of RAM, up to 1 GiB of pool pages), and an `hv.toml` key
-  overrides it (2026-12-02).
+  overrides it (2026-12-02). The partition table holds 256 partitions by default, and another `hv.toml` key
+  raises that up to `hv-mm`'s limit of 16,384, since each slot costs boot-pool memory and shootdown state
+  (2026-12-02).
   - Deposits are accepted only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped and stay
     allocated until they are withdrawn.
   - On deposit, hv removes the pages from the root's EPT, invalidates the root context on all CPUs (lazy
@@ -659,6 +663,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **`hvctl`:** the CLI (list, create, start, stop, pause, resume, destroy, console, log, stats).
   - It reads TOML manifests from `/etc/hv/partitions/`, and one systemd unit per partition
     (`hv-partition@.service`) supervises the OpenVMM processes.
+  - In v0, `hvctl stats` shows hv-wide counters only: a partition's own counters stay readable only through its
+    VMM's `/dev/hv` file, under the one-file-per-VMM rule (2026-12-02).
   - It ships in the `hv-tools` RPM.
 - **`hv-testvmm`:** a tiny VMM for early bring-up tests, which loads flat test payloads with a port-I/O console.
 - **OpenVMM fork:** a git submodule at `third_party/openvmm` containing `virt_hv`, modeled on `virt_kvm` and
@@ -1659,7 +1665,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     `mmap`ed run page.
   - `root/hvctl`: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads TOML
     manifests from `/etc/hv/partitions` (§4.9), and `hv-partition@.service` units supervise the OpenVMM
-    processes. It opens its own `/dev/hv` file to read hv's log and counters.
+    processes. It opens its own `/dev/hv` file to read hv's log and counters; in v0, `stats` is hv-wide only.
   - `root/hv-testvmm`.
   - Everything ships as the `hv-tools` RPM in the root image.
 - **Done when:**
@@ -1689,6 +1695,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - VP state get/set.
 
   It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM.
+- **Notes** (`libhv-hvctl`'s findings, 2026-12-02):
+  - OpenVMM has no default firmware, so its command line names the UEFI firmware, and a direct boot needs `--hv`
+    for VMBus devices.
+  - OpenVMM's disk and firmware options can't hold `,`, `;`, `[`, or `]` in paths.
+  - `hvctl console` follows the console output of a partition's latest run with `journalctl --invocation=0`,
+    which needs systemd 257 or later; Azure Linux 4 ships 258.
+  - The `toml` crate writes a string that holds both quote types as a multi-line string, which hvloader rejects,
+    so xtask writes `hv.toml` by hand.
 - **Done when:**
   - OpenVMM with `virt_hv` boots a minimal Linux child to its shell marker.
   - `openvmm-hv` is in the root image.
