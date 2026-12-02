@@ -10,7 +10,7 @@ use hv_abi_verus::boot::{
     HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat, RootPayloads,
 };
 
-use super::{BOOT_INFO_SIZE, Error, Frames, Range, validate};
+use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
 use crate::testing::{DESCRIPTOR_SIZE, memory_map};
 
 const LIMIT: u64 = 1 << 24;
@@ -38,7 +38,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             log_level: LogLevel::INFO,
         },
         memory_map: MemoryMap {
-            base: 0x1f0_0000,
+            base: 0x150_0000,
             size: map.len() as u64,
             descriptor_size: DESCRIPTOR_SIZE,
             descriptor_version: 1,
@@ -72,8 +72,11 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
     (boot, map, b"console=1\0".to_vec())
 }
 
+/// Where the platform's BootInfo record lies.
+const BOOT_INFO: u64 = 0x160_0000;
+
 fn check(boot: &BootInfo, map: &[u8], cmdline: &[u8]) -> Result<super::Layout, Error> {
-    validate(boot, map, cmdline, LIMIT, IMAGE_VIRT, IMAGE_SIZE)
+    validate(boot, BOOT_INFO, map, cmdline, LIMIT, IMAGE_VIRT, IMAGE_SIZE)
 }
 
 #[test]
@@ -108,6 +111,64 @@ fn accepts_a_consistent_record_and_returns_its_frames() {
             end: 0xf01
         }
     );
+}
+
+#[test]
+fn covers_the_memory_that_the_loader_hands_over() {
+    let (mut boot, map, cmdline) = platform();
+    // A pool allocation, 8-byte aligned, that straddles a page boundary.
+    boot.memory_map.base = 0x150_0f80;
+    let layout = check(&boot, &map, &cmdline).expect("the record is valid");
+    assert_eq!(
+        layout.stack,
+        Frames {
+            start: 0x700,
+            end: 0x710
+        }
+    );
+    assert_eq!(
+        layout.boot_info,
+        Frames {
+            start: 0x1600,
+            end: 0x1601
+        }
+    );
+    assert_eq!(
+        layout.memory_map,
+        Frames {
+            start: 0x1500,
+            end: 0x1502
+        }
+    );
+    boot.memory_map.base = 0x160_0200;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Overlap(Range::BootInfo, Range::MemoryMap))
+    );
+    let (mut boot, ..) = platform();
+    boot.entry.stack.base = 0x110_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Overlap(Range::Pool, Range::Stack))
+    );
+    let (mut boot, ..) = platform();
+    boot.memory_map.base = 0x800_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::NotRam(Range::MemoryMap))
+    );
+    let (mut boot, ..) = platform();
+    boot.memory_map.base = u64::MAX - 8;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Range(Range::MemoryMap))
+    );
+    // No bytes take no frame, even at an address that isn't on a page.
+    let none = Frames {
+        start: 0x1500,
+        end: 0x1500,
+    };
+    assert_eq!(covering(0x150_0f80, 0, LIMIT, Range::MemoryMap), Ok(none));
 }
 
 #[test]
@@ -150,4 +211,48 @@ fn rejects_a_command_line_without_its_nul() {
     let (boot, map, _) = platform();
     assert_eq!(check(&boot, &map, b"console=1x"), Err(Error::Cmdline));
     assert_eq!(check(&boot, &map, b"console=1"), Err(Error::Cmdline));
+}
+
+#[test]
+fn rejects_framebuffers_in_ram_or_with_invalid_modes() {
+    let (mut boot, map, cmdline) = platform();
+    boot.framebuffer.memory.base = 0x300_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    let (mut boot, ..) = platform();
+    boot.framebuffer.stride = 1000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    let (mut boot, ..) = platform();
+    boot.framebuffer.format = PixelFormat::BITMASK;
+    boot.framebuffer.red_mask = 0xff_0000;
+    boot.framebuffer.green_mask = 0xff00;
+    boot.framebuffer.blue_mask = 0xf0f;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    boot.framebuffer.blue_mask = 0xff;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}
+
+#[test]
+fn rejects_an_identity_map_that_doesnt_cover_ram() {
+    let (mut boot, map, cmdline) = platform();
+    boot.entry.identity_end = 0x8000_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    let (mut boot, mut map, cmdline) = platform();
+    map.extend(memory_map(&[(7, 0x1_0000_0000, 0x4_0000)]));
+    boot.memory_map.size = map.len() as u64;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.entry.identity_end = 0x1_4000_0000;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}
+
+#[test]
+fn rejects_an_identity_map_past_the_lower_half() {
+    let (mut boot, map, cmdline) = platform();
+    // A framebuffer at a noncanonical address, which an identity map past the lower half claims.
+    boot.framebuffer.memory.base = 0x8000_0000_0000;
+    boot.entry.identity_end = 0x8000_0040_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.entry.identity_end = 0x8000_0000_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.framebuffer.memory.base = 0x7fff_ffc0_0000;
+    assert!(check(&boot, &map, &cmdline).is_ok());
 }
