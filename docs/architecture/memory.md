@@ -128,8 +128,10 @@ Process teardown follows the same path.
 
 hv's metadata (EPT tables, VMCSs, VP state) comes from two places. What hv needs for itself and for the root comes
 from a boot-time pool. Every child's metadata comes only from pages that the root deposits, so creating children
-never uses up the memory that hv reserved at boot. When the deposited pages run out, a call fails with an
-insufficient-memory status and no effect, and the root deposits more pages and retries.
+never uses up the memory that hv reserved at boot. When the deposited pages run out, the call fails with an
+insufficient-memory status. A simple call then has no effect, and a rep call keeps the reps it completed. The root
+deposits more pages and retries, a rep call from the rep that failed: a map call that started over would find its
+first frames already `Shared`.
 
 ```mermaid
 sequenceDiagram

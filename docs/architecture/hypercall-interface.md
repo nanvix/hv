@@ -119,9 +119,10 @@ sequenceDiagram
   operation, and a rep call stops at its time bound and continues when the root executes it again.
 - Unmapping never fails when it covers whole earlier mappings, because hv then needs no memory: it uses a large page
   only within the range of a single map call. So the root can always undo what it mapped.
-- A call fails, with no effect, exactly when its preconditions don't hold. A call whose preconditions hold can fail
-  only for lack of hv memory, and the root then deposits pages and retries. A rep call meets this for each rep: the
-  reps before a failed one keep their effects.
+- A call fails with an invalid status exactly when its preconditions don't hold. A call whose preconditions hold can
+  still fail, but only for lack of hv memory, and the root then deposits pages and retries. Either failure has no
+  effect. For a rep call, both apply to each rep: the reps before a failed one keep their effects, and the root
+  retries from the rep that failed.
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
 
