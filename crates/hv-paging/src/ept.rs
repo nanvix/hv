@@ -109,8 +109,11 @@ impl Format for Ept {
         spec::interp(entry, level)
     }
 
+    /// hv's encoding of what the entry means, with valid attributes if it maps a page: EPT
+    /// reserves the other memory types, and hv's pages are readable.
     open spec fn wf(entry: u64, level: nat) -> bool {
-        entry == spec::encoding(spec::interp(entry, level), level)
+        &&& entry == spec::encoding(spec::interp(entry, level), level)
+        &&& spec::interp(entry, level) matches Entry::Page { attrs, .. } ==> spec::attrs_ok(attrs)
     }
 
     open spec fn attrs_wf(attrs: Attrs) -> bool {
