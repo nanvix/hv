@@ -24,6 +24,13 @@ pub struct ExitInfo {
     pub instruction_info: nat,
     /// For exits on exceptions and interrupts, what was being delivered.
     pub interruption_info: nat,
+    /// For an EPT violation, the guest-physical address that the access used, whose frame is
+    /// `Exit::Mmio`'s `gfn`. The exit message carries it, byte offset included.
+    pub guest_physical_address: nat,
+    /// For an EPT violation, the guest-linear address that the access used, when the
+    /// qualification says that it's valid. The exit message carries it, so that the VMM walks the
+    /// child's page tables from it.
+    pub guest_linear_address: nat,
 }
 
 /// A VM exit of the VP that a CPU runs. A triple fault of the root, or an INIT at its bootstrap
@@ -90,12 +97,22 @@ pub enum Exit {
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
-/// the VP's own state, and its partition's MSR policy only (T6). For a VMX instruction, and for the
+/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
+/// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
+/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, and for the
 /// root's VMCALL outside CPL 0, it injects #UD. root-vmx and world-switch define it against
 /// hv-hwspec.
 #[verifier::opaque]
-pub open spec fn handled_effect(exit: Exit, info: ExitInfo, regs: Regs, policy: Policy) -> Regs {
-    arbitrary::<spec_fn(Exit, ExitInfo, Regs, Policy) -> Regs>()(exit, info, regs, policy)
+pub open spec fn handled_effect(
+    exit: Exit,
+    info: ExitInfo,
+    regs: Regs,
+    cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
+    policy: Policy,
+) -> Regs {
+    arbitrary::<
+        spec_fn(Exit, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat), Policy) -> Regs,
+    >()(exit, info, regs, cpuid, policy)
 }
 
 /// The hypervisor CPUID range, 0x4000_0000 to 0x4FFF_FFFF, which holds hv's discovery leaves.
@@ -272,7 +289,13 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
 /// hv handles an exit of VP `v`, which keeps running: only `v`'s own state changes.
 pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> State {
     let policy = s.partitions[v.partition].policy;
-    s.with_vp(v, Vp { regs: handled_effect(exit, info, s.vp(v).regs, policy), ..s.vp(v) })
+    let regs = handled_effect(exit, info, s.vp(v).regs, cpuid_view(s, v), policy);
+    s.with_vp(v, Vp { regs, ..s.vp(v) })
+}
+
+/// What CPUID reports to VP `v` in `s`, by leaf and subleaf (`cpuid_result`).
+pub open spec fn cpuid_view(s: State, v: VpRef) -> spec_fn(nat, nat) -> (nat, nat, nat, nat) {
+    |leaf: nat, subleaf: nat| cpuid_result(s, v, leaf, subleaf)
 }
 
 /// A VP's state once hv has completed its HLT: RIP past the instruction, whose length `info`
