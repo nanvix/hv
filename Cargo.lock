@@ -742,6 +742,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hvloader-core",
  "proc-macro2",
  "serde",
  "serde_json",
