@@ -93,7 +93,11 @@ extern "C" fn main(boot_info: u64) -> ! {
         "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
          DMAR of {dmar} bytes"
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref()) else {
+    let Some((tsc_hz, source)) = tsc::calibrate(
+        tables.fadt.as_ref(),
+        tables.hpet.as_ref(),
+        boot.entry.identity_end,
+    ) else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
