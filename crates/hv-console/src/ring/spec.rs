@@ -27,10 +27,21 @@ pub open spec fn kept(written: u64) -> nat {
     }
 }
 
-impl LogRing {
-    /// The number of bytes ever written: the stream's length.
-    pub open(super) spec fn written(&self) -> u64 {
-        self.written
+/// The oldest stream position that the ring keeps, once `written` bytes were written.
+pub open spec fn oldest(written: u64) -> nat {
+    (written - kept(written)) as nat
+}
+
+/// Where a read from stream position `position` starts: there, or at the oldest position that
+/// the ring keeps if the ring overwrote `position`, or at the end of the stream if `position` is
+/// past it.
+pub open spec fn first(written: u64, position: u64) -> nat {
+    if position < oldest(written) {
+        oldest(written)
+    } else if position > written {
+        written as nat
+    } else {
+        position as nat
     }
 }
 
