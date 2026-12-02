@@ -8,7 +8,8 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
-use hv_abi::boot::{Console, LogLevel};
+use hv_abi::boot::{BootInfo, Framebuffer, LogLevel, PixelFormat};
+use hv_console::gop::Gop;
 use hv_console::ring::LogRing;
 use hv_console::serial;
 
@@ -17,14 +18,16 @@ static SERIAL_PORT: AtomicU16 = AtomicU16::new(0);
 /// The most verbose level that the log keeps.
 static LEVEL: AtomicU32 = AtomicU32::new(LogLevel::INFO.0);
 
-/// The log ring, which only the record that holds `RING_BUSY` touches. Until `smp-bringup` brings
-/// locks, only the bootstrap processor logs, and a record that interrupts another one (from an
-/// exception or a panic) skips the ring rather than wait.
+/// The log ring and the GOP console, which only the record that holds `BUSY` touches. Until
+/// `smp-bringup` brings locks, only the bootstrap processor logs, and a record that interrupts
+/// another one (from an exception or a panic) skips them rather than wait.
 static mut RING: LogRing = LogRing::empty();
-static RING_BUSY: AtomicBool = AtomicBool::new(false);
+static mut GOP: Option<Gop> = None;
+static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Starts the consoles that `console` configures.
-pub fn init(console: &Console) {
+/// Starts the consoles that `boot` configures.
+pub fn init(boot: &BootInfo) {
+    let console = &boot.console;
     if console.serial_port != 0 {
         // SAFETY: the port comes from hv.toml's `serial` setting, which names a 16550 UART, and
         // only the log uses it.
@@ -32,6 +35,36 @@ pub fn init(console: &Console) {
     }
     SERIAL_PORT.store(console.serial_port, Ordering::Relaxed);
     LEVEL.store(console.log_level.0, Ordering::Relaxed);
+    let gop = gop(&boot.framebuffer, boot.entry.identity_end);
+    // SAFETY: no record is being written yet, so nothing else references the GOP console.
+    unsafe { GOP = gop };
+}
+
+/// A text console on `framebuffer`, if it's a linear framebuffer within the identity map, which
+/// ends at `identity_end`.
+fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
+    let fb = framebuffer;
+    let color = match fb.format {
+        PixelFormat::RGB | PixelFormat::BGR => 0x00ff_ffff,
+        PixelFormat::BITMASK => fb.red_mask | fb.green_mask | fb.blue_mask,
+        _ => return None,
+    };
+    let end = fb.memory.base.checked_add(fb.memory.size)?;
+    if fb.memory.size == 0 || !fb.memory.base.is_multiple_of(4) || end > identity_end {
+        return None;
+    }
+    // SAFETY: the entry page tables identity-map the framebuffer, which hvloader found through
+    // GOP; after ExitBootServices, only hv uses it, and only through the log.
+    unsafe {
+        Gop::new(
+            fb.memory.base as *mut u32,
+            fb.memory.size as usize,
+            fb.width as usize,
+            fb.height as usize,
+            fb.stride as usize,
+            color,
+        )
+    }
 }
 
 /// Writes a record at `level`, unless the log's level drops it.
@@ -39,18 +72,18 @@ pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
     if level.0 > LEVEL.load(Ordering::Relaxed) {
         return;
     }
-    // The record holds the ring until its line ends, so that a record that interrupts it can't
-    // land in the middle of its line there.
+    // The record holds the ring and the GOP console until its line ends, so that a record that
+    // interrupts it can't land in the middle of its line there.
     let mut consoles = Consoles {
-        ring: !RING_BUSY.swap(true, Ordering::Acquire),
+        exclusive: !BUSY.swap(true, Ordering::Acquire),
     };
     // The consoles never fail, so neither does the record.
     let _ = match level {
         LogLevel::INFO => writeln!(consoles, "hv: {args}"),
         _ => writeln!(consoles, "hv: {}: {args}", name(level)),
     };
-    if consoles.ring {
-        RING_BUSY.store(false, Ordering::Release);
+    if consoles.exclusive {
+        BUSY.store(false, Ordering::Release);
     }
 }
 
@@ -63,9 +96,10 @@ fn name(level: LogLevel) -> &'static str {
     }
 }
 
-/// All the consoles, as one writer of a record; the ring only if the record holds `RING_BUSY`.
+/// All the consoles, as one writer of a record; the ring and the GOP console only if the record
+/// holds `BUSY`.
 struct Consoles {
-    ring: bool,
+    exclusive: bool,
 }
 
 impl Write for Consoles {
@@ -75,11 +109,16 @@ impl Write for Consoles {
             // SAFETY: `init` set up the UART at `port`.
             unsafe { serial::write(port, text.as_bytes()) };
         }
-        if self.ring {
-            let ring = &raw mut RING;
-            // SAFETY: the record holds `RING_BUSY`, which makes this the only reference to the
-            // ring.
-            unsafe { (*ring).write(text.as_bytes()) };
+        if self.exclusive {
+            let (ring, gop) = (&raw mut RING, &raw mut GOP);
+            // SAFETY: the record holds `BUSY`, which makes these the only references to the ring
+            // and the GOP console.
+            unsafe {
+                (*ring).write(text.as_bytes());
+                if let Some(gop) = &mut *gop {
+                    gop.write(text.as_bytes());
+                }
+            }
         }
         Ok(())
     }
