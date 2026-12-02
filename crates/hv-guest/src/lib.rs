@@ -18,9 +18,12 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod ia32e;
 pub mod memory;
+pub mod regs;
 pub mod translation;
 
 mod bits;
+mod table;
 #[cfg(test)]
 mod testing;
