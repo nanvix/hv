@@ -40,11 +40,13 @@ pub const INVPCID: u32 = 1 << 10;
 
 pub const PT: u32 = 1 << 25;
 
-/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), and SGX launch
-/// control.
+/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, and SGX
+/// launch control.
 pub const OSPKE: u32 = 1 << 4;
 
 pub const WAITPKG: u32 = 1 << 5;
+
+pub const RDPID: u32 = 1 << 22;
 
 pub const SGX_LC: u32 = 1 << 30;
 
@@ -88,8 +90,8 @@ pub struct Regs {
 pub struct Config {
     /// MONITOR and MWAIT exit unconditionally, as nested VMX forces.
     pub hide_monitor: bool,
-    /// The root can execute RDTSCP; INVPCID; XSAVES and XRSTORS; and UMONITOR, UMWAIT, and
-    /// TPAUSE: the backend enables them (hv-virt's `Caps::native`).
+    /// The root can execute RDTSCP and RDPID; INVPCID; XSAVES and XRSTORS; and UMONITOR, UMWAIT,
+    /// and TPAUSE: the backend enables them (hv-virt's `Caps::native`).
     pub rdtscp: bool,
     pub invpcid: bool,
     pub xsaves: bool,
@@ -113,16 +115,16 @@ pub fn hypervisor_leaf(leaf: u32) -> (r: bool)
 /// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root on a CPU whose own results are
 /// `native`, while the root's CR4 is `cr4`. hv executes CPUID on the CPU that the root VP runs
 /// on, with the root's XCR0 and IA32_XSS in place, so `native` carries the root's APIC IDs and
-/// XSAVE sizes.
+/// XSAVE sizes. hv's discovery leaves answer the hypervisor range, so the view is zeros there:
+/// the CPU's own leaves in that range, an outer hypervisor's under nesting, never reach the root.
 pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> (r: Regs)
-    requires
-        !spec::hypervisor_leaf(leaf),
     ensures
         r == spec::view(leaf, subleaf, native, cr4, config),
 {
     let c = config;
-    if (leaf == 5 && c.hide_monitor) || (leaf == 0xd && subleaf == 8) || leaf == 0x12 || leaf
-        == 0x14 {
+    let supervisor_state = leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0;
+    if hypervisor_leaf(leaf) || (leaf == 5 && c.hide_monitor) || (leaf == 0xd && subleaf == 8)
+        || leaf == 0x12 || leaf == 0x14 || (supervisor_state && !c.xsaves) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
         let hidden = if c.hide_monitor {
@@ -138,11 +140,17 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             LEAF7_EBX_HIDDEN | INVPCID
         };
-        let ecx_hidden = if c.user_wait {
-            SGX_LC
+        let wait_hidden = if c.user_wait {
+            0
         } else {
-            SGX_LC | WAITPKG
+            WAITPKG
         };
+        let rdpid_hidden = if c.rdtscp {
+            0
+        } else {
+            RDPID
+        };
+        let ecx_hidden = SGX_LC | wait_hidden | rdpid_hidden;
         let ecx = set_bits(native.ecx & !ecx_hidden, OSPKE, cr4 & CR4_PKE != 0);
         let edx = (native.edx & !PCONFIG) | ARCH_CAPABILITIES;
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }

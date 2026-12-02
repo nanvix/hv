@@ -15,10 +15,16 @@ mrixw 0,0,0,0,0,0 400000 0x7        0 00000000 00000000 00000000 00000000  00000
 mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  fffdffff ffffffff ffffffff ffffffff
 mrixw 0,0,0,0,0,0 0      0x7        2 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Instructions that the backend doesn't enable: INVPCID, WAITPKG, XSAVES with its IA32_XSS states,
-# and RDTSCP. Processor Trace's IA32_XSS state is always hidden.
-m     0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffbfb bfffffdf fffbffff
+# and RDTSCP with RDPID. Processor Trace's IA32_XSS state is always hidden.
+m     0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffbfb bfbfffdf fffbffff
+mixw  0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffffb bfbfffff fffbffff
 m     0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  fffffff7 ffffffff 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff fffffeff ffffffff
+# Without XSAVES, the subleaves of supervisor states (ECX[0], here CET's 0DH.0BH) are zeros, as
+# for any unsupported state; user states (AVX's 0DH.2) stay.
+m     0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000010 00000000 00000001 00000000
+m     0,0,0,0,0,0 0      0xd        2 00000100 00000240 00000000 00000000  00000100 00000240 00000000 00000000
 m     0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff f7ffffff
 mrixw 0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Leaves of hidden features are zeros: 05H where MONITOR is hidden, 0DH.8 (Processor Trace state),

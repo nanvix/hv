@@ -1,0 +1,70 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The payload's command-line options:
+//!
+//! - `env=native` or `env=hv`: where the payload runs, which sets what the tests expect. The
+//!   default is `native`.
+//! - `console=ttyS<n>`, as Linux spells it (COM1 to COM4, optionally followed by `,` and the UART
+//!   settings): the console. The default is `ttyS1`, COM2.
+//!
+//! The payload ignores every other word, such as the options of a Linux root's command line.
+
+use core::fmt;
+
+use crate::console;
+
+/// Where the payload runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Env {
+    /// On the machine itself, or in a plain VM such as QEMU's.
+    Native,
+    /// As hv's root partition.
+    Hv,
+}
+
+impl fmt::Display for Env {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Native => "native",
+            Self::Hv => "hv",
+        })
+    }
+}
+
+pub struct Options {
+    pub env: Env,
+    /// The console's I/O port base.
+    pub console: u16,
+}
+
+impl Options {
+    pub fn parse(cmdline: &[u8]) -> Result<Self, &'static str> {
+        let mut options = Self {
+            env: Env::Native,
+            console: console::DEFAULT,
+        };
+        for word in cmdline.split(u8::is_ascii_whitespace) {
+            if let Some(env) = word.strip_prefix(b"env=") {
+                options.env = match env {
+                    b"native" => Env::Native,
+                    b"hv" => Env::Hv,
+                    _ => return Err("env= takes native or hv"),
+                };
+            } else if let Some(console) = word.strip_prefix(b"console=") {
+                let device = console
+                    .split(|&byte| byte == b',')
+                    .next()
+                    .unwrap_or(console);
+                // Other consoles, such as tty0, aren't serial ports.
+                if let Some(index) = device.strip_prefix(b"ttyS") {
+                    let [digit @ b'0'..=b'3'] = index else {
+                        return Err("console= takes ttyS0 to ttyS3");
+                    };
+                    options.console = console::PORTS[usize::from(digit - b'0')];
+                }
+            }
+        }
+        Ok(options)
+    }
+}

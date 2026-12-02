@@ -41,21 +41,33 @@ pub open spec fn leaf7_ebx_hidden(c: Config) -> u32 {
 }
 
 pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
-    if c.user_wait {
-        SGX_LC
+    SGX_LC | (if c.user_wait {
+        0
     } else {
-        SGX_LC | WAITPKG
-    }
+        WAITPKG
+    }) | (if c.rdtscp {
+        0
+    } else {
+        RDPID
+    })
 }
 
-/// The leaves that the root sees as zeros: MONITOR and MWAIT's leaf 05H where they're hidden,
-/// the Processor Trace state component (leaf 0DH, subleaf 8), SGX's leaf 12H, and Processor
-/// Trace's leaf 14H.
+/// The leaves that the root sees as zeros: the hypervisor range, which hv's discovery leaves
+/// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; the Processor Trace state
+/// component (leaf 0DH, subleaf 8); SGX's leaf 12H; and Processor Trace's leaf 14H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
+    ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf == 8
     ||| leaf == 0x12
     ||| leaf == 0x14
+}
+
+/// Whether leaf 0DH, subleaf `subleaf`, describes an IA32_XSS state component that the root
+/// doesn't see: a supervisor state (ECX[0]) while it can't execute XSAVES. Like the CPU's, the
+/// view is zeros for a component that neither XCR0 nor IA32_XSS supports.
+pub open spec fn hidden_xss_state(leaf: u32, subleaf: u32, native: Regs, c: Config) -> bool {
+    leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0 && !c.xsaves
 }
 
 /// The root's logical processors at topology level type `level_type` in this CPU's domain at
@@ -68,9 +80,8 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
     }
 }
 
-/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root outside the hypervisor range,
-/// on a CPU whose own results are `native`, while the root's CR4 is `cr4`. It's the CPU's own
-/// results, except:
+/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root, on a CPU whose own results are
+/// `native`, while the root's CR4 is `cr4`. It's the CPU's own results, except:
 /// - VMX belongs to hv, and SMX's GETSEC raises #UD: the root sees neither. Nor does it see the
 ///   hypervisor bit, so that it behaves as on bare metal.
 /// - Features that hv can't support: the debug store, whose BTS and PEBS records go to a linear
@@ -79,15 +90,17 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; and FRED, since hv's
 ///   VMX model assumes FRED transitions are off.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
-///   (`Config`): RDTSCP, INVPCID, XSAVES and XRSTORS (and the IA32_XSS states with them), and
-///   WAITPKG. MONITOR and MWAIT, with their leaf 05H, where their exits are forced.
+///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS (and the IA32_XSS states with
+///   them), and WAITPKG. MONITOR and MWAIT, with their leaf 05H, where their exits are forced.
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
 /// - Leaves 0BH and 1FH count the root's logical processors (`Config::topology`), and keep the
 ///   CPU's x2APIC ID, levels, and APIC-ID shifts.
+/// - The `zeroed` leaves, the hypervisor range among them, are zeros, and so are the subleaves of
+///   leaf 0DH for the IA32_XSS states that the root doesn't see (`hidden_xss_state`).
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
-    if zeroed(leaf, subleaf, c) {
+    if zeroed(leaf, subleaf, c) || hidden_xss_state(leaf, subleaf, native, c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
         Regs {
