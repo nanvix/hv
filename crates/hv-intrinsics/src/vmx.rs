@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The VMX instructions (SDM Vol. 3C Chapter 32): entering and leaving VMX operation, managing
+//! The VMX instructions (SDM Vol. 3C Chapter 33): entering and leaving VMX operation, managing
 //! VMCSs, entering guests, and invalidating the translations that processors cache for them.
 //!
-//! VMX instructions report failure in RFLAGS (§32.2): CF for VMfailInvalid, when there's no current
+//! VMX instructions report failure in RFLAGS (§33.2): CF for VMfailInvalid, when there's no current
 //! VMCS to hold an error number, and ZF for VMfailValid, whose error number is in the current
 //! VMCS's VM-instruction error field. An instruction executed outside VMX operation, or with
 //! operands that it rejects outright, raises #UD or #GP instead, which hv treats as fatal.
@@ -12,8 +12,13 @@
 use core::arch::{asm, naked_asm};
 use vstd::prelude::*;
 
-/// The VMCS field encoding of the host RSP (Appendix B.4.3), which the entry trampoline sets.
+/// The VMCS field encoding of the host RSP (Appendix B.4.4), which the entry trampoline sets.
 const HOST_RSP: u64 = 0x6c14;
+
+// The trampoline addresses register n of `Gprs` as `[rdi + 8 * n]`: the registers are its only
+// field, in register-number order.
+const _: () =
+    assert!(core::mem::size_of::<Gprs>() == 16 * 8 && core::mem::offset_of!(Gprs, regs) == 0);
 
 /// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME otherwise,
 /// after loading its general-purpose registers from `gprs`. Returns 1 on VMfailInvalid and 2 on
@@ -112,7 +117,7 @@ unsafe extern "sysv64" fn vm_exit() {
 
 verus! {
 
-/// How a VMX instruction failed (§32.2).
+/// How a VMX instruction failed (§33.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VmFail {
     /// VMfailInvalid (CF = 1): there's no current VMCS, or the operand isn't a valid region.
@@ -130,7 +135,7 @@ pub struct Gprs {
     pub regs: [u64; 16],
 }
 
-/// The INVEPT types (§32.3 INVEPT).
+/// The INVEPT types (§33.3 INVEPT).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InveptType {
     /// The translations derived from one EPT root, which the EPT pointer names.
@@ -139,7 +144,7 @@ pub enum InveptType {
     AllContext,
 }
 
-/// The INVVPID types (§32.3 INVVPID).
+/// The INVVPID types (§33.3 INVVPID).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvvpidType {
     /// The translations of one linear address under one VPID.
@@ -163,7 +168,7 @@ fn status(cf: u8, zf: u8) -> Result<(), VmFail> {
     }
 }
 
-/// Enters VMX root operation with the VMXON region at physical address `region` (§32.3 VMXON).
+/// Enters VMX root operation with the VMXON region at physical address `region` (§33.3 VMXON).
 ///
 /// # Safety
 ///
@@ -191,7 +196,7 @@ pub unsafe fn vmxon(region: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// Leaves VMX operation (§32.3 VMXOFF).
+/// Leaves VMX operation (§33.3 VMXOFF).
 ///
 /// # Safety
 ///
@@ -218,12 +223,15 @@ pub unsafe fn vmxoff() -> Result<(), VmFail>
 }
 
 /// Writes the VMCS at physical address `vmcs` back to its region, makes it inactive and not
-/// current, and clears its launch state (§32.3 VMCLEAR).
+/// current, and clears its launch state (§33.3 VMCLEAR).
 ///
 /// # Safety
 ///
 /// The processor is in VMX root operation, and `vmcs` is a 4-KByte frame that holds a VMCS of hv's,
-/// or that hv prepares as one: it starts with the revision identifier.
+/// or that hv prepares as one: it starts with the revision identifier. The VMCS is clear, or
+/// active on this processor only, and no other processor uses the region meanwhile: VMCLEAR
+/// writes back only this processor's copy of a VMCS, so a copy that another processor holds could
+/// later overwrite the region (SDM Vol. 3C §27.11.1).
 #[verifier::external_body]
 pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
     opens_invariants none
@@ -245,7 +253,7 @@ pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// Makes the VMCS at physical address `vmcs` current and active on this processor (§32.3
+/// Makes the VMCS at physical address `vmcs` current and active on this processor (§33.3
 /// VMPTRLD).
 ///
 /// # Safety
@@ -273,7 +281,7 @@ pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// Reads the field with encoding `field` of the current VMCS (§32.3 VMREAD, Appendix B).
+/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B).
 #[verifier::external_body]
 pub fn vmread(field: u32) -> Result<u64, VmFail>
     opens_invariants none
@@ -296,7 +304,7 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
     status(cf, zf).map(|()| value)
 }
 
-/// Writes `value` to the field with encoding `field` of the current VMCS (§32.3 VMWRITE,
+/// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
 /// Appendix B).
 ///
 /// # Safety
@@ -326,7 +334,7 @@ pub unsafe fn vmwrite(field: u32, value: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// The address that VM exits return to, which the host RIP field of every VMCS holds (§28.5), so
+/// The address that VM exits return to, which the host RIP field of every VMCS holds (§30.5), so
 /// that `vmlaunch` and `vmresume` return at the guest's next VM exit.
 #[verifier::external_body]
 pub fn exit_rip() -> u64
@@ -337,7 +345,7 @@ pub fn exit_rip() -> u64
 }
 
 /// Launches the guest of the current VMCS, whose launch state is clear, with its general-purpose
-/// registers from `gprs` (§32.3 VMLAUNCH). Returns `Ok` at the next VM exit, with the guest's
+/// registers from `gprs` (§33.3 VMLAUNCH). Returns `Ok` at the next VM exit, with the guest's
 /// registers saved in `gprs`, or the failure of an entry that didn't happen. An entry that fails
 /// the checks on the guest state also exits, with bit 31 of the exit reason set (§29.8).
 ///
@@ -361,7 +369,7 @@ pub unsafe fn vmlaunch(gprs: &mut Gprs) -> Result<(), VmFail>
 }
 
 /// Resumes the guest of the current VMCS, whose launch state is launched, as `vmlaunch` does
-/// (§32.3 VMRESUME).
+/// (§33.3 VMRESUME).
 ///
 /// # Safety
 ///
@@ -379,7 +387,7 @@ pub unsafe fn vmresume(gprs: &mut Gprs) -> Result<(), VmFail>
     }
 }
 
-/// Invalidates the translations derived from EPT that `kind` names, on this processor (§32.3
+/// Invalidates the translations derived from EPT that `kind` names, on this processor (§33.3
 /// INVEPT); `eptp` is the EPT pointer of a single-context invalidation.
 #[verifier::external_body]
 pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
@@ -392,7 +400,9 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
     };
     let descriptor: [u64; 2] = [eptp, 0];
     let (cf, zf): (u8, u8);
-    // SAFETY: INVEPT only drops cached translations, and it reads only the descriptor.
+    // SAFETY: INVEPT only drops cached translations, and it reads only the descriptor. Without
+    // `readonly` or `nomem`, the compiler orders every memory access around it, such as the EPT
+    // writes whose stale translations it drops.
     unsafe {
         asm!(
             "invept {kind}, xmmword ptr [{descriptor}]",
@@ -402,13 +412,13 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
             descriptor = in(reg) &descriptor,
             cf = out(reg_byte) cf,
             zf = out(reg_byte) zf,
-            options(nostack, readonly),
+            options(nostack),
         );
     }
     status(cf, zf)
 }
 
-/// Invalidates the translations by VPID that `kind` names, on this processor (§32.3 INVVPID):
+/// Invalidates the translations by VPID that `kind` names, on this processor (§33.3 INVVPID):
 /// those under `vpid`, or at linear address `addr` under it.
 #[verifier::external_body]
 pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
@@ -423,7 +433,8 @@ pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
     };
     let descriptor: [u64; 2] = [u64::from(vpid), addr];
     let (cf, zf): (u8, u8);
-    // SAFETY: INVVPID only drops cached translations, and it reads only the descriptor.
+    // SAFETY: INVVPID only drops cached translations, and it reads only the descriptor. As for
+    // INVEPT, the compiler orders every memory access around it.
     unsafe {
         asm!(
             "invvpid {kind}, xmmword ptr [{descriptor}]",
@@ -433,7 +444,7 @@ pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
             descriptor = in(reg) &descriptor,
             cf = out(reg_byte) cf,
             zf = out(reg_byte) zf,
-            options(nostack, readonly),
+            options(nostack),
         );
     }
     status(cf, zf)
