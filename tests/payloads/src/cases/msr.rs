@@ -164,8 +164,8 @@ fn view(h: &mut Harness) {
     h.check_under_hv("setting IA32_DEBUGCTL's TR raises #GP", || {
         raises_gp(IA32_DEBUGCTL, |debugctl| debugctl | DEBUGCTL_TR)
     });
-    h.check_under_hv("IA32_BIOS_UPDT_TRIG takes a write, and drops it", || {
-        // SAFETY: under hv, a microcode update trigger does nothing.
+    h.check_under_hv("a write to IA32_BIOS_UPDT_TRIG doesn't fault", || {
+        // SAFETY: under hv, which drops the write, a microcode update trigger does nothing.
         unsafe { catch::wrmsr(IA32_BIOS_UPDT_TRIG, 0) }.is_ok()
     });
     let xsave = x86::cpuid(LEAF_XSAVE, 1);

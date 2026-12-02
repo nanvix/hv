@@ -79,6 +79,7 @@ pub unsafe fn info(zero_page: usize) -> Result<Info, &'static str> {
         cmdline: unsafe { super::c_string(cmdline as usize) }?,
         memory,
         rsdp: read(ACPI_RSDP_ADDR, 8),
+        module: None,
     })
 }
 
