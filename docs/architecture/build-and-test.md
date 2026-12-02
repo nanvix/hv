@@ -1,7 +1,7 @@
 # Build and test
 
 Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, and `ci-pipeline` entries in §9.4.
-Setup steps are in `docs/dev-setup.md`, and the test inventory is in [testing.md](../testing.md).
+Setup steps are in `docs/dev-setup.md`, CI details in `docs/ci.md`, and the test inventory in [testing.md](../testing.md).
 
 hv is developed on Windows 11. Everything that targets Windows or bare metal builds natively there, and everything
 that targets Linux builds in a pinned Azure Linux 4 container. One tool, `cargo xtask`, drives both.
@@ -61,8 +61,9 @@ flowchart TB
   KVM host.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
-- QEMU's software emulator (TCG) can't emulate VT-x. Once the SVM backend exists, TCG with SVM may run AMD
-  scenarios, after its own probe.
+- QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
+  don't, such as `boot-smoke`, also run under TCG, which is how CI runs them. Once the SVM backend exists, TCG with
+  SVM may run AMD scenarios, after its own probe.
 
 ## The scenario framework
 
@@ -72,7 +73,7 @@ flowchart LR
     X["cargo xtask qemu"]
     ESP["ESP image"]
     IMG["Root disk image"]
-    QEMU["QEMU/WHPX"]
+    QEMU["QEMU: WHPX locally,<br/>TCG in CI"]
     LOGS["Serial logs:<br/>hv on COM1, the root on COM2"]
     EXIT["Exit code from<br/>the isa-debug-exit device"]
     V["Pass or fail"]
@@ -88,35 +89,44 @@ flowchart LR
 
 A scenario passes when its markers appear in the serial logs and QEMU exits with the expected code before the
 timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
-`(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container.
+`(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
+definition runs under WHPX on the development host, or under TCG when the scenario doesn't need VT-x.
 
 ## CI topology
 
 ```mermaid
 flowchart LR
-    PR["Pull request or push"]
+    PR["Pull request,<br/>or push to main"]
+    CHG["Changes to the container, packaging,<br/>image definitions, or version pins"]
     NIGHT["Nightly schedule"]
     subgraph HOSTED["GitHub-hosted Linux runners"]
-        B["Build all targets;<br/>fmt, clippy, verusfmt"]
-        VER["Verus verification, cached"]
-        UT["Host tests;<br/>the trust-report gate"]
-        LA["RPMs and images<br/>in the pinned container"]
+        subgraph PRW["PR workflow: one cargo xtask command per job"]
+            TR["trust-report"]
+            LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
+            B["build: hv and hvloader"]
+            BS["boot-smoke:<br/>QEMU under TCG"]
+            UT["test: host tests"]
+            VER["verify: Verus"]
+        end
+        LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
     end
     subgraph LOCAL["Development host"]
-        SC["QEMU/WHPX scenarios<br/>through cargo xtask qemu"]
+        SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
     end
-    PR --> B
-    PR --> VER
-    PR --> UT
-    PR -- "when container, packaging,<br/>or image inputs change" --> LA
+    PR --> PRW
+    CHG --> LA
     NIGHT --> LA
     SC -. "results reported<br/>in the PR body" .-> PR
 ```
 
-- Every PR builds, lints, verifies, and tests on hosted runners, and the trust-report gate fails if the trusted
-  base changes without a matching TRUSTED.md entry.
-- Linux artifacts build when their inputs change, and nightly.
-- There's no self-hosted runner. The QEMU/WHPX scenarios run locally, and PRs report their results under "How
+- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Its jobs are
+  independent, and each runs one `cargo xtask` command, so CI and the development host share their entry points.
+- The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
+- Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
+  nightly.
+- Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
+  So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
+  on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
   verified".
 
 ## Design rationale
@@ -125,13 +135,14 @@ flowchart LR
   and Hyper-V provides nested VT-x to QEMU.
 - **A pinned container for Linux builds,** rather than artifacts built only in CI: the same image produces the same
   artifacts locally and in CI.
-- **Hosted runners only:** every PR gets builds, proofs, and tests. The scenarios need nested VT-x, which hosted
-  runners don't offer, so they run on the development host.
+- **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
+  runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
+  need VT-x run on the development host.
 
 ## Open points
 
 - The `nested-vmx-probe` results: the go/no-go for M2, and the fallbacks it requires.
-- Whether hosted Linux runners with KVM can run the scenarios that don't need nested VT-x (`ci-pipeline`).
+- Whether `smp-smoke`, the other scenario that doesn't need VT-x, also runs in CI under TCG (`smp-bringup`).
 - The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
 
 Related: [verification](verification.md), [root-side software](root-software.md), [testing](../testing.md).
