@@ -13,7 +13,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
 | EPT generation | A per-partition counter, bumped when mappings are removed; CPUs compare it to flush lazily |
-| Exit message | What hv writes into the run page when an exit needs the VMM |
+| Exit message | What hv writes into the run page when an exit needs the VMM, in the TLFS intercept-message layout |
 | Frame ownership table | hv's record of the owner of every physical frame; the core verified invariant |
 | GPA, HPA, GVA | Guest-physical, host-physical, and guest-virtual addresses |
 | Ghost TLB | The verification model of the translations that CPUs and IOMMUs may have cached |
@@ -25,10 +25,11 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Kick | An NMI that makes a CPU process its mailbox now |
 | Mailbox | A per-CPU, generation-numbered slot for cross-CPU requests, acknowledged by the target |
 | Partition | The unit of isolation: an address space, its VPs, and their policies |
+| Rep call | A hypercall over a list of elements; hv bounds its time, and the root re-executes it to continue |
 | Root partition | Azure Linux 4: owns all devices, runs the VMMs, and is trusted by the children |
 | Run page | A per-VP page shared by hv, `hvdrv`, and the VMM: exit messages and run controls such as `immediate_exit` |
 | Stage A, stage B | Child interrupts emulated by the VMM's user-mode APIC; later by hv's verified vLAPIC |
-| TLFS | The Hyper-V Top-Level Functional Specification, which hv's ABI takes its conventions from |
+| TLFS | The Hyper-V Top-Level Functional Specification, whose calling convention, exit messages, and register names hv's ABI follows |
 | Trusted base | Code and models that verification assumes rather than proves; listed in [TRUSTED.md](../TRUSTED.md) |
 | VMCS | The VMX control structure: one per VP, plus one root VMCS per CPU |
 | VMM | The virtual machine monitor in the root: OpenVMM with the `virt_hv` backend, one process per child |
