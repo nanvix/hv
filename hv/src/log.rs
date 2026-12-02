@@ -1,19 +1,27 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's log. Each record is one line on every console: `hv: <message>`, with the level after the
-//! prefix unless it's `info`. Records more verbose than the BootInfo's log level are dropped.
+//! hv's log. Each record is one line on every console and in the log ring: `hv: <message>`, with
+//! the level after the prefix unless it's `info`. Records more verbose than the BootInfo's log
+//! level are dropped.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 use hv_abi::boot::{Console, LogLevel};
+use hv_console::ring::LogRing;
 use hv_console::serial;
 
 /// The serial console's I/O port, or 0 for none.
 static SERIAL_PORT: AtomicU16 = AtomicU16::new(0);
 /// The most verbose level that the log keeps.
 static LEVEL: AtomicU32 = AtomicU32::new(LogLevel::INFO.0);
+
+/// The log ring, which only the holder of `RING_BUSY` touches. Until `smp-bringup` brings locks,
+/// only the bootstrap processor logs, and a record that interrupts another one (from an exception
+/// or a panic) skips the ring rather than wait.
+static mut RING: LogRing = LogRing::empty();
+static RING_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Starts the consoles that `console` configures.
 pub fn init(console: &Console) {
@@ -56,6 +64,12 @@ impl Write for Consoles {
         if port != 0 {
             // SAFETY: `init` set up the UART at `port`.
             unsafe { serial::write(port, text.as_bytes()) };
+        }
+        if !RING_BUSY.swap(true, Ordering::Acquire) {
+            let ring = &raw mut RING;
+            // SAFETY: holding `RING_BUSY` makes this the only reference to the ring.
+            unsafe { (*ring).write(text.as_bytes()) };
+            RING_BUSY.store(false, Ordering::Release);
         }
         Ok(())
     }
