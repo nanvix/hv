@@ -154,13 +154,14 @@ fn install(text: &str, installed: &Path) -> Result<()> {
     let temporary = installed.with_extension(format!("toml.{}", process::id()));
     // A killed run may have left this file, linked to a manifest: unlinking it leaves that whole.
     fs::remove_file(&temporary).ok();
-    let mut file = (File::options()
+    let mut file = File::options()
         .write(true)
         .create_new(true)
-        .open(&temporary))
-    .with_context(|| format!("failed to create {}", temporary.display()))?;
-    let result =
-        (file.write_all(text.as_bytes())).and_then(|()| fs::hard_link(&temporary, installed));
+        .open(&temporary)
+        .with_context(|| format!("failed to create {}", temporary.display()))?;
+    let result = file
+        .write_all(text.as_bytes())
+        .and_then(|()| fs::hard_link(&temporary, installed));
     fs::remove_file(&temporary).ok();
     result.with_context(|| format!("failed to create {}", installed.display()))
 }
