@@ -33,7 +33,7 @@ fn hvcall<I, O>(file: &File, code: CallCode, input: &I, output: &mut O) -> (io::
 }
 
 /// hv's counters.
-fn stats(file: &File) -> Result<HvStats, String> {
+pub(crate) fn stats(file: &File) -> Result<HvStats, String> {
     let input = StatsInput {
         partition: PartitionId::ROOT,
         vp: VpIndex(0),

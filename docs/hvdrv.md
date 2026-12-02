@@ -3,7 +3,7 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, without deposits yet, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
+ioctls, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
 describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
 [root-side software](architecture/root-software.md) its place in the root.
 
@@ -100,12 +100,13 @@ version of the interface adds ioctls, and `GET_INFO` reports the version.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
-A deposit that fails with `INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. hv's pool is shared by all the
-partitions, and hv picks the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every
-page that it deposited, and how many it deposited for each partition. A teardown withdraws up to that many, and stops
-early when hv has no free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps
-tracking the rest, which later teardowns withdraw along with their own, and it withdraws everything left when it
-unloads.
+It deposits 64 pages at a time, which the VMM's memory cgroup pays for. A deposit that fails with
+`INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. hv's pool is shared by all the partitions, and hv picks
+the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every page that it deposited,
+and how many it deposited for each partition. A teardown withdraws up to that many, and stops early when hv has no
+free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest,
+which later teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each
+page that it withdraws before it frees it, since the page may hold a child's state.
 
 **Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
 the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared

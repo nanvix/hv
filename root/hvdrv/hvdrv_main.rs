@@ -26,6 +26,7 @@ mod uapi;
 mod cpu;
 
 mod bytes;
+mod deposits;
 mod device;
 mod discovery;
 mod helpers;

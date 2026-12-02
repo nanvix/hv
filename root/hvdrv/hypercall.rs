@@ -34,7 +34,7 @@ impl Pages {
     }
 
     /// Writes `value` at byte `offset` of the input page.
-    pub(crate) fn write<T: AsBytes>(&self, offset: usize, value: &T) -> Result {
+    pub(crate) fn write<T: AsBytes + ?Sized>(&self, offset: usize, value: &T) -> Result {
         let bytes = value.as_bytes();
         // SAFETY: `bytes` is valid for reads of its length, and nothing else uses the input page.
         unsafe { self.input.write_raw(bytes.as_ptr(), offset, bytes.len()) }
@@ -70,6 +70,19 @@ impl Pages {
         let (result, ..) =
             unsafe { cpu::hypercall(Control::simple(code).0, gpa(&self.input), gpa(&self.output)) };
         CallResult(result).status()
+    }
+
+    /// Makes the rep call `code`, whose input is in the input page, for its reps from `start` to
+    /// `count`. hv continues the call by itself until every rep completes or one fails.
+    pub(crate) fn rep(&self, code: CallCode, count: u16, start: u16) -> CallResult {
+        let Some(control) = Control::rep(code, count).and_then(|rep| rep.with_rep_start(start))
+        else {
+            return CallResult(Status::INVALID_HYPERCALL_INPUT.0.into());
+        };
+        // SAFETY: `self` owns both pages, which are root RAM, and nothing else uses them.
+        let (result, ..) =
+            unsafe { cpu::hypercall(control.0, gpa(&self.input), gpa(&self.output)) };
+        CallResult(result)
     }
 }
 
@@ -113,9 +126,14 @@ fn read<T: FromBytes>(page: &Page, offset: usize) -> Result<T> {
     Ok(unsafe { value.assume_init() })
 }
 
-/// A page's guest-physical address, which is its physical address for the root.
-fn gpa(page: &Page) -> u64 {
+/// A page's frame number, which is its guest page number for the root.
+pub(crate) fn frame(page: &Page) -> u64 {
     // SAFETY: `page` is a valid page.
     let pfn = unsafe { helpers::hvdrv_page_to_pfn(page.as_ptr()) };
-    (pfn as u64) << bindings::PAGE_SHIFT
+    pfn as u64
+}
+
+/// A page's guest-physical address, which is its physical address for the root.
+fn gpa(page: &Page) -> u64 {
+    frame(page) << bindings::PAGE_SHIFT
 }
