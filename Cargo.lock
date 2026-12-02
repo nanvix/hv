@@ -215,6 +215,7 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-acpi",
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
@@ -257,6 +258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-ept"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -289,6 +298,7 @@ dependencies = [
 name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
+ "hv-spec",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -314,6 +324,7 @@ name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "vstd",
 ]
 
@@ -327,6 +338,10 @@ dependencies = [
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "hvdrv-uapi"
+version = "0.1.0"
 
 [[package]]
 name = "hvloader"
