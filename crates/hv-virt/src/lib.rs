@@ -18,6 +18,7 @@ pub mod block;
 pub mod caps;
 pub mod event;
 pub mod exit;
+pub mod filter;
 pub mod flush;
 pub mod guest;
 pub mod nested;
