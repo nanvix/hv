@@ -10,7 +10,7 @@ use hv_abi_verus::register::register_name;
 use vstd::arithmetic::power2::pow2;
 
 #[cfg(verus_only)]
-use crate::abi::{field, reg};
+use crate::abi::{field, reg, segment_value, table_value};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -181,19 +181,6 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
 #[verifier::opaque]
 pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
-}
-
-/// The TLFS value of a segment register with these parts (hv-abi's `SegmentRegister`): the base in
-/// bits 63:0, the limit in bits 95:64, the selector in bits 111:96, and the attributes in bits
-/// 127:112.
-pub open spec fn segment_value(selector: nat, base: nat, limit: nat, attributes: nat) -> int {
-    (base + limit * pow2(64) + selector * pow2(96) + attributes * pow2(112)) as int
-}
-
-/// The TLFS value of a descriptor-table register (hv-abi's `TableRegister`): the limit in bits
-/// 63:48, and the base in bits 127:64.
-pub open spec fn table_value(base: nat, limit: nat) -> int {
-    (limit * pow2(48) + base * pow2(64)) as int
 }
 
 /// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is

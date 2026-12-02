@@ -148,6 +148,18 @@ pub open spec fn cpl(regs: Regs) -> nat {
     field(regs[reg(register_name::SS)] as nat, 117, 4)
 }
 
+/// The TLFS value of a segment register (hv-abi's `SegmentRegister`: base u64, limit u32,
+/// selector u16, attributes u16).
+pub open spec fn segment_value(selector: nat, base: nat, limit: nat, attributes: nat) -> int {
+    (base + limit * pow2(64) + selector * pow2(96) + attributes * pow2(112)) as int
+}
+
+/// The TLFS value of a descriptor-table register (hv-abi's `TableRegister`: 6 reserved bytes,
+/// limit u16, base u64).
+pub open spec fn table_value(base: nat, limit: nat) -> int {
+    (limit * pow2(48) + base * pow2(64)) as int
+}
+
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
 /// leaf reports it: hv-abi's `discovery::GUEST_WIDTH`, 48, since hv maps a child's memory with
 /// 4-level EPT.
