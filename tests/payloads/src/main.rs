@@ -24,6 +24,7 @@ mod exit;
 mod harness;
 mod idt;
 mod nmi;
+mod smp;
 mod time;
 mod x86;
 
