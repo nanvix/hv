@@ -6,14 +6,14 @@
 //! checks hv's signature. Without hv, the leaf holds another hypervisor's signature, or whatever the
 //! CPU returns for a leaf that it doesn't have.
 
-use core::{
-    arch::x86_64::{__cpuid, CpuidResult},
-    fmt,
-};
+use core::fmt;
 
-use crate::hv_abi::discovery::{
-    Features, LEAF_FEATURES, LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY,
-    LEAF_VENDOR, LEAF_VERSION, Privileges, SIGNATURE,
+use crate::{
+    cpu::{CpuidResult, cpuid},
+    hv_abi::discovery::{
+        Features, LEAF_FEATURES, LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY,
+        LEAF_VENDOR, LEAF_VERSION, Privileges, SIGNATURE,
+    },
 };
 
 /// What hv's discovery leaves report.
@@ -41,7 +41,7 @@ pub(crate) enum Absent {
 
 /// Reads hv's discovery leaves.
 pub(crate) fn probe() -> Result<Hv, Absent> {
-    decode(__cpuid)
+    decode(cpuid)
 }
 
 /// Decodes the discovery leaves that `cpuid` returns.
