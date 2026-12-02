@@ -80,8 +80,8 @@ impl Guest {
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
-    /// only where the filter intercepts them, and control-register accesses only to CR8, or to
-    /// CR0 or CR4 while hv owns some of its bits.
+    /// only where the filter intercepts them, and control-register accesses only to CR8 while its
+    /// exits are on, or to CR0 or CR4 while hv owns some of its bits.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -100,7 +100,7 @@ impl Guest {
             Exit::Msr { msr, write } => (self.filter.msr)(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io_exits(port, size),
             Exit::CrAccess { cr, .. } => {
-                ||| cr == 8
+                ||| cr == 8 && self.intercepts.cr8
                 ||| cr == 0 && self.cr0_owned.mask != 0
                 ||| cr == 4 && self.cr4_owned.mask != 0
             },

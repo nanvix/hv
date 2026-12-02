@@ -15,6 +15,7 @@ fn caps() -> Caps {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     Caps {
