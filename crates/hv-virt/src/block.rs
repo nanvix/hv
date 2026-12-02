@@ -116,10 +116,17 @@ pub trait ControlBlock {
             final(self).placement() == old(self).placement(),
     ;
 
-    /// Arms the guest timer for `deadline`, in TSC ticks, or disarms it.
+    /// Arms the guest timer for `deadline`, in the CPU's TSC ticks, or disarms it.
     fn set_timer(&mut self, deadline: Option<u64>)
         ensures
             final(self).guest() == (Guest { timer: deadline, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+    ;
+
+    /// Sets the guest's TSC offset: its TSC then reads as the CPU's plus `offset`, modulo 2^64.
+    fn set_tsc_offset(&mut self, offset: u64)
+        ensures
+            final(self).guest() == (Guest { tsc_offset: offset, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
     ;
 
