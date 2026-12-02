@@ -54,14 +54,16 @@ pub fn pause()
     unsafe { asm!("pause", options(nomem, nostack, preserves_flags)) };
 }
 
-/// Halts the processor until the next interrupt, NMI, SMI, or INIT.
+/// Halts the processor until the next interrupt, NMI, SMI, or INIT. It isn't `nomem`, so the
+/// compiler doesn't move memory accesses across it: the handler of the event that ends the halt
+/// may read what hv stored before it, or store what hv reads after it.
 #[verifier::external_body]
 pub fn halt()
     opens_invariants none
     no_unwind
 {
-    // SAFETY: `hlt` touches no memory; execution continues after the event that ends the halt.
-    unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
+    // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
+    unsafe { asm!("hlt", options(nostack, preserves_flags)) };
 }
 
 } // verus!

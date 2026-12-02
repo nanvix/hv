@@ -39,7 +39,7 @@ verus! {
 ///
 /// # Safety
 ///
-/// `port` is the base of a 16550-compatible UART's eight registers, or of no device.
+/// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
 #[verifier::external_body]
 pub unsafe fn init(port: u16) {
     let [divisor_low, divisor_high] = DIVISOR_115200.to_le_bytes();
@@ -60,7 +60,7 @@ pub unsafe fn init(port: u16) {
 ///
 /// # Safety
 ///
-/// `port` is the base of a 16550-compatible UART's eight registers, or of no device.
+/// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
 #[verifier::external_body]
 pub unsafe fn write(port: u16, bytes: &[u8]) {
     for &byte in bytes {
@@ -80,7 +80,7 @@ pub unsafe fn write(port: u16, bytes: &[u8]) {
 ///
 /// # Safety
 ///
-/// `port` is the base of a 16550-compatible UART's eight registers, or of no device.
+/// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
 unsafe fn put(port: u16, byte: u8) {
     for _ in 0..POLLS {
         // SAFETY: reading LSR has no side effects.
