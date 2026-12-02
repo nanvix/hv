@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Parses the tables that QEMU q35 and OVMF build. `fixtures/README.md` says how each machine
 //! configuration was captured.
 
