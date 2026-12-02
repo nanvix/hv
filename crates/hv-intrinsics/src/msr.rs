@@ -56,4 +56,16 @@ pub unsafe fn write(msr: u32, value: u64)
     }
 }
 
+/// Makes every earlier store globally visible before a later `wrmsr` runs. A `wrmsr` to an x2APIC
+/// register isn't serializing, so without this an IPI may reach its target before the stores that
+/// it announces do (SDM Vol. 3A §11.12.3: `mfence`, then `lfence`).
+#[verifier::external_body]
+pub fn fence()
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: `mfence` and `lfence` only order the processor's memory accesses and instructions.
+    unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+}
+
 } // verus!
