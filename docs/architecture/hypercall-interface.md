@@ -119,10 +119,10 @@ sequenceDiagram
   operation, and a rep call stops at its time bound and continues when the root executes it again.
 - Unmapping a child's pages never fails, because hv needs no memory for it (it uses a large page only within the
   range of a single map call), and it skips pages that aren't mapped. So the root can always undo what it mapped.
-- A call fails with an invalid status exactly when its preconditions don't hold. A call whose preconditions hold can
-  still fail, but only for lack of hv memory, and the root then deposits pages and retries. Either failure has no
-  effect. For a rep call, both apply to each rep: the reps before a failed one keep their effects, and the root
-  retries from the rep that failed.
+- A call fails, with no effect, exactly when its inputs or the state don't allow it, with a status that says why. A
+  call that they allow can still fail, but only for lack of hv memory (`INSUFFICIENT_MEMORY`), and the root then
+  deposits pages and retries. For a rep call, both apply to each rep: the reps before a failed one keep their
+  effects, and the root retries from the rep that failed.
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
 
