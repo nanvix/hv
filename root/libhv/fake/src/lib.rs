@@ -95,6 +95,16 @@ impl State {
         let missing = io::ErrorKind::NotFound;
         self.partitions.get_mut(&partition).ok_or(missing.into())
     }
+
+    fn map_gpa(&mut self, arg: &mut uapi::MapGpa) -> io::Result<()> {
+        // Overlapping memory stands for frames that another mapping, of any partition, holds.
+        let (address, end) = (arg.user_address, arg.user_address.saturating_add(arg.size));
+        let mapped = (self.partitions.values())
+            .flat_map(|partition| &partition.mappings)
+            .any(|m| m.user_address < end && address < m.user_address + m.size);
+        let gpa_width = self.info.gpa_width;
+        self.partition(arg.partition)?.map(arg, gpa_width, mapped)
+    }
 }
 
 /// Fails a request with hv's `status`, and with hvdrv's `kind`.
@@ -139,7 +149,7 @@ impl Device for FakeHv {
                 state.partitions.remove(partition);
             }
             Ioctl::FinalizePartition(arg) => state.partition(arg.partition)?.finalize(arg)?,
-            Ioctl::MapGpa(arg) => state.partition(arg.partition)?.map(arg)?,
+            Ioctl::MapGpa(arg) => state.map_gpa(arg)?,
             Ioctl::UnmapGpa(arg) => state.partition(arg.partition)?.unmap(arg)?,
             _ => return Err(io::ErrorKind::Unsupported.into()),
         }
