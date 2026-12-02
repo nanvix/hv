@@ -183,8 +183,8 @@ impl Trampoline {
     ///
     /// # Safety
     ///
-    /// Nothing else uses the page, and the page tables that CR3 points to stay in place until
-    /// every AP has started.
+    /// Nothing else uses the page, and the page tables that CR3 points to stay in place, mapping
+    /// what they map now, for as long as any AP runs on them: the APs keep this CR3 for good.
     pub unsafe fn install(page: PhysRange, identity_end: u64) -> Result<Self, Error> {
         let base = page.base;
         let end = base.checked_add(PAGE_SIZE);
