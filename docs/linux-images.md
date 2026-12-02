@@ -102,12 +102,13 @@ firmware's variable store, and its console is the second serial port:
 $q = "$env:LOCALAPPDATA\hv\tools\qemu\<version>"
 Copy-Item $q\share\edk2-i386-vars.fd target\images\vars.fd
 & $q\qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 2 -m 2G `
-  -drive if=pflash,format=raw,readonly=on,file=$q\share\edk2-x86_64-code.fd `
+  -drive "if=pflash,format=raw,readonly=on,file=$q\share\edk2-x86_64-code.fd" `
   -drive if=pflash,format=raw,file=target\images\vars.fd `
   -drive if=none,id=root,format=raw,file=target\images\root.raw,snapshot=on `
   -device nvme,serial=hvroot,drive=root `
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device e1000e,netdev=net0 `
   -serial null -serial stdio -display none
+# From another terminal, once the root is up:
 ssh -i target\images\ssh\id_ed25519 -p 2222 root@127.0.0.1
 ```
 
