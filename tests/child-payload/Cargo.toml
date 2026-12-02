@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "child-payload"
+description = "A flat test payload that hv-testvmm runs in a child partition (docs/PLAN.md section 8.2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "child-payload"
+test = false
+bench = false
+
+# `cargo xtask build` builds this package for this target only.
+[package.metadata.hv]
+target = "x86_64-unknown-none"
+
+[lints]
+workspace = true
