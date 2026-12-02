@@ -15,11 +15,16 @@ flowchart TD
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
+    K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
+    NM --> RN["return to the root"]
     K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
-    H --> RES["re-enter the child"]
+    H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
     UD --> RES
-    RF --> RES
+    RF --> IV{"Did its exit interrupt<br/>another event's delivery?"}
+    IV -- "yes, a double fault's:<br/>a triple fault" --> TF
+    IV -- "yes, another event's" --> RP["return to the root, with the combined event<br/>pending for the next dispatch"]
+    IV -- "no" --> RES
     W --> RES
     FW --> VMM["return to the root; the VMM handles it, then dispatches again"]
     TF --> VMM
@@ -33,10 +38,13 @@ flowchart TD
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
 - MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
   hides them there;
-- #AC and #DB, which hv always intercepts and reflects back into the child. A child can make delivering one of them
-  raise it again, and without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307,
-  CVE-2015-8104). With it, every delivery exits to hv, so the CPU stays responsive; KVM intercepts both for the same
-  reason;
+- #AC and #DB, which hv always intercepts and reflects back into the child. If the exception's exit interrupted
+  another event's delivery, hv combines the two as the processor would, so an exception during a double fault's
+  delivery is a triple fault, which goes to the VMM. A child can make delivering one of them raise it again, and
+  without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307, CVE-2015-8104); KVM intercepts
+  both for the same reason. With it, every delivery exits to hv, and hv returns the CPU to the root after
+  reflecting an exception whose exit interrupted a delivery, so the loop can't keep the CPU in hv either
+  ([world switch](partitions-and-world-switch.md#ending-a-dispatch));
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
