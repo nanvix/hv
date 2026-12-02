@@ -38,3 +38,11 @@ pub fn hlt() {
     // SAFETY: `hlt` only pauses the processor; it touches no memory.
     unsafe { asm!("hlt", options(nomem, nostack)) };
 }
+
+/// CR2: the linear address of the last #PF.
+pub fn cr2() -> u64 {
+    let value;
+    // SAFETY: reading CR2 has no side effects.
+    unsafe { asm!("mov {}, cr2", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}

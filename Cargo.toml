@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "hv", "hvloader", "tests/payloads", "xtask"]
+members = ["crates/*", "hv", "hvloader", "tests/payloads", "tests/probes/verus-spike/bitmap", "xtask"]
 # hv, hvloader, and the test payloads only build for their bare-metal targets: `cargo xtask build`.
 default-members = ["xtask"]
 
@@ -12,8 +12,13 @@ license = "MIT"
 repository = "https://github.com/nanvix/hv"
 publish = false
 
+[workspace.dependencies]
+verus_state_machines_macros = "=0.0.0-2026-11-29-0413"
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)", "cfg(verus_only)"] }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
