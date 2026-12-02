@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! The Linux build container (docker/README.md): `cargo xtask build-image`, and `rpms`, `images`,
-//! and `openvmm`, which run `docker/scripts/<command>.sh` in it.
+//! and `openvmm`, which run `docker/scripts/<command>.sh` in it (`images` also runs the Image
+//! Customizer).
 
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::workspace::Workspace;
@@ -91,8 +93,15 @@ fn sha256(parts: &[&[u8]]) -> String {
         .collect()
 }
 
-/// Runs `docker/scripts/<command>.sh` in a throwaway container of the image.
-pub fn run(workspace: &Workspace, command: &str) -> Result<()> {
+/// Runs `docker/scripts/<command>.sh` with `args` in a throwaway container of the image, holding
+/// the checkout's lock.
+pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+    let _lock = lock(&workspace.root)?;
+    run_locked(workspace, command, args)
+}
+
+/// [`run`], for a caller that already holds the checkout's lock.
+fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
     let script = workspace
         .root
         .join("docker")
@@ -109,15 +118,7 @@ pub fn run(workspace: &Workspace, command: &str) -> Result<()> {
     // Name the cache volume after the checkout, and the container too: Docker refuses a second
     // container with the same name, so commands in one checkout never share the cache at once.
     let root = workspace.root.to_string_lossy();
-    let name = workspace
-        .root
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let name = name
-        .to_lowercase()
-        .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-    let checkout = format!("{name}-{}", &sha256(&[root.as_bytes()])[..8]);
+    let checkout = checkout(&workspace.root);
     let jobs = env::var("HV_JOBS").unwrap_or_else(|_| "8".to_owned());
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
@@ -126,7 +127,104 @@ pub fn run(workspace: &Workspace, command: &str) -> Result<()> {
     docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
     docker.args(["--volume", &format!("{}:/out", out.display())]);
     docker.args([&tag, "bash", &format!("/src/docker/scripts/{command}.sh")]);
+    docker.args(args);
     process::run(&mut docker)
+}
+
+/// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
+/// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
+/// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
+/// publishes the results. The checkout's lock covers all of these steps.
+pub fn images(workspace: &Workspace) -> Result<()> {
+    let _lock = lock(&workspace.root)?;
+    let customizer = [
+        tools::pin(workspace, "azurelinux.image-customizer")?,
+        tools::pin(workspace, "azurelinux.image-customizer-digest")?,
+    ]
+    .join("@");
+    let names = configs(&workspace.root.join("images").join("azurelinux"))?;
+    run_locked(workspace, "images", &["stage"])?;
+    let checkout = checkout(&workspace.root);
+    for name in names {
+        // The build container's name, so that no build of the checkout starts meanwhile, even one
+        // after a killed xtask that left this container running.
+        let mut docker = Command::new("docker");
+        docker.args(["run", "--rm", "--privileged"]);
+        docker.args(["--name", &format!("hv-build-{checkout}")]);
+        docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
+        docker.args([&customizer, "--build-dir", "/build"]);
+        docker.args(["--image-file", "/cache/images/base.vhdx"]);
+        docker.args([
+            "--config-file",
+            &format!("/cache/images/config/{name}.yaml"),
+        ]);
+        docker.args(["--rpm-source", "/cache/rpms"]);
+        docker.args(["--output-image-format", "raw"]);
+        docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
+        docker.arg("--disable-telemetry");
+        process::run(&mut docker)?;
+    }
+    run_locked(workspace, "images", &["finish"])
+}
+
+/// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
+/// exits): a command that runs several containers, such as `images`, must not interleave with
+/// another command on the checkout's cache volume.
+fn lock(root: &Path) -> Result<File> {
+    let dir = root.join("target");
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let path = dir.join("docker.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!(
+            "another build of this checkout is running ({} is locked)",
+            path.display()
+        ),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("failed to lock {}", path.display()))
+        }
+    }
+}
+
+/// The names of the Image Customizer configurations in `dir` (its `*.yaml` files), sorted.
+fn configs(dir: &Path) -> Result<Vec<String>> {
+    let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "yaml")
+            && let Some(stem) = path.file_stem()
+        {
+            names.push(stem.to_string_lossy().into_owned());
+        }
+    }
+    ensure!(!names.is_empty(), "{} holds no *.yaml", dir.display());
+    names.sort();
+    Ok(names)
+}
+
+/// The checkout's name in its cache volume and containers: the directory's name and 8 hex digits
+/// of its path's SHA-256, so that concurrent builds never share a cache volume.
+fn checkout(root: &Path) -> String {
+    let name = root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    format!(
+        "{name}-{}",
+        &sha256(&[root.to_string_lossy().as_bytes()])[..8]
+    )
 }
 
 #[cfg(test)]

@@ -179,13 +179,43 @@ which re-exports each hv-abi module under the same name, and depend on that crat
   Verus keeps its default. A different thread count is a different set of Verus options, so the crates
   that get it are verified again.
 
+## Probes in QEMU
+
+`tests/probes/verus-spike/probe` links the sample crate into both kinds of hv binary: a UEFI application
+(`x86_64-unknown-uefi`), and an ELF that QEMU's `-kernel` boots directly through its Xen PVH note
+(`x86_64-unknown-none`). Each prints one line to COM1 and exits through `isa-debug-exit`, with status 33
+on success and 35 on failure. The probe is its own workspace, so build it from its directory. QEMU isn't on
+`PATH` ([dev-setup.md](dev-setup.md)), so resolve the pinned one first, from the repository root:
+
+```powershell
+Import-Module .\tools\HvTools.psm1
+$qemu = Get-HvToolDir qemu
+cd tests\probes\verus-spike\probe
+cargo build --target x86_64-unknown-none    # target\x86_64-unknown-none\debug\verus-spike-probe
+cargo build --target x86_64-unknown-uefi    # target\x86_64-unknown-uefi\debug\verus-spike-probe.efi
+& "$qemu\qemu-system-x86_64.exe" -accel whpx -machine q35 -m 512 -nic none -display none -monitor none `
+  -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial file:probe.log <boot>
+```
+
+- ELF: `<boot>` is `-kernel target\x86_64-unknown-none\debug\verus-spike-probe`.
+- UEFI: copy the `.efi` to `esp\EFI\BOOT\BOOTX64.EFI` and the OVMF variables (`$qemu\share\edk2-i386-vars.fd`)
+  to `ovmf-vars.fd`; `<boot>` is
+  `-drive "if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd"
+  -drive if=pflash,format=raw,file=ovmf-vars.fd
+  -drive if=none,id=esp,format=raw,readonly=on,file=fat:esp -device virtio-blk-pci,drive=esp`.
+  Quote a `-drive` value that names `$qemu`: PowerShell 7 doesn't expand a variable inside an unquoted,
+  comma-separated argument. A read-only `fat:` drive needs virtio-blk: q35's default disk refuses it.
+
+Both pass with WHPX and with `-accel tcg`, and print
+`verus-spike-probe (<target>): allocated [Some(0), Some(1), Some(2)], freed 1, reallocated Some(1),
+997 of 1000 frames free: PASS`.
+
 ## Build pipeline
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
-PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
-`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
-([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
-hv doesn't use it.
+PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
+budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
+targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -204,9 +234,9 @@ hv doesn't use it.
 
 vstd, `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros` come from crates.io, at
 the versions that the Verus release names. Cargo builds them from source for whichever target a command
-selects: erased for plain builds, and through the Verus driver for verification, which verifies vstd and
-exports `vstd.vir`. The release zip's prebuilt `libvstd.rlib` and `vstd.vir` are for the host with `std`;
-only direct `verus <file>` runs use them.
+selects: erased for plain builds, and through the Verus driver for verification, which exports `vstd.vir`
+(`cargo verus verify` also verifies vstd; `focus` doesn't). The release zip's prebuilt `libvstd.rlib` and
+`vstd.vir` are for the host with `std`; only direct `verus <file>` runs use them.
 
 ## Budgets and proof stability
 
@@ -215,12 +245,51 @@ only direct `verus <file>` runs use them.
   with another budget. The rlimit counts solver resources (roughly seconds), so a budget means the same on
   every machine. Verus's default is 10. A function that needs more than its crate's budget gets
   `#[verifier::rlimit(<n>)]` and a comment that says why: the attribute holds however the crate is
-  verified, as a dependency included. `cargo xtask verify` doesn't read the budgets yet; it passes
-  `--rlimit 60` to every crate.
+  verified, as a dependency included. `cargo xtask verify` gives each crate its budget; its
+  `--rlimit <n>` replaces them all.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
-  `assume`, `admit`, `external_body`, and `assume_specification`.
+  `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
+  (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
+  items, which VerusSync's own soundness argument covers, as part of Verus.
 - **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+
+## Timings
+
+Measured on 2026-12-01 with the sample crate (24 functions) and `-j 8`, on a 20-thread Intel Alder Lake
+machine that other build jobs kept at 90–100% CPU load, so expect wide variation. Linux ran in the pinned
+Azure Linux 4 image (`mcr.microsoft.com/azurelinux/core:4-2026113001`) on Docker Desktop, through
+`tests/probes/verus-spike/verify-linux.sh`.
+
+| Run | Windows 11, native | Linux, container |
+|---|---|---|
+| Cold: build the dependencies, verify vstd (2,095 functions) and the crate | 183 s | 196 s |
+| The crate alone: wall clock (Verus's `--time` total) | 6.4 s (3.0 s) | 4 s (2.9 s) |
+| Nothing to do | 4 s | 1 s |
+
+- The crate's proofs take 0.5–0.7 s of SMT time and 1.4 million rlimit units in all; its costliest
+  query still passes with `--rlimit 0.2`.
+- Without `VERUS_Z3_PATH`, every run repeats the vstd verification: 2 to 15 minutes, depending on load.
+- `cargo verus focus` builds its own copy of the dependencies in `target/verus-partial`; its first run took
+  4.5 minutes.
+- Building the probe cold with plain cargo took 39 s for `x86_64-unknown-none` (including the host
+  proc-macros), then 9 s for `x86_64-unknown-uefi`; with `cargo verus build`, which verifies vstd and the
+  crate again for each target, 121 s and 85 s. Both pipelines' binaries pass in QEMU, and their ELFs'
+  loadable sections differ by 16 bytes of `.text`.
+
+The Linux run, in the image that `tools/versions.toml` pins by digest (`[azurelinux]`: `build-image`,
+then `@`, then `build-image-digest`), with named volumes for the caches:
+
+```powershell
+docker run --rm --name hv-verus-spike-linux -v <repo>:/src:ro `
+  -v hv-verus-spike-rustup:/root/.rustup -v hv-verus-spike-cargo:/root/.cargo -v hv-verus-spike-target:/target `
+  <build-image>@<build-image-digest> bash /src/tests/probes/verus-spike/verify-linux.sh
+```
+
+The script reads its other pins from `/src/tools/versions.toml` and checks each download's SHA-256:
+rustup-init (`[azurelinux]`) and the Verus Linux release (`[verus]`). It empties the target volume before
+the cold run, so every invocation measures all three runs again; the rustup and cargo volumes keep the
+toolchain and the crates.io downloads.
