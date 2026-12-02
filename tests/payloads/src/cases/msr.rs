@@ -99,7 +99,8 @@ fn other_pat(pat: u64) -> u64 {
     pat & !(0xff << 56) | last << 56
 }
 
-/// Whether the MSR `msr` reads back `change(value)` once written with it. `value` is restored.
+/// Whether the MSR `msr` reads back `change(value)` once written with it, and `value` once
+/// restored.
 fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let Ok(value) = catch::rdmsr(msr) else {
         return false;
@@ -109,7 +110,7 @@ fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let kept = unsafe { catch::wrmsr(msr, changed) }.is_ok() && catch::rdmsr(msr) == Ok(changed);
     // SAFETY: the MSR gets back the value it had.
     unsafe { restore(msr, value) };
-    kept
+    kept && catch::rdmsr(msr) == Ok(value)
 }
 
 /// Whether writing `change(value)` to the MSR `msr` raises #GP. A write that doesn't is undone.
