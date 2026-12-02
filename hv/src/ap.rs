@@ -17,11 +17,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
-use crate::percpu::{self, MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, paging, tsc, vmx};
+use crate::{apic, idt, paging, sipi, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -85,7 +85,8 @@ fn settle(index: u32) -> bool {
 
 /// An AP's entry from the trampoline: it claims its start, moves onto hv's page tables, whose root
 /// is `root`, sets itself up, comes online, and parks. Until it moves, the startup page tables map
-/// only hv's image and the direct map.
+/// only hv's image and the direct map. A CPU that runs a root vCPU parks until the root starts the
+/// vCPU.
 extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     if !settle(cpu.index) {
         // The bootstrap processor gave up on this AP, and its INIT is on the way.
@@ -107,6 +108,9 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             vmx_smoke::run(cpu)
         };
         cpu.online.store(true, Ordering::Release);
+        if cpu.role == Role::Root {
+            sipi::run_ap(cpu);
+        }
     }
     park()
 }

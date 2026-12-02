@@ -17,9 +17,11 @@ hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
 hv-smp = { path = "../crates/hv-smp" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
+hv-vp = { path = "../crates/hv-vp" }
 
 [[bin]]
 name = "hv"
