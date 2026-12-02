@@ -40,6 +40,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         1 <= t.children@.len() <= PARTITIONS,
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.vps.wf(),
+        t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),

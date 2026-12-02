@@ -3,12 +3,15 @@
 
 use hv_spec::hypercall::vp::{create, delete};
 use hv_spec::hypercall::{Call, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{Activity, RunState, State, Vp};
+use hv_spec::state::proofs::lemma_vp_update;
+use hv_spec::state::{Activity, Event, Partition, RunState, State, Vp};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
+use super::spec::refreshed;
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -27,6 +30,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.frames.wf(),
         after.frames@ == before.frames@,
         after.vps.wf(),
+        after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -68,6 +72,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -194,6 +199,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -288,6 +294,115 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     } by {
         assert(after.frames@[f] != before.frames@[f]);
         assert(pool_of(before.frames@, p).contains(f));
+    }
+}
+
+/// A state is itself with any of its VPs refreshed to what it was.
+pub(super) proof fn lemma_unrefreshed(s: State, v: VpRef)
+    requires
+        s.has_vp(v),
+    ensures
+        s.with_vp(v, s.vp(v)) == s,
+        refreshed(s, s, v),
+{
+    let part = s.partitions[v.partition];
+    let vp = s.vp(v);
+    assert(Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..vp } == vp);
+    assert(part.vps.insert(v.index, vp) =~= part.vps);
+    assert(Partition { vps: part.vps.insert(v.index, vp), ..part } == part);
+    assert(s.partitions.insert(v.partition, part) =~= s.partitions);
+}
+
+/// A table whose VP directory refreshed VP `v` from its record, once the lock holder held it,
+/// refines `pre` with the VP refreshed, which meets the invariant: only the VP's registers,
+/// activity, and pending events changed, and the VMM is the source of the events.
+pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+)
+    requires
+        before.refines(pre),
+        inv(pre),
+        before.live(v.partition),
+        before.vps.vps(v.partition).contains_key(v.index),
+        after == (Partitions { vps: after.vps, ..before }),
+        after.vps.wf(),
+        after.vps.held() == before.vps.held(),
+        forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
+        forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
+        forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
+        ({
+            let (b, a) = (before.vps.vps(v.partition), after.vps.vps(v.partition));
+            let vp = a[v.index];
+            &&& a == b.insert(v.index, vp)
+            &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+        }),
+    ensures
+        ({
+            let lin = pre.with_vp(v, after.vps.vps(v.partition)[v.index]);
+            &&& refreshed(pre, lin, v)
+            &&& inv(lin)
+            &&& after.refines(lin)
+        }),
+{
+    let p = v.partition;
+    let vp = after.vps.vps(p)[v.index];
+    let lin = pre.with_vp(v, vp);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(pre.vp(v) == before.vps.vps(p)[v.index]);
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
+        v,
+        e.source,
+    ) by {}
+    lemma_vp_update(pre, v, vp);
+    assert(lin.vp(v) == vp);
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    assert forall|q: PartitionId|
+        #![trigger after.vps.vps(q)]
+        after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
+        if q == p {
+            assert(after.vps.vps(q).contains_key(v.index));
+        }
+    }
+    assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
+        q,
+    ).is_empty() by {
+        assert(!before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId, i: nat|
+        #![trigger after.vps.vps(q)[i]]
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        if q != p || i != v.index {
+            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] lin.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies lin.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q == p {
+            assert(lin.partitions[q].vps =~= after.vps.vps(q));
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! A double of the VP directory for host tests: the phase of each slot that holds a child, and the
-//! VPs, by partition and index, with their run pages and the pool frames of their records.
+//! VPs, by partition and index, with their run pages, the pool frames of their records, and their
+//! registers; the VP that the lock holder holds; and the host's TSC.
 
 extern crate std;
 
@@ -27,6 +28,27 @@ pub struct Directory {
     pub records: BTreeMap<(u16, u32), Record>,
     /// The VPs that a dispatch runs, and their CPUs.
     pub running: BTreeMap<(u16, u32), u32>,
+    /// The registers that the VPs' records hold, by name; the others read as their reset values.
+    pub regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
+    /// The VP that the lock holder holds.
+    pub held: Option<(u16, u32)>,
+    /// The host's TSC.
+    pub tsc: u64,
+}
+
+/// RIP's register name (hv-abi's `RegisterName::RIP`).
+pub const RIP: u32 = 0x0002_0010;
+/// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
+pub const RFLAGS: u32 = 0x0002_0011;
+
+/// What register `name` reads as in the power-up state, for the double: RIP and RFLAGS have their
+/// architectural values, and the others are zero.
+pub fn reset_value(name: u32) -> u128 {
+    match name {
+        RIP => 0xfff0,
+        RFLAGS => 2,
+        _ => 0,
+    }
 }
 
 impl Vps for Directory {
@@ -88,11 +110,39 @@ impl Vps for Directory {
             return Err(Running { cpu });
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
+        self.regs.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
                 frames.release(frame, p).unwrap();
             }
         }
         Ok(())
+    }
+
+    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+        assert!(self.exists(p, i) && self.held.is_none());
+        if let Some(&cpu) = self.running.get(&(p, i)) {
+            return Err(Running { cpu });
+        }
+        self.held = Some((p, i));
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        assert!(self.held.take().is_some());
+    }
+
+    fn get(&self, p: u16, i: u32, name: u32) -> u128 {
+        assert!(self.exists(p, i) && name != TSC);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
+            Some(&value) => value,
+            None => reset_value(name),
+        }
+    }
+
+    fn tsc(&self) -> u64 {
+        self.tsc
     }
 }
