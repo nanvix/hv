@@ -1,0 +1,149 @@
+# Verification
+
+Plan: §6, with details from the `spec-model` entry in §9.4. The commands and the pipeline are in
+[docs/verification.md](../verification.md), and the trusted items are listed in [TRUSTED.md](../TRUSTED.md).
+
+hv is verified with Verus at maximal depth: all of hv's logic is proven, apart from a small, inventoried trusted
+base. Every component lands with its proofs, so there's no separate verification phase.
+
+## Layers
+
+```mermaid
+flowchart TB
+    SPEC["hv-spec: the abstract model<br/>partitions, VPs, frame ownership, address spaces,<br/>device domains, interrupt routes, ABI semantics,<br/>theorems T1–T10"]
+    HWS["hv-hwspec: trusted hardware models<br/>paging and EPT walks with memory types, VT-d tables,<br/>VM-entry checks, invalidation on a ghost TLB,<br/>LAPIC and IPI delivery, a register file"]
+    IMPL["Implementation crates<br/>executable code, contracts, and proofs"]
+    IMPL -- "concrete tables and registers, read through the models" --> HWS
+    HWS -- "equal the abstract maps" --> SPEC
+    IMPL -- "each hypercall and exit refines a transition" --> SPEC
+```
+
+1. **`hv-hwspec`** models the hardware that hv relies on: 4- and 5-level paging and the EPT walk with memory-type
+   rules; VT-d root, context, and second-level tables; the subset of VM-entry checks that hv relies on; how INVEPT,
+   INVVPID, and IOTLB invalidation act on a ghost TLB; LAPIC and IPI delivery; and a register-file model for world
+   switches. The models are trusted: they're reviewed against the Intel manuals, not proven.
+2. **`hv-spec`** is the abstract system. Every hypercall and every exit is a state transition, and the ABI
+   semantics live here too. The theorems are statements about this model.
+3. **The implementation crates** prove four things:
+   - **refinement:** the concrete tables in memory, read through the hardware models, equal the abstract maps;
+   - a **global invariant**, preserved by every hypercall and exit handler, which implies the theorems;
+   - **freedom from panics, overflow, and undefined behavior**;
+   - **concurrency safety**, for the protocols below.
+
+## The theorems and where they're proven
+
+| # | Theorem | Main components |
+|---|---|---|
+| T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
+| T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
+| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, EPT and VPID tag reuse |
+| T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
+| T6 | CPU-state isolation: no partition observes another's register state across world switches | The world-switch state model, the switch obligations, the CPUID/MSR policy |
+| T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
+| T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
+| T9 | Panic and UB freedom across hv | Every verified component |
+| T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
+
+**Root devices and child RAM.** In v0, child RAM stays in the root's VT-d domain, because children trust the root:
+root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
+`Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.
+
+**The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
+models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
+memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
+and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume. If QEMU's q35 machine leaves the lock bits
+open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+
+**Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so T8 rests on one narrow trusted
+assumption: state that a VM exit saved passes the entry checks again, under the same controls. Wherever hv changes
+guest state, for example to emulate an instruction or inject an event, it checks the result against an executable
+refinement of the entry checks, and never enters with state that fails them. hv leaves every VMX control that the
+models don't cover turned off.
+
+## Verified and trusted
+
+```mermaid
+flowchart LR
+    subgraph VER["Verified"]
+        V1["BootInfo validation, ACPI parsing, root ACPI view"]
+        V2["Linux boot-protocol setup"]
+        V3["Frame ownership, allocators, hv page tables"]
+        V4["EPT and NPT, VT-d"]
+        V5["Partitions and VPs, VMCS shadow and validity"]
+        V6["Exit handlers, CPUID/MSR policy"]
+        V7["Guest page-table walker, vLAPIC, MOV decoder"]
+        V8["Hypercall dispatcher; locks, mailboxes, shootdowns"]
+        V9["World-switch state model, hv-ctl device"]
+    end
+    subgraph TRU["Trusted, listed in TRUSTED.md"]
+        R1["Assembly entry, exit, and trampolines"]
+        R2["Instruction wrappers with external_body specifications"]
+        R3["hvloader, the UEFI phase"]
+        R4["Output-only console drivers"]
+        R5["Hardware models"]
+        R6["Linker layout"]
+        R7["Root-side software, trusted by children"]
+        R8["Library specifications for core and alloc"]
+        R9["hv wiring: unverified glue in hv"]
+    end
+    subgraph ASM["Assumed, see the threat model"]
+        A1["CPU, chipset, firmware, SMM, microcode"]
+        A2["Verus, Z3, rustc, and the linker"]
+    end
+    VER -- "calls through specifications" --> R2
+    VER -- "proofs are stated over" --> R5
+```
+
+Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
+that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
+`hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
+constants, which a compile-time check keeps equal to the originals.
+
+## Concurrency proofs
+
+Every CPU runs hv code concurrently, and the shared protocols are proven with VerusSync tokenized state machines
+and ghost atomics:
+- the ticket spinlock;
+- the generation-numbered per-CPU mailboxes, with acks and retries;
+- the TLB shootdown protocol, for unmaps and deposits;
+- the VP run-owner state machine.
+
+Each protocol is a state machine whose global state is split into tokens, held by the CPUs that take part. An
+atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
+interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
+say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+
+## What the proofs don't cover
+
+- Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
+  architectural state.
+- Hardware behavior beyond the models, errata, firmware, and SMM.
+- Whether the lock bits that hv checks cover every register that could remap memory or move the IOMMU: the
+  [threat model](../threat-model.md) assumes they do.
+- The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
+- Liveness and timing: for example, how long a shootdown takes.
+
+## Policies
+
+- No `assume` or `admit` on `main`.
+- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification has a
+  TRUSTED.md entry, and so does every other trusted item. The trust report inventories them in CI, so the trusted
+  base doesn't grow without review.
+- Per-crate rlimit budgets and proof-stability checks.
+- Verus is pinned to one release and bumped weekly, through a dedicated PR.
+
+## Design rationale
+
+Maximal verification (PLAN.md §2.2), rather than verifying only a core or adding targeted proofs: the isolation
+guarantees hold only if every component that touches the tables, the world switch, or hypercall inputs is proven.
+The cost is managed with early specifications, a layered invariant, per-module verification, and proof budgets.
+Prior art includes VeriSMo, Atmosphere, HyperEnclave's page-table verification, COCONUT-SVSM, and Verus's own
+page-table work.
+
+## Open points
+
+- The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
+
+Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
+[threat model](../threat-model.md).
