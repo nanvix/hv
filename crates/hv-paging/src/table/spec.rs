@@ -5,12 +5,34 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::table::table_index;
 
 use super::*;
 use crate::format::{encodable, page_size};
 
 verus! {
+
+/// Whether physical memory `pm`, as hardware reads it, holds the entries of the tables in `mem`:
+/// entry `i` of the table at `t` is the 8 bytes at `t + 8 * i`.
+pub open spec fn agrees(pm: PhysMem, mem: Map<u64, Seq<u64>>) -> bool {
+    forall|t: u64, i: u64|
+        #![trigger mem[t][i as int]]
+        mem.contains_key(t) && i < 512 ==> pm(t | (i << 3)) == mem[t][i as int]
+}
+
+/// The bits of `v` that the walks of a 4-level table read: 47:0.
+pub open spec fn low(v: u64) -> nat {
+    (v & 0xffff_ffff_ffff) as nat
+}
+
+/// Whether `leaf`, the page that maps `v`, translates it to the physical address `pa`, with
+/// `attrs`.
+pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A) -> bool {
+    &&& leaf is Some
+    &&& leaf->0.attrs == attrs
+    &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
+}
 
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
@@ -43,6 +65,51 @@ pub open spec fn leaf_of<F: Format>(entry: u64, level: nat) -> Option<Leaf<F::At
         Entry::Page { addr, attrs } => Some(Leaf { addr, level: level as u64, attrs }),
         _ => None,
     }
+}
+
+/// Whether the walk of `va` that continues in the table at `table`, at `level`, reads only
+/// tables that `mem` holds, at aligned addresses below `max_phys`, and only well-formed entries:
+/// references to tables, and pages at levels up to `max_leaf` that lie below `max_phys`. A format
+/// proves its refinement against hardware's walk from this.
+pub open spec fn walk_wf<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    max_leaf: nat,
+    max_phys: u64,
+) -> bool
+    decreases level,
+{
+    if level == 0 {
+        false
+    } else {
+        let entry = mem[table][table_index(va, level) as int];
+        &&& mem.contains_key(table)
+        &&& mem[table].len() == 512
+        &&& table % 0x1000 == 0
+        &&& table < max_phys
+        &&& F::wf(entry, level)
+        &&& encodable::<F>(F::interp(entry, level), level)
+        &&& match F::interp(entry, level) {
+            Entry::Absent => true,
+            Entry::Table { addr } => walk_wf::<F>(
+                mem,
+                addr,
+                (level - 1) as nat,
+                va,
+                max_leaf,
+                max_phys,
+            ),
+            Entry::Page { addr, .. } => level <= max_leaf && addr + page_size(level) <= max_phys,
+        }
+    }
+}
+
+/// Whether `v` and `va` select the same entries at `level` and at every level above it, up to
+/// `levels`: whether a page that an entry at `level` maps contains both or neither.
+pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
+    forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
 }
 
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
@@ -102,6 +169,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames that hold the tables.
     pub open(super) spec fn frames(&self) -> Set<u64> {
         self.contents().dom()
+    }
+
+    /// `self` has the same root, levels, and bounds as `other`.
+    pub open spec fn same_shape(&self, other: &Self) -> bool {
+        &&& self.spec_root() == other.spec_root()
+        &&& self.spec_levels() == other.spec_levels()
+        &&& self.spec_max_leaf() == other.spec_max_leaf()
+        &&& self.spec_max_phys() == other.spec_max_phys()
     }
 
     /// `t` is a table of the tree, at `level`.
