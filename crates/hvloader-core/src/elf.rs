@@ -1,9 +1,10 @@
 //! hv's ELF image: validation and loading.
 //!
 //! hv is a static ELF64 x86-64 executable (`ET_EXEC`), linked in the higher half. Its `PT_LOAD`
-//! segments start on page boundaries and don't overlap. hvloader copies them into one physically
-//! contiguous range, at the same offsets from each other as in the virtual address space, and maps
-//! each segment at its virtual address.
+//! segments start on page boundaries and don't overlap, and its entry point lies in an executable
+//! segment's bytes from the file. hvloader copies the segments into one physically contiguous
+//! range, at the same offsets from each other as in the virtual address space, and maps each
+//! segment at its virtual address.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -16,6 +17,7 @@ const HIGHER_HALF: u64 = 0xffff_8000_0000_0000;
 
 /// The ELF magic, then `ELFCLASS64`, `ELFDATA2LSB`, and `EV_CURRENT`.
 const IDENT: &[u8] = b"\x7fELF\x02\x01\x01";
+const EV_CURRENT: u32 = 1;
 const HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const ET_EXEC: u16 = 2;
@@ -60,20 +62,26 @@ impl<'a> Image<'a> {
         let header = file
             .get(..HEADER_SIZE)
             .filter(|header| header.starts_with(IDENT) && u16_at(header, 18) == EM_X86_64)
+            .filter(|header| u32_at(header, 20) == EV_CURRENT)
+            .filter(|header| usize::from(u16_at(header, 52)) == HEADER_SIZE)
             .filter(|header| usize::from(u16_at(header, 54)) == PROGRAM_HEADER_SIZE)
             .ok_or(Error("not a little-endian ELF64 image for x86-64"))?;
         if u16_at(header, 16) != ET_EXEC {
             return Err(Error("not a static executable (ET_EXEC)"));
         }
-        let start = u64_at(header, 32) as usize;
-        let table = start
-            .checked_add(usize::from(u16_at(header, 56)) * PROGRAM_HEADER_SIZE)
-            .and_then(|end| file.get(start..end))
+        let headers = usize::from(u16_at(header, 56)) * PROGRAM_HEADER_SIZE;
+        let table = usize::try_from(u64_at(header, 32))
+            .ok()
+            .and_then(|start| file.get(start..start.checked_add(headers)?))
             .ok_or(Error("the program headers lie outside the file"))?;
         let mut segments = Vec::new();
         for program_header in table.as_chunks::<PROGRAM_HEADER_SIZE>().0 {
             match u32_at(program_header, 0) {
-                PT_LOAD => segments.extend(Segment::parse(program_header, file.len())?),
+                PT_LOAD => {
+                    if let Some(segment) = Segment::parse(program_header, file.len())? {
+                        segments.push(segment);
+                    }
+                }
                 PT_DYNAMIC | PT_INTERP => return Err(Error("the image needs a dynamic loader")),
                 _ => {}
             }
@@ -132,6 +140,10 @@ impl<'a> Image<'a> {
     }
 
     /// Copies the segments into `memory`, which backs [`Self::virt`], and zeroes the rest.
+    ///
+    /// # Panics
+    ///
+    /// If `memory` isn't [`Self::size`] bytes long: callers allocate it from that size.
     pub fn load(&self, memory: &mut [u8]) {
         assert_eq!(memory.len() as u64, self.size(), "memory backs the image");
         memory.fill(0);
