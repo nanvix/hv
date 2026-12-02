@@ -42,7 +42,8 @@ pub enum Kind {
     MicrocodeUpdate,
     /// IA32_DEBUGCTL writes: LBR and BTF only, into the guest's IA32_DEBUGCTL.
     DebugCtl,
-    /// IA32_XSS writes: the states that the root's CPUID reports only, written by hv.
+    /// IA32_XSS writes: the states that the root's CPUID reports only, written by hv. Reads stay
+    /// native.
     Xss,
     /// The MTRRs: the root's shadow MTRRs.
     Mtrr,
@@ -224,8 +225,10 @@ pub struct Env {
     pub arch_capabilities: u64,
     /// IA32_APIC_BASE, with the x2APIC enabled.
     pub apic_base: u64,
-    /// The IA32_XSS states that the root's CPUID view reports (CPUID.(EAX=0DH,ECX=1):EDX:ECX).
-    pub xss: u64,
+    /// The IA32_XSS states that the root's CPUID view reports (CPUID.(EAX=0DH,ECX=1):EDX:ECX), or
+    /// `None` if the view doesn't report XSAVES (CPUID.(EAX=0DH,ECX=1):EAX[3]): then the root has
+    /// no IA32_XSS, which the CPU may lack too.
+    pub xss: Option<u64>,
 }
 
 /// What hv does with an MSR access of the root that exits.
@@ -264,7 +267,9 @@ pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
         (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (MicrocodeUpdate, _) => Outcome::Done,
         (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
-        (Xss, Some(v)) if v & !env.xss == 0 => Outcome::WriteMsr(v),
+        (Xss, Some(v)) if matches!(env.xss, Some(states) if v & !states == 0) => Outcome::WriteMsr(
+            v,
+        ),
         (Mtrr, _) => Outcome::Mtrr,
         (Icr, _) => Outcome::Icr,
         _ => Outcome::Gp,

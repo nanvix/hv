@@ -55,7 +55,8 @@ pub open spec fn exits(msr: u32, write: bool) -> bool {
 ///   BSP flag: leaving x2APIC mode raises #GP, as on a locked x2APIC, and so does moving the APIC;
 /// - microcode loads are dropped;
 /// - IA32_DEBUGCTL takes LBR and BTF only, in the guest's IA32_DEBUGCTL;
-/// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it;
+/// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it; if the view
+///   reports no XSAVES, the root has no IA32_XSS, and writes raise #GP;
 /// - the MTRRs and the ICR go to their handlers, and any other access raises #GP.
 pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
     match (kind(msr, value is Some), value) {
@@ -67,7 +68,7 @@ pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
         (Kind::ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (Kind::MicrocodeUpdate, _) => Outcome::Done,
         (Kind::DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
-        (Kind::Xss, Some(v)) if v & !env.xss == 0 => Outcome::WriteMsr(v),
+        (Kind::Xss, Some(v)) if env.xss is Some && v & !env.xss->0 == 0 => Outcome::WriteMsr(v),
         (Kind::Mtrr, _) => Outcome::Mtrr,
         (Kind::Icr, _) => Outcome::Icr,
         _ => Outcome::Gp,

@@ -98,7 +98,7 @@ const NESTED: Env = Env {
     feature_control: 0x5,
     arch_capabilities: 0,
     apic_base: 0xfee0_0d00,
-    xss: 0x1800,
+    xss: Some(0x1800),
 };
 
 #[test]
@@ -141,6 +141,23 @@ fn microcode_debugctl_and_xss() {
         Outcome::WriteMsr(0x800)
     );
     assert_eq!(handle(0xda0, Some(0x100), &NESTED), Outcome::Gp);
+}
+
+/// Without XSAVES in the root's view, IA32_XSS doesn't exist for it, even when written with no
+/// states; with XSAVES but no supervisor states, it takes zero only.
+#[test]
+fn xss_without_states() {
+    let absent = Env {
+        xss: None,
+        ..NESTED
+    };
+    assert_eq!(handle(0xda0, Some(0), &absent), Outcome::Gp);
+    let empty = Env {
+        xss: Some(0),
+        ..NESTED
+    };
+    assert_eq!(handle(0xda0, Some(0), &empty), Outcome::WriteMsr(0));
+    assert_eq!(handle(0xda0, Some(0x800), &empty), Outcome::Gp);
 }
 
 #[test]
