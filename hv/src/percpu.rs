@@ -20,6 +20,7 @@ use hv_smp::topology;
 use hv_smp::x2apic::BROADCAST;
 
 use crate::gdt::{self, CpuTables};
+use crate::stacks;
 
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
@@ -56,7 +57,7 @@ pub struct PerCpu {
     pub in_nmi: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
-    /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
+    /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
@@ -119,7 +120,19 @@ pub unsafe fn install_bsp() {
     unsafe { (*bsp).apic_id = apic_id() };
     COUNT.store(1, Ordering::Release);
     // SAFETY: the entry stays in place for good, and the caller guarantees that this is its CPU.
-    unsafe { install(&*bsp) };
+    // The static IST stacks serve until hv's page tables map the CPU's own.
+    unsafe { install(&*bsp, stacks::boot_ist()) };
+}
+
+/// Moves the IST of the bootstrap processor, which runs this code, onto its own stacks.
+///
+/// # Safety
+///
+/// The bootstrap processor calls this once it runs on hv's page tables, which map the stacks.
+pub unsafe fn adopt_stacks() {
+    let cpu = current();
+    // SAFETY: the tables are this CPU's, and the caller guarantees that the stacks are mapped.
+    unsafe { gdt::set_ist(cpu.tables.get(), stacks::ist(cpu.index)) };
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
@@ -183,16 +196,17 @@ fn role(id: u32, bsp: u32, bits: u32) -> Role {
     }
 }
 
-/// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, then points
-/// the GS base at it.
+/// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, with the
+/// stacks whose tops are `ist` as its IST stacks, then points the GS base at it.
 ///
 /// # Safety
 ///
-/// `cpu` is listed for the CPU that runs this code, which calls this once.
-pub unsafe fn install(cpu: &'static PerCpu) {
+/// `cpu` is listed for the CPU that runs this code, which calls this once; the stacks stay mapped
+/// until it replaces them, and only this CPU uses them.
+pub unsafe fn install(cpu: &'static PerCpu, ist: [u64; 3]) {
     // SAFETY: the tables stay in place for good, and the caller guarantees that only this CPU
-    // uses them.
-    unsafe { gdt::load(cpu.tables.get()) };
+    // uses them and the stacks.
+    unsafe { gdt::load(cpu.tables.get(), ist) };
     // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
     // have cleared it, came first.
     unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };

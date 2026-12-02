@@ -41,6 +41,7 @@ validated BootInfo and the linker's symbols:
 | Part | Where | Mapping |
 |---|---|---|
 | Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
+| Stacks | A region below the image, from `0xffff_ffff_7000_0000`: a slot per CPU, with the CPU's own stack, which an AP runs on, and its IST stacks, in frames from the boot pool | R W, not executable, global; WB. Each stack lies above a guard page that the tables leave unmapped |
 | Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB for the pool, UC for MMIO |
 | Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
@@ -265,10 +266,6 @@ sequenceDiagram
 - The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
   (`hv-early`, `smp-bringup`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
-- Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
-  between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
-  guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
-  `smp-bringup`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).

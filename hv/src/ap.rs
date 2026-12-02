@@ -17,9 +17,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
-use crate::percpu::{self, MAX_CPUS, PerCpu};
+use crate::percpu::{self, PerCpu};
 use crate::trampoline::Trampoline;
-use crate::{apic, idt, paging, tsc};
+use crate::{apic, idt, paging, stacks, tsc};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -27,34 +27,23 @@ const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;
 const TIMEOUT_US: u64 = 1_000_000;
 
-const STACK_SIZE: usize = 32 << 10;
-
-#[repr(C, align(4096))]
-struct Stack([u8; STACK_SIZE]);
-
-/// The APs' stacks: CPU *i*'s is entry *i* - 1.
-static mut STACKS: [Stack; MAX_CPUS - 1] = [const { Stack([0; STACK_SIZE]) }; MAX_CPUS - 1];
-
 /// The index of the AP that is starting, until it claims its start or the bootstrap processor
 /// gives up on it.
 static STARTING: AtomicU32 = AtomicU32::new(NONE);
 const NONE: u32 = u32::MAX;
 
-/// Starts the listed APs through `trampoline`, one at a time. Each one that comes online sets its
-/// `online` flag.
+/// Starts the listed APs through `trampoline`, one at a time, each on its own stack. Each one that
+/// comes online sets its `online` flag.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after it listed the CPUs and set itself up, and the
-/// trampoline's page tables stay in place until it returns.
+/// trampoline's page tables, which map the CPUs' stacks, stay in place until it returns.
 pub unsafe fn start(trampoline: &Trampoline) {
-    let stacks = &raw mut STACKS;
     for cpu in percpu::cpus().iter().skip(1) {
-        // SAFETY: only the address is taken.
-        let stack = unsafe { &raw mut (*stacks)[cpu.index as usize - 1] };
         // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and this AP's
         // stack is its own.
-        unsafe { trampoline.prepare(ap_main, cpu, stack as u64 + STACK_SIZE as u64) };
+        unsafe { trampoline.prepare(ap_main, cpu, stacks::top(cpu.index)) };
         STARTING.store(cpu.index, Ordering::Relaxed);
         apic::send(Icr::init(cpu.apic_id));
         tsc::delay(INIT_DELAY_US);
@@ -90,8 +79,9 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         park();
     }
     paging::enter(root);
-    // SAFETY: the bootstrap processor listed `cpu` for this AP, which starts only once.
-    unsafe { percpu::install(cpu) };
+    // SAFETY: the bootstrap processor listed `cpu` for this AP, which starts only once, and hv's
+    // page tables map its stacks for good.
+    unsafe { percpu::install(cpu, stacks::ist(cpu.index)) };
     // SAFETY: the bootstrap processor built the IDT, and `install` loaded this CPU's TSS.
     unsafe { idt::load() };
     // The bootstrap processor checked that the processor has an x2APIC.
