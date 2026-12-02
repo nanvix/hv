@@ -43,7 +43,7 @@ zero.
 | `4000_0001h` | EAX: the ABI version, 0 |
 | `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children (stage B), clear in v0 |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
-| `4000_0004h` | EAX: the most VPs a partition can have. EBX: the width of a child's guest-physical addresses, in bits |
+| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0) |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
 
 ## Calling convention
