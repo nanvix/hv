@@ -6,15 +6,16 @@
 //! obligations"; T6).
 //!
 //! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
-//! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. hv saves the
-//! rest when a run ends and loads the next partition's before it enters it: the general registers
-//! other than RSP, CR2, DR0 to DR3 and DR6, XCR0 and the XSAVE components that a child may use,
-//! and the MSRs below, which the child's MSR filter lets it access natively, or which its
-//! instructions use. The child's other registers stay out of its reach: accesses to CR8 and to the
-//! MSRs that its filter covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its
-//! shadow, and CET, PT, LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv
-//! doesn't switch) stay hidden. `spec::switched` states the obligation, and
-//! `proofs::lemma_switched` proves that every register that a child reaches meets it.
+//! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. The backend
+//! switches IA32_SPEC_CTRL at every entry and exit. hv saves the rest when a run ends and loads
+//! the next partition's before it enters it: the general registers other than RSP, CR2, DR0 to
+//! DR3 and DR6, XCR0 and the XSAVE components that a child may use, and the MSRs below, which the
+//! child's MSR filter lets it access natively, or which its instructions use. The child's other
+//! registers stay out of its reach: accesses to CR8 and to the MSRs that its filter covers exit,
+//! hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU,
+//! PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden.
+//! `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every register
+//! that a child reaches meets it.
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -43,23 +44,24 @@ pub const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 /// IA32_TSC_AUX: what RDTSCP and RDPID return.
 pub const IA32_TSC_AUX: u32 = 0xc000_0103;
 
-/// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, and the like).
+/// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, BHI_DIS_S, and the like). A child
+/// writes it natively, and the backend switches it at every entry and exit, for every block, so
+/// hv always runs with its own value (hv-vmx: in its entry and exit stub).
 pub const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// IA32_XSS: the supervisor XSAVE components that XSAVES and XRSTORS manage. A child's accesses
 /// to it exit, but its XSAVES and XRSTORS use the CPU's.
 pub const IA32_XSS: u32 = 0xda0;
 
-/// The MSRs whose values a child's instructions use without an exit and that no VM transition
-/// switches, so hv does.
-pub const SWITCHED_MSRS: [u32; 8] = [
+/// The MSRs whose values a child's instructions use without an exit and that neither VM
+/// transitions nor the backend switch, so hv does.
+pub const SWITCHED_MSRS: [u32; 7] = [
     IA32_STAR,
     IA32_LSTAR,
     IA32_CSTAR,
     IA32_FMASK,
     IA32_KERNEL_GS_BASE,
     IA32_TSC_AUX,
-    IA32_SPEC_CTRL,
     IA32_XSS,
 ];
 
