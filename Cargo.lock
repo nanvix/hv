@@ -156,6 +156,7 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-acpi",
  "hv-console",
  "hv-intrinsics",
  "hv-smp",

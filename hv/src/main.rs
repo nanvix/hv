@@ -3,6 +3,7 @@
 #![no_std]
 #![no_main]
 
+mod acpi;
 mod apic;
 mod entry;
 mod exception;
@@ -18,6 +19,7 @@ use core::panic::PanicInfo;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+use hv_acpi::madt::{self, MadtEntry};
 
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
@@ -51,6 +53,27 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     summarize(&boot);
+    let memory = acpi::Memory::new(&boot);
+    let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+        Ok(tables) => tables,
+        Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+    };
+    let processors = tables
+        .madt
+        .entries()
+        .filter(|entry| {
+            matches!(entry, MadtEntry::LocalApic { flags, .. }
+                if flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0)
+        })
+        .count();
+    // 0 stands for a table that the firmware doesn't list.
+    let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
+    let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
+    let dmar = tables.dmar.map_or(0, <[u8]>::len);
+    info!(
+        "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
+         DMAR of {dmar} bytes"
+    );
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
