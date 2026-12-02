@@ -63,16 +63,19 @@ fn only_one_service_runs_at_a_time() {
 }
 
 #[test]
-fn a_refused_service_counts_as_pending_until_the_next_one_begins() {
+fn a_refused_service_counts_as_pending_until_a_round_starts() {
     let mailbox = Mailbox::new();
     let service = mailbox.begin().unwrap();
     assert!(!mailbox.has_pending());
     assert!(mailbox.begin().is_none());
     service.end();
     assert!(mailbox.has_pending());
-    let service = mailbox.begin().unwrap();
+    // A service that takes no round leaves the refusal pending.
+    mailbox.begin().unwrap().end();
+    assert!(mailbox.has_pending());
+    let (round, _) = mailbox.begin().unwrap().take();
     assert!(!mailbox.has_pending());
-    service.end();
+    round.ack().end();
 }
 
 #[test]
