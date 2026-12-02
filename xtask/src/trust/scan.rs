@@ -1,5 +1,5 @@
-//! Finds trust annotations in Rust source: Verus's `external_*` attributes, `assume_specification`,
-//! and calls to `assume` and `admit`.
+//! Finds trust annotations in Rust source: Verus's `external_*` attributes, axioms,
+//! `assume_specification`, and calls to `assume` and `admit`.
 
 use std::str::FromStr;
 
@@ -9,7 +9,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 /// A trust annotation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
-    /// The attribute or keyword, such as `external_body`.
+    /// The attribute or keyword, such as `external_body` or `axiom`.
     pub kind: &'static str,
     /// The annotated item's path; for `assume_specification`, the specified function; for
     /// `assume` and `admit`, the function that calls them.
@@ -76,6 +76,13 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 // attribute.
                 "impl" if matches!(previous().chars().next(), None | Some(';' | '{' | '[')) => {
                     scope = impl_type(&tokens[i + 1..]);
+                }
+                // `axiom fn` and `broadcast axiom fn` have no body, and Verus trusts them as it
+                // trusts `external_body`, with no attribute in the source.
+                "axiom" if text(i + 1) == "fn" => {
+                    let mut item = path.clone();
+                    item.push(text(i + 2));
+                    found("axiom", item.join("::"));
                 }
                 "assume_specification" => {
                     if let Some(j) = (i..tokens.len()).find(|&j| text(j).starts_with('[')) {
