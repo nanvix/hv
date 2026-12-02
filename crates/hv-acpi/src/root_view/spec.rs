@@ -4,6 +4,7 @@
 //! The root's view of the ACPI tables.
 use super::AcpiMemory;
 use crate::bytes::spec::{spec_u32, spec_u64};
+use crate::rsdp::Rsdp;
 use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::{spec_checksum, table_at};
 use crate::write::spec::{le32, le64};
@@ -188,6 +189,57 @@ pub open spec fn lists<M: AcpiMemory>(
     let entries = listed(c, HEADER_LEN as int, wide);
     &&& entries == root_entries(mem, madt, listed(t, HEADER_LEN as int, wide))
     &&& resolves(mem, madt, entries)
+}
+
+/// The first of the tables at `addresses` that has `signature`, if every table before it is valid.
+pub open spec fn find_in<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, signature: Seq<u8>) -> Option<
+    Seq<u8>,
+>
+    decreases addresses.len(),
+{
+    if addresses.len() == 0 {
+        None
+    } else {
+        match table(mem, addresses[0]) {
+            Some(t) => if t.subrange(0, 4) == signature {
+                Some(t)
+            } else {
+                find_in(mem, addresses.drop_first(), signature)
+            },
+            None => None,
+        }
+    }
+}
+
+/// The XSDT's address if `rsdp` gives one, and 0 otherwise.
+pub open spec fn xsdt_of(rsdp: Rsdp) -> u64 {
+    match rsdp.xsdt_address {
+        Some(address) => address,
+        None => 0,
+    }
+}
+
+/// The root table that hv looks tables up in: the XSDT if the RSDP gives one, as OSPM does, and
+/// the RSDT otherwise.
+pub open spec fn primary(rsdp: Rsdp) -> Option<(u64, bool)> {
+    if xsdt_of(rsdp) != 0 {
+        Some((xsdt_of(rsdp), true))
+    } else if rsdp.rsdt_address != 0 {
+        Some((rsdp.rsdt_address as u64, false))
+    } else {
+        None
+    }
+}
+
+/// The first table with `signature` that the RSDP's primary root table lists.
+pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -> Option<Seq<u8>> {
+    match primary(rsdp) {
+        Some((root, wide)) => match root_table(mem, root, wide) {
+            Some(t) => find_in(mem, listed(t, HEADER_LEN as int, wide), signature),
+            None => None,
+        },
+        None => None,
+    }
 }
 
 } // verus!
