@@ -38,6 +38,7 @@ com1 = [
     "hv: vmx: CPU 3: hv-virt exits Cpuid, then Hypercall",
     "hv: 4 of 4 CPUs online",
     "hv: vmx: 4 of 4 online CPUs in VMX operation",
+    "hv: vmx: children's large pages: ",
     "hv: vmx: CPU 0: adopts the capabilities that the CPUs share",
     "hv: vmx: CPU 0: hv-virt exits Cpuid, then Hypercall",
 ]
