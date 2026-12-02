@@ -12,6 +12,7 @@
 #![no_std]
 #![no_main]
 
+mod acpi;
 mod boot;
 mod cases;
 mod catch;
@@ -20,6 +21,7 @@ mod console;
 mod exit;
 mod harness;
 mod idt;
+mod time;
 mod x86;
 
 use core::panic::PanicInfo;

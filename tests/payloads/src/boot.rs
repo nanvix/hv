@@ -59,6 +59,8 @@ pub struct Info {
     pub cmdline: &'static [u8],
     /// The loader's memory map, in its order.
     pub memory: MemoryMap,
+    /// The ACPI RSDP's physical address, or 0 if the loader passed none.
+    pub rsdp: u64,
 }
 
 /// A region of physical memory, with its E820 type.
@@ -125,7 +127,7 @@ struct StartInfo {
     _nr_modules: u32,
     _modlist_paddr: u64,
     cmdline_paddr: u64,
-    _rsdp_paddr: u64,
+    rsdp_paddr: u64,
     memmap_paddr: u64,
     memmap_entries: u32,
 }
@@ -206,6 +208,7 @@ unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
         // SAFETY: the start info has no command line, or points at one in mapped memory.
         cmdline: unsafe { c_string(start.cmdline_paddr as usize) }?,
         memory,
+        rsdp: start.rsdp_paddr,
     })
 }
 
