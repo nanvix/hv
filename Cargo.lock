@@ -240,6 +240,7 @@ dependencies = [
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "vstd",
 ]
 
@@ -292,6 +293,24 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-virt"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vp"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-partition",
+ "hv-virt",
  "vstd",
 ]
 

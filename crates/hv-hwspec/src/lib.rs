@@ -14,4 +14,15 @@
 #![no_std]
 
 pub mod addr;
+pub mod apic;
 pub mod bits;
+pub mod ept;
+pub mod init;
+pub mod iotlb;
+pub mod memtype;
+pub mod paging;
+pub mod regs;
+pub mod table;
+pub mod tlb;
+pub mod vmx;
+pub mod vtd;

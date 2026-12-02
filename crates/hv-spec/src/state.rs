@@ -7,6 +7,15 @@ use vstd::prelude::*;
 
 use crate::prim::*;
 
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+#[cfg(verus_keep_ghost)]
+pub use spec::*;
+
 verus! {
 
 /// Who owns a host frame (§4.5). The frame table covers RAM and MMIO; the deposited pool is
@@ -108,6 +117,9 @@ pub struct Partition {
     pub policy: Policy,
     /// The partition's address space (its EPT): guest frames to host frames.
     pub aspace: Map<Gfn, Mapping>,
+    /// The first guest frames of its large pages. Each maps the whole aligned 2 MiB range from
+    /// there as one EPT leaf, and only unmapping the whole range removes it.
+    pub large: Set<Gfn>,
     pub vps: Map<VpIndex, Vp>,
     /// The EPT generation, renewed whenever a translation is removed or loses rights (§4.5).
     pub ept_gen: nat,
