@@ -118,6 +118,7 @@ check.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
+| `hv_console::serial::put` | `crates/hv-console/src/serial.rs` | Port I/O (`#[verifier::external]`), `write`'s helper: polls the line status a bounded number of times, then writes one byte to the transmit register | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 
 ### Hardware models
 
