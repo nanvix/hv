@@ -370,9 +370,8 @@ fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
             n == count(map@, size as nat),
             frames == spec::framebuffer_frames(*fb),
             forall|j: int|
-                0 <= j < i && crate::map::spec::kind(
-                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).memory_type,
-                ) == Kind::Ram ==> frames.is_empty() || crate::map::spec::descriptor(
+                0 <= j < i && (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind()
+                    == Kind::Ram ==> frames.is_empty() || crate::map::spec::descriptor(
                     map@,
                     size as nat,
                     j,
@@ -385,8 +384,8 @@ fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
     {
         let d = map::descriptor(map, size, i);
         let first = d.physical_start / PAGE_SIZE;
-        if matches!(map::kind(d.memory_type), Kind::Ram) && frames.start < frames.end && first
-            < frames.end && (frames.start < first || frames.start - first < d.pages) {
+        if matches!(map::kind(d.memory_type, d.attribute), Kind::Ram) && frames.start < frames.end
+            && first < frames.end && (frames.start < first || frames.start - first < d.pages) {
             return false;
         }
         i += 1;
@@ -438,17 +437,16 @@ fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
             end == boot.entry.identity_end,
             end as nat % LARGE_PAGE as nat == 0,
             forall|j: int|
-                0 <= j < i && crate::map::spec::kind(
-                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).memory_type,
-                ) == Kind::Ram ==> crate::map::spec::descriptor(map@, size as nat, j).end()
+                0 <= j < i && (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).kind()
+                    == Kind::Ram ==> crate::map::spec::descriptor(map@, size as nat, j).end()
                     * PAGE_SIZE as nat <= end as nat,
         decreases n - i,
     {
         let d = map::descriptor(map, size, i);
         let first = d.physical_start / PAGE_SIZE;
         let last = end / PAGE_SIZE;
-        if matches!(map::kind(d.memory_type), Kind::Ram) && (first > last || d.pages > last
-            - first) {
+        if matches!(map::kind(d.memory_type, d.attribute), Kind::Ram) && (first > last || d.pages
+            > last - first) {
             return false;
         }
         i += 1;

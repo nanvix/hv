@@ -102,9 +102,9 @@ pub open spec fn in_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
 /// No RAM descriptor of `map` holds a frame of `frames`.
 pub open spec fn outside_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     forall|i: int|
-        0 <= i < count(map, size) && kind(#[trigger] descriptor(map, size, i).memory_type)
-            == Kind::Ram ==> frames.is_empty() || descriptor(map, size, i).end() <= frames.start
-            || frames.end <= descriptor(map, size, i).first()
+        0 <= i < count(map, size) && (#[trigger] descriptor(map, size, i)).kind() == Kind::Ram
+            ==> frames.is_empty() || descriptor(map, size, i).end() <= frames.start || frames.end
+            <= descriptor(map, size, i).first()
 }
 
 /// `mask` is one run of set bits.
@@ -147,8 +147,8 @@ pub open spec fn identity(boot: BootInfo, map: Seq<u8>, size: nat) -> bool {
     &&& end % LARGE_PAGE as nat == 0
     &&& end >= IDENTITY_MIN
     &&& forall|i: int|
-        0 <= i < count(map, size) && kind(#[trigger] descriptor(map, size, i).memory_type)
-            == Kind::Ram ==> descriptor(map, size, i).end() * PAGE_SIZE as nat <= end
+        0 <= i < count(map, size) && (#[trigger] descriptor(map, size, i)).kind() == Kind::Ram
+            ==> descriptor(map, size, i).end() * PAGE_SIZE as nat <= end
     &&& boot.framebuffer.memory.size == 0 || boot.framebuffer.memory.base as nat
         + boot.framebuffer.memory.size as nat <= end
 }
