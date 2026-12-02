@@ -1,0 +1,206 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The abstract state of the system (§4): partitions and their VPs, frame ownership, address
+//! spaces, device domains, interrupt routes, the per-CPU invalidation state, and the platform.
+use vstd::prelude::*;
+
+use crate::prim::*;
+
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+#[cfg(verus_keep_ghost)]
+pub use spec::*;
+
+verus! {
+
+/// Who owns a host frame (§4.5). The frame table covers RAM and MMIO; the deposited pool is
+/// its `HvPool` frames.
+pub enum FrameState {
+    /// hv's own memory (image, boot-time pool, stacks, tables), and the ranges and MMIO that hv
+    /// keeps from the root, such as the IOMMU registers.
+    Hv,
+    /// A frame the root deposited for hv metadata: free when `user` is `None`, otherwise
+    /// holding metadata (EPT tables, VMCSs, VP state) of partition `user`.
+    HvPool { user: Option<PartitionId> },
+    /// Root-owned RAM.
+    Root,
+    /// Root-owned RAM that is also mapped into child `child` (§4.5's `Shared(Root, P)`). A frame
+    /// is shared with one child at most: children never share frames with each other (T1).
+    Shared { child: PartitionId },
+    /// Firmware-reserved RAM designated root-accessible (ACPI tables, RMRRs), and device MMIO,
+    /// that hv passes through to the root.
+    Reserved,
+}
+
+/// A partition's lifecycle phase.
+pub enum Phase {
+    /// Being set up: the VMM sets its properties, MSR policy, VPs, and their CPUID tables.
+    Setup,
+    /// Finalized: its VPs can run.
+    Finalized,
+}
+
+/// The MSR policy that the VMM sets for a child (§4.6).
+pub struct Policy {
+    /// The MSRs hv handles; accesses to any other MSR exit to the VMM.
+    pub msrs: Set<nat>,
+}
+
+/// Where an interrupt or event comes from (T5).
+pub enum IrqSource {
+    /// A VP, through its virtual APIC: an IPI, or its own timer.
+    Vp { from: VpRef },
+    /// The root, as a child's VMM: an asserted interrupt or an injected event.
+    Vmm,
+    /// A device, through an interrupt route.
+    Device { device: DeviceId },
+    /// The platform, for the root only: an NMI that no hv mailbox explains, re-injected into
+    /// the root as a virtual NMI (§4.3).
+    Platform,
+}
+
+/// An interrupt or event waiting for injection.
+pub struct Event {
+    pub source: IrqSource,
+    /// The interrupt vector, or 2 for an NMI.
+    pub vector: nat,
+}
+
+/// A VP's run-owner state (§4.4): a VP runs on at most one CPU at a time.
+pub enum RunState {
+    Idle,
+    Running { cpu: CpuId },
+}
+
+/// A VP's activity state.
+pub enum Activity {
+    Active,
+    /// Waiting for a SIPI, after an INIT.
+    WaitForSipi,
+    /// Stopped by a triple fault.
+    Shutdown,
+}
+
+/// The key of an entry in a VP's CPUID table (§4.6): a leaf, and the subleaf if the leaf's
+/// results depend on it (the ABI's "subleaf significant" flag). An entry without a subleaf
+/// answers CPUID for every subleaf of its leaf that has no entry of its own.
+pub struct CpuidKey {
+    pub leaf: nat,
+    pub subleaf: Option<nat>,
+}
+
+/// A virtual processor.
+pub struct Vp {
+    pub run: RunState,
+    pub activity: Activity,
+    pub regs: Regs,
+    /// Interrupts and events waiting for injection.
+    pub events: Set<Event>,
+    /// The CPUID results (EAX, EBX, ECX, EDX) that the VMM sets for the VP (§4.6). They're per
+    /// VP, since leaves 1, 0Bh, and 1Fh carry its APIC ID.
+    pub cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+    /// The root frames of the VP's run page, where hv writes the VP's exit messages (§4.6). Root
+    /// VPs have none.
+    pub run_page: Set<Frame>,
+}
+
+/// A partition: the root, or a child.
+pub struct Partition {
+    pub phase: Phase,
+    /// Properties, by the ABI's property identifiers.
+    pub props: Map<nat, int>,
+    pub policy: Policy,
+    /// The partition's address space (its EPT): guest frames to host frames.
+    pub aspace: Map<Gfn, Mapping>,
+    pub vps: Map<VpIndex, Vp>,
+    /// The EPT generation, renewed whenever a translation is removed or loses rights (§4.5).
+    pub ept_gen: nat,
+}
+
+/// A device domain: the DMA translations of the devices assigned to it.
+pub struct Domain {
+    /// The partition whose devices use the domain.
+    pub owner: PartitionId,
+    /// DMA translations, by guest frame of the owner.
+    pub map: Map<Gfn, Mapping>,
+}
+
+/// A route that delivers a device's interrupt to a VP (interrupt remapping or posting).
+pub struct IrqRoute {
+    pub device: DeviceId,
+    pub target: VpRef,
+    pub vector: nat,
+}
+
+/// What a CPU runs.
+pub enum CpuMode {
+    /// Its root VP: root VP `c` on CPU `c`.
+    Root,
+    /// A child VP, dispatched by the CPU's root VP.
+    Child { vp: VpRef },
+}
+
+/// A translation that a CPU may have cached for a partition. It's cached under the partition's
+/// identifier, which stands for the hardware tags of its translations (its EPT root and VPIDs):
+/// the refinement maps each tag to the partition that holds it, so reusing a tag means reusing an
+/// identifier (T4).
+pub struct TlbEntry {
+    pub partition: PartitionId,
+    pub gfn: Gfn,
+    pub mapping: Mapping,
+}
+
+/// A translation that an IOMMU may have cached for a device domain.
+pub struct IotlbEntry {
+    pub domain: DomainId,
+    pub gfn: Gfn,
+    pub mapping: Mapping,
+}
+
+/// A physical CPU and its invalidation state.
+pub struct Cpu {
+    pub mode: CpuMode,
+    /// For each partition, the EPT generation this CPU last flushed (absent: none yet).
+    pub flushed: Map<PartitionId, nat>,
+    /// The translations this CPU may hold in its TLBs.
+    pub tlb: Set<TlbEntry>,
+}
+
+/// The platform as hv found and set it up at boot (§4.2, docs/threat-model.md). No step changes
+/// it.
+pub struct Platform {
+    /// The chipset and firmware lock bits are closed. hv refuses to start otherwise, so the root
+    /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
+    /// IOMMUs.
+    pub locked: bool,
+    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then brings up one
+    /// hardware thread per core.
+    pub smt: bool,
+    /// The physical core of each CPU.
+    pub cores: Map<CpuId, nat>,
+}
+
+/// The abstract state of the system.
+pub struct State {
+    /// The frame ownership table (§4.5).
+    pub frames: Map<Frame, FrameState>,
+    pub partitions: Map<PartitionId, Partition>,
+    pub domains: Map<DomainId, Domain>,
+    /// The domain that translates each device's DMA; other devices are blocked.
+    pub devices: Map<DeviceId, DomainId>,
+    pub routes: Set<IrqRoute>,
+    pub cpus: Map<CpuId, Cpu>,
+    /// The translations the IOMMUs may hold in their IOTLBs.
+    pub iotlb: Set<IotlbEntry>,
+    /// The last EPT generation issued. Generations are never reused, so a partition that gets a
+    /// recycled identifier still starts with a newer one than any CPU has flushed.
+    pub last_gen: nat,
+    pub platform: Platform,
+}
+
+} // verus!

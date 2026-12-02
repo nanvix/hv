@@ -1,0 +1,122 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use super::*;
+use crate::invariant::*;
+use crate::state::proofs::*;
+
+verus! {
+
+pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
+    requires
+        inv(s),
+        s.is_child(v.partition),
+        !s.has_vp(v),
+        run_page_valid(s, run_page),
+    ensures
+        inv(create(s, v, run_page)),
+{
+    let t = create(s, v, run_page);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    lemma_shared_kept(s, t);
+}
+
+pub proof fn lemma_delete(s: State, v: VpRef)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(delete(s, v)),
+{
+    let t = delete(s, v);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    lemma_shared_kept(s, t);
+}
+
+pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+    ensures
+        inv(dispatch(s, cpu, v)),
+{
+    let t = dispatch(s, cpu, v);
+    let p = v.partition;
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
+    assert(t.cpus.dom() =~= s.cpus.dom());
+    lemma_shared_kept(s, t);
+    assert forall|c: CpuId, q: PartitionId|
+        t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
+        assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
+        assert(s.partitions[p].ept_gen <= s.last_gen);
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        t.cpus.contains_key(c) && #[trigger] t.cpus[c].tlb.contains(e) && !t.tlb_current(
+            e,
+        ) implies {
+        &&& t.running(c).partition != e.partition
+        &&& t.partitions.contains_key(e.partition) ==> t.cpus[c].flushed_gen(e.partition)
+            < t.partitions[e.partition].ept_gen
+    } by {
+        assert(s.cpus[c].tlb.contains(e));
+        assert(s.tlb_current(e) == t.tlb_current(e));
+    }
+}
+
+pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(take_inputs(s, v, dirty, event)),
+        idle_child_vp(take_inputs(s, v, dirty, event), v),
+        take_inputs(s, v, dirty, event).partitions[v.partition].phase
+            == s.partitions[v.partition].phase,
+        take_inputs(s, v, dirty, event).cpus == s.cpus,
+{
+    let events = match event {
+        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
+        None => s.vp(v).events,
+    };
+    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
+}
+
+pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(set_state(s, v, regs, activity)),
+{
+    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(regs), activity, ..s.vp(v) });
+}
+
+pub proof fn lemma_set_cpuid(s: State, v: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)>)
+    requires
+        inv(s),
+        s.has_vp(v),
+    ensures
+        inv(set_cpuid(s, v, entries)),
+{
+    lemma_vp_update(s, v, Vp { cpuid: s.vp(v).cpuid.union_prefer_right(entries), ..s.vp(v) });
+}
+
+pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat)
+    requires
+        inv(s),
+        s.is_child(v.partition),
+        s.has_vp(v),
+    ensures
+        inv(assert_interrupt(s, v, vector)),
+{
+    let e = Event { source: IrqSource::Vmm, vector };
+    lemma_vp_update(s, v, Vp { events: s.vp(v).events.insert(e), ..s.vp(v) });
+}
+
+} // verus!
