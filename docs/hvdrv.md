@@ -1,10 +1,10 @@
 # hvdrv
 
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
-root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it exposes `/dev/hv`, through
-which the root's VMMs create and run child partitions. This page describes how it's built, packaged, and loaded;
-[the ABI](abi.md) describes the hypercalls that it makes, and [root-side software](architecture/root-software.md) its
-place in the root.
+root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it's to expose `/dev/hv`,
+through which the root's VMMs create and run child partitions. So far it only discovers hv: `/dev/hv` comes with the
+next steps of `hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes
+the hypercalls that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
