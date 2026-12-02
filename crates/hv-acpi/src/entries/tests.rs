@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use super::*;
 
 /// Test entries with 16-bit (`WIDE`) or 8-bit headers, whose first byte must not be 0xff.

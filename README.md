@@ -7,6 +7,7 @@ Linux first, then Windows Server 2025.
 
 - Plan and status: [docs/PLAN.md](docs/PLAN.md)
 - Architecture: [docs/architecture/](docs/architecture/)
+- Development setup (Windows): [docs/dev-setup.md](docs/dev-setup.md)
 
 OpenVMM, the VMM that runs hv's children, is the `third_party/openvmm` submodule: clone with
 `git clone --recurse-submodules`, or run `git submodule update --init` in an existing clone.
