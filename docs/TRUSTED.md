@@ -122,7 +122,7 @@ check.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
-| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
+| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
 
 ### Hardware models
 
