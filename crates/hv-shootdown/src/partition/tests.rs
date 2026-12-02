@@ -47,6 +47,9 @@ fn a_wait_kicks_no_cpu_that_dispatches_nothing() {
 fn the_counter_stops_at_the_last_generation() {
     let (mut counter, _words, _dispatchers, mut slots) = crate::new(1, 2);
     let generation = counter.create(&mut slots[0]).unwrap();
+    // Issuing every generation takes 2^48 bumps, so the test sets the counter's last one. That
+    // leaves `wf`, which relates it to ghost state that plain builds erase, but the code that
+    // runs is the code that a real exhaustion runs.
     counter.last = MAX_GENERATION;
     assert_eq!(counter.bump(&mut slots[0], &generation), Err(Exhausted));
     assert!(counter.create(&mut slots[1]).is_err());
