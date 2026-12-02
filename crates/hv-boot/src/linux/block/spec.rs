@@ -29,12 +29,17 @@ pub open spec fn size(max: int, entries: int) -> int {
     }
 }
 
+/// `x` rounded up to a page boundary.
+pub open spec fn page_up(x: int) -> int {
+    (x + 0xfff) / 0x1000 * 0x1000
+}
+
 /// Where hv's EFI tables lie in the firmware block, after a root ACPI view of at most `acpi`
 /// bytes, at the next page boundary, and the block's size, with an EFI memory map of `entries`
-/// descriptors.
+/// descriptors, up to a page boundary.
 pub open spec fn firmware(acpi: int, entries: int) -> (u64, u64) {
-    let tables = (acpi + 0xfff) / 0x1000 * 0x1000;
-    (tables as u64, (tables + MEMMAP + entries * DESC_SIZE) as u64)
+    let tables = page_up(acpi);
+    (tables as u64, page_up(tables + MEMMAP + entries * DESC_SIZE) as u64)
 }
 
 /// What the boot parameters point at in the boot block at `base`: its command line, its

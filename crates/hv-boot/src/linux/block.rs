@@ -96,8 +96,23 @@ pub fn size(max: u64, entries: usize) -> (r: usize)
     ext + SETUP_HEADER_SIZE + (entries - ZEROPAGE_ENTRIES) * ENTRY_SIZE
 }
 
+/// `x` rounded up to a page boundary.
+fn page_up(x: u64) -> (r: u64)
+    requires
+        x <= u32::MAX * 2,
+    ensures
+        r == spec::page_up(x as int),
+{
+    if x.is_multiple_of(0x1000) {
+        x
+    } else {
+        x - x % 0x1000 + 0x1000
+    }
+}
+
 /// Where hv's EFI tables lie in the firmware block, after a root ACPI view of at most `acpi`
-/// bytes, and the block's size, with an EFI memory map of `entries` descriptors.
+/// bytes, and the block's size, with an EFI memory map of `entries` descriptors. Both are
+/// page-aligned, so the e820 map can give the view's pages and the tables' pages their own types.
 pub fn firmware(acpi: u64, entries: usize) -> (r: (u64, u64))
     requires
         acpi <= u32::MAX,
@@ -105,12 +120,8 @@ pub fn firmware(acpi: u64, entries: usize) -> (r: (u64, u64))
     ensures
         r == spec::firmware(acpi as int, entries as int),
 {
-    let tables = if acpi.is_multiple_of(0x1000) {
-        acpi
-    } else {
-        acpi - acpi % 0x1000 + 0x1000
-    };
-    (tables, tables + efi::size(entries) as u64)
+    let tables = page_up(acpi);
+    (tables, page_up(tables + efi::size(entries) as u64))
 }
 
 /// Writes the boot block into `b`, which is all zeros, [`size`] bytes long, and lies at the

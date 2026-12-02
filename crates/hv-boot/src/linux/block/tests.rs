@@ -77,8 +77,9 @@ fn lays_out_the_blocks() {
     assert_eq!(ext(0x7ff), 0xc820);
     assert_eq!(size(0x7ff, 128), 0xc820);
     assert_eq!(size(0x7ff, 300), 0xc820 + 16 + 172 * 20);
-    assert_eq!(firmware(0x2345, 10), (0x3000, 0x3000 + 0xc8 + 400));
-    assert_eq!(firmware(0x3000, 10).0, 0x3000);
+    assert_eq!(firmware(0x2345, 10), (0x3000, 0x4000));
+    assert_eq!(firmware(0x3000, 10), (0x3000, 0x4000));
+    assert_eq!(firmware(0x3000, 100), (0x3000, 0x5000));
 }
 
 #[test]
