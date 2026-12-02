@@ -58,7 +58,7 @@ pub fn delay(us: u64) -> Result<(), &'static str> {
     // The ticks in `us`, rounded up, and one more: the first read may come at the end of a tick.
     let ticks = (us * FREQUENCY).div_ceil(1_000_000) + 1;
     if wait(ticks, || false) == End::Stopped {
-        Err("the PM timer stopped counting")
+        Err("the PM timer doesn't count, or stopped counting")
     } else {
         Ok(())
     }
