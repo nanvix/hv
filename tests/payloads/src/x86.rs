@@ -18,7 +18,9 @@ pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
 /// The write must not break the payload's memory safety, as a device's DMA could.
 pub unsafe fn outb(port: u16, value: u8) {
     // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack)) };
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags))
+    };
 }
 
 /// Reads the I/O port `port`.
@@ -29,7 +31,9 @@ pub unsafe fn outb(port: u16, value: u8) {
 pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;
     // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
-    unsafe { asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack)) };
+    unsafe {
+        asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
     value
 }
 
@@ -41,7 +45,35 @@ pub unsafe fn inb(port: u16) -> u8 {
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
-    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack)) };
+    unsafe {
+        asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
+    value
+}
+
+/// Writes `value` to the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outw(port: u16, value: u16) {
+    // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags))
+    };
+}
+
+/// Reads the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inw(port: u16) -> u16 {
+    let value: u16;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe {
+        asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
     value
 }
 
@@ -49,6 +81,31 @@ pub unsafe fn inl(port: u16) -> u32 {
 pub fn hlt() {
     // SAFETY: `hlt` only pauses the processor; it touches no memory.
     unsafe { asm!("hlt", options(nomem, nostack)) };
+}
+
+/// Halts the processor with interrupts off: only an NMI, an SMI, INIT, or a reset resumes it.
+pub fn cli_hlt() {
+    // SAFETY: `cli` and `hlt` touch no memory.
+    unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+}
+
+/// Halts the processor with interrupts on, until the next interrupt. STI's shadow keeps an
+/// interrupt from arriving before the HLT.
+pub fn sti_hlt() {
+    // SAFETY: `sti` and `hlt` touch no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+}
+
+/// Turns interrupts on.
+pub fn sti() {
+    // SAFETY: `sti` touches no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+/// Turns interrupts off.
+pub fn cli() {
+    // SAFETY: `cli` touches no memory.
+    unsafe { asm!("cli", options(nomem, nostack)) };
 }
 
 /// CR2: the linear address of the last #PF.
@@ -67,6 +124,14 @@ pub fn cr0() -> u64 {
     value
 }
 
+/// CR4.
+pub fn cr4() -> u64 {
+    let value;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
 /// Writes `value` to CR0.
 ///
 /// # Safety
@@ -81,6 +146,14 @@ pub unsafe fn write_cr0(value: u64) {
 pub fn wbinvd() {
     // SAFETY: WBINVD keeps memory as it is; it only empties the caches.
     unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// CR3: the page tables' physical address.
+pub fn cr3() -> u64 {
+    let value;
+    // SAFETY: reading CR3 has no side effects.
+    unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
 }
 
 /// Flushes the TLBs, by reloading CR3. The payload maps no global pages.
