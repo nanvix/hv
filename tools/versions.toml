@@ -63,3 +63,10 @@ upstream-date = "2026-12-01"
 # OpenVMM's own Rust toolchain at the upstream base, from
 # flowey/flowey_lib_hvlite/src/cfg_rustup_version.rs.
 rust-toolchain = "1.97.1"
+
+[fuzz]
+# cargo-fuzz runs the fuzz targets under crates/*/fuzz in an Azure Linux 4 container
+# (crates/hv-acpi/fuzz/README.md). It needs a nightly toolchain, which the fuzz crates use instead
+# of rust.toolchain.
+nightly = "nightly-2026-11-30"
+cargo-fuzz = "0.13.2"
