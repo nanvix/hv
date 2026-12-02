@@ -31,14 +31,8 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
    so the root can't go back to xAPIC mode, and hv traps no xAPIC MMIO
    ([root partition](architecture/root-partition.md#the-lapic-contract)). The owner decided both on
    2026-12-01, and the probe shows that L2's x2APIC MSR accesses pass through under nesting.
-4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits, and hv hides MONITOR/MWAIT
-   from the root's CPUID under nesting. The HLT activity state looked supported (IA32_VMX_MISC[6] is
-   set), but every VM entry in it fails as invalid guest state (exit reason 0x80000021), as
-   `vmx-enable` and `root-vmx` found on 2026-12-02. So hv offers the HLT activity state only when no
-   hypervisor runs below it (CPUID.1:ECX[31] clear;
-   [#614](https://github.com/nanvix/hv/pull/614)). Under nesting, a halted vCPU re-enters active past
-   its HLT, and the root's idle loop spins through HLT exits, which is acceptable for development and
-   testing. Bare metal keeps the HLT activity state.
+4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits: resume it in the HLT
+   activity state (supported), and hide MONITOR/MWAIT from the root's CPUID under nesting.
 5. **No APIC virtualization.** These are all missing: virtualize APIC accesses, APIC-register
    virtualization, virtual-interrupt delivery, virtualize x2APIC mode, and posted interrupts. Also
    missing: VMCS shadowing, PML, VMFUNC, EPT-#VE, PAUSE-loop exiting, the monitor trap flag, and
@@ -160,7 +154,7 @@ be set; "required" lists the bits beyond the architectural default-1 bits that m
 | 0x482 IA32_VMX_PROCBASED_CTLS | `0xf7f9fffe2401e5f2` | |
 | 0x483 IA32_VMX_EXIT_CTLS | `0x103fffff00036fff` | |
 | 0x484 IA32_VMX_ENTRY_CTLS | `0x0010f3ff000011ff` | |
-| 0x485 IA32_VMX_MISC | `0x0000000000000060` | EFER.LMA stored on exit; HLT activity state only, though entry in it fails (fallback 4); 0 CR3 targets |
+| 0x485 IA32_VMX_MISC | `0x0000000000000060` | EFER.LMA stored on exit; HLT activity state only; 0 CR3 targets |
 | 0x486 IA32_VMX_CR0_FIXED0 | `0x0000000080000021` | PE, NE, PG |
 | 0x487 IA32_VMX_CR0_FIXED1 | `0x00000000ffffffff` | |
 | 0x488 IA32_VMX_CR4_FIXED0 | `0x0000000000002000` | VMXE |
