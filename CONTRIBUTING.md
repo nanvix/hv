@@ -13,17 +13,21 @@ architecture is described in [docs/architecture/](docs/architecture/).
   checks on its own.
 - Base pull requests on `main`. When a change depends on another open pull request, base it on that
   branch, label it `stacked`, and start the description with `Merge after #N`.
-- A pull request whose description starts with `Merge after #N`, stacked or not, is opened as a draft
-  and stays one until #N merges; then it's marked ready. Only ready pull requests are reviewed and
-  merged.
-- Every ready pull request gets a GitHub Copilot code review. The repository ruleset
-  `copilot-code-review` requests it, runs it again after every push, and skips drafts.
+- A pull request whose description starts with `Merge after #N`, stacked or not, is opened as a draft,
+  and its author never marks it ready. The orchestrator's merge captain does, once it's at most three
+  pull requests above `main`, so that its review runs while the ones below it are still in review; it
+  merges after #N. Only ready pull requests are reviewed and merged.
+- Every ready pull request gets a GitHub Copilot code review. For pull requests to `main`, the
+  repository ruleset `copilot-code-review` requests it, runs it again after every push, and skips
+  drafts. For a stacked pull request, the merge captain requests it when marking the pull request
+  ready, and again once it reaches `main` if commits other than merges landed after that review.
 - CI skips drafts too: their jobs report as skipped, and marking a pull request ready for review runs
   them.
 - The author addresses every review thread, with a fix on the branch (restacking the drafts above it
-  if needed) or a reply that explains why not, and then resolves the thread. Once the review of the
-  last push is done, every thread is resolved, and the checks pass, the author adds the
-  `ready-to-merge` label, and removes it before pushing again.
+  if needed) or a reply that explains why not, and then resolves the thread. Once Copilot's latest
+  review is done (on a pull request to `main`, the review of the last push), every thread is
+  resolved, and the checks pass, the author adds the `ready-to-merge` label. They remove it before
+  pushing changes of their own; merging the parent's or `main`'s new commits doesn't need that.
 - The orchestrator merges labeled pull requests with merge commits, once the checks pass, Copilot's
   review isn't pending, and every conversation is resolved (`main` requires resolved conversations).
   Head branches are deleted on merge, so GitHub retargets stacked pull requests automatically.
@@ -64,13 +68,14 @@ Proofs live in separate files from the executable code. For a module `foo`:
 | `foo.rs` | Executable code, with the contracts Verus needs inline (`requires`, `ensures`, loop `invariant`, `decreases`) and at most short `proof { lemma_…(…); }` calls |
 | `foo/spec.rs` | Spec functions, views, and invariants (`mod spec;`) |
 | `foo/proofs.rs` | Proof functions and lemmas (`mod proofs;`) |
+| `foo/protocol.rs` | A VerusSync state machine, for code that follows a concurrency protocol through ghost atomics (`mod protocol;`, compiled in plain builds too; see `docs/verification.md`) |
 
 Child modules can see their parent's private items, so this split needs no extra visibility. Push
 non-trivial reasoning into lemmas, so that executable signatures stay readable.
 
 - No `assume` or `admit` on `main`.
-- Every `external_body` and `assume_specification` has an entry in [docs/TRUSTED.md](docs/TRUSTED.md), and
-  `cargo xtask trust-report` must not grow without review.
+- Every `external_body`, `axiom fn`, and `assume_specification` has an entry in
+  [docs/TRUSTED.md](docs/TRUSTED.md), and `cargo xtask trust-report` must not grow without review.
 - Verification commands, budgets, and the build pipeline are in `docs/verification.md`.
 
 ### Tests
