@@ -5,8 +5,10 @@ mod scenario;
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::iter::Peekable;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::str::Chars;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -134,20 +136,40 @@ fn print_tails(dir: &Path, logs: &[String; 2]) {
 /// `line` without ANSI escape sequences (from the firmware's console) and control characters.
 fn printable(line: &str) -> String {
     let mut text = String::new();
-    let mut chars = line.chars();
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.next() == Some('[') {
-            // A control sequence ends with a character in '@'..='~'.
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
+        if c == '\x1b' {
+            skip_escape(&mut chars);
         } else if !c.is_control() {
             text.push(c);
         }
     }
     text
+}
+
+/// Skips the rest of an escape sequence whose ESC `chars` just yielded (ECMA-48 and ECMA-35).
+fn skip_escape(chars: &mut Peekable<Chars>) {
+    match chars.next() {
+        // A control sequence: parameter and intermediate bytes, then a final byte in '@'..='~'.
+        Some('[') => {
+            chars.find(|c| ('@'..='~').contains(c));
+        }
+        // A control string (OSC, DCS, SOS, PM, or APC), ended by BEL or by ST (ESC \).
+        Some(']' | 'P' | 'X' | '^' | '_') => {
+            while let Some(c) = chars.next() {
+                if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                    break;
+                }
+            }
+        }
+        // An nF sequence, such as a character set designation: intermediate bytes in ' '..='/',
+        // then a final byte in '0'..='~'.
+        Some(' '..='/') => {
+            chars.find(|c| ('0'..='~').contains(c));
+        }
+        // Any other escape is ESC and one byte.
+        _ => {}
+    }
 }
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
