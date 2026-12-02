@@ -2,6 +2,7 @@
 
 mod build;
 mod docker;
+mod elf;
 mod esp;
 mod image;
 mod lint;
