@@ -356,7 +356,8 @@ fn handle_msr<B: ControlBlock, P: Platform>(
     }
 }
 
-/// Handles the root's port I/O exit ccess: its port, size, and whether it writes and is string I/O.
+/// Handles the root's port I/O exit, whose `access` gives its port, its size, and whether it
+/// writes and is string I/O.
 fn handle_io<B: ControlBlock, P: Platform>(
     block: &mut B,
     len: u8,
