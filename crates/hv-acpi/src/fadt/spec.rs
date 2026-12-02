@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The FADT layout (ACPI 6.5 Table 5.9).
 use super::Fadt;
 use crate::bytes::spec::*;

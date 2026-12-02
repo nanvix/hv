@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Fixed ACPI Description Table (ACPI 6.5 §5.2.9): the power-management registers, the reset
 //! register, and the DSDT and FACS addresses.
 #[cfg(verus_keep_ghost)]
