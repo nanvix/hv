@@ -29,11 +29,11 @@ pub open spec fn values_valid(v: Vp, regs: Regs) -> bool {
 }
 
 /// The most VPs a partition can have: VP indices are below it. hv reports it in the limits
-/// discovery leaf (`abi::discovery`), and v0's value is hv-abi's `discovery::MAX_VPS`, 256: above
-/// every root VP index, since the root's VPs are its CPUs, whose x2APIC IDs are below 255.
+/// discovery leaf (`abi::discovery`): hv-abi's `discovery::MAX_VPS`, 256 in v0, above every root
+/// VP index, since the root's VPs are its CPUs, whose x2APIC IDs are below 255.
 #[verifier::opaque]
 pub open spec fn max_vps() -> nat {
-    256
+    hv_abi_verus::discovery::MAX_VPS as nat
 }
 
 /// The TSC's register. Writing it sets the partition's TSC offset, which all its VPs share, as in

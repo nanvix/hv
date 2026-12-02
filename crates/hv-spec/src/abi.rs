@@ -149,10 +149,11 @@ pub open spec fn cpl(regs: Regs) -> nat {
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
-/// leaf reports it: 48, since hv maps a child's memory with 4-level EPT.
+/// leaf reports it: hv-abi's `discovery::GUEST_WIDTH`, 48, since hv maps a child's memory with
+/// 4-level EPT.
 #[verifier::opaque]
 pub open spec fn guest_width() -> nat {
-    48
+    discovery::GUEST_WIDTH as nat
 }
 
 /// hv maps a child's guest frames below 2^36.
@@ -163,13 +164,6 @@ pub proof fn lemma_max_gfn()
     reveal(crate::hypercall::memory::max_gfn);
     reveal(guest_width);
     vstd::arithmetic::power2::lemma2_to64_rest();
-}
-
-/// The TSC frequency, in Hz, as the TSC-frequency leaf reports it: the platform's, below 2^64.
-/// hypercall-core defines it, from hv's calibration at boot.
-#[verifier::opaque]
-pub open spec fn tsc_frequency() -> nat {
-    arbitrary::<spec_fn(nat) -> nat>()(2)
 }
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
@@ -208,9 +202,10 @@ pub open spec fn register_value_valid(v: Vp, id: RegId, value: int) -> bool {
     arbitrary::<spec_fn(Vp, RegId, int) -> bool>()(v, id, value)
 }
 
-/// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf.
-/// v0 offers no features, and the root may make every call.
-pub open spec fn discovery(leaf: nat) -> (nat, nat, nat, nat) {
+/// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
+/// on a platform whose TSC counts at `tsc_frequency` Hz, as hv calibrated it at boot. v0 offers no
+/// features, and the root may make every call.
+pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
             discovery::LEAF_MAX as nat,
@@ -225,7 +220,7 @@ pub open spec fn discovery(leaf: nat) -> (nat, nat, nat, nat) {
     } else if leaf == discovery::LEAF_LIMITS as nat {
         (max_vps(), guest_width(), 0, 0)
     } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
-        (tsc_frequency() % pow2(32), tsc_frequency() / pow2(32), 0, 0)
+        (tsc_frequency % pow2(32), tsc_frequency / pow2(32), 0, 0)
     } else {
         (0, 0, 0, 0)
     }

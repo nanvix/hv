@@ -110,10 +110,11 @@ pub open spec fn hypervisor_leaf(leaf: nat) -> bool {
 }
 
 /// hv's discovery leaves (§4.8): its vendor signature, version, features, privileges, limits, and
-/// the TSC frequency, whatever the subleaf (`abi::discovery`).
+/// the TSC frequency that hv calibrated at boot (the platform's), whatever the subleaf
+/// (`abi::discovery`).
 #[verifier::opaque]
 pub open spec fn discovery(tsc_frequency: nat, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
-    crate::abi::discovery(leaf)
+    crate::abi::discovery(tsc_frequency, leaf)
 }
 
 /// What CPUID reports to the root VP on `cpu` outside the hypervisor range (§4.3): the CPU's own
