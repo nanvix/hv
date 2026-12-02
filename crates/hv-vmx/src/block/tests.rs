@@ -5,6 +5,8 @@ extern crate std;
 
 use std::boxed::Box;
 
+use hv_virt::event::Injection;
+
 use super::*;
 use crate::caps::discover;
 use crate::filter::Bitmaps;
@@ -127,5 +129,70 @@ fn blocking_holds_a_single_step_trap_back() {
     assert!(block.vmcs.check(&caps));
     block.write(Reg::Rflags, 0x202);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_new_block_enters_once_it_has_a_translation() {
+    let (caps, mut block) = block();
+    assert_eq!((block.active_on(), block.launched()), (None, false));
+    block.set_translation(0x20_0000, 1);
+    assert!(block.vmcs.check(&caps));
+    let c = &block.vmcs.checked.controls;
+    assert_eq!((c.eptp, c.vpid), (0x20_001e, 1));
+    // An unaligned root or a tag beyond 16 bits fails the checks instead of aliasing a VP's.
+    block.set_translation(0x20_0010, 1);
+    assert!(!block.vmcs.check(&caps));
+    block.set_translation(0x20_0000, 0x1_0001);
+    assert!(!block.vmcs.check(&caps));
+}
+
+#[test]
+fn waiting_for_a_sipi_stays_in_the_shadow() {
+    let (caps, mut block) = translated();
+    block.set_activity(Activity::WaitForSipi);
+    assert_eq!(block.activity(), Activity::WaitForSipi);
+    // Nested VMX has no wait-for-SIPI state, so no entry could carry it.
+    assert!(!block.vmcs.check(&caps));
+    block.set_activity(Activity::Halted);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_blocking(true, false);
+    let g = &block.vmcs.checked.guest;
+    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
+    assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
+}
+
+#[test]
+fn plans_and_intercepts_set_their_controls() {
+    let (caps, mut block) = translated();
+    block.set_plan(Plan {
+        inject: Some(Injection::Interrupt { vector: 0x30 }),
+        interrupt_window: false,
+        nmi_window: true,
+    });
+    let x = Intercepts {
+        external_interrupt: true,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        exceptions: 1 << 14,
+    };
+    block.set_intercepts(x);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(c.event, 0x8000_0030);
+    assert_eq!((c.pin & 0x29, c.proc1 & 0x40_0004), (0x29, 0x40_0000));
+    assert_eq!(block.vmcs.unchecked.exception_bitmap, 1 << 14);
+    // An external interrupt needs RFLAGS.IF at entry (§29.3.1.4).
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::Rflags, 0x202);
     assert!(block.vmcs.check(&caps));
 }
