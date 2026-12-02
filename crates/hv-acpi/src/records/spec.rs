@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Spec functions for record arrays.
 use super::{RecordKind, Records};
 use vstd::prelude::*;

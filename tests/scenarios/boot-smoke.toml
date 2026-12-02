@@ -1,0 +1,7 @@
+# hvloader starts and reports success through isa-debug-exit (docs/PLAN.md section 8.2). Until the
+# uefi-loader todo replaces it, hvloader is a stub that prints a marker on COM1 and ends the VM.
+timeout-secs = 120
+debug-exit = 0x10
+
+[serial]
+com1 = ["hvloader: started"]
