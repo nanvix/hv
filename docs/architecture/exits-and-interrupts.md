@@ -160,8 +160,8 @@ in stage B, the vLAPIC delivers IPIs only within a partition.
 
 ## Under nested VMX
 
-Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features (`docs/nested-probe.md`). The exit
-design works without them:
+Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
+([nested-probe.md](../nested-probe.md)). The exit design works without them:
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers need another path there.
