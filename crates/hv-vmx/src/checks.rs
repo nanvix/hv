@@ -5,3 +5,4 @@
 //! compute its spec function, so that hv can check a VMCS before it enters a guest with it (T8).
 
 pub mod caps;
+pub mod controls;
