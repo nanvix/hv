@@ -10,7 +10,7 @@ use hv_abi_verus::register::register_name;
 use vstd::arithmetic::power2::pow2;
 
 #[cfg(verus_only)]
-use crate::abi::{field, reg, segment_value, table_value};
+use crate::abi::{field, reg, reg_value, segment, table};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -198,8 +198,8 @@ pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: Ex
 #[verifier::opaque]
 pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
     use register_name::*;
-    let cr0 = regs[reg(CR0)] as nat;
-    let segment = |selector: nat, attributes: nat| segment_value(selector, 0, 0xffff, attributes);
+    let cr0 = reg_value(regs, reg(CR0)) as nat;
+    let data = |attributes: nat| segment(0, 0xffff, 0, attributes);
     regs.union_prefer_right(
         map![
             reg(RAX) => 0,
@@ -232,16 +232,16 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
             reg(DR6) => 0xffff_0ff0,
             reg(DR7) => 0x400,
             reg(EFER) => 0,
-            reg(CS) => segment_value(0xf000, 0xffff_0000, 0xffff, 0x93),
-            reg(SS) => segment(0, 0x93),
-            reg(DS) => segment(0, 0x93),
-            reg(ES) => segment(0, 0x93),
-            reg(FS) => segment(0, 0x93),
-            reg(GS) => segment(0, 0x93),
-            reg(LDTR) => segment(0, 0x82),
-            reg(TR) => segment(0, 0x8b),
-            reg(GDTR) => table_value(0, 0xffff),
-            reg(IDTR) => table_value(0, 0xffff),
+            reg(CS) => segment(0xffff_0000, 0xffff, 0xf000, 0x93),
+            reg(SS) => data(0x93),
+            reg(DS) => data(0x93),
+            reg(ES) => data(0x93),
+            reg(FS) => data(0x93),
+            reg(GS) => data(0x93),
+            reg(LDTR) => data(0x82),
+            reg(TR) => data(0x8b),
+            reg(GDTR) => table(0, 0xffff),
+            reg(IDTR) => table(0, 0xffff),
             reg(PENDING_INTERRUPTION) => 0,
             reg(INTERRUPT_STATE) => 0,
             reg(PENDING_EVENT0) => 0,
@@ -257,7 +257,7 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
 pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
     regs.insert(
         reg(register_name::CS),
-        segment_value(vector * 0x100, vector * 0x1000, 0xffff, 0x93),
+        segment(vector * 0x1000, 0xffff, vector * 0x100, 0x93),
     ).insert(reg(register_name::RIP), 0)
 }
 
