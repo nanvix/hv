@@ -6,12 +6,16 @@
 
 use vstd::prelude::*;
 
-use crate::table::FrameTable;
+use crate::table::{Error, FrameTable, Owner};
 #[cfg(verus_only)]
-use crate::table::build::spec::booting;
+use crate::table::{PARTITIONS, build::spec::booting, spec::dynamic};
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -43,6 +47,67 @@ impl Frames {
             table@ == self@,
     {
         &self.table
+    }
+
+    /// Shares root frame `frame` with child `child`, as a map hypercall does (§4.5). Fails,
+    /// changing nothing, unless the frame is the root's.
+    pub fn share(&mut self, frame: u64, child: u16) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            0 < child < PARTITIONS,
+        ensures
+            final(self).wf(),
+            spec::moved(
+                old(self)@,
+                final(self)@,
+                frame as nat,
+                FrameState::Root,
+                FrameState::Shared { child: child as nat },
+                result,
+            ),
+    {
+        self.change(frame, Owner::Root, Owner::Shared { child })
+    }
+
+    /// Returns `frame`, shared with child `child`, to the root alone, as an unmap hypercall does
+    /// once no translation to the frame remains (§4.5). Fails, changing nothing, unless the frame
+    /// is shared with `child`.
+    pub fn unshare(&mut self, frame: u64, child: u16) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            child < PARTITIONS,
+        ensures
+            final(self).wf(),
+            spec::moved(
+                old(self)@,
+                final(self)@,
+                frame as nat,
+                FrameState::Shared { child: child as nat },
+                FrameState::Root,
+                result,
+            ),
+    {
+        self.change(frame, Owner::Shared { child }, Owner::Root)
+    }
+
+    /// Gives `frame` owner `to` if its owner is `from`, and fails otherwise.
+    fn change(&mut self, frame: u64, from: Owner, to: Owner) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            from.wf(),
+            to.wf(),
+            dynamic(from@),
+            dynamic(to@),
+        ensures
+            final(self).wf(),
+            spec::moved(old(self)@, final(self)@, frame as nat, from@, to@, result),
+    {
+        if self.table.has(frame, from) {
+            self.table.set(frame, to);
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
     }
 }
 
