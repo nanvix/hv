@@ -11,11 +11,13 @@ mod hooks;
 mod idt;
 mod log;
 mod stop;
+mod validation;
 
 use core::panic::PanicInfo;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+use hv_boot::info::Layout;
 
 use crate::gdt::CpuTables;
 use crate::log::{error, info};
@@ -24,8 +26,8 @@ use crate::log::{error, info};
 static mut BSP_TABLES: CpuTables = CpuTables::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, and then
-/// stops.
+/// over the processor from the firmware, starts the log, validates the BootInfo and logs a summary
+/// of it, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
@@ -39,7 +41,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     }
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
-    summarize(&boot);
+    let layout = validation::validate(&boot);
+    summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
     // The first address past the entry identity map is mapped nowhere.
@@ -48,8 +51,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     stop::done()
 }
 
-/// Logs what `boot` describes.
-fn summarize(boot: &BootInfo) {
+/// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
+fn summarize(boot: &BootInfo, layout: &Layout) {
     let map = &boot.memory_map;
     let entries = map.size / u64::from(map.descriptor_size.max(1));
     info!("BootInfo v{}: {entries} memory map entries", boot.version);
@@ -63,16 +66,20 @@ fn summarize(boot: &BootInfo) {
         "GOP {}x{}, stride {}, format {}",
         fb.width, fb.height, fb.stride, fb.format.0
     );
+    info!(
+        "framebuffer at {:#x}, {} bytes",
+        fb.memory.base, fb.memory.size
+    );
     let ranges = [
-        ("framebuffer", fb.memory),
-        ("image", boot.hv.image),
-        ("pool", boot.hv.pool),
-        ("AP trampoline", boot.hv.ap_trampoline),
-        ("kernel", boot.root.kernel),
-        ("initrd", boot.root.initrd),
+        ("image", layout.image),
+        ("pool", layout.pool),
+        ("AP trampoline", layout.trampoline),
+        ("entry page tables", layout.page_tables),
+        ("kernel", layout.kernel),
+        ("initrd", layout.initrd),
     ];
-    for (name, range) in ranges {
-        info!("{name} at {:#x}, {} bytes", range.base, range.size);
+    for (name, frames) in ranges {
+        info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.

@@ -109,7 +109,8 @@ Before it validates BootInfo, hv stops depending on the loader's stack and the f
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
 whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
 (serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
-live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo;
+if the record is invalid, hv logs why and stops.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.

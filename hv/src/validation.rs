@@ -1,0 +1,57 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The glue around BootInfo validation: it hands hv-boot's verified checks the bytes that BootInfo
+//! locates, and stops hv if the record is invalid.
+
+use core::slice;
+
+use hv_abi::boot::BootInfo;
+use hv_boot::info::{self, Layout};
+use hv_intrinsics::cpu;
+
+use crate::log::error;
+use crate::stop;
+
+/// The longest memory map or command line that hv reads: anything longer is a bogus size.
+const MAX_BYTES: u64 = 1 << 32;
+
+unsafe extern "C" {
+    /// The start and the end of hv's image, from the linker script.
+    static __hv_start: u8;
+    static __hv_end: u8;
+}
+
+/// Validates `boot`, or stops hv with the reason.
+pub fn validate(boot: &BootInfo) -> Layout {
+    let map = boot.memory_map;
+    // SAFETY: hvloader wrote the memory map there, and the entry page tables identity-map it.
+    let map = unsafe { bytes(map.base, map.size) };
+    let cmdline = boot.root.cmdline;
+    // SAFETY: hvloader wrote the command line and its NUL there, identity-mapped.
+    let cmdline = unsafe { bytes(cmdline.base, cmdline.size.saturating_add(1)) };
+    let (start, end) = (&raw const __hv_start as u64, &raw const __hv_end as u64);
+    match info::validate(boot, map, cmdline, frame_limit(), start, end - start) {
+        Ok(layout) => layout,
+        Err(reason) => stop::fatal(|| error!("BootInfo is invalid: {reason:?}")),
+    }
+}
+
+/// The frames that the processor's physical addresses reach (CPUID 80000008H:EAX\[7:0\]).
+fn frame_limit() -> u64 {
+    let bits = cpu::cpuid(0x8000_0008, 0).eax & 0xff;
+    1 << (bits.clamp(32, 52) - 12)
+}
+
+/// The `len` bytes at `base`: none if `base` is null or `len` is bogus, which validation rejects.
+///
+/// # Safety
+///
+/// The bytes are mapped, and they stay unchanged for as long as the slice lives.
+unsafe fn bytes<'a>(base: u64, len: u64) -> &'a [u8] {
+    if base == 0 || len > MAX_BYTES {
+        return &[];
+    }
+    // SAFETY: the caller guarantees that the bytes are mapped and stay unchanged.
+    unsafe { slice::from_raw_parts(base as *const u8, len as usize) }
+}
