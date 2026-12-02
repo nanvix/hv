@@ -1,0 +1,31 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv brings VT-d up, and then takes the units over again with new tables and queues (its
+# test-takeover hook), as firmware that protects memory from DMA would leave them: translating,
+# with its own queue on. The takeover's waits complete on the new queue. Then QEMU's edu device
+# reads a frame of hv's boot pool, which must still fault, and a frame of the root's RAM, which
+# must still go through (test-dma) (docs/PLAN.md section 9.4, vtd-iommu).
+timeout-secs = 120
+debug-exit = 0x10
+hv-features = ["test-takeover", "test-dma"]
+qemu-args = ["-device", "edu,dma_mask=0xffffffffffffffff"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: VT-d: identity domain on every unit",
+    "hv: takeover probe: the unit at 0x",
+    "translates: true, runs a queue: true",
+    "hv: VT-d: identity domain on every unit",
+    "hv: error: VT-d unit 0: DMA read of page 0x",
+    "hv: DMA probe: the edu read hv's frame at 0x",
+    "; VT-d faults: 1",
+    "hv: DMA probe: the edu read the root's frame at 0x",
+    "; VT-d faults: 0",
+    "hv: BootInfo v1",
+]
