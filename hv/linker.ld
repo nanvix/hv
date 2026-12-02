@@ -15,10 +15,16 @@ SECTIONS
 {
     . = 0xffffffff80000000;
 
-    .text : ALIGN(4K) { *(.text .text.*) } :text
-    .rodata : ALIGN(4K) { *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :rodata
+    .text : { *(.text .text.*) } :text
+
+    /* Each permission starts on a new page. The alignments are statements of their own, because the
+       linker drops an output section without inputs, and its ALIGN() with it. */
+    . = ALIGN(4K);
+    .rodata : { *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :rodata
     .got : { *(.got .got.*) } :rodata
-    .data : ALIGN(4K) { *(.data .data.*) } :data
+
+    . = ALIGN(4K);
+    .data : { *(.data .data.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr .note .note.*) }

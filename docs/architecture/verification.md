@@ -37,13 +37,29 @@ flowchart TB
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
 | T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, tag reuse |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The world-switch state model, the switch obligations, the CPUID/MSR policy |
 | T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
 | T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
 | T9 | Panic and UB freedom across hv | Every verified component |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
+
+**Root devices and child RAM.** In v0, child RAM stays in the root's VT-d domain, because children trust the root:
+root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
+`Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.
+
+**The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
+models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
+memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
+and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume. If QEMU's q35 machine leaves the lock bits
+open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+
+**Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so T8 rests on one narrow trusted
+assumption: state that a VM exit saved passes the entry checks again, under the same controls. Wherever hv changes
+guest state, for example to emulate an instruction or inject an event, it checks the result against an executable
+refinement of the entry checks, and never enters with state that fails them. hv leaves every VMX control that the
+models don't cover turned off.
 
 ## Verified and trusted
 
@@ -68,6 +84,8 @@ flowchart LR
         R5["Hardware models"]
         R6["Linker layout"]
         R7["Root-side software, trusted by children"]
+        R8["Library specifications for core and alloc"]
+        R9["hv wiring: unverified glue in hv"]
     end
     subgraph ASM["Assumed, see the threat model"]
         A1["CPU, chipset, firmware, SMM, microcode"]
@@ -78,7 +96,9 @@ flowchart LR
 ```
 
 Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
-that says why it's trusted and how it's validated.
+that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
+`hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
+constants, which a compile-time check keeps equal to the originals.
 
 ## Concurrency proofs
 
@@ -99,14 +119,17 @@ say how each invalidation removes them. T4 follows from the shootdown protocol's
 - Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
   architectural state.
 - Hardware behavior beyond the models, errata, firmware, and SMM.
-- The root-side software, and the root's behavior toward its children.
+- Whether the lock bits that hv checks cover every register that could remap memory or move the IOMMU: the
+  [threat model](../threat-model.md) assumes they do.
+- The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
 
 ## Policies
 
 - No `assume` or `admit` on `main`.
-- Every `external_body` and `assume_specification` has a TRUSTED.md entry. The trust report diffs that list in CI,
-  so the trusted base doesn't grow without review.
+- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification has a
+  TRUSTED.md entry, and so does every other trusted item. The trust report inventories them in CI, so the trusted
+  base doesn't grow without review.
 - Per-crate rlimit budgets and proof-stability checks.
 - Verus is pinned to one release and bumped weekly, through a dedicated PR.
 
@@ -121,7 +144,6 @@ page-table work.
 ## Open points
 
 - The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
-- How verified code uses the plain-Rust ABI types (`verus-toolchain-spike`, `hv-abi-v0`).
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
 [threat model](../threat-model.md).

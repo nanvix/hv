@@ -1,0 +1,192 @@
+# Verification
+
+hv is verified with [Verus](https://github.com/verus-lang/verus) ([PLAN.md](PLAN.md) §6). This page is
+the source of truth for how verified crates are set up, verified, built, and tested; `cargo xtask verify`,
+`cargo xtask lint`, and `cargo xtask test` run the commands below. The sample verified crate,
+`tests/probes/verus-spike/bitmap` (a bitmap frame allocator), is the template to copy.
+
+## Toolchain
+
+| Component | Version | Notes |
+|---|---|---|
+| Verus | `0.2026.11.29.f823b28` | `verus`, `cargo-verus`, `rust_verify`, and Z3 4.16.0, from the release zip for the host (`tools/versions.toml`) |
+| `vstd` | `0.0.0-2026-11-29-0413` | From crates.io: the version `cargo verus toolchain list` names for the Verus release |
+| Rust | 1.100.0 | `rust-toolchain.toml`; the Verus release's toolchain |
+| verusfmt | 0.7.4 | `tools/versions.toml` |
+
+Run every `cargo verus` command with:
+
+- the release directory on `PATH`, so that cargo finds `cargo-verus`: on Windows,
+  `%LOCALAPPDATA%\hv\tools\verus\<version>\verus-x86-win\`, and `verus-x86-linux/` on Linux;
+- `VERUS_Z3_PATH` set to the release's `z3` (`z3.exe` on Windows). When it's unset, the `verus` driver sets
+  it for its own child processes only, so cargo records the variable in its fingerprints and finds it
+  changed on the next run: every run then re-verifies vstd and every verified crate from scratch.
+
+## Verified crates
+
+A verified crate is a workspace member that opts in through its manifest:
+
+```toml
+[package]
+name = "hv-example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vstd = { workspace = true }   # add `features = ["alloc"]` if the crate allocates
+
+[package.metadata.verus]
+verify = true
+
+[package.metadata.hv]
+rlimit = 10                   # the crate's budget, see below
+
+[lints]
+workspace = true
+```
+
+The workspace pins vstd and declares the cfgs that Verus sets:
+
+```toml
+[workspace.dependencies]
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_only)"] }
+```
+
+- **Edition 2024** works: verified crates inherit the workspace edition.
+- **`no_std`:** vstd without its default features is `no_std`, and its `alloc` feature adds the `Vec` and
+  `Box` specifications. Never enable `std`: Cargo unifies features across the build, and the bare-metal
+  targets have no `std`.
+- **Verified dependencies** are ordinary Cargo dependencies. cargo-verus verifies them too and gives each
+  dependent their exported specifications (`.vir` files next to the `.rlib`).
+- **Metadata keys** are hyphenated in this release: `verify`, `no-vstd`, `is-vstd`, `is-core`,
+  `is-builtin`, `is-builtin-macros`, and `fmt-as-rust`, plus `trusted_crates`.
+- **Verified for `x86_64-unknown-none`**, the target hv runs on, so results don't depend on the host.
+
+### Module layout
+
+Each module `foo` follows [CONTRIBUTING.md](../CONTRIBUTING.md). With Verus:
+
+| File | Contents |
+|---|---|
+| `foo.rs` | `#[cfg(verus_keep_ghost)] mod proofs;`, `#[cfg(verus_keep_ghost)] pub mod spec;`, and `#[cfg(test)] mod tests;`, then the code and its contracts inside `verus! { … }` |
+| `foo/spec.rs` | Spec functions, `View` impls, and invariants. An invariant over private fields is `pub open(super) spec fn wf(&self)`: anyone can name it, and only `foo` and its children see its body. `spec` is public when public contracts use its items |
+| `foo/proofs.rs` | Lemmas, as `pub(super) proof fn lemma_…`. Bit-level facts are `#[verifier::bit_vector]` lemmas |
+| `foo/tests.rs` | Unit tests: plain Rust outside `verus!`, run with the ghost code erased |
+| `<crate>/tests/` | Integration and property tests against the public API |
+
+Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a few rules:
+
+- **Ghost-only modules** (`spec`, `proofs`) are declared under `#[cfg(verus_keep_ghost)]`: Verus sets it
+  in its verification and compile passes, and vstd gates its own ghost-only modules with it. Plain builds
+  skip these modules, so their imports, and their impls of vstd traits that exist only under Verus
+  (`vstd::std_specs`), need no cfg of their own. `foo.rs` names their items by path
+  (`spec::num_free(self@)`, `proofs::lemma_new(..)`); a ghost-only import in a module with executable
+  code carries `#[cfg(verus_only)]`. Neither cfg ever guards executable code, and a gated module holds no
+  executable items or impls: either would let the binary differ from the verified code.
+- **A parameter used only in contracts** is unused once they're erased, and clippy rejects it. Pass it
+  as `Ghost<T>` instead.
+- **Mutable references** use this release's syntax: `requires` clauses name the entry value (`*x` or
+  `*old(x)`), and `ensures` clauses say `old(x)` or `final(x)`, for example `final(self)@`.
+- **`global layout usize is size == 8;`** lets proofs assume a 64-bit `usize`, and plain builds check it
+  with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
+  whose proofs need it.
+
+### hv-abi in verified code
+
+`hv-abi` is plain Rust, so Verus knows none of its items. Verified crates use it through `hv-abi-verus`,
+which re-exports each hv-abi module under the same name, and depend on that crate only:
+
+- **Types:** `hv-abi-verus` gives each hv-abi type a transparent external type specification, in the
+  module's ghost-only `spec.rs`. Verus then sees the type's fields, which must all be public, and assumes
+  nothing else. Verus accepts one specification per type in a build, so no other crate specifies hv-abi
+  types: a second one fails with "duplicate specification".
+- **Constants:** Verus can't evaluate hv-abi's constants, so `hv-abi-verus` defines them again as verified
+  constants with the same names, next to a compile-time assertion that checks each against hv-abi. An
+  associated constant becomes a constant in a module named after its type:
+  `hv_abi_verus::boot::memory_type::CONVENTIONAL` for `MemoryType::CONVENTIONAL`.
+- **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
+  its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
+- **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
+  `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --fwd-verus-args-to roots --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
+| Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
+| Build | `cargo build -p <package> --target <target>`: plain cargo |
+| Test | `cargo test -p <crate>`: plain cargo, on the host |
+| Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and with `--target x86_64-unknown-none` |
+| Check formatting | `cargo fmt --all --check`, and `verusfmt --check --verus-only <files>` for verified crates |
+
+- **Argument order:** cargo-verus's own options (`-p`, `--check-toolchain`, `--fwd-verus-args-to`,
+  `--release`, …) come first, then cargo's (`--target`, `-j`), then `--` and Verus's. cargo-verus passes
+  everything from its first unknown option on to cargo.
+- **`--fwd-verus-args-to roots`** gives the Verus options to the named crate only. Otherwise vstd gets
+  them as well, and every new set of options re-verifies vstd, which takes minutes.
+- **`verify`** runs `cargo check` with `RUSTC_WRAPPER=verus`. It verifies vstd (2,095 functions) once per
+  target directory, and Cargo caches the result like any other build artifact.
+- **`focus`** verifies only the named crate; its dependencies are processed without verification, in a
+  separate target directory (`target/verus-partial`). `--verify-module` and `--verify-function` need it.
+- **`--check-toolchain`** fails if the vstd that Cargo resolved isn't the one for the installed Verus.
+- **verusfmt** formats the code inside `verus!` with `--verus-only`, and rustfmt formats the rest.
+  Without `--verus-only`, verusfmt runs rustfmt as edition 2021 unless it gets `--edition 2024`, and its
+  import order then disagrees with `cargo fmt`.
+- **Diagnosis:** `--expand-errors` narrows a failing assertion down; `--time` and `--time-expanded`
+  break the verification time down; `--profile` reports quantifier instantiations when a query hits its
+  rlimit.
+- **xtask's environment:** `cargo xtask verify` and `cargo xtask lint` take Verus and verusfmt from
+  `HV_VERUS_DIR` and `HV_VERUSFMT_DIR` when they're set, and otherwise from
+  `%LOCALAPPDATA%\hv\tools\<tool>\<version>\`. Verus runs one solver thread per CPU unless it gets
+  `--num-threads`, so concurrent runs on a shared machine oversubscribe it. `cargo xtask verify` passes
+  `--num-threads <n>` from its `--threads <n>`, or else from `HV_VERUS_THREADS`; with neither, as in CI,
+  Verus keeps its default. A different thread count is a different set of Verus options, so the crates
+  that get it are verified again.
+
+## Build pipeline
+
+**Builds and tests use plain cargo, which erases the ghost code. `cargo verus verify` is a separate gate
+that every PR passes.** `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
+
+- **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
+  `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
+  and passes executable code through unchanged. The sample crate builds for `x86_64-unknown-none`,
+  `x86_64-unknown-uefi`, and the host, it's clippy-clean on all three, and its tests pass on the host.
+- **`cargo verus build` compiles the same code.** After verifying a crate, the Verus driver compiles it
+  in a second rustc pass in which the same macro erases ghost bodies (`verus_keep_ghost` without
+  `verus_keep_ghost_body`). Both pipelines compile macro-erased source; neither compiles what the
+  verifier saw.
+- **Plain cargo is cheaper and simpler.** `cargo verus build` re-verifies, vstd included, because Cargo
+  fingerprints builds and checks separately; every build would need Verus; and its compile pass allows
+  the `unused_*` and `dead_code` lints. Plain cargo keeps the stock compiler, clippy, rust-analyzer, and
+  `cargo test` unchanged.
+- **The guarantee comes from CI:** the commit that builds hv is the commit that passed
+  `cargo xtask verify`.
+
+vstd, `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros` come from crates.io, at
+the versions that the Verus release names. Cargo builds them from source for whichever target a command
+selects: erased for plain builds, and through the Verus driver for verification, which verifies vstd and
+exports `vstd.vir`. The release zip's prebuilt `libvstd.rlib` and `vstd.vir` are for the host with `std`;
+only direct `verus <file>` runs use them.
+
+## Budgets and proof stability
+
+- **rlimit budget:** each verified crate states its budget as `[package.metadata.hv] rlimit`, and
+  `cargo xtask verify` passes it to that crate only (`--rlimit`). The rlimit counts solver resources
+  (roughly seconds), so a budget means the same on every machine. Verus's default is 10. A function that
+  needs more gets `#[verifier::rlimit(<n>)]` and a comment that says why.
+- **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
+  `assume`, `admit`, `external_body`, and `assume_specification`.
+- **Stability:** a proof must not depend on luck. Nightly CI re-verifies every crate with other Z3 seeds
+  (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with one solver instance per function
+  (`-V spinoff-all`). A proof that fails any of these is fixed before more code builds on it.
