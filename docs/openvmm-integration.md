@@ -477,11 +477,13 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   queues. The VP thread writes them into the guest's SIMP slots (through `GuestMemory`) and raises
   the SINT through the user-mode APIC (`LocalApicSet::synic_interrupt`); EOM is an MSR write.
   Monitor-page writes reach the emulator as memory intercepts on a read-only page.
-- Reference time: a valid reference TSC page needs guest time that follows the guest TSC. The
-  guest TSC is the host TSC plus the partition's TSC offset (the TSC state register), and hv
-  reports the TSC frequency (`GetCapabilities`). `virt_hv` then derives reference time from
-  `RDTSC` in user mode, and `hv1_emulator` publishes a TSC-backed page. Without it, guests fall
-  back to the reference counter MSR, which exits on every read.
+- Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
+  the host TSC plus a per-partition offset that hv keeps. The `Tsc` state element is the guest
+  TSC's value (the TLFS TSC register), not the offset: writing or restoring it sets the offset.
+  So hv also reports the offset, which `virt_hv` reads again after every `Tsc` write or restore,
+  and the TSC frequency (`GetCapabilities`). `virt_hv` then derives reference time from `RDTSC` in
+  user mode, and `hv1_emulator` publishes a TSC-backed page. Without it, guests fall back to the
+  reference counter MSR, which exits on every read.
 
 In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
 the APIC MSRs, synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls.
@@ -506,8 +508,8 @@ that isn't mapped; ROM and the monitor page are mapped read-only.
   and SS from the register page, that also sets the accessed and dirty bits. `virt_hv` does the
   same, so emulation needs no hypercall. `virt_kvm` doesn't walk: KVM emulates the MMIO
   instruction in the kernel and hands OpenVMM a decoded `KVM_EXIT_MMIO`.
-- The memory intercept's GVA and GPA seed the emulator's translation cache, so most emulations
-  don't walk at all.
+- When the memory intercept says that its GPA is the GVA's translation (`gva_gpa_valid`, §8), the
+  GVA and GPA seed the emulator's translation cache, so most emulations don't walk at all.
 - `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
   verified walker (`guest-pt-walker`). `virt_hv` switches to it if the user-mode walk turns out to
   disagree with hv's view.
@@ -538,7 +540,8 @@ What OpenVMM needs from hv:
    on request.
 7. In stage A, forwarding of APIC MMIO, `IA32_APIC_BASE`, the x2APIC MSRs, the synthetic MSRs,
    VMCALL, and HLT; in stage B, hv's vLAPIC and `AssertVirtualInterrupt`.
-8. The TSC frequency and a per-partition TSC offset, for reference time.
+8. The TSC frequency and the per-partition TSC offset, which `virt_hv` reads again after any write
+   or restore of the guest TSC, for reference time.
 
 The calling convention is fixed as well (owner decision, §6): the TLFS control word, with
 time-bounded rep calls that continue when the root executes the same `VMCALL` again.
