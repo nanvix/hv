@@ -16,9 +16,10 @@ impl CallCode {
     /// [`TranslateGvaInput`] to [`TranslateGvaOutput`]. Walks an idle VP's guest page tables for
     /// a guest-virtual page, as an access with the [`TranslateFlags`] would in the VP's state,
     /// with the register page's dirty fields in place of hv's copy, as the calls that read
-    /// registers see them. A walk that fails isn't a failed call: its [`TranslateResult`] says
-    /// why. Fails with `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a
-    /// child), `INVALID_VP_INDEX`, or `INVALID_VP_STATE` (running).
+    /// registers see them. The walk only reads: it doesn't set accessed or dirty bits. A walk
+    /// that fails isn't a failed call: its [`TranslateResult`] says why. Fails with
+    /// `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a child),
+    /// `INVALID_VP_INDEX`, or `INVALID_VP_STATE` (running).
     pub const TRANSLATE_GVA: Self = Self(0x0301);
     /// [`AssertInterruptInput`]. Makes an NMI or a fixed interrupt pending for a VP of a child,
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If
@@ -55,10 +56,9 @@ impl TranslateFlags {
     pub const VALIDATE_EXECUTE: Self = Self(1 << 2);
     /// No checks of the access mode: user and supervisor pages alike, with SMEP and SMAP off.
     pub const PRIVILEGE_EXEMPT: Self = Self(1 << 3);
-    /// Set the accessed bits, and the dirty bit for a write, as the access would.
-    pub const SET_PAGE_TABLE_BITS: Self = Self(1 << 4);
-    /// The bits that must be zero.
-    pub const RESERVED: u64 = !0b1_1111;
+    /// The bits that must be zero. They include bit 4, the TLFS's flag that sets the accessed and
+    /// dirty bits as the access would: hv's walk only reads, so v0 doesn't take it.
+    pub const RESERVED: u64 = !0b1111;
 }
 
 #[repr(C)]
