@@ -6,17 +6,21 @@
 //! `hvctl exec` starts.
 
 mod manifest;
+mod systemd;
 mod vmm;
 
-use std::io;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, ExitCode};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Vmm, check_name};
+use crate::systemd::{systemctl, unit};
 
 /// Manages hv's child partitions.
 #[derive(Parser)]
@@ -28,6 +32,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List the partitions, and their states
+    List,
+    /// Check a manifest, and install it in /etc/hv/partitions
+    Create {
+        manifest: PathBuf,
+        /// Start the partition too
+        #[arg(long)]
+        start: bool,
+    },
+    /// Start a partition's VMM
+    Start { name: String },
+    /// Stop a partition's VMM, which tears the partition down
+    Stop { name: String },
+    /// Pause a partition, by freezing its VMM
+    Pause { name: String },
+    /// Resume a paused partition
+    Resume { name: String },
+    /// Stop a partition, and remove its manifest
+    Destroy { name: String },
+    /// Follow a partition's console, as its VMM's service logs it
+    Console { name: String },
     /// Replace hvctl with the partition's VMM, as hv-partition@<NAME>.service does
     Exec { name: String },
 }
@@ -43,14 +68,127 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let dir = Path::new(manifest::DIR);
+    let service = |name: &str, verb| {
+        check_name(name)?;
+        systemctl(&[verb, &unit(name)])
+    };
     match cli.command {
-        Cmd::Exec { name } => exec(&name),
+        Cmd::List => list(dir),
+        Cmd::Create { manifest, start } => create(dir, &manifest, start),
+        Cmd::Start { name } => {
+            Manifest::load(dir, &name)?;
+            service(&name, "start")
+        }
+        Cmd::Stop { name } => service(&name, "stop"),
+        Cmd::Pause { name } => service(&name, "freeze"),
+        Cmd::Resume { name } => service(&name, "thaw"),
+        Cmd::Destroy { name } => destroy(dir, &name),
+        Cmd::Console { name } => console(&name),
+        Cmd::Exec { name } => exec(dir, &name),
     }
 }
 
+/// Lists the partitions whose manifests are in `dir`.
+fn list(dir: &Path) -> Result<()> {
+    let mut names = Vec::new();
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry
+                    .with_context(|| format!("failed to read {}", dir.display()))?
+                    .path();
+                if path.extension() == Some(OsStr::new("toml")) {
+                    let name = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
+                    match check_name(name) {
+                        Ok(()) => names.push(name.to_owned()),
+                        Err(error) => eprintln!("hvctl: skipping {}: {error:#}", path.display()),
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", dir.display()));
+        }
+    }
+    names.sort();
+    let states = systemd::states(&names)?;
+    println!("{:<24} {:<8} STATE", "NAME", "VMM");
+    for (name, state) in names.iter().zip(states) {
+        let vmm = match Manifest::load(dir, name).map(|manifest| manifest.vmm) {
+            Ok(Vmm::Openvmm) => "openvmm",
+            Ok(Vmm::Testvmm) => "testvmm",
+            Err(_) => "invalid",
+        };
+        let pid = (state.pid).map_or_else(String::new, |pid| format!(" (pid {pid})"));
+        println!("{name:<24} {vmm:<8} {}{pid}", state.state);
+    }
+    Ok(())
+}
+
+/// Checks the manifest at `path`, installs it in `dir` under its partition's name, unless that
+/// partition exists, and enables or starts its service as asked.
+fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or_default();
+    let manifest = Manifest::parse(&text, stem)
+        .with_context(|| format!("invalid manifest {}", path.display()))?;
+    let name = manifest.name();
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    install(&text, &dir.join(format!("{name}.toml")))?;
+    if manifest.autostart {
+        systemctl(&["enable", &unit(name)])?;
+    }
+    if start {
+        systemctl(&["start", &unit(name)])?;
+    }
+    Ok(())
+}
+
+/// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
+/// directory gets the text, and a hard link publishes it under its name, which fails if a file has
+/// it, so a failed write leaves no manifest behind.
+fn install(text: &str, installed: &Path) -> Result<()> {
+    let temporary = installed.with_extension(format!("toml.{}", process::id()));
+    // A killed run may have left this file, linked to a manifest: unlinking it leaves that whole.
+    fs::remove_file(&temporary).ok();
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .with_context(|| format!("failed to create {}", temporary.display()))?;
+    let result = file
+        .write_all(text.as_bytes())
+        .and_then(|()| fs::hard_link(&temporary, installed));
+    fs::remove_file(&temporary).ok();
+    result.with_context(|| format!("failed to create {}", installed.display()))
+}
+
+/// Stops the partition `name`, disables its service, and removes its manifest from `dir`.
+fn destroy(dir: &Path, name: &str) -> Result<()> {
+    check_name(name)?;
+    systemctl(&["disable", "--now", &unit(name)])?;
+    let path = dir.join(format!("{name}.toml"));
+    fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))
+}
+
+/// Replaces hvctl with `journalctl`, following the console output of the partition's last run.
+fn console(name: &str) -> Result<()> {
+    check_name(name)?;
+    let unit = unit(name);
+    let mut journal = Command::new("journalctl");
+    // `--invocation=0` selects the unit's latest run, even once systemd has unloaded the unit.
+    journal.args(["--unit", &unit, "--invocation=0", "--output", "cat"]);
+    journal.args(["--follow", "--lines", "all"]);
+    let error = journal.exec();
+    Err(error).context("failed to run journalctl")
+}
+
 /// Replaces hvctl with the partition's VMM, on the partition's CPUs.
-fn exec(name: &str) -> Result<()> {
-    let manifest = Manifest::load(Path::new(manifest::DIR), name)?;
+fn exec(dir: &Path, name: &str) -> Result<()> {
+    let manifest = Manifest::load(dir, name)?;
     if let Some(cpus) = manifest.vp_cpus()? {
         pin(&cpus)?;
     }
