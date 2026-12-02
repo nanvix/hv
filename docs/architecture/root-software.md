@@ -151,7 +151,9 @@ Upstreaming `virt_hv` will be decided later.
 
 ## Open points
 
-- Out-of-tree module, in-tree build, or C shim (`r4l-module-spike`).
+- Out-of-tree module, in-tree build, or C shim: `r4l-module-spike` recommends an out-of-tree Rust module with a
+  small C shim inside it for the kernel APIs that the kernel's Rust doesn't wrap; the owner decides
+  ([Rust-for-Linux notes](../r4l-notes.md)).
 - The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
