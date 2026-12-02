@@ -68,6 +68,7 @@ pub open spec fn create(s: State, id: PartitionId) -> State {
         props: default_props(),
         policy: Policy { msrs: default_msrs() },
         aspace: Map::empty(),
+        large: Set::empty(),
         vps: Map::empty(),
         ept_gen: s.last_gen + 1,
     };

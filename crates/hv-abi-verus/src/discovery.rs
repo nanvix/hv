@@ -31,6 +31,10 @@ pub const SIGNATURE: [u32; 3] = [0x766e_614e, 0x6820_7869, 0x0000_0076];
 
 pub const VERSION: u32 = 0;
 
+pub const MAX_VPS: u32 = 256;
+
+pub const GUEST_WIDTH: u32 = 48;
+
 } // verus!
 
 const _: () = {
@@ -45,4 +49,6 @@ const _: () = {
     assert!(SIGNATURE[1] == hv_abi::discovery::SIGNATURE[1]);
     assert!(SIGNATURE[2] == hv_abi::discovery::SIGNATURE[2]);
     assert!(VERSION == hv_abi::discovery::VERSION);
+    assert!(MAX_VPS == hv_abi::discovery::MAX_VPS);
+    assert!(GUEST_WIDTH == hv_abi::discovery::GUEST_WIDTH);
 };
