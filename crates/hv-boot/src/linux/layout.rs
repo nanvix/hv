@@ -4,7 +4,8 @@
 //! Where hv puts the root kernel and its boot data in the root's RAM.
 //!
 //! The choice is deterministic: each object goes at the lowest address that its constraints and
-//! the objects placed before it allow, in this order:
+//! the objects placed before it allow, given the root's free RAM in ascending order, in this
+//! order:
 //! - the kernel's window, `init_size` bytes from its load address: aligned to `kernel_alignment`,
 //!   at or above `pref_address`, so the kernel runs where hv loaded it;
 //! - a copy of the initrd, only if the kernel can't use it where hvloader loaded it;
@@ -81,7 +82,8 @@ pub enum Error {
 }
 
 /// Places the kernel described by `header`, the initrd in `loaded`, a boot block of `boot_size`
-/// bytes, and a firmware block of `firmware_size` bytes in `free`, the root's free RAM.
+/// bytes, and a firmware block of `firmware_size` bytes in `free`, the root's free RAM. Its spans
+/// are in ascending order: [`place`] takes the first span with room, so that's the lowest place.
 pub fn plan(
     header: &SetupHeader,
     free: &[Span],
@@ -91,6 +93,7 @@ pub fn plan(
 ) -> (r: Result<Layout, Error>)
     requires
         header.loadable(),
+        spec::ascending(free@),
         boot_size > 0,
         firmware_size > 0,
     ensures
