@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The XSDT layout (ACPI 6.5 Table 5.6).
 use super::AddressKind;
 use crate::records::spec::records;
