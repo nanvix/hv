@@ -160,7 +160,12 @@ fn map_without_memory_changes_nothing() {
     assert_eq!(ept.map(&mut pool, FAR, 9, RW), Err(NoMemory));
     assert_eq!((ept.lookup(FAR), pool.used()), (None, 4));
     assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    let beyond = 1 << (MAXPHYADDR - 12);
+    assert_eq!(ept.map(&mut pool, 1, beyond, RW), Err(NoMemory));
+    assert_eq!((ept.lookup(1), pool.used()), (None, 4));
+    ept.map(&mut pool, 1, beyond - 1, RW).unwrap();
     ept.unmap(&mut pool, 0).unwrap();
+    ept.unmap(&mut pool, 1).unwrap();
     ept.map(&mut pool, FAR, 9, RW).unwrap();
     assert_eq!(ept.lookup(FAR), Some((9, RW)));
 }

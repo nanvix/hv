@@ -160,8 +160,9 @@ impl<M: TableMem> ChildEpt<M> {
     }
 
     /// Maps guest frame `gfn`, which isn't mapped, to host frame `frame` with `rights`, which
-    /// include read. The tables that it adds come from `alloc`; if it runs out, the translations
-    /// are unchanged, and the tables that it added go back.
+    /// include read. The tables that it adds come from `alloc`. It fails with `NoMemory`, and the
+    /// translations are unchanged, if `alloc` runs out, which gives back the tables that it
+    /// added, or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
     pub fn map<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -170,7 +171,6 @@ impl<M: TableMem> ChildEpt<M> {
             old(self).tables() <= old(alloc).used(),
             gfn < MAX_GFN,
             !old(self).view().contains_key(gfn as nat),
-            frame < old(self).max_frame(),
             rights.read,
         ensures
             final(self).wf(),
@@ -185,7 +185,11 @@ impl<M: TableMem> ChildEpt<M> {
                 Page { frame: frame as nat, rights },
             ),
             r is Err ==> final(self).view() == old(self).view(),
+            frame >= old(self).max_frame() ==> r is Err,
     {
+        if frame >= self.table.max_phys() / 0x1000 {
+            return Err(NoMemory);
+        }
         let gpa = gfn * 0x1000;
         let a = attrs(rights, self.guest_pat);
         proof {
