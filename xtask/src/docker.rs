@@ -4,6 +4,7 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -58,6 +59,9 @@ pub fn build_image(workspace: &Workspace) -> Result<String> {
         let mut build = Command::new("docker");
         build.args(["build", "--tag", &tag]);
         build.args(args.iter().flat_map(|arg| ["--build-arg", arg]));
+        // The tag is this command's only output, so the build's log goes to stderr, as BuildKit's
+        // does: the legacy builder writes it to stdout.
+        build.stdout(io::stderr());
         process::run(build.arg(&dir))?;
     }
     Ok(tag)
@@ -101,16 +105,13 @@ pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
     let tag = build_image(workspace)?;
     let out = workspace.root.join("target").join("images");
     fs::create_dir_all(&out).with_context(|| format!("failed to create {}", out.display()))?;
+    // Name the cache volume after the checkout, and the container too: Docker refuses a second
+    // container with the same name, so commands in one checkout never share the cache at once.
     let root = workspace.root.to_string_lossy();
     let checkout = checkout(workspace);
     let jobs = env::var("HV_JOBS").unwrap_or_else(|_| "8".to_owned());
     let mut docker = Command::new("docker");
-    docker.args([
-        "run",
-        "--rm",
-        "--name",
-        &format!("hv-build-{command}-{checkout}"),
-    ]);
+    docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
     docker.args(["--env", &format!("HV_JOBS={jobs}")]);
     docker.args(["--volume", &format!("{root}:/src:ro")]);
     docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
