@@ -1,30 +1,43 @@
-# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI).
+# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI). Draft pull
+# requests skip every job, which then reports as skipped; marking a draft ready for review runs them.
 name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels its superseded run. Runs on main all complete, so every
-# merge commit gets a result.
+# A new push to a pull request cancels its superseded run. Each push to main gets a group of its own:
+# GitHub keeps only the newest pending run of a group, so a shared group would drop the runs of
+# merges that land close together. That way every merge commit on main gets a result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  # A pull request's lint, build, test, and verify cover only the packages that its changes can
+  # affect, and their dependents (docs/ci.md). Its checkout is the merge commit, whose first parent
+  # is the base branch; checking out two commits keeps that parent. Pushes to main check everything.
+  AFFECTED: ${{ github.event_name == 'pull_request' && '--affected HEAD^1' || '' }}
+
+# A pull request that changes only documentation skips the work of every job but trust-report, which
+# reads docs/TRUSTED.md: the .github/actions/changes step finds out first, before any setup, and the
+# job still reports its required check.
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  lint:
+  # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
+  trust-report:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -32,42 +45,122 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: $/.github/actions/setup-verus
+      - run: cargo xtask trust-report
+
+  lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: $/.github/actions/changes
+        id: changes
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-rust
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask lint
+      - if: steps.changes.outputs.code == 'true'
+        run: cargo xtask lint $AFFECTED
         env:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - run: cargo xtask build
+          fetch-depth: 2
+      - uses: $/.github/actions/changes
+        id: changes
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-rust
+      - if: steps.changes.outputs.code == 'true'
+        run: cargo xtask build $AFFECTED
+
+  # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
+  # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
+  boot-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: $/.github/actions/changes
+        id: changes
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-rust
+      - name: Install QEMU and OVMF
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf
+          dpkg-query --show qemu-system-x86 ovmf
+      # cargo xtask qemu expects QEMU for Windows' layout: the binary, and edk2 under share/.
+      - name: Lay out QEMU for xtask
+        if: steps.changes.outputs.code == 'true'
+        id: qemu
+        run: |
+          dir="$RUNNER_TEMP/qemu"
+          mkdir -p "$dir/share"
+          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+          ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+          ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.code == 'true'
+        run: cargo xtask qemu boot-smoke --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      - name: Upload the serial logs
+        if: failure() && steps.changes.outputs.code == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-smoke-logs
+          path: target/qemu/boot-smoke/*.log
+          retention-days: 7
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - run: cargo xtask test
+          fetch-depth: 2
+      - uses: $/.github/actions/changes
+        id: changes
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-rust
+      - if: steps.changes.outputs.code == 'true'
+        run: cargo xtask test $AFFECTED
 
   verify:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - uses: $/.github/actions/setup-verus
+          fetch-depth: 2
+      - uses: $/.github/actions/changes
+        id: changes
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-rust
+      - if: steps.changes.outputs.code == 'true'
+        uses: $/.github/actions/setup-verus
         id: verus
-      - run: cargo xtask verify
+      - if: steps.changes.outputs.code == 'true'
+        run: cargo xtask verify $AFFECTED
         env:
           HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}
