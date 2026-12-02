@@ -122,6 +122,13 @@ pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
     forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
 }
 
+/// `va` with index `i` at `level`: the address that selects entry `i` in a table at `level`, and
+/// the same entries as `va` at the other levels.
+pub open spec fn with_index(va: u64, level: nat, i: u64) -> u64 {
+    let shift = hv_hwspec::table::level_shift(level);
+    (va & !(0x1ffu64 << shift)) | (i << shift)
+}
+
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
 /// at `target`.
 pub open spec fn visits<F: Format>(

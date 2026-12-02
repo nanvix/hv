@@ -92,6 +92,40 @@ pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
     }
 }
 
+/// `with_index(va, level, i)` selects entry `i` at `level`, and the same entries as `va` at the
+/// other levels.
+proof fn lemma_with_index(va: u64, level: nat, i: u64, l: nat)
+    requires
+        1 <= level <= 5,
+        1 <= l <= 5,
+        i < 512,
+    ensures
+        table_index(with_index(va, level, i), l) == if l == level {
+            i
+        } else {
+            table_index(va, l)
+        },
+{
+    let s = hv_hwspec::table::level_shift(level);
+    let t = hv_hwspec::table::level_shift(l);
+    if l == level {
+        assert((((va & !(0x1ffu64 << s)) | (i << s)) >> s) & 0x1ff == i) by (bit_vector)
+            requires
+                i < 512,
+                s <= 48,
+        ;
+    } else {
+        assert((((va & !(0x1ffu64 << s)) | (i << s)) >> t) & 0x1ff == (va >> t) & 0x1ff)
+            by (bit_vector)
+            requires
+                s <= 48,
+                t <= 48,
+                i < 512,
+                t + 9 <= s || s + 9 <= t,
+        ;
+    }
+}
+
 /// A table with one table, the root, whose entries are all absent, is a tree that maps nothing.
 pub(super) proof fn lemma_new<F: Format, M: TableMem>(t: PageTable<F, M>)
     requires
@@ -978,6 +1012,94 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         ) == visits::<F>(self.contents(), self.root, self.levels as nat, va, x) by {
             self.lemma_unlink_walk(post.contents(), t, self.root, self.levels as nat, va, x);
         }
+    }
+
+    /// The walk of some address from the root reaches table `x`: the one that selects, at each
+    /// level above `x`, the entry that references the next table towards `x`.
+    proof fn lemma_reach(&self, x: u64) -> (va: u64)
+        requires
+            self.wf(),
+            self.nodes@.contains_key(x),
+        ensures
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, x),
+        decreases self.levels - self.nodes@[x].level,
+    {
+        assert(self.node_ok(x));
+        if x == self.root {
+            0
+        } else {
+            let n = self.nodes@[x];
+            assert(self.node_ok(n.parent));
+            let vp = self.lemma_reach(n.parent);
+            let va = with_index(vp, n.level + 1, n.index as u64);
+            assert forall|l: nat| n.level + 2 <= l <= self.levels implies #[trigger] table_index(
+                va,
+                l,
+            ) == table_index(vp, l) by {
+                lemma_with_index(vp, n.level + 1, n.index as u64, l);
+            }
+            self.lemma_same_page_visits(self.root, self.levels as nat, vp, va, n.parent);
+            lemma_with_index(vp, n.level + 1, n.index as u64, n.level + 1);
+            self.lemma_visits_next(self.root, self.levels as nat, va, n.parent, x);
+            va
+        }
+    }
+
+    /// In a pruned tree, some address maps a page through table `x`, which isn't empty: its
+    /// entries lead to a page.
+    proof fn lemma_some_page(&self, x: u64) -> (va: u64)
+        requires
+            self.wf(),
+            self.pruned(),
+            self.nodes@.contains_key(x),
+            !self.empty(x),
+        ensures
+            self@(va) is Some,
+        decreases self.nodes@[x].level,
+    {
+        let level = self.nodes@[x].level;
+        let j = choose|j: int|
+            0 <= j < 512 && !(F::interp(#[trigger] self.contents()[x][j], level) is Absent);
+        self.lemma_entry(x, j);
+        assert(self.node_ok(x));
+        if let Entry::Table { addr } = F::interp(self.contents()[x][j], level) {
+            assert(self.node_ok(addr));
+            self.lemma_some_page(addr)
+        } else {
+            let v = self.lemma_reach(x);
+            let va = with_index(v, level, j as u64);
+            assert forall|l: nat| level + 1 <= l <= self.levels implies #[trigger] table_index(
+                va,
+                l,
+            ) == table_index(v, l) by {
+                lemma_with_index(v, level, j as u64, l);
+            }
+            self.lemma_same_page_visits(self.root, self.levels as nat, v, va, x);
+            lemma_with_index(v, level, j as u64, level);
+            self.lemma_walk_visits(self.root, self.levels as nat, va, x);
+            va
+        }
+    }
+
+    /// A pruned table that maps nothing holds only its root, and the root is empty.
+    pub proof fn lemma_empty(&self)
+        requires
+            self.wf(),
+            self.pruned(),
+            forall|va: u64| #[trigger] self@(va) is None,
+        ensures
+            self.frames() == Set::<u64>::empty().insert(self.spec_root()),
+            self.empty(self.spec_root()),
+    {
+        assert forall|x: u64| #[trigger] self.nodes@.contains_key(x) implies x == self.root by {
+            if x != self.root {
+                let va = self.lemma_some_page(x);
+            }
+        }
+        if !self.empty(self.root) {
+            let va = self.lemma_some_page(self.root);
+        }
+        assert(self.frames() =~= Set::<u64>::empty().insert(self.root));
     }
 }
 
