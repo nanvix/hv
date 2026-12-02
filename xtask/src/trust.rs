@@ -53,11 +53,15 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     for (item, location) in &stale {
         println!("{:<9} {item}  {location}", "STALE");
     }
-    // Each trusted item has exactly one entry, so no entry may appear twice, and no two trusted
-    // items may share a path: one row would stand for both.
+    // Each trusted item has exactly one entry, which names its path and file. So no entry may
+    // appear twice, and no two trusted items in one file may share a path: one row would stand for
+    // both.
     let duplicates = repeated(entries.iter().map(|(item, location)| (item, location)));
-    for ((item, location), _) in &duplicates {
-        println!("{:<9} {item}  {location}", "DUPLICATE");
+    for ((item, location), count) in &duplicates {
+        println!(
+            "{:<9} {item}  {location}: listed {count} times",
+            "DUPLICATE"
+        );
     }
     let trusted_items = (findings.iter())
         .filter(|(_, finding)| !matches!(finding.kind, "assume" | "admit"))
@@ -67,11 +71,12 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         println!("{:<9} {item}  {location}: {count} trusted items", "SHARED");
     }
     let (trusted, stale) = (findings.len() - calls, stale.len());
+    // The items that share an entry, and the rows beyond each entry's first.
+    let sharing: usize = shared.iter().map(|(_, count)| count).sum();
+    let extra: usize = duplicates.iter().map(|(_, count)| count - 1).sum();
     println!(
-        "{trusted} trusted items, {unlisted} unlisted, {} sharing a path; {stale} stale and {} \
-         duplicate TRUSTED.md entries",
-        shared.len(),
-        duplicates.len()
+        "{trusted} trusted items, {unlisted} unlisted, {sharing} sharing an entry; {stale} stale \
+         and {extra} duplicate TRUSTED.md rows"
     );
     ensure!(
         calls == 0,
@@ -84,8 +89,8 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     );
     ensure!(
         shared.is_empty(),
-        "trusted items that SHARE a path can't each have their own entry: rename them, or move \
-         them apart"
+        "trusted items that SHARE a path in one file can't each have their own entry: rename \
+         them, or move them apart"
     );
     Ok(())
 }

@@ -11,8 +11,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   unverified wiring, hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, when an entry for a Rust item no longer matches the code, when an entry appears twice, or when two
-  trusted items share a path, since one entry would then stand for both. For a hardware-model entry, the check is
-  that its module still exists.
+  trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
+  hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description, and the owner approves it explicitly.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.

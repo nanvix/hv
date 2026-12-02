@@ -237,7 +237,7 @@ impl<T> device::Reset<T> for Dev {
 "#;
     let expected = [
         ("external_body", "hv_x::Dev::reset"),
-        ("external_body", "<hv_x::Dev as Reset>::reset"),
+        ("external_body", "<hv_x::Dev as device::Reset>::reset"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

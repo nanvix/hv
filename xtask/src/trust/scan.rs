@@ -1,6 +1,7 @@
 //! Finds trust annotations in Rust source: Verus's `external_*` attributes, axioms,
 //! `assume_specification`, and calls to `assume` and `admit`.
 
+use std::mem;
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow};
@@ -243,24 +244,37 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
 
 /// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait
 /// impl, `<Type as Trait>`, so that a trait's method and an inherent one of the same name differ.
+/// Both keep their paths as written, without generic arguments: `<Dev as device::Reset>`.
 fn impl_type(tokens: &[TokenTree]) -> Option<String> {
     let mut angles = 0;
-    let mut name = None;
+    // The path being read, and whether `::` follows its last segment.
+    let (mut path, mut continued) = (Vec::new(), false);
     let mut implemented = None;
+    let mut previous_colon = false;
     for token in tokens {
+        let colon = matches!(token, TokenTree::Punct(punct) if punct.as_char() == ':');
         match token {
             TokenTree::Punct(punct) if punct.as_char() == '<' => angles += 1,
             TokenTree::Punct(punct) if punct.as_char() == '>' => angles -= 1,
+            TokenTree::Punct(_) if colon && previous_colon && angles == 0 => continued = true,
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => break,
             TokenTree::Ident(ident) if angles == 0 => match ident.to_string().as_str() {
                 "where" => break,
-                "for" => implemented = name.take(),
-                ident => name = Some(ident.to_owned()),
+                "for" => implemented = Some(mem::take(&mut path).join("::")),
+                segment => {
+                    if !continued {
+                        path.clear();
+                    }
+                    path.push(segment.to_owned());
+                    continued = false;
+                }
             },
             _ => {}
         }
+        previous_colon = colon;
     }
-    match implemented {
+    let name = (!path.is_empty()).then(|| path.join("::"));
+    match implemented.filter(|implemented| !implemented.is_empty()) {
         Some(implemented) => name.map(|name| format!("<{name} as {implemented}>")),
         None => name,
     }
