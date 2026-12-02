@@ -10,9 +10,10 @@
 //! ever failed the checks, the block keeps the state it entered with and the exit is unsupported,
 //! so the block stays valid without trusting the processor. A VMX instruction that fails although
 //! its operands are sound never returns: the processor stops there. An entry that the
-//! processor's gate holds back (`Cpu::set_gate`) runs nothing and reports hv-virt's unsupported
-//! reason `GATED`, with the injection that it planned as the interrupted event, which hv
-//! redelivers. Every other entry that doesn't run the guest reports `u32::MAX`.
+//! processor's gate holds back (`Cpu::set_gate`) runs nothing and reports `Exit::Gated`: the block
+//! keeps its launch state, and the injection that the entry planned comes back as the interrupted
+//! event, which hv redelivers. Every other entry that doesn't run the guest reports an unsupported
+//! exit with reason `u32::MAX`.
 //!
 //! `cached` is ghost state that tracks the EPT roots under which the processor may cache
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
@@ -24,7 +25,7 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
-use hv_virt::exit::{Exit, ExitInfo, GATED};
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::flush::spec::flushed;
@@ -215,10 +216,13 @@ impl Processor for Cpu {
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
         let ran = unsafe { run::run(&self.caps, &mut block.vmcs, self.gate) };
+        let gated = matches!(ran, Err(run::NotRun::Gated));
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
-        block.launched = true;
+        if !gated {
+            block.launched = true;
+        }
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
         }
@@ -248,12 +252,11 @@ impl Processor for Cpu {
         // A gated entry delivered nothing: the injection that it planned is still pending, and
         // goes first at the next entry.
 
-        if matches!(ran, Err(run::NotRun::Gated)) {
-            ExitInfo {
-                exit: Exit::Unsupported { reason: GATED },
-                insn_len: 0,
-                interrupted: planned,
+        if gated {
+            proof {
+                assert(block.guest().regs =~= old(block).guest().regs);
             }
+            ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned }
         } else {
             ExitInfo {
                 exit: Exit::Unsupported { reason: u32::MAX },
