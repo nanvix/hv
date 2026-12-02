@@ -5,12 +5,25 @@
 // kernel crate's helpers cover in 6.18, for the module's Rust code (shim.rs).
 
 #include <linux/irqflags.h>
+#include <linux/mm.h>
 #include <linux/preempt.h>
 
+unsigned long hv_spike_page_to_pfn(struct page *page);
+unsigned int hv_spike_folio_order(struct page *page);
 void hv_spike_preempt_disable(void);
 void hv_spike_preempt_enable(void);
 unsigned long hv_spike_irq_save(void);
 void hv_spike_irq_restore(unsigned long flags);
+
+unsigned long hv_spike_page_to_pfn(struct page *page)
+{
+	return page_to_pfn(page);
+}
+
+unsigned int hv_spike_folio_order(struct page *page)
+{
+	return folio_order(page_folio(page));
+}
 
 void hv_spike_preempt_disable(void)
 {

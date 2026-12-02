@@ -3,8 +3,8 @@
 
 //! The top-level theorems (§6.2), stated over the abstract model.
 //!
-//! The memory theorems, T1–T3 and T10, are predicates over a state, and the invariant implies
-//! them.
+//! T1–T5 and T10 are predicates over a state, and the invariant implies them; T4's reuse rule
+//! relates the states before and after a step.
 use vstd::prelude::*;
 
 use crate::prim::*;
@@ -60,6 +60,50 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
+}
+
+/// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
+/// rights), no CPU and no IOTLB can use a stale translation. A CPU uses the translations it caches
+/// under the partition it runs, and those are current. It may still cache stale translations of a
+/// partition it doesn't run, but only while its flushed generation is behind, so it flushes them
+/// before it runs that partition again: the lazy flush of §4.5. Every transition is atomic, so
+/// this holds whenever a call returns. `t4_tag_reuse` completes T4 with the rule for reusing tags.
+pub open spec fn t4_tlb_safety(s: State) -> bool {
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e) && e.partition == s.running(
+            c,
+        ).partition ==> s.tlb_current(e)
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e) && !s.tlb_current(e)
+            && s.partitions.contains_key(e.partition) ==> s.cpus[c].flushed_gen(e.partition)
+            < s.partitions[e.partition].ept_gen
+    &&& forall|e: IotlbEntry| #[trigger] s.iotlb.contains(e) ==> s.iotlb_current(e)
+}
+
+/// T4's tag reuse, over a step from `pre` to `post`: a partition that the step creates gets an
+/// identifier under which no CPU caches translations. Identifiers stand for the hardware tags of
+/// a partition's translations (`TlbEntry`), so hv reuses an EPT root or a VPID only after every
+/// CPU has invalidated what it cached under it.
+pub open spec fn t4_tag_reuse(pre: State, post: State) -> bool {
+    forall|p: PartitionId, c: CpuId, e: TlbEntry|
+        #![trigger post.partitions.contains_key(p), pre.cpus[c].tlb.contains(e)]
+        {
+            &&& !pre.partitions.contains_key(p)
+            &&& post.partitions.contains_key(p)
+            &&& pre.cpus.contains_key(c)
+            &&& pre.cpus[c].tlb.contains(e)
+        } ==> e.partition != p
+}
+
+/// T5, interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or
+/// its partition's devices (and the root also from the platform), and interrupt routes deliver
+/// a device's interrupts only to its own partition's VPs.
+pub open spec fn t5_interrupt_isolation(s: State) -> bool {
+    &&& forall|v: VpRef, e: Event|
+        s.has_vp(v) && #[trigger] s.vp(v).events.contains(e) ==> s.permitted_source(v, e.source)
+    &&& forall|r: IrqRoute| #[trigger]
+        s.routes.contains(r) ==> s.devices.contains_key(r.device) && s.device_owner(r.device)
+            == r.target.partition
 }
 
 /// T10, child confinement: a child reaches, from a CPU or by DMA, only frames it owns or that
