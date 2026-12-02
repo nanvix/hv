@@ -386,7 +386,7 @@ layouts itself, without dependencies (PLAN §4.8).
 | Exit message (256 bytes) | hv, when it exits to the VMM | VMM | The TLFS `HV_MESSAGE` layout: a 16-byte header and a 240-byte payload (§8) |
 | Injection (8 bytes) | VMM; hv clears the valid bit once it has injected | hv | An external interrupt or an NMI, encoded as the VMX VM-entry interruption-information field (vector, type, valid) (§5) |
 | `immediate_exit` (1 byte) | VMM, at any time (the kick signal handler) | hvdrv | Return `-EINTR` instead of dispatching (§4) |
-| Interrupt-window request (1 byte) | VMM | hv | Exit with an interruption-deliverable message once the VP can take an external interrupt |
+| Interrupt-window request (1 byte) | VMM | hv | Exit with an interruption-deliverable message once the VP can take an external interrupt of the priority class that the request carries, as the TLFS deliverability notification's `InterruptPriority` works: `RFLAGS.IF = 1`, no interrupt shadow, no pending interruption or event, and CR8 below the class. Class 0 asks for no CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
 | NMI-window request (1 byte) | VMM | hv | The same for NMIs |
 
 The rest of the page is reserved and must be zero. Exceptions that the instruction emulator
@@ -413,6 +413,12 @@ registers, as in `virt_mshv`, so the injection field only carries interrupts and
   - `SetVpRegisters`, `SetVpState`, and `DispatchVp` set them too, before the call's own values,
     which win. They validate them as `SetVpRegisters` would, and clear the bits on success;
   - a reserved dirty bit fails every one of these calls with `INVALID_PARAMETER`.
+- hv rewrites the page at every exit and whenever a call changes the VP's state, so a later dirty
+  bit can't bring back a value that a call replaced: after INIT's `SetVpRegisters`, the segments
+  that SIPI dirties sit next to the reset ones.
+- The page has no pending-event field. The VMM sets pending events only through `SetVpRegisters`
+  (the emulator's exceptions, above), and hv delivers them at the next entry, so the VMM knows
+  whether one is pending from what it set since the last dispatch.
 - The page holds what the VMM needs to complete most exits without a hypercall: the instruction
   emulator's general registers and segments, the paging state for its GVA walks (§10), the
   injection readiness inputs (§5), and the registers of the hypercall ABI, including XMM0–XMM5 for
@@ -447,6 +453,9 @@ invalid-VP-state message is the exception: it has no intercept header.
 - For I/O, MSR, and VMCALL intercepts, RIP and the instruction length identify the instruction,
   and the VMM moves RIP past it only when the instruction completes: not when it raises a fault,
   not when a `REP` string operation stops early, and not when a hypercall is to run again.
+- A completed instruction also ends the STI or MOV SS interrupt shadow that it ran in: when the
+  RIP dirty bit is set, hv clears both blocking bits before the next entry, so in `sti; out; cli`
+  a pending interrupt arrives before `cli`. Without the RIP dirty bit, hv keeps them.
 - For memory intercepts, hv fetches the instruction bytes with its verified guest page-table
   walker. The message carries the GVA and GPA, and their flags follow the VMX exit qualification:
   `gva_valid` when the guest-linear address is valid (bit 7), and `gva_gpa_valid` when the access
