@@ -2,10 +2,12 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::hypercall::{Status, status as code};
+use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
-use hv_spec::hypercall::partition::in_setup;
+use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
+use hv_spec::hypercall::vp::max_vps;
 use hv_spec::hypercall::{Call, Rep};
-use hv_spec::prim::LARGE_PAGE_FRAMES;
+use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
 use hv_spec::state::State;
 use vstd::prelude::*;
 
@@ -34,7 +36,7 @@ pub open spec fn status(e: Error) -> Status {
     }
 }
 
-/// What `reason` says about `s` when the table refuses partition call `call`.
+/// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
         Call::DeletePartition { partition } => match reason {
@@ -56,6 +58,28 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::FinalizePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            _ => false,
+        },
+        Call::SetMsrPolicy { partition, msrs } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Parameter => in_setup(s, partition) && !msrs.subset_of(handleable_msrs()),
+            _ => false,
+        },
+        Call::CreateVp { vp: v, run_page } => match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::State => s.is_child(v.partition)
+                && s.partitions[v.partition].phase is Finalized,
+            Reason::VpIndex => v.index >= max_vps(),
+            Reason::InUse => (s.is_child(v.partition) && s.has_vp(v)) || exists|f: Frame|
+             #[trigger]
+                run_page.contains(f) && in_use(s, f),
+            Reason::Access => exists|f: Frame| #[trigger] run_page.contains(f) && !root_ram(s, f),
+            _ => false,
+        },
+        Call::AssertInterrupt { vp: v, vector: _ } => match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
             _ => false,
         },
         _ => false,
