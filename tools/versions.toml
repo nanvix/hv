@@ -34,9 +34,9 @@ linux-sha256 = "bbc5cb02c01efeaf9e66c93443ae782b11c5d8fd88c67d558c23216222971f4f
 
 [qemu]
 # QEMU for Windows (https://qemu.weilnetz.de/w64/<year>/), extracted to <tools>\qemu\<version>\ by
-# tools/install-qemu.ps1. 11.1.0 gives a guest VMX under WHPX only with -cpu host,-vmx: #138 moves the
-# pin to 11.2.0-rc0 (installer 20261201, version 11.1.90), with the files that installer lacks copied
-# from this install.
+# tools/install-qemu.ps1. Under WHPX, 11.1.0 boots OVMF only with -cpu host,-vmx, which hides VMX from
+# the guest, so it can't run hv's nested VT-x scenarios: #138 moves the pin to 11.2.0-rc0 (installer
+# 20261201, version 11.1.90), with the files that installer lacks copied from this install.
 version = "11.1.0"
 installer = "qemu-w64-setup-20260811.exe"
 installer-sha512 = "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543"
