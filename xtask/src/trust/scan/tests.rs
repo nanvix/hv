@@ -199,9 +199,12 @@ macro_rules! trusted {
     };
 }
 
-// A field of that name specifies nothing.
+// A field of that name specifies nothing, accessed or declared.
 macro_rules! field {
     ($x:expr) => { $x.assume_specification + $x.assume_specification[0] };
+}
+macro_rules! fields {
+    () => { struct S { assume_specification: [u8; 1] } };
 }
 
 trusted!(first);

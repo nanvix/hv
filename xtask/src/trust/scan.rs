@@ -85,14 +85,34 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 // `axiom fn` and `broadcast axiom fn` have no body, and Verus trusts them as it
                 // trusts `external_body`, with no attribute in the source.
                 "axiom" if text(i + 1) == "fn" => found("axiom", item(path, Some(text(i + 2)))),
-                // A specification, `assume_specification<...>[ path ](...)`, rather than a field.
+                // A specification, `assume_specification<...>[ path ](...)`, rather than a field:
+                // its brackets come right after it, or after its generic arguments.
                 "assume_specification" if previous(1) != "." => {
-                    let brackets = tokens[i..].iter().find_map(|token| match token {
-                        TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket => {
+                    let mut after = i + 1;
+                    if text(after) == "<" {
+                        let mut depth = 0usize;
+                        for (k, token) in tokens.iter().enumerate().skip(after) {
+                            match token {
+                                TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+                                TokenTree::Punct(p) if p.as_char() == '>' && text(k - 1) != "-" => {
+                                    depth = depth.saturating_sub(1);
+                                }
+                                _ => {}
+                            }
+                            if depth == 0 {
+                                after = k + 1;
+                                break;
+                            }
+                        }
+                    }
+                    let brackets = match tokens.get(after) {
+                        Some(TokenTree::Group(group))
+                            if group.delimiter() == Delimiter::Bracket =>
+                        {
                             Some(group.stream())
                         }
                         _ => None,
-                    });
+                    };
                     if let Some(brackets) = brackets {
                         // In a macro's body, like any annotation there, it's the macro's.
                         let in_macro = path.iter().any(|scope| scope.ends_with('!'));
