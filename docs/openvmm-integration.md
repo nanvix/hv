@@ -104,8 +104,9 @@ Linux 4 container (§3), so `virt_hv` meets `openvmm_core`'s backend bounds, and
 | OpenSSL | The system one: `OPENSSL_NO_VENDOR=1`, as upstream's distribution build does (`flowey/flowey_lib_hvlite/src/_jobs/check_distro_build.rs`) |
 | Target | `x86_64-unknown-linux-gnu` (glibc 2.42 on Azure Linux 4) |
 
-hv's build image (`docker/Dockerfile`) doesn't have `protobuf-compiler`, `protobuf-devel`, or
-OpenVMM's toolchain yet; `cargo xtask openvmm` needs all three.
+hv's build image (`docker/Dockerfile`) has `protobuf-compiler`, `protobuf-devel`, and OpenVMM's
+toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `docker/scripts/openvmm.sh`, behind
+`cargo xtask openvmm`, builds OpenVMM there (`docker/README.md`).
 
 The spike built in a container of `mcr.microsoft.com/azurelinux/core:4-2026113001` with rustup,
 named volumes for `CARGO_HOME`, `RUSTUP_HOME`, and the target directory, and `-j 8`. A cold
