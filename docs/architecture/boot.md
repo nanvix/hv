@@ -59,12 +59,15 @@ down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 checks that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and it
-refuses to start if a lock bit is open. It also refuses to start unless VT-d supports draining and needs no
-write-buffer flushing (RWBF clear), as its hardware model assumes. It then enables VT-d on every DRHD with the root
-identity domain, which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes
-it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that
-drain reads and writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends
-on: page tables, IDT, VMCSs.
+refuses to start if a lock bit is open. It also refuses to start unless every unit drains and needs no write-buffer
+flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or later always drains, and an older one
+must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
+reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
+cache non-present entries, and units without queued invalidation or 4-level second-stage tables. It then enables
+VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled for
+pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
+interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
+DMA-protected and build the structures it depends on: page tables, IDT, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -76,6 +79,24 @@ Why this order:
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
   they translated themselves.
+
+Each unit goes through the same steps:
+
+1. Mask its fault events, and drop the faults it recorded before. hv polls the fault-recording registers instead of
+   taking the fault interrupt, which firmware may have aimed anywhere. QEMU's unit records no new fault while one
+   is pending.
+2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
+3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off.
+4. Start hv's own queue.
+5. Point the unit at hv's root table. Translation stays as firmware left it, so a unit that translates switches
+   from firmware's tables to hv's without a window.
+6. Invalidate the context-cache and the IOTLB globally, with both drain hints, and wait for completion.
+7. Turn translation on, if it's off.
+
+Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
+send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
+blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
+changed table line back from the CPU caches.
 
 ## The BootInfo hand-off
 
@@ -248,8 +269,10 @@ and GRUB path, and the root disk keeps its own ESP for recovery boots without hv
 
 - The SMBIOS strategy: pass the EFI configuration tables with runtime services disabled, or copy the SMBIOS entry
   point (`linux-direct-boot`).
-- Which lock bits hv checks, the explicit dev-only override that QEMU needs if q35 leaves them open, and how the
-  draining check treats QEMU's VT-d, which reports version 1.0 and drains only on request (`vtd-iommu`).
+- Which lock bits hv checks, and the explicit dev-only override that QEMU needs if q35 leaves them open
+  (`vtd-iommu`).
+- Turning firmware's protected memory regions (PMEN_REG) off once translation is on; QEMU's unit has none
+  (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
 
