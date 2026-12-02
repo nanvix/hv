@@ -56,9 +56,9 @@ impl Info {
                     return Err("the PVH start info has a bad magic number");
                 }
                 Ok(Self {
-                    // SAFETY: the start info has no command line, or points at a NUL-terminated
-                    // one that the boot page tables identity-map.
-                    cmdline: unsafe { c_string(start.cmdline_paddr as usize) },
+                    // SAFETY: the start info has no command line, or points at one in memory that
+                    // the boot page tables identity-map, with all of the first 4 GiB.
+                    cmdline: unsafe { c_string(start.cmdline_paddr as usize) }?,
                     protocol: "PVH",
                 })
             }
@@ -67,23 +67,24 @@ impl Info {
     }
 }
 
-/// The NUL-terminated string at `address`, or an empty one if `address` is 0.
+/// The string at `address`, up to its terminating NUL, or an empty one if `address` is 0. A string
+/// without a NUL in its first [`CMDLINE_MAX`] bytes is an error.
 ///
 /// # Safety
 ///
-/// `address` is 0 or points at a NUL-terminated string that stays mapped and unchanged.
-unsafe fn c_string(address: usize) -> &'static [u8] {
+/// `address` is 0 or points at memory that stays mapped and unchanged up to a NUL, or for
+/// [`CMDLINE_MAX`] bytes if there's none.
+unsafe fn c_string(address: usize) -> Result<&'static [u8], &'static str> {
     if address == 0 {
-        return &[];
+        return Ok(&[]);
     }
-    // SAFETY: the caller guarantees the string is mapped up to its NUL, and the scan stops there.
-    unsafe {
-        let start = address as *const u8;
-        let len = (0..CMDLINE_MAX)
-            .find(|&i| ptr::read(start.add(i)) == 0)
-            .unwrap_or(CMDLINE_MAX);
-        slice::from_raw_parts(start, len)
-    }
+    let start = address as *const u8;
+    // SAFETY: the caller guarantees the bytes are mapped up to the NUL, where the scan stops, or
+    // up to CMDLINE_MAX.
+    let len = (0..CMDLINE_MAX).find(|&i| unsafe { ptr::read(start.add(i)) } == 0);
+    let len = len.ok_or("the command line has no terminating NUL")?;
+    // SAFETY: the `len` bytes before the NUL are mapped and stay unchanged.
+    Ok(unsafe { slice::from_raw_parts(start, len) })
 }
 
 global_asm!(
