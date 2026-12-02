@@ -5,8 +5,9 @@
 //!
 //! The model covers requests without PASID with the Root Table Address Register in legacy mode
 //! (RTADDR_REG.TTM = 00b), second-stage I/O read/write bits disabled (RTADDR_REG.SSIRWE = 0),
-//! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0). Scalable mode, first-stage
-//! and nested translation, interrupt remapping, and page requests are not modeled.
+//! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0) and sees table updates
+//! without write-buffer flushing (CAP_REG.RWBF = 0, §6.8). Scalable mode, first-stage and nested
+//! translation, interrupt remapping, and page requests are not modeled.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -40,6 +41,11 @@ pub struct VtdCaps {
     pub device_tlb: bool,
     /// ECAP_REG.SC: bit 11 of a second-stage leaf is the snoop control (SNP) rather than reserved.
     pub snoop_control: bool,
+    /// CAP_REG.PSI (bit 39): page-selective-within-domain IOTLB invalidation.
+    pub psi: bool,
+    /// CAP_REG.MAMV (bits 53:48): the largest address mask that page-selective invalidation
+    /// supports.
+    pub mamv: u64,
 }
 
 /// A context entry: the low and high 64 bits of a 128-bit entry (§9.3).
@@ -201,23 +207,27 @@ pub open spec fn ss_walk_from(
     }
 }
 
+/// The input-address width of second-stage translation with context entry `ctx`:
+/// min(MGAW, AGAW), where the adjusted guest address width AGAW is 30 + 9 * AW (§3.7, §9.3).
+pub open spec fn input_width(caps: VtdCaps, ctx: ContextEntry) -> u64 {
+    let agaw = (30 + 9 * context_aw(ctx)) as u64;
+    if caps.mgaw < agaw {
+        caps.mgaw
+    } else {
+        agaw
+    }
+}
+
 /// The translation of an untranslated request to `addr` from a device with context entry
 /// `ctx`, or `None` if the request is blocked (§3.7, §3.9; Table 30: LGN.1.1, LGN.1.3, LSS.2).
 /// Pass-through maps each address below 2^HAW to itself. Otherwise the address must be below
-/// 2^min(MGAW, AGAW), and translation starts at the second-stage pointer with AW + 2 levels.
+/// 2^input_width, and translation starts at the second-stage pointer with AW + 2 levels.
 pub open spec fn ss_translate(
     mem: PhysMem,
     caps: VtdCaps,
     ctx: ContextEntry,
     addr: DmaAddr,
 ) -> Option<SsTranslation> {
-    let aw = context_aw(ctx);
-    let agaw = (30 + 9 * aw) as u64;
-    let width = if caps.mgaw < agaw {
-        caps.mgaw
-    } else {
-        agaw
-    };
     let identity = Perms { read: true, write: true, execute: false };
     if context_tt(ctx) == 2 {
         if addr >> caps.haw == 0 {
@@ -231,10 +241,10 @@ pub open spec fn ss_translate(
         } else {
             None
         }
-    } else if addr >> width != 0 {
+    } else if addr >> input_width(caps, ctx) != 0 {
         None
     } else {
-        ss_walk_from(mem, caps, addr, (aw + 2) as nat, ctx.lo, Perms::all())
+        ss_walk_from(mem, caps, addr, (context_aw(ctx) + 2) as nat, ctx.lo, Perms::all())
     }
 }
 
@@ -263,17 +273,28 @@ pub open spec fn dma_allows(perms: Perms, kind: DmaKind) -> bool {
     }
 }
 
+/// The outcome of untranslated request `req` through translation `t` of its address: it's
+/// blocked if `t` doesn't permit it or if the translated address is in the interrupt address
+/// range (Table 30: LGN.2, LGN.3, LGN.4).
+pub open spec fn outcome_through(req: DmaRequest, t: SsTranslation) -> DmaOutcome {
+    let pa = t.page | t.size.offset(req.addr);
+    if dma_allows(t.perms, req.kind) && !in_interrupt_range(pa) {
+        DmaOutcome::Access(pa)
+    } else {
+        DmaOutcome::Blocked
+    }
+}
+
 /// The outcome of request `req` from a device with context entry `ctx`, where `t` translates
-/// its address (Table 30: LCT.5, LGN.1.2, LGN.2, LGN.3, LGN.4). An untranslated request to the
-/// interrupt address range doesn't use `t` (§3.15). A translated request bypasses translation and
-/// is allowed only with translation type 01b.
+/// its address (Table 30: LCT.5, LGN.1.2, LGN.4). An untranslated request to the interrupt
+/// address range doesn't use `t` (§3.15). A translated request bypasses translation and is
+/// allowed only with translation type 01b.
 pub open spec fn dma_outcome_with(
     caps: VtdCaps,
     ctx: ContextEntry,
     req: DmaRequest,
     t: Option<SsTranslation>,
 ) -> DmaOutcome {
-    let pa = t->0.page | t->0.size.offset(req.addr);
     if !req.translated && in_interrupt_range(req.addr) {
         DmaOutcome::InterruptRange
     } else if req.translated {
@@ -282,8 +303,8 @@ pub open spec fn dma_outcome_with(
         } else {
             DmaOutcome::Blocked
         }
-    } else if t is Some && dma_allows(t->0.perms, req.kind) && !in_interrupt_range(pa) {
-        DmaOutcome::Access(pa)
+    } else if t is Some {
+        outcome_through(req, t->0)
     } else {
         DmaOutcome::Blocked
     }
