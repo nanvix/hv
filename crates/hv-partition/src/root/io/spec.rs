@@ -40,7 +40,7 @@ pub open spec fn refused(
     value: u32,
 ) -> bool {
     pm1 matches Some(b) && {
-        let control = b.port + 1;
+        let control = b.port as int + 1;
         &&& b.len >= 2 && port <= control < port + size
         &&& byte(value, control - port) & SLP_EN != 0
         &&& !(allowed matches Some(t) && (byte(value, control - port) >> SLP_TYP_SHIFT) & 0x7
@@ -62,7 +62,8 @@ pub open spec fn ones(size: u32) -> u32 {
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
 /// an OUT of `write` otherwise, which exits: an access that touches COM1 while hv owns it reads
 /// all ones or is dropped; a write to a PM1 control register that requests a sleep state other
-/// than S5 is dropped; hv performs any other access as the root issued it. String I/O raises #GP.
+/// than S5 is dropped; hv performs any other access as the root issued it. String I/O to COM1 or a
+/// PM1 control register raises #GP, since hv doesn't emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -83,7 +84,11 @@ pub open spec fn handle(
             Outcome::Dropped
         }
     } else if string {
-        Outcome::Gp
+        if in_pm1(c.pm1a, port as int, size as int) || in_pm1(c.pm1b, port as int, size as int) {
+            Outcome::Gp
+        } else {
+            Outcome::Forward
+        }
     } else if write matches Some(v) && (refused(c.pm1a, typa, port as int, size as int, v)
         || refused(c.pm1b, typb, port as int, size as int, v)) {
         Outcome::Dropped

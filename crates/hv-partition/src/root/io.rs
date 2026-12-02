@@ -53,7 +53,8 @@ pub enum Outcome {
     Value(u32),
     /// OUT is dropped.
     Dropped,
-    /// hv performs the access as the root issued it.
+    /// hv performs the access as the root issued it. String I/O gets this only at ports that hv
+    /// neither owns nor polices, where the root's filter doesn't make it exit.
     Forward,
     /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, which
     /// hv doesn't emulate.
@@ -83,20 +84,16 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             return Outcome::Gp;
         }
         return match write {
-            None => Outcome::Value(
-                if size == 1 {
-                    0xff
-                } else if size == 2 {
-                    0xffff
-                } else {
-                    0xffff_ffff
-                },
-            ),
+            None => Outcome::Value(ones(size)),
             Some(_) => Outcome::Dropped,
         };
     }
     if string {
-        return Outcome::Gp;
+        return if in_pm1(config.pm1a, port as u32, size) || in_pm1(config.pm1b, port as u32, size) {
+            Outcome::Gp
+        } else {
+            Outcome::Forward
+        };
     }
     if let Some(value) = write {
         let (typa, typb) = match config.s5 {
@@ -114,6 +111,20 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
         }
     }
     Outcome::Forward
+}
+
+/// All ones in an access of `size` bytes.
+fn ones(size: u32) -> (r: u32)
+    ensures
+        r == spec::ones(size),
+{
+    if size == 1 {
+        0xff
+    } else if size == 2 {
+        0xffff
+    } else {
+        0xffff_ffff
+    }
 }
 
 /// Whether the access of `size` bytes at `port` touches `len` ports from `first`.

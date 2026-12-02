@@ -62,6 +62,8 @@ fn sleep_requests_other_than_s5_are_dropped() {
     }
     assert_eq!(handle(0x604, 2, None, false, &Q35), Outcome::Forward);
     assert_eq!(handle(0x604, 2, Some(0x2000), true, &Q35), Outcome::Gp);
+    // String I/O elsewhere is the root's own, and never exits by its filter.
+    assert_eq!(handle(0x60, 1, None, true, &Q35), Outcome::Forward);
 }
 
 #[test]
