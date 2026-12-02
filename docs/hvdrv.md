@@ -3,9 +3,9 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, `MAP_GPA` with 4 KiB pages, and `HVCALL`: the rest of its interface comes with the next steps of
-`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
-that it makes, and [root-side software](architecture/root-software.md) its place in the root.
+ioctls, `MAP_GPA`, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
+describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
+[root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -171,8 +171,9 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test, checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
-  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved, checks that root without `CAP_SYS_ADMIN` can't
+  open `/dev/hv` and that an open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads
+  the installed hvdrv again.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 

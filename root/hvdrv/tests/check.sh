@@ -9,10 +9,12 @@
 # given (default: this script's).
 set -euo pipefail
 dir=${1:-$(dirname "$(readlink -f "$0")")}
+hugepages=$(cat /proc/sys/vm/nr_hugepages)
 
 restore() {
     rmmod hvdrv 2>/dev/null || true
     modprobe hvdrv
+    echo "$hugepages" >/proc/sys/vm/nr_hugepages
 }
 trap restore EXIT
 
@@ -33,6 +35,8 @@ if [[ $node != 'character special file, mode 600, root:root' ]]; then
     echo "hvdrv test: /dev/hv isn't a root-only character device"
     exit 1
 fi
+# The large-page case maps 8 MiB of huge pages.
+echo 4 >/proc/sys/vm/nr_hugepages
 "$dir/hvdrv-test"
 # Root without CAP_SYS_ADMIN can't open it.
 setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- "$dir/hvdrv-test" no-open

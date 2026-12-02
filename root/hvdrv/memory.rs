@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Guest memory (docs/hvdrv.md, "Memory"): `MAP_GPA` pins memory of the VMM's and maps it into a
-//! partition, 4 KiB at a time so far; the partition's teardown unmaps it, and unpins it once hv
-//! has.
+//! partition, as large pages wherever it can; the partition's teardown unmaps it, and unpins it
+//! once hv has.
 
 use kernel::{alloc::kvec::PushError, bindings, page::PAGE_SIZE, prelude::*};
 
@@ -11,7 +11,7 @@ use crate::{
     helpers,
     hv_abi::{
         hypercall::{CallCode, Control, Status},
-        memory::{Access, GpaPagesHeader, MAP_GPA_MAX_REPS},
+        memory::{Access, GpaPagesHeader, LARGE_PAGE_PAGES, MAP_GPA_MAX_REPS},
     },
     hypercall::Pages,
     partition::Partition,
@@ -19,6 +19,8 @@ use crate::{
 
 /// How many pages hvdrv pins at a time, between checks for a fatal signal.
 const PIN_BATCH: usize = 4096;
+/// The guest pages in a large page.
+const LARGE: u64 = LARGE_PAGE_PAGES;
 
 /// A mapping that `MAP_GPA` made: the guest pages from `first`, and the pages pinned behind them.
 pub(crate) struct Region {
@@ -90,8 +92,22 @@ impl Region {
         self.first < first + count && first < self.end()
     }
 
-    /// Maps the region into `partition` with `access`, through `call`, in batches of 4 KiB pages,
-    /// with deposits as hv needs them. Returns the status of the call that failed, if one did.
+    /// The 512 pages from `index` can be one large page: from a 2 MiB-aligned guest address, and
+    /// physically contiguous from a 2 MiB-aligned frame.
+    fn large(&self, index: usize) -> bool {
+        let pages = LARGE as usize;
+        let aligned = (self.first + index as u64).is_multiple_of(LARGE);
+        if !aligned || index + pages > self.pages.0.len() {
+            return false;
+        }
+        let frame = self.pages.frame(index);
+        frame.is_multiple_of(LARGE)
+            && (1..pages).all(|k| self.pages.frame(index + k) == frame + k as u64)
+    }
+
+    /// Maps the region into `partition` with `access`, through `call`, in batches of large or
+    /// 4 KiB pages, with deposits as hv needs them. Returns the status of the call that failed, if
+    /// one did.
     fn map(&self, partition: &Partition, access: Access, call: &Pages) -> Result<Status> {
         let count = self.pages.0.len();
         let mut index = 0;
@@ -99,49 +115,52 @@ impl Region {
             if fatal_signal_pending() {
                 return Err(EINTR);
             }
-            let reps = (count - index).min(MAP_GPA_MAX_REPS.into());
-            for rep in 0..reps {
-                let offset = size_of::<GpaPagesHeader>() + rep * size_of::<u64>();
-                call.write(offset, &self.pages.frame(index + rep))?;
-            }
+            let large = self.large(index);
             let first = self.first + index as u64;
+            let mut reps = 0;
+            while index < count && reps < MAP_GPA_MAX_REPS && self.large(index) == large {
+                let offset = size_of::<GpaPagesHeader>() + usize::from(reps) * size_of::<u64>();
+                call.write(offset, &self.pages.frame(index))?;
+                index += if large { LARGE as usize } else { 1 };
+                reps += 1;
+            }
             let header = GpaPagesHeader {
                 partition: partition.id,
                 first,
-                flags: access.0,
+                flags: access.0 | if large { GpaPagesHeader::LARGE_PAGE } else { 0 },
             };
             call.write(0, &header)?;
             let mut start = 0;
             let status = partition.deposits.call(&partition.deposited, || {
-                let result = call.rep(CallCode::MAP_GPA_PAGES, reps as u16, start);
+                let result = call.rep(CallCode::MAP_GPA_PAGES, reps, start);
                 start = result.reps_completed();
                 result.status()
             });
             if status != Status::SUCCESS {
                 return Ok(status);
             }
-            index += reps;
         }
         Ok(Status::SUCCESS)
     }
 
-    /// Unmaps the region from `partition`, 4 KiB at a time.
+    /// Unmaps the region from `partition`: its aligned 2 MiB pieces as large pages, which clears
+    /// them however they're mapped, and its unaligned ends 4 KiB at a time.
     fn unmap(&self, partition: &Partition, call: &Pages) -> Result<Status> {
-        let count = self.pages.0.len() as u64;
-        let mut done = 0;
-        while done < count {
-            let reps = (count - done).min(Control::MAX_REPS.into());
-            let header = GpaPagesHeader {
-                partition: partition.id,
-                first: self.first + done,
-                flags: 0,
-            };
-            call.write(0, &header)?;
-            let status = call.rep(CallCode::UNMAP_GPA_PAGES, reps as u16, 0).status();
+        let (first, end) = (self.first, self.end());
+        let (middle, tail) = (first.next_multiple_of(LARGE), end / LARGE * LARGE);
+        if middle >= tail {
+            return unmap(partition, call, first, end - first, false);
+        }
+        let pieces = [
+            (first, middle - first, false),
+            (middle, (tail - middle) / LARGE, true),
+            (tail, end - tail, false),
+        ];
+        for (first, reps, large) in pieces {
+            let status = unmap(partition, call, first, reps, large)?;
             if status != Status::SUCCESS {
                 return Ok(status);
             }
-            done += reps;
         }
         Ok(Status::SUCCESS)
     }
@@ -166,6 +185,39 @@ impl Region {
             }
         }
     }
+}
+
+/// Unmaps `reps` guest pages from `first`, or large pages, in calls of up to the most reps.
+fn unmap(
+    partition: &Partition,
+    call: &Pages,
+    first: u64,
+    reps: u64,
+    large: bool,
+) -> Result<Status> {
+    let (step, flags) = if large {
+        (LARGE, GpaPagesHeader::LARGE_PAGE)
+    } else {
+        (1, 0)
+    };
+    let mut done = 0;
+    while done < reps {
+        let count = (reps - done).min(Control::MAX_REPS.into());
+        let header = GpaPagesHeader {
+            partition: partition.id,
+            first: first + done * step,
+            flags,
+        };
+        call.write(0, &header)?;
+        let status = call
+            .rep(CallCode::UNMAP_GPA_PAGES, count as u16, 0)
+            .status();
+        if status != Status::SUCCESS {
+            return Ok(status);
+        }
+        done += count;
+    }
+    Ok(Status::SUCCESS)
 }
 
 fn fatal_signal_pending() -> bool {

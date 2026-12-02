@@ -34,6 +34,7 @@ const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 0x02;
 const MAP_ANONYMOUS: c_int = 0x20;
+const MAP_HUGETLB: c_int = 0x40000;
 const MADV_NOHUGEPAGE: c_int = 15;
 
 const MIB: u64 = 1 << 20;
@@ -51,21 +52,31 @@ struct Memory {
 }
 
 impl Memory {
-    /// Writable memory of 4 KiB pages: no transparent huge pages.
-    fn small(size: u64) -> Result<Self, String> {
+    /// Writable anonymous memory, with the `mmap` flags `flags` too.
+    fn new(size: u64, flags: c_int) -> Result<Self, String> {
         let size = size as usize;
-        let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let (prot, flags) = (PROT_READ | PROT_WRITE, flags | MAP_PRIVATE | MAP_ANONYMOUS);
         // SAFETY: A new anonymous mapping aliases nothing.
         let address = unsafe { mmap(ptr::null_mut(), size, prot, flags, -1, 0) };
         if address.addr() == usize::MAX {
             return Err(format!("mmap: {}", io::Error::last_os_error()));
         }
-        let memory = Self { address, size };
+        Ok(Self { address, size })
+    }
+
+    /// Memory of 4 KiB pages: no transparent huge pages.
+    fn small(size: u64) -> Result<Self, String> {
+        let memory = Self::new(size, 0)?;
         // SAFETY: The range is the mapping's.
         if unsafe { madvise(memory.address, memory.size, MADV_NOHUGEPAGE) } != 0 {
             return Err(format!("madvise: {}", io::Error::last_os_error()));
         }
         Ok(memory)
+    }
+
+    /// Memory of 2 MiB huge pages, from the ones that `tests/check.sh` reserves.
+    fn huge(size: u64) -> Result<Self, String> {
+        Self::new(size, MAP_HUGETLB)
     }
 
     fn address(&self) -> u64 {
@@ -131,10 +142,38 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
         return Err(format!("mapped with a deposit: {:?}", pool(file)?));
     }
     // The teardown unmaps the memory, so hv deletes the partition, and withdraws every frame.
-    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
+    deleted(file, id)
+}
+
+/// Deletes `partition`, and checks that hv has no partition and no pool frame left.
+fn deleted(file: &File, partition: u64) -> Outcome {
+    delete(file, partition).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
     let stats = stats(file)?;
     if (stats.partitions, stats.pool_frames) != (0, 0) {
         return Err(format!("after the teardown: {stats:?}"));
     }
     Ok(())
+}
+
+/// Huge pages map as large pages, which take no table, where the guest range is 2 MiB-aligned
+/// too; elsewhere they map 4 KiB at a time.
+pub(crate) fn large_pages(file: &File) -> Outcome {
+    let id = create(file)?;
+    let (low, high) = (Memory::huge(4 * MIB)?, Memory::huge(4 * MIB)?);
+    let free = DEPOSIT_PAGES - PARTITION_FRAMES;
+    let (result, _) = map(file, id, 4 * MIB, low.address(), 4 * MIB);
+    result.map_err(|e| format!("MAP_GPA of huge pages: {e}"))?;
+    if pool(file)? != (DEPOSIT_PAGES, free) {
+        return Err(format!("large pages took tables: {:?}", pool(file)?));
+    }
+    // From 4 KiB into a huge page: its first 2 MiB guest chunk maps 4 KiB pages, with a table, and
+    // its second maps the next huge page as a large page.
+    let (address, size) = (high.address() + PAGE, 4 * MIB - PAGE);
+    let (result, _) = map(file, id, 8 * MIB + PAGE, address, size);
+    result.map_err(|e| format!("MAP_GPA of a huge page's end: {e}"))?;
+    if pool(file)? != (DEPOSIT_PAGES, free - TABLE_FRAMES) {
+        return Err(format!("mixed pages: {:?}", pool(file)?));
+    }
+    // The teardown unmaps the large pages whole, and the 4 KiB ones 4 KiB at a time.
+    deleted(file, id)
 }

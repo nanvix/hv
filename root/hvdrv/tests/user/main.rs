@@ -60,7 +60,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 12] = [
+const CASES: [Case; 13] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -69,6 +69,7 @@ const CASES: [Case; 12] = [
     ("deposits", partitions::deposits),
     ("partition-teardown", partitions::teardown),
     ("memory", memory::lifecycle),
+    ("memory-large-pages", memory::large_pages),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
