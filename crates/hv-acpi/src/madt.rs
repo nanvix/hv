@@ -1,12 +1,12 @@
-//! The Multiple APIC Description Table (ACPI 6.5 §5.2.12): the processors' local APICs and the I/O
-//! APICs.
+//! The Multiple APIC Description Table (ACPI 6.5 §5.2.12): the processors' local APICs, the I/O
+//! APICs, and how legacy interrupts and NMIs are wired.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
 use crate::Error;
-use crate::bytes::{read_u32, read_u64};
+use crate::bytes::{read_u16, read_u32, read_u64};
 use crate::entries::{self, Entries, EntryKind};
 use crate::sdt::{self, SdtHeader};
 use vstd::prelude::*;
@@ -90,17 +90,25 @@ impl<'a> Madt<'a> {
     }
 }
 
-/// An interrupt controller structure (ACPI 6.5 §5.2.12.2 to §5.2.12.12).
+/// An interrupt controller structure (ACPI 6.5 §5.2.12.2 to §5.2.12.13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MadtEntry {
     /// Type 0.
     LocalApic { processor_uid: u32, apic_id: u8, flags: u32 },
     /// Type 1.
     IoApic { id: u8, address: u32, gsi_base: u32 },
+    /// Type 2: ISA interrupt `source` is wired to `gsi`.
+    InterruptSourceOverride { bus: u8, source: u8, gsi: u32, inti_flags: u16 },
+    /// Type 3.
+    NmiSource { inti_flags: u16, gsi: u32 },
+    /// Type 4: the NMI arrives on `lint` of the processor with this UID, or of all of them (0xff).
+    LocalApicNmi { processor_uid: u32, inti_flags: u16, lint: u8 },
     /// Type 5: the 64-bit local APIC address that replaces the table's 32-bit one.
     LocalApicAddressOverride { local_apic_address: u64 },
     /// Type 9.
     LocalX2Apic { x2apic_id: u32, flags: u32, processor_uid: u32 },
+    /// Type 0xa: like `LocalApicNmi`, with a 32-bit UID (0xffff_ffff: all processors).
+    LocalX2ApicNmi { inti_flags: u16, processor_uid: u32, lint: u8 },
     /// A structure that hv doesn't interpret.
     Other { kind: u8 },
 }
@@ -117,8 +125,12 @@ fn min_len(kind: u8) -> (r: usize)
     match kind {
         0 => 8,
         1 => 12,
+        2 => 10,
+        3 => 8,
+        4 => 6,
         5 => 12,
         9 => 16,
+        10 => 12,
         _ => 2,
     }
 }
@@ -159,11 +171,28 @@ impl<'a> EntryKind<'a> for MadtKind {
                 address: read_u32(t, s + 4),
                 gsi_base: read_u32(t, s + 8),
             },
+            2 => MadtEntry::InterruptSourceOverride {
+                bus: t[s + 2],
+                source: t[s + 3],
+                gsi: read_u32(t, s + 4),
+                inti_flags: read_u16(t, s + 8),
+            },
+            3 => MadtEntry::NmiSource { inti_flags: read_u16(t, s + 2), gsi: read_u32(t, s + 4) },
+            4 => MadtEntry::LocalApicNmi {
+                processor_uid: t[s + 2] as u32,
+                inti_flags: read_u16(t, s + 3),
+                lint: t[s + 5],
+            },
             5 => MadtEntry::LocalApicAddressOverride { local_apic_address: read_u64(t, s + 4) },
             9 => MadtEntry::LocalX2Apic {
                 x2apic_id: read_u32(t, s + 4),
                 flags: read_u32(t, s + 8),
                 processor_uid: read_u32(t, s + 12),
+            },
+            10 => MadtEntry::LocalX2ApicNmi {
+                inti_flags: read_u16(t, s + 2),
+                processor_uid: read_u32(t, s + 4),
+                lint: t[s + 8],
             },
             kind => MadtEntry::Other { kind },
         }
