@@ -95,7 +95,9 @@ fn parses_and_loads_a_static_image() {
 fn sorts_segments_and_skips_the_rest() {
     let note = Header(4, R, 0, b"note", 4);
     let empty = load(RW, BASE + 0x9000, b"", 0);
-    let segments = parse(&[SEGMENTS[2], note, empty, SEGMENTS[0]]).unwrap();
+    // Empty, so its address is never checked.
+    let unaligned_empty = load(RW, BASE + 0xa008, b"", 0);
+    let segments = parse(&[SEGMENTS[2], note, empty, unaligned_empty, SEGMENTS[0]]).unwrap();
     let starts: Vec<_> = segments.iter().map(|s| s.virt.start).collect();
     assert_eq!(starts, [BASE, BASE + 0x3000]);
 }
@@ -151,8 +153,17 @@ fn rejects_malformed_segments() {
 #[test]
 fn rejects_entry_points_outside_the_code() {
     let error = Error("the entry point lies outside the executable segments");
-    for entry in [BASE + 0x1000, BASE + 0x2000, BASE - 1] {
+    // The text segment holds 16 bytes of code: its end and the rest of its page are padding.
+    for entry in [
+        BASE + 16,
+        BASE + 0x800,
+        BASE + 0x1000,
+        BASE + 0x2000,
+        BASE - 1,
+    ] {
         let file = elf(ET_EXEC, entry, &SEGMENTS);
         assert_eq!(Image::parse(&file).unwrap_err(), error, "{entry:#x}");
     }
+    let file = elf(ET_EXEC, BASE + 15, &SEGMENTS);
+    assert_eq!(Image::parse(&file).unwrap().entry(), BASE + 15);
 }
