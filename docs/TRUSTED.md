@@ -98,7 +98,7 @@ check.
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
 | `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
 | `hv_intrinsics::cpu::wbinvd` | `crates/hv-intrinsics/src/cpu.rs` | Executes `wbinvd` | The root's WBINVD and INVD exits (`hv/src/root/platform.rs`); no scenario runs it yet |
-| `hv_intrinsics::cpu::xsetbv` | `crates/hv-intrinsics/src/cpu.rs` | Executes `xsetbv` with ECX = 0 | The root's XSETBV exits, with the values that the root's policy accepts (`hv/src/root/platform.rs`); no scenario runs it yet |
+| `hv_intrinsics::cpu::xsetbv` | `crates/hv-intrinsics/src/cpu.rs` | Executes `xsetbv` with ECX = 0 | The root's XSETBV exits, with the values that the root's policy accepts (`hv/src/root/platform.rs`); root-smoke's root loads XCR0 with x87 and SSE state through it |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
