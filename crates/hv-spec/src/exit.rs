@@ -29,8 +29,23 @@ pub struct ExitInfo {
     pub qualification: nat,
     pub instruction_length: nat,
     pub instruction_info: nat,
-    /// For exits on exceptions and interrupts, what was being delivered.
+    /// For an exit on an exception or an interrupt, which one it is (the VM-exit interruption
+    /// information), and the exception's error code, if it has one.
     pub interruption_info: nat,
+    pub interruption_error_code: nat,
+    /// For an exit during the delivery of an event, that event and its error code (the
+    /// IDT-vectoring information). hv reflects an exception that interrupted a delivery as the
+    /// processor would combine the two: an exception during a double fault's delivery combines into
+    /// a triple fault, which hv reports as `Exit::TripleFault`.
+    pub idt_vectoring_info: nat,
+    pub idt_vectoring_error_code: nat,
+    /// For an EPT violation, the guest-physical address that the access used, whose frame is
+    /// `Exit::Mmio`'s `gfn`. The exit message carries it, byte offset included.
+    pub guest_physical_address: nat,
+    /// For an EPT violation, the guest-linear address that the access used, when the
+    /// qualification says that it's valid. The exit message carries it, so that the VMM walks the
+    /// child's page tables from it.
+    pub guest_linear_address: nat,
 }
 
 /// A VM exit of the VP that a CPU runs. A triple fault of the root, or an INIT at its bootstrap
@@ -53,9 +68,11 @@ pub enum Exit {
     /// that nested VMX forces (hv resumes the root halted, and hides MONITOR and MWAIT), plus PAUSE
     /// and WBINVD where enabled.
     RootIntercept,
-    /// Any other exit that hv handles itself, at the root or a child: MONITOR, MWAIT, and GETSEC,
-    /// which CPUID hides, so they get #UD; INVD; PAUSE; and the exceptions that hv intercepts and
-    /// reflects (#AC and #DB, against the benign-exception denial of service, and #MC).
+    /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
+    /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
+    /// WBINVD, and PAUSE (the root's are `RootIntercept`). At the root or a child: the exceptions
+    /// that hv intercepts and reflects (#AC and #DB, against the benign-exception denial of
+    /// service, and #MC).
     Local,
     /// INIT, at a root VP other than root VP 0, which runs on the bootstrap processor (§4.2). INIT
     /// and SIPI are hv-level signals on every platform: hv delivers them when it emulates the
@@ -74,8 +91,9 @@ pub enum Exit {
     Nmi,
     /// A child's triple fault, reported to the VMM.
     TripleFault,
-    /// Port I/O, forwarded to the VMM.
-    PortIo,
+    /// Port I/O, forwarded to the VMM with the instruction bytes that hv fetched through the guest
+    /// page-table walker for a string instruction (INS, OUTS), as for MMIO; empty for the others.
+    PortIo { insn: Seq<u8> },
     /// An access to a guest frame that the child's address space doesn't translate with the
     /// rights the access needs (MMIO), forwarded with the instruction bytes that hv fetched
     /// through the guest page-table walker.
@@ -104,12 +122,22 @@ pub enum Exit {
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
-/// the VP's own state, and its partition's MSR policy only (T6). For a VMX instruction, and for the
+/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
+/// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
+/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, and for the
 /// root's VMCALL outside CPL 0, it injects #UD. root-vmx and world-switch define it against
 /// hv-hwspec.
 #[verifier::opaque]
-pub open spec fn handled_effect(exit: Exit, info: ExitInfo, regs: Regs, policy: Policy) -> Regs {
-    arbitrary::<spec_fn(Exit, ExitInfo, Regs, Policy) -> Regs>()(exit, info, regs, policy)
+pub open spec fn handled_effect(
+    exit: Exit,
+    info: ExitInfo,
+    regs: Regs,
+    cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
+    policy: Policy,
+) -> Regs {
+    arbitrary::<
+        spec_fn(Exit, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat), Policy) -> Regs,
+    >()(exit, info, regs, cpuid, policy)
 }
 
 /// The hypervisor CPUID range, 0x4000_0000 to 0x4FFF_FFFF, which holds hv's discovery leaves.
@@ -277,11 +305,17 @@ pub open spec fn injected(regs: Regs, e: Event) -> Regs {
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its
-/// outcome (`abi::dispatch_return`). The exit message, from `exit` and what the VMCS reports about
-/// it, `info`, may carry the child VP's state, since the root is the VMM (§4.3, §4.6); it goes to
-/// the run page, root memory, which the model leaves out.
+/// outcome (`abi::dispatch_return`). The exit message of child VP `vp`, from `exit` and what the
+/// VMCS reports about it, `info`, names the VP and may carry its state `child`, since the root is
+/// the VMM (§4.3, §4.6); it goes to the run page, root memory, which the model leaves out.
 #[verifier::opaque]
-pub open spec fn dispatch_return(root: Regs, exit: Exit, info: ExitInfo, child: Regs) -> Regs {
+pub open spec fn dispatch_return(
+    root: Regs,
+    vp: VpRef,
+    exit: Exit,
+    info: ExitInfo,
+    child: Regs,
+) -> Regs {
     crate::abi::dispatch_return(root, exit)
 }
 
@@ -339,7 +373,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         Exit::ExternalInterrupt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Nmi => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::TripleFault => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
-        Exit::PortIo => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::PortIo { insn: _ } => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Vmcall => if v.partition == ROOT {
             crate::hypercall::cpl(pre.vp(v).regs) != 0 && post == handled(pre, v, exit, info)
         } else {
@@ -355,7 +389,13 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
 /// hv handles an exit of VP `v`, which keeps running: only `v`'s own state changes.
 pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> State {
     let policy = s.partitions[v.partition].policy;
-    s.with_vp(v, Vp { regs: handled_effect(exit, info, s.vp(v).regs, policy), ..s.vp(v) })
+    let regs = handled_effect(exit, info, s.vp(v).regs, cpuid_view(s, v), policy);
+    s.with_vp(v, Vp { regs, ..s.vp(v) })
+}
+
+/// What CPUID reports to VP `v` in `s`, by leaf and subleaf (`cpuid_result`).
+pub open spec fn cpuid_view(s: State, v: VpRef) -> spec_fn(nat, nat) -> (nat, nat, nat, nat) {
+    |leaf: nat, subleaf: nat| cpuid_result(s, v, leaf, subleaf)
 }
 
 /// A VP's state once hv has completed its HLT: RIP past the instruction, whose length `info`
@@ -386,7 +426,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
-        Vp { regs: dispatch_return(s.vp(r).regs, exit, info, regs), ..s.vp(r) },
+        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
