@@ -89,6 +89,11 @@ The installers also run on their own: `tools\install-verus.ps1` (Verus and verus
 `tools\install-qemu.ps1` (7-Zip and QEMU). Both take `-ToolsRoot` and `-DownloadDir`, to install
 into another directory, and `-Force`, to replace an invalid install. A valid install is never touched.
 
+Another tools root has to be named everywhere: `setup-windows.ps1 -ToolsRoot <root>`, and
+`Get-HvToolDir <tool> -ToolsRoot <root>`. `cargo xtask` doesn't take a root, but a directory per
+tool: `HV_VERUS_DIR` (`<root>\verus\<version>\verus-x86-win`), `HV_VERUSFMT_DIR`
+(`<root>\verusfmt\<version>`), and `HV_QEMU_DIR` (`<root>\qemu\<version>`).
+
 QEMU is pinned to 11.2.0-rc0 (installer `20261201`, version 11.1.90), because 11.1.0 can't give a
 guest VMX under WHPX. That installer lacks a few files: `SDL2.dll` (its replacement needs a missing
 `SDL3.dll`), the OpenSSL 3 DLLs, and `share\edk2-i386-vars.fd`. So `install-qemu.ps1` also installs
@@ -114,5 +119,7 @@ installer ships, pinning it drops the fallback.
 - **Docker checks fail:** start Docker Desktop, switch it to Linux containers, and allow privileged
   containers. The loop-device check installs `util-linux-core` in its throwaway container, so it
   needs network access.
-- **QEMU 11.1.0:** under WHPX it hangs with `-cpu host`; it runs only with `-cpu host,-vmx`, which
-  hides VMX from the guest.
+- **QEMU 11.1.0:** with `-cpu host`, OVMF hangs under WHPX: 11.1.0 has it write
+  IA32_FEATURE_CONTROL, which Hyper-V has already locked ([nested-probe.md](nested-probe.md),
+  finding 1). Only `-cpu host,-vmx` boots, and it hides VMX from the guest's CPUID, which is why the
+  pin is 11.2.0-rc0.
