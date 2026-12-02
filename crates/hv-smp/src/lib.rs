@@ -10,3 +10,4 @@
 #![no_std]
 
 pub mod lock;
+pub mod x2apic;
