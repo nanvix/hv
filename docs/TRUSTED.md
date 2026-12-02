@@ -51,6 +51,7 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review, and `hvloader-core`'s host tests |
 
 ### Output-only console drivers
 

@@ -74,7 +74,7 @@ flowchart TB
 
 | Component | Responsibility | Crates |
 |---|---|---|
-| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader` |
+| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, composition of the components below | `hv` |
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
