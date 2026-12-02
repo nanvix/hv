@@ -173,6 +173,8 @@ pub enum Missing {
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
     pub(crate) pschange_mc_no: bool,
+    /// Another hypervisor runs hv, as CPUID.01H:ECX[31] reports (`spec::hypervisor`).
+    pub(crate) hypervisor: bool,
 }
 
 impl Caps {
@@ -263,7 +265,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
         r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
-            == spec::pschange_mc_no(*raw),
+            == spec::pschange_mc_no(*raw) && caps.spec_hypervisor() == spec::hypervisor(*raw),
 {
     let vmx = vmx_caps(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
@@ -301,6 +303,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         Caps {
             vmx,
             pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
+            hypervisor: bit(raw.cpuid_1_ecx as u64, 31),
         },
     )
 }
