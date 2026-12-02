@@ -1,13 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the VP directory for host tests: the phase of each slot that holds a child, and the
-//! VPs, by partition and index, with their run pages, the pool frames of their records, and their
-//! registers; the VP that the lock holder holds; and the host's TSC.
+//! A double of the VP directory for host tests: the phase and TSC offset of each slot that holds a
+//! child, and the VPs, by partition and index, with their run pages, the pool frames of their
+//! records, their registers, and whether they're active; the VP that the lock holder holds; and
+//! the host's TSC.
 
 extern crate std;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use super::*;
@@ -30,16 +31,22 @@ pub struct Directory {
     pub running: BTreeMap<(u16, u32), u32>,
     /// The registers that the VPs' records hold, by name; the others read as their reset values.
     pub regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
+    /// The VPs that aren't active, such as halted ones.
+    pub halted: BTreeSet<(u16, u32)>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
     /// The host's TSC.
     pub tsc: u64,
+    /// The children's TSC offsets.
+    pub tsc_offsets: BTreeMap<u16, u64>,
 }
 
 /// RIP's register name (hv-abi's `RegisterName::RIP`).
 pub const RIP: u32 = 0x0002_0010;
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
+/// A value that the double's registers never hold.
+pub const INVALID: u128 = u128::MAX;
 
 /// What register `name` reads as in the power-up state, for the double: RIP and RFLAGS have their
 /// architectural values, and the others are zero.
@@ -54,6 +61,7 @@ pub fn reset_value(name: u32) -> u128 {
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
+        self.tsc_offsets.insert(p, 0);
     }
 
     fn finalize(&mut self, p: u16) {
@@ -144,5 +152,27 @@ impl Vps for Directory {
 
     fn tsc(&self) -> u64 {
         self.tsc
+    }
+
+    fn set_tsc_offset(&mut self, p: u16, offset: u64) {
+        assert!(self.phases.contains_key(&p));
+        self.tsc_offsets.insert(p, offset);
+    }
+
+    fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {
+        assert!(self.exists(p, i));
+        value != INVALID
+    }
+
+    fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
+        assert!(self.exists(p, i) && name != TSC && value != INVALID);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        self.regs.entry((p, i)).or_default().insert(name, value);
+    }
+
+    fn activate(&mut self, p: u16, i: u32) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        self.halted.remove(&(p, i));
     }
 }

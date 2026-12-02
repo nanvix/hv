@@ -388,6 +388,7 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
+        after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         retabled(
             before.frames@,

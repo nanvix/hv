@@ -104,8 +104,16 @@ pub open spec fn map_refused(
     }
 }
 
+/// The TSC offset of a child whose VMM set `tsc_offset`, if it did: 0 until then.
+pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
+    match tsc_offset {
+        Some(value) => value,
+        None => 0,
+    }
+}
+
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed.
+/// changed but `p`'s TSC offset.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -118,6 +126,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -170,9 +179,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
     /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
     /// children are the partitions with generations, and only the pending invalidation is pending
-    /// in the protocol. The VP directory holds the children's phases, and only children have VPs,
-    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
-    /// don't take the lock, are invisible from inside it.
+    /// in the protocol. The VP directory holds the children's phases and TSC offsets, and only
+    /// children have VPs, whose records hold metadata. Every VP is idle in the lock holder's view:
+    /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the
+    /// lock holder holds no VP.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -202,6 +212,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             #![trigger self.vps.vps(p)[i]]
             self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
         &&& self.vps.held() is None
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.tsc_offset(p)]
+            self.live(p) ==> self.vps.tsc_offset(p) == tsc_offset_of(self.child(p).tsc_offset)
     }
 
     /// The phase of the child in slot `p`, if there's one.

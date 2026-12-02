@@ -22,7 +22,7 @@ use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, Event, Phase, RunState, Vp};
+use hv_spec::state::{Activity, CpuidKey, Event, Phase, RunState, Vp};
 use vstd::prelude::*;
 
 use super::NoMemory;
@@ -62,12 +62,21 @@ pub trait Vps: Sized {
     /// The VP that the lock holder holds, if any: no dispatch runs it until `release`.
     spec fn held(&self) -> Option<VpRef>;
 
+    /// The TSC offset of the child in slot `p`, which its VPs' dispatches load without the lock:
+    /// what the VPs read as their TSC, less the host's.
+    spec fn tsc_offset(&self, p: nat) -> u64;
+
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
 
     /// What register `name` reads as while a VP's state doesn't hold it: its value in the
     /// power-up state, in the TLFS format (hv-abi's `reset_value`).
     spec fn reset_value(name: nat) -> int;
+
+    /// Whether register `name` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
+    /// `value_valid`): it sets no reserved bit, and only features that the table reports. A
+    /// register's validity doesn't depend on the others, which DispatchVp checks together.
+    spec fn value_valid(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, name: nat, value: int) -> bool;
 
     spec fn wf(&self) -> bool;
 
@@ -84,6 +93,9 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            final(self).tsc_offset(p as nat) == 0,
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
     ;
 
     /// The setup of child `p` ends: its VPs can run.
@@ -98,6 +110,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -113,6 +126,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
     ;
 
     /// Whether child `p` has no VPs.
@@ -165,6 +179,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
@@ -213,6 +228,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
@@ -253,6 +269,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             match r {
                 Ok(()) => {
                     let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
@@ -285,6 +302,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
@@ -309,6 +327,85 @@ pub trait Vps: Sized {
 
     /// The host's TSC, now.
     fn tsc(&self) -> u64;
+
+    /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
+    fn set_tsc_offset(&mut self, p: u16, offset: u64)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) is Some,
+        ensures
+            final(self).wf(),
+            final(self).tsc_offset(p as nat) == offset,
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Whether register `name` of VP `i` of child `p` may hold `value`.
+    fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            Self::known(name as nat),
+        ensures
+            ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
+    ;
+
+    /// Sets register `name`, which isn't the TSC, of VP `i` of child `p`, which is still, to
+    /// `value`, which it may hold.
+    fn set(&mut self, p: u16, i: u32, name: u32, value: u128)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            Self::known(name as nat),
+            name != TSC,
+            Self::value_valid(old(self).vps(p as nat)[i as nat].cpuid, name as nat, value as int),
+        ensures
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { regs: vp.regs.insert(name as nat, value as int), ..vp },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Makes VP `i` of child `p`, which is still, active, as writing its internal activity state
+    /// does: a halted VP or one that waits for a SIPI runs from where it is.
+    fn activate(&mut self, p: u16, i: u32)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+        ensures
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { activity: Activity::Active, ..vp },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).held() == old(self).held(),
+    ;
 }
 
 } // verus!
