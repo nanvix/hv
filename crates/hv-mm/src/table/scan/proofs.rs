@@ -1,16 +1,42 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Why the scan's runs are exactly an owner's frames.
+//! Why the scan's runs are exactly an owner's frames, and its counts their number.
 
 use hv_spec::prim::Frame;
 use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
-use super::spec::{covers, sorted};
+use super::spec::{count, covers, sorted};
 use crate::table::build::Range;
 
 verus! {
+
+/// Frames `start..end` all have owner `v`: counting up to `end` the frames that `st` owns adds
+/// all of them if `v` is `st`, and none otherwise.
+pub(super) proof fn lemma_count_run(
+    m: Map<Frame, FrameState>,
+    st: FrameState,
+    v: FrameState,
+    start: nat,
+    end: nat,
+)
+    requires
+        start <= end,
+        forall|f: nat| start <= f < end ==> #[trigger] m[f] == v,
+    ensures
+        count(m, st, end) == count(m, st, start) + if v == st {
+            (end - start) as nat
+        } else {
+            0
+        },
+    decreases end - start,
+{
+    if start < end {
+        lemma_count_run(m, st, v, start, (end - 1) as nat);
+        assert(m[(end - 1) as nat] == v);
+    }
+}
 
 /// One step of the scan: `run` starts where the runs so far end, and its frames all have the owner
 /// of its first frame. Adding it when that owner is `owner` keeps the runs sorted, and exactly
