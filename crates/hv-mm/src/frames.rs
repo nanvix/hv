@@ -124,10 +124,13 @@ impl Frames {
             final(self).wf(),
             final(self).capacity() == old(self).capacity(),
             spec::stable(old(self)@, final(self)@),
-            spec::deposited(old(self)@, final(self)@, frame as nat, result),
+            spec::deposited(old(self)@, final(self)@, frame as nat, old(self).capacity(), result),
     {
         if !self.table.has(frame, Owner::Root) {
             return Err(Error::Invalid);
+        }
+        proof {
+            proofs::lemma_pool_conserved(*self);
         }
         if self.top + self.used == self.free.len() {
             return Err(Error::InsufficientMemory);

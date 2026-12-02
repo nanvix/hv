@@ -81,16 +81,17 @@ pub proof fn lemma_unshare(
 }
 
 /// Depositing implements the frame change of a deposit rep. A deposit fails with `Invalid` only
-/// when the rep isn't valid, and with `InsufficientMemory` only on a root frame, which hv-spec
-/// allows for a valid deposit rep.
+/// when the rep isn't valid, and with `InsufficientMemory` only on a root frame when the pool
+/// holds `capacity` frames: for lack of memory, which hv-spec allows for a valid deposit rep.
 pub proof fn lemma_deposit(
     s: State,
     f: Frame,
+    capacity: nat,
     after: Map<Frame, FrameState>,
     result: Result<(), Error>,
 )
     requires
-        deposited(s.frames, after, f, result),
+        deposited(s.frames, after, f, capacity, result),
     ensures
         result is Ok ==> after == memory::deposit(s, f).frames,
         result is Err ==> after == s.frames,
