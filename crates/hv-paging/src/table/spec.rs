@@ -34,6 +34,16 @@ pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A)
     &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
 }
 
+/// Whether `leaf` is a page that a table whose pages lie at levels up to `max_leaf` and below
+/// `max_phys` can hold: at such a level, aligned to its size, below `max_phys`, and with valid
+/// attributes.
+pub open spec fn page_ok<F: Format>(leaf: Leaf<F::Attrs>, max_leaf: nat, max_phys: u64) -> bool {
+    &&& 1 <= leaf.level <= max_leaf
+    &&& leaf.addr as nat % page_size(leaf.level as nat) == 0
+    &&& leaf.addr + page_size(leaf.level as nat) <= max_phys
+    &&& F::attrs_wf(leaf.attrs)
+}
+
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
     F::interp(entry, level) is Absent && F::wf(entry, level)

@@ -33,6 +33,38 @@ flowchart LR
 - **A child** sees the guest-physical layout its VMM chose, backed by root RAM.
 - **Devices** are in the root's VT-d identity domain. Children have no device domains until device assignment.
 
+## hv's page tables
+
+hv builds its own 4-level tables at boot with `hv_paging::hv::build`, from a layout that it derives from the
+validated BootInfo and the linker's symbols:
+
+| Part | Where | Mapping |
+|---|---|---|
+| Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global |
+| Other segments | Fixed addresses, such as the AP trampoline at its identity address, and stacks between unmapped guard pages | As each segment says |
+| Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM without the image's frames, and the MMIO that hv drives | R W, not executable, not global; WB for RAM, UC for MMIO |
+
+Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
+direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
+go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
+and entry 3 UC.
+
+What's verified:
+- `check` accepts exactly the layouts that `build` can map: aligned segments in one half of the canonical
+  addresses, outside the direct map, that don't overlap, with frames below MAXPHYADDR; and sorted, disjoint
+  ranges below MAXPHYADDR and the direct map's end. hv isn't verified, so `build` checks its layout itself.
+- `build` returns tables whose view maps exactly the layout (`hv::spec::maps`), in frames that a verified
+  allocator hands out from an arena that hv sets aside at boot (`hv::frames_needed` sizes it; tested).
+- For any physical memory that holds the tables, hv-hwspec's walk of them, in 4-level paging with NXE, finds
+  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So every translation is
+  supervisor-only, none is both writable and executable, and only hv's code is executable
+  (`lemma_protections`).
+- The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
+  pointers ([trusted base](../TRUSTED.md)).
+
+Whether `check` should also reject a frame of the code that's writable through another mapping is open
+(`hv-early`).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
