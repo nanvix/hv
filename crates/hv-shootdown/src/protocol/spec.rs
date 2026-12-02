@@ -96,10 +96,10 @@ impl Local {
 }
 
 impl Op {
-    /// The generation of the unmap in progress.
+    /// The partition's generation, while it's live or in an unmap.
     pub open spec fn generation(self) -> nat {
         match self {
-            Op::Issued { generation } => generation,
+            Op::Live { generation } => generation,
             Op::Unmap { generation, .. } => generation,
             _ => 0,
         }
@@ -123,14 +123,10 @@ impl Op {
         }
     }
 
-    /// Whether the generation of the unmap in progress is in order with its partition's, `g`,
-    /// and with the last one issued, `last`.
-    pub open spec fn ok(self, g: nat, last: nat) -> bool {
-        match self {
-            Op::Issued { generation } => g < generation <= last,
-            Op::Unmap { generation, .. } => generation == g,
-            _ => true,
-        }
+    /// Whether the operation holds the partition's generation, `g`, while the partition is live
+    /// or in an unmap.
+    pub open spec fn ok(self, g: nat) -> bool {
+        (self is Live || self is Unmap) ==> self.generation() == g
     }
 }
 
