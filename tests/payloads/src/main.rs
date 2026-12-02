@@ -1,0 +1,90 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
+//! sections 4.3 and 8.2).
+//!
+//! The same image boots natively, through its PVH note (QEMU's `-kernel`), and as hv's root. Its
+//! command line says where it runs, which sets what each test expects, and picks the console
+//! (`cmdline`). The payload reports every check on the console, and ends the run through QEMU's
+//! isa-debug-exit device (`exit`).
+
+#![no_std]
+#![no_main]
+
+mod acpi;
+mod apic;
+mod boot;
+mod cases;
+mod catch;
+mod chain;
+mod cmdline;
+mod console;
+mod exit;
+mod harness;
+mod idt;
+mod nmi;
+mod smp;
+mod time;
+mod x86;
+
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::panic::PanicInfo;
+
+use crate::cmdline::Options;
+use crate::console::println;
+use crate::harness::Harness;
+
+/// The boot information, which the APs share with the BSP.
+struct Boot(UnsafeCell<MaybeUninit<boot::Info>>);
+
+// SAFETY: `start` writes the boot information once, before any AP starts, and nothing writes it
+// afterwards.
+unsafe impl Sync for Boot {}
+
+static BOOT: Boot = Boot(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
+/// protocol and the address of its boot information.
+extern "C" fn start(protocol: u32, info: usize) -> ! {
+    idt::init();
+    let setup = boot::Info::parse(protocol, info)
+        .and_then(|boot| Ok((Options::parse(boot.cmdline)?, boot)));
+    console::init(
+        setup
+            .as_ref()
+            .map_or(console::DEFAULT, |(options, _)| options.console),
+    );
+    let (options, boot) = setup
+        .and_then(|setup| apic::init().map(|()| setup))
+        .unwrap_or_else(|error| {
+            println!("payloads: {error}");
+            exit::exit(false)
+        });
+    // SAFETY: the BSP enters `start` once, and no AP runs yet.
+    let boot: &'static boot::Info = unsafe { (*BOOT.0.get()).write(boot) };
+    println!(
+        "payloads: booted through {} at {:#x}, env {}",
+        boot.protocol,
+        boot::image_base(),
+        options.env
+    );
+    if options.chain && boot.protocol == boot::Protocol::Pvh {
+        println!("payloads: {}", chain::boot(boot));
+        exit::exit(false)
+    }
+    let mut harness = Harness::new(options.env, boot, apic::id(), true);
+    for cases in cases::BSP {
+        harness.run(cases);
+    }
+    let passed = harness.summary().report();
+    println!("payloads: {}", if passed { "passed" } else { "failed" });
+    exit::exit(passed)
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    println!("payloads: {info}");
+    exit::exit(false)
+}
