@@ -11,7 +11,8 @@ mod vp;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
+use std::slice;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -105,6 +106,21 @@ impl FakeHv {
         let state = self.state();
         let vp = &state.partitions[&partition].vps[&vp];
         vp.registers.get(&name).copied().unwrap_or(0)
+    }
+
+    /// Reads the partition's memory at `gpa` into `buffer`, through the mapping that covers it.
+    pub fn read_guest(&self, partition: u64, gpa: u64, buffer: &mut [u8]) {
+        let state = self.state();
+        let end = gpa + buffer.len() as u64;
+        let mappings = &state.partitions[&partition].mappings;
+        let mapping = (mappings
+            .iter()
+            .find(|m| m.gpa <= gpa && end <= m.gpa + m.size))
+        .expect("no mapping covers the range");
+        let address =
+            ptr::with_exposed_provenance((mapping.user_address + gpa - mapping.gpa) as usize);
+        // SAFETY: libhv's callers keep the memory that they map valid while it's mapped.
+        buffer.copy_from_slice(unsafe { slice::from_raw_parts(address, buffer.len()) });
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
