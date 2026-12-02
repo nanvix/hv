@@ -83,6 +83,9 @@ the regions, and `linux::overlay` gives a range one type over the others.
   (`e820::write_zeropage` and `e820::write_ext`).
 - The root needs RAM below 1 MiB outside hv's AP trampoline: Linux allocates its real-mode trampoline there, and it
   panics without one. hv doesn't check this yet (*glue*).
+- The root reads the top 1 KiB of the 640 KiB of base memory, `0x9FC00` to `0xA0000`, whatever the map says:
+  Linux looks for an MP table there. hvloader keeps hv's AP trampoline below `0x9F000`, so those bytes are never
+  hv's, which the root's EPT doesn't map.
 
 ## The boot parameters
 
@@ -110,7 +113,11 @@ refuses the line when:
 
 - with hv's parameters, it's longer than `cmdline_size` (`TooLong`);
 - it holds a NUL (`Nul`), which would end it early;
-- it holds a `--` token (`InitArgs`): Linux hands everything after one to init.
+- it holds a `--` token, or a quoted one, `"--"`, which Linux's `next_arg` unquotes (`InitArgs`): Linux hands
+  everything after one to init. Tokens are separated by Linux's `isspace` characters, whose Latin-1 table
+  includes the no-break space, 0xa0;
+- it holds an odd number of double quotes (`Quote`): Linux would read everything after the unpaired one, hv's
+  parameters included, as one quoted value.
 
 Verus proves that `write` succeeds exactly when none of these applies, and that it then writes the line, hv's
 parameters, and the NUL, and leaves every other byte alone.

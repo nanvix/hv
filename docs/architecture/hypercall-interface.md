@@ -93,7 +93,8 @@ each rep covers a 2 MiB page instead of a 4 KiB one ([memory](memory.md#child-ra
 - Only the root partition may call hv, and hv checks the caller on every call.
 - Within the root, only the kernel may: a VMCALL from root user mode (CPL 3) gets #UD, so every hypercall goes
   through `hvdrv`.
-- `/dev/hv` is root-only, and each open file manages only the partitions it created.
+- `/dev/hv` is root-only, and each open file manages only the partitions it created. Root frames never come from
+  user space: `hvdrv` names them itself ([root-side software](root-software.md#the-devhv-interface)).
 - A child's VMCALL is forwarded to its VMM; OpenVMM's `hv1` emulator handles Hyper-V-style hypercalls.
 
 ## Calls and their guarantees
@@ -125,9 +126,13 @@ sequenceDiagram
   re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
   returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
   EPT and one IOTLB drain for deposits.
-- In v0, one lock serializes every partition and memory call. It covers the partition table, hv's pool, and the
-  root's EPT and VT-d domain, and a call holds it for a whole VMCALL execution, its shootdown and drain included.
-  Per-partition locks come later.
+- In v0, one lock, hv's lock, serializes every partition, memory, and VP call but `DispatchVp`. It covers the
+  partition table, hv's pool, the root's EPT and VT-d domain, and the VPs of partitions in setup, and a call holds
+  it for a whole VMCALL execution, its shootdown and drain included. `DispatchVp` takes no lock, so other CPUs keep
+  running child VPs while a call holds it. Once its partition is finalized, a call that needs a VP idle also holds
+  that VP while it works: it waits while a dispatch is still checking the VP, which is bounded, and fails with
+  `INVALID_VP_STATE` if the VP is running ([world switch](partitions-and-world-switch.md#vp-run-ownership)). Not
+  every VP call needs the VP idle: `AssertInterrupt` posts its event in any state. Per-partition locks come later.
 - Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: neither splits
   a 2 MiB large page, which is one whole mapping ([memory](memory.md#child-ram-pinning-and-mapping)), and unmapping
   only frees tables. Unmapping also skips pages that aren't mapped, so the root can always undo what it mapped.
@@ -230,7 +235,8 @@ specification that matches exactly what hv implements. Within it, hv follows the
 - **The TLFS's large-page flag** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses), on the map, unmap, and
   protect calls: a map call holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the
   flag a child's RAM would never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no
-  split and no memory.
+  split and no memory. On CPUs affected by iTLB multihit, hv backs a large page with 4 KiB entries
+  ([memory](memory.md#child-ram-pinning-and-mapping)): there, the flag saves reps, but not TLB reach.
 
 ## Open points
 

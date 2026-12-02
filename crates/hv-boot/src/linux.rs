@@ -16,6 +16,7 @@ pub mod entry;
 pub mod header;
 pub mod layout;
 pub mod memmap;
+pub mod overlay;
 pub mod params;
 pub mod place;
 pub mod screen;
