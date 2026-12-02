@@ -104,8 +104,10 @@ unmapping, or a mapping that runs out of pool frames, gives back the tables that
 space that maps nothing holds only its root table, which deleting the partition returns, and no call does more
 than a fixed amount of work. What's verified: the address space's view, guest frame to host frame and rights,
 changes exactly as each call says; no table but the root is ever empty between calls; and the pool's accounting
-changes only by the tables that come and go. No call invalidates what processors cache: the partition's
-generation and the shootdown do (below).
+changes only by the tables that come and go. Both forms of a large page translate every guest-physical address
+alike through hardware's walk, to the same host address with the same rights and memory type; only the size of
+what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what processors
+cache: the partition's generation and the shootdown do (below).
 
 ## The frame ownership table
 
