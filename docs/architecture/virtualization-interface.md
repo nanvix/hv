@@ -68,6 +68,9 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   root's idle loop spins through HLT exits, which only development and test runs see.
 - **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
   backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
+  Children never get the user-wait instructions: hv doesn't switch the register whose time limit ends their waits
+  and shows in their result (IA32_UMWAIT_CONTROL). A child's XSAVES and XRSTORS reach only its own state
+  components: hv switches IA32_XSS, which VM transitions don't, at every world switch.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
@@ -108,7 +111,11 @@ stateDiagram-v2
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
 - for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, RDPMC, and CR8
-  accesses). The backend fixes whether a block is a child's when it creates the block.
+  accesses);
+- for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
+  which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
+  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
+  whether a block is a child's when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
