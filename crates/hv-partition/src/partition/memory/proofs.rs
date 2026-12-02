@@ -4,7 +4,8 @@
 use hv_mm::frames::spec::moved;
 use hv_spec::hypercall::memory::proofs::lemma_large;
 use hv_spec::hypercall::memory::{
-    in_page, large_page, map, map_large, protect, protect_large, unmap,
+    frees, in_page, large_page, map, map_large, maps_any, protect, protect_large, unmap,
+    unmap_large,
 };
 use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
@@ -16,7 +17,7 @@ use vstd::prelude::*;
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::pool_moves;
 use super::*;
-use crate::ports::spec::{large_base, large_pages, pool_of, retabled};
+use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
 verus! {
 
@@ -697,6 +698,294 @@ pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: Root
         assert(pre.partitions.contains_key(q) <==> before.live(q));
     }
     assert(post.domains =~= pre.domains);
+}
+
+/// When no guest frame of the large page from `g` is mapped in child `p`'s address space, a
+/// large unmap there skips.
+pub(super) proof fn lemma_maps_none<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    t: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+)
+    requires
+        t.refines_reps(pre),
+        t.live(p),
+        !(exists|x: nat|
+            large_range(g).contains(x) && #[trigger] t.child(p).space.view().contains_key(x)),
+    ensures
+        !maps_any(pre, p, g),
+{
+    assert(pre.partitions[p] == t.child_view(p));
+    if maps_any(pre, p, g) {
+        let x = choose|x: Gfn| #[trigger] pre.aspace(p).contains_key(x) && in_page(g, x);
+        assert(large_range(g).contains(x));
+    }
+}
+
+/// What a large unmap in child `p` starts from: each of `p`'s translations is to a frame shared
+/// with `p`, `p`'s tables are its pool frames, and the large page from `g` on fits below 2^64.
+pub(super) proof fn lemma_unmap_facts<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    t: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+)
+    requires
+        t.refines_reps(pre),
+        inv(pre),
+        t.live(p),
+        g % LARGE_PAGE_FRAMES == 0,
+        g <= u64::MAX,
+    ensures
+        forall|x: nat|
+            #![trigger t.child(p).space.view().contains_key(x)]
+            t.child(p).space.view().contains_key(x) ==> t.frames@.contains_key(
+                t.child(p).space.view()[x].frame,
+            ) && t.frames@[t.child(p).space.view()[x].frame] == (FrameState::Shared { child: p }),
+        t.child(p).space.tables() <= pool_of(t.frames@, p),
+        g + LARGE_PAGE_FRAMES <= u64::MAX + 1,
+{
+    assert(pre.partitions[p] == t.child_view(p));
+    assert(pool_of(t.frames@, p) == t.metadata(p));
+    assert forall|x: nat|
+        #![trigger t.child(p).space.view().contains_key(x)]
+        t.child(p).space.view().contains_key(x) implies t.frames@.contains_key(
+        t.child(p).space.view()[x].frame,
+    ) && t.frames@[t.child(p).space.view()[x].frame] == (FrameState::Shared { child: p }) by {
+        assert(pre.aspace(p)[x] == t.child(p).space.view()[x]);
+    }
+    assert(g + 512 <= 0x1_0000_0000_0000_0000) by (nonlinear_arith)
+        requires
+            g % 512 == 0,
+            g <= 0xffff_ffff_ffff_ffff,
+    ;
+}
+
+/// Unmapping the large mapping from guest frame `g` of child `p`, whose first frame is `first`,
+/// leaves its 512 frames shared with `p`, below the frames' limit `limit`.
+pub(super) proof fn lemma_large_frames<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    before: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    first: Frame,
+    f1: Map<Frame, FrameState>,
+    t1: Set<Frame>,
+    limit: nat,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        before.child(p).space.large().contains(g),
+        before.child(p).space.view()[g].frame == first,
+        before.frames@.dom() == Set::range(0, limit),
+        t1 <= before.child(p).space.tables(),
+        retabled(before.frames@, f1, p, before.child(p).space.tables(), t1),
+    ensures
+        first + LARGE_PAGE_FRAMES <= limit,
+        forall|h: nat|
+            first <= h < first + LARGE_PAGE_FRAMES ==> #[trigger] f1.contains_key(h) && f1[h] == (
+            FrameState::Shared { child: p }),
+{
+    let a = pre.aspace(p);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(pool_of(before.frames@, p) == before.metadata(p));
+    assert(pre.is_child(p) && pre.partitions[p].large.contains(g));
+    lemma_large(a, g);
+    assert forall|h: nat| first <= h < first + LARGE_PAGE_FRAMES implies #[trigger] f1.contains_key(
+        h,
+    ) && f1[h] == (FrameState::Shared { child: p }) by {
+        let x = (g + (h - first)) as nat;
+        assert(in_page(g, x) && a.contains_key(x));
+        assert(a[x].frame == h);
+        if before.child(p).space.tables().contains(h) {
+            assert(pool_of(before.frames@, p).contains(h));
+        }
+    }
+    let last = (g + (LARGE_PAGE_FRAMES - 1)) as nat;
+    assert(in_page(g, last) && a.contains_key(last));
+    assert(a[last].frame == first + (LARGE_PAGE_FRAMES - 1));
+    assert(before.frames@.contains_key(a[last].frame));
+}
+
+/// The 512 frames from `first` on, of the large mapping from guest frame `g` of child `p`, are
+/// exactly the frames that hv-spec's large unmap there frees.
+pub(super) proof fn lemma_large_freed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    before: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    first: Frame,
+    freed: Set<Frame>,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        before.child(p).space.large().contains(g),
+        before.child(p).space.view()[g].frame == first,
+        freed == Set::range(first, first + LARGE_PAGE_FRAMES),
+    ensures
+        forall|h: Frame| #[trigger] freed.contains(h) <==> frees(pre, p, g, h),
+{
+    let a = pre.aspace(p);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(pre.is_child(p) && pre.partitions[p].large.contains(g));
+    lemma_large(a, g);
+    assert forall|h: Frame| #[trigger] freed.contains(h) <==> frees(pre, p, g, h) by {
+        if freed.contains(h) {
+            let x = (g + (h - first)) as nat;
+            assert(in_page(g, x) && a.contains_key(x) && a[x].frame == h);
+        }
+        if frees(pre, p, g, h) {
+            let x = choose|x: Gfn| #[trigger] a.contains_key(x) && in_page(g, x) && a[x].frame == h;
+            assert(a[x].frame == first + (x - g));
+        }
+    }
+}
+
+/// A large unmap rep that clears the large page from guest frame `g` of child `p`, which maps
+/// something, refines hv-spec's `unmap_large`: the frames in `freed` are the root's alone again,
+/// `p` has the next generation, and `p`'s tables changed only by returning to the pool.
+pub(super) proof fn lemma_unmapped_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    before: Partitions<A, S, E, I>,
+    mid: Partitions<A, S, E, I>,
+    after: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    freed: Set<Frame>,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        g % LARGE_PAGE_FRAMES == 0,
+        maps_any(pre, p, g),
+        forall|h: Frame| #[trigger] freed.contains(h) <==> frees(pre, p, g, h),
+        mid.frames.wf(),
+        mid.root == before.root,
+        mid.cpus == before.cpus,
+        mid.pending == before.pending,
+        mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        mid.live(p),
+        mid.child(p).phase == before.child(p).phase,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
+        mid.child(p).space.wf(),
+        mid.child(p).space.large() == before.child(p).space.large().remove(g),
+        mid.child(p).space.view() == before.child(p).space.view().remove_keys(large_range(g)),
+        mid.child(p).space.tables() <= before.child(p).space.tables(),
+        mid.frames@.dom() == before.frames@.dom(),
+        forall|h: Frame|
+            #![trigger mid.frames@[h]]
+            mid.frames@.contains_key(h) ==> mid.frames@[h] == if freed.contains(h) {
+                FrameState::Root
+            } else if before.child(p).space.tables().contains(h) && !mid.child(
+                p,
+            ).space.tables().contains(h) {
+                FrameState::HvPool { user: None }
+            } else {
+                before.frames@[h]
+            },
+        after.frames == mid.frames,
+        after.children == mid.children,
+        after.root == mid.root,
+        after.pending == Some(p as u16),
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(p) == Some(after.cpus.last()),
+        forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+    ensures
+        rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: true }, Output::None),
+        pool_moves(
+            unmap_large(pre, p, g),
+            State { frames: after.frames@, ..unmap_large(pre, p, g) },
+        ),
+        after.refines_reps(State { frames: after.frames@, ..unmap_large(pre, p, g) }),
+{
+    let t0 = before.child(p).space.tables();
+    let t1 = mid.child(p).space.tables();
+    let cleared = unmap_large(pre, p, g);
+    let post = State { frames: after.frames@, ..cleared };
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(pool_of(before.frames@, p) == t0);
+    assert(large_range(g) =~= large_page(g));
+    assert(post.partitions[p] =~= after.child_view(p));
+    // A freed frame was shared with `p`, so it held no metadata.
+    assert forall|h: Frame| #[trigger] freed.contains(h) implies before.frames@.contains_key(h)
+        && before.frames@[h] == (FrameState::Shared { child: p }) by {
+        let x = choose|x: Gfn| #[trigger]
+            pre.aspace(p).contains_key(x) && in_page(g, x) && pre.aspace(p)[x].frame == h;
+        assert(pre.aspace(p)[x].frame == h);
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(mid.live(q));
+        if q != p {
+            assert(mid.children@[q as int] == before.children@[q as int]);
+            assert(before.live(q));
+        }
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+        assert forall|h: Frame| #[trigger]
+            pool_of(after.frames@, q).contains(h) == (if q == p {
+                t1.contains(h)
+            } else {
+                pool_of(before.frames@, q).contains(h)
+            }) by {
+            if t0.contains(h) {
+                assert(pool_of(before.frames@, p).contains(h));
+            }
+            if after.frames@.contains_key(h) {
+                assert(mid.frames@.contains_key(h));
+            }
+        }
+        if q == p {
+            assert(pool_of(after.frames@, q) =~= t1);
+        } else {
+            assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
+        }
+    }
+    assert forall|h: Frame|
+        #![trigger after.frames@[h]]
+        after.frames@.contains_key(h) && after.frames@[h] is HvPool implies after.hides(h) by {
+        assert(mid.frames@.contains_key(h));
+        if t0.contains(h) {
+            assert(pool_of(before.frames@, p).contains(h));
+        }
+        assert(before.frames@[h] is HvPool);
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert(post.domains =~= pre.domains);
+    assert(post.frames.dom() =~= cleared.frames.dom());
+    assert forall|h: Frame| #[trigger]
+        post.frames.contains_key(h) && post.frames[h] != cleared.frames[h] implies {
+        &&& cleared.frames[h] is HvPool
+        &&& post.frames[h] is HvPool
+        &&& cleared.frames[h]->user is Some ==> cleared.partitions.contains_key(
+            cleared.frames[h]->user->0,
+        )
+        &&& post.frames[h]->user is Some ==> cleared.partitions.contains_key(
+            post.frames[h]->user->0,
+        )
+    } by {
+        assert(mid.frames@.contains_key(h));
+        if t0.contains(h) {
+            assert(pool_of(before.frames@, p).contains(h));
+        }
+    }
 }
 
 } // verus!
