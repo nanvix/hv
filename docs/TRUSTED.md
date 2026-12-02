@@ -92,8 +92,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 ### Instruction wrappers
 
 Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
-control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its page
-tables.
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
