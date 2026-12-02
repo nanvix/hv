@@ -467,3 +467,23 @@ fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
     assert!(t.cpus.flushes.is_empty());
     assert_eq!(t.cpus.last, 2);
 }
+
+#[test]
+fn mapping_refuses_a_vps_run_page_and_large_pages_that_hold_one() {
+    let mut t = table();
+    // A VP of child 2 whose run page is frames 0x20 and 0x401, as CreateVp registers it.
+    t.vps.run_pages.insert((2, 0), [0x20, 0x401]);
+    assert_eq!(
+        map_rw(&mut t, 1, 0x10, 0x20),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert_eq!(
+        map_large(&mut t, 1, 0x200, 0x400),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert!(t.child_at(1).space.translations.is_empty());
+    assert!(t.child_at(1).space.tables.is_empty());
+    assert_eq!(t.frames.table().owner(0x400), Owner::Root);
+    map(&mut t, 1, 0x10, 0x21);
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x600), Ok(()));
+}

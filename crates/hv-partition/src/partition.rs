@@ -149,6 +149,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| !#[trigger] cpus.pending(p),
             vps.wf(),
             forall|p: nat| #[trigger] vps.phase(p) is None,
+            forall|p: nat| #[trigger] vps.vps(p).is_empty(),
+            forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
@@ -472,11 +474,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
-        if !self.child_at(i).space.is_empty() {
+        if !self.child_at(i).space.is_empty() || !self.vps.is_empty(i as u16) {
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
         proof {
             self.child(p as nat).space.lemma_empty();
+            assert(self.vps.metadata(p as nat) =~= Set::empty());
+            assert(self.metadata(p as nat) =~= self.child(p as nat).space.tables());
             assert(pool_of(pre@.frames, p as nat) == self.metadata(p as nat));
         }
         let ghost before = *self;

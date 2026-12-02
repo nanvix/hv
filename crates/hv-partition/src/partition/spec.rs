@@ -89,9 +89,11 @@ pub open spec fn map_refused(
                 in_page(g, x) && #[trigger] s.aspace(p).contains_key(x)
             ||| exists|h: Frame|
                 in_page(f, h) && #[trigger] s.frames.contains_key(h) && s.frames[h] is Shared
+            ||| exists|h: Frame| in_page(f, h) && #[trigger] s.in_run_page(h)
         } else {
             ||| s.is_child(p) && s.aspace(p).contains_key(g)
             ||| s.frames.contains_key(f) && s.frames[f] is Shared
+            ||| s.in_run_page(f)
         },
         Reason::Access => if large {
             exists|h: Frame| in_page(f, h) && !#[trigger] root_ram(s, h)
@@ -102,7 +104,8 @@ pub open spec fn map_refused(
     }
 }
 
-/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`.
+/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
+/// changed.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -112,6 +115,8 @@ pub open spec fn rephased<V: Vps>(
     &&& after.wf()
     &&& after.phase(p) == phase
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
+    &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
+    &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -149,21 +154,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children@[p as int]->0
     }
 
-    /// The pool frames that hold partition `p`'s metadata: its address space's tables.
+    /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'
+    /// records.
     pub open(super) spec fn metadata(&self, p: PartitionId) -> Set<Frame> {
         if self.live(p) {
-            self.child(p).space.tables()
+            self.child(p).space.tables() + self.vps.metadata(p)
         } else {
             Set::empty()
         }
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
-    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
-    /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
-    /// partitions with generations, and only the pending invalidation is pending in the protocol.
-    /// The VP directory holds the children's phases.
+    /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
+    /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
+    /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
+    /// children are the partitions with generations, and only the pending invalidation is pending
+    /// in the protocol. The VP directory holds the children's phases, and only children have VPs,
+    /// whose records hold metadata.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -181,6 +188,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
         &&& self.vps.wf()
         &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            self.vps.vps(p).is_empty() ==> self.vps.metadata(p).is_empty()
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            !self.live(p) ==> self.vps.vps(p).is_empty()
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
     }
 
     /// The phase of the child in slot `p`, if there's one.
@@ -203,8 +218,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy, and it
-    /// has no VPs until hv implements CreateVp.
+    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
+    /// are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -213,7 +228,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
             large: c.space.large(),
-            vps: Map::empty(),
+            vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
         }
     }

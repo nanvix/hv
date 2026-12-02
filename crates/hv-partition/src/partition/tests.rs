@@ -188,6 +188,18 @@ fn the_vp_directory_follows_the_children_phases() {
 }
 
 #[test]
+fn delete_refuses_a_child_that_still_has_vps() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    // A VP straight into the directory, as CreateVp makes one.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::InUse)));
+    assert!(t.cpus.flushes.is_empty());
+    assert!(t.ept(1).is_some());
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
+}
+
+#[test]
 fn delete_refuses_a_child_that_still_maps_memory() {
     let mut t = table(4, 2);
     assert_eq!(create(&mut t), Ok(1));

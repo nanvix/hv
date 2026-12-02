@@ -111,6 +111,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         inv(pre),
         pre.frames.contains_key(f),
         pre.frames[f] is Root,
+        !pre.in_run_page(f),
         mid.frames.wf(),
         mid.frames@ == before.frames@.insert(f, FrameState::HvPool { user: None }),
         mid.children == before.children,

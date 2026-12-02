@@ -30,10 +30,10 @@ mod tests;
 verus! {
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// One rep of DepositMemory: frame `frame`, the root's RAM and not shared, leaves the root's
-    /// EPT and identity domain, and joins the pool as a free frame. Hiding the frame may need a
-    /// table, so the rep may fail with InsufficientMemory, as it does when the pool is full, and
-    /// it then changes nothing.
+    /// One rep of DepositMemory: frame `frame`, the root's RAM, not shared, and no VP's run page,
+    /// leaves the root's EPT and identity domain, and joins the pool as a free frame. Hiding the
+    /// frame may need a table, so the rep may fail with InsufficientMemory, as it does when the
+    /// pool is full, and it then changes nothing.
     pub fn deposit_memory(&mut self, frame: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -58,8 +58,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !rep_valid(pre@, rep)
                         &&& r.1@ == pre@
                         &&& match reason {
-                            Reason::InUse => pre@.frames.contains_key(f)
-                                && pre@.frames[f] is Shared,
+                            Reason::InUse => (pre@.frames.contains_key(f)
+                                && pre@.frames[f] is Shared) || pre@.in_run_page(f),
                             Reason::Access => !(pre@.frames.contains_key(f) && (
                             pre@.frames[f] is Root || pre@.frames[f] is Shared)),
                             _ => false,
@@ -76,6 +76,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Owner::Root => {},
             Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
             _ => return (Err(Error::Invalid(Reason::Access)), pre),
+        }
+        proof {
+            super::proofs::lemma_run_pages(*self, pre@);
+        }
+        if self.vps.in_run_page(frame) {
+            proof {
+                assert(pre@.in_run_page(frame as nat));
+            }
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        proof {
+            assert(!pre@.in_run_page(frame as nat));
         }
         let ghost before = *self;
         proof {
