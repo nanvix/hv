@@ -174,7 +174,7 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
         let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
         let location = location.replace('\\', "/");
         let outside =
-            outside(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
+            outside(&source, &module).with_context(|| format!("failed to scan {location}"))?;
         findings.extend(outside.unverified.into_iter().map(|(item, line)| {
             let kind = UNVERIFIED;
             (location.clone(), Finding { kind, item, line })

@@ -5,7 +5,7 @@
 
 use std::str::FromStr;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
 
 use super::scan::{impl_type, item};
@@ -133,11 +133,20 @@ fn trusted_name(name: &str) -> bool {
 /// Finds the items outside `verus!` in `source`, the file of the module `module`, apart from tests
 /// (items under `#[cfg(test)]`) and declarations: `use`, `mod`, `extern crate`, foreign blocks,
 /// constants and type definitions (but not the code in them), and `macro_rules!`. It also finds the
-/// file's module declarations.
+/// file's module declarations. It fails on a file that starts with a `#![path]`, which the walk
+/// can't follow.
 pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let tokens: Vec<_> = tokens.into_iter().collect();
+    // rustc reads a file's `#![path]` as the module's own `#[path]` once it has loaded the file, so
+    // the submodules' files no longer sit in a directory named after it.
+    let (file, conditional) = inner_path(&tokens);
+    ensure!(
+        file.is_none() && !conditional,
+        "a #![path] at the top of the file moves its submodules' files, which the trust report \
+         doesn't follow: put a #[path] on the module's declaration instead"
+    );
     let mut found = Outside::default();
     let mut place = Place {
         path: module.to_vec(),
@@ -177,32 +186,42 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             let inner = text(i + 1) == "!";
             let j = if inner { i + 2 } else { i + 1 };
             if let Some(TokenTree::Group(attribute)) = tokens.get(j) {
-                if cfg_test(attribute) {
-                    // `#![cfg(test)]` makes the whole module tests.
-                    if inner {
-                        return;
-                    }
-                    test = true;
+                // `#![cfg(test)]` makes the whole module tests. The module's other inner
+                // attributes aren't the next item's: `outside` and the `mod` arm read a `#![path]`.
+                if inner && cfg_test(attribute) {
+                    return;
                 }
-                file = file.or_else(|| path_attribute(attribute));
-                conditional |= under_cfg_attr(attribute, "path");
-                derive |= starts_with(attribute, "derive") || under_cfg_attr(attribute, "derive");
+                if !inner {
+                    test |= cfg_test(attribute);
+                    file = file.or_else(|| path_attribute(attribute));
+                    conditional |= under_cfg_attr(attribute, "path");
+                    derive |=
+                        starts_with(attribute, "derive") || under_cfg_attr(attribute, "derive");
+                }
             }
             i = j + 1;
         }
         if i >= tokens.len() {
             break;
         }
-        // Past the qualifiers, such as `pub(crate)`, `unsafe`, and `extern "C"`: a literal is one
-        // only as an ABI, after `extern`, not as the operand that starts a statement.
+        // Past the qualifiers, such as `pub(crate)`, `unsafe`, and `extern "C"`: a group is one only
+        // as `pub`'s scope, a literal only as an ABI after `extern`, and `default` only before an
+        // item's keyword. So a call that starts a statement, such as `default(...)`, is code.
         let mut k = i;
         while matches!(
             text(k).as_str(),
-            "pub" | "unsafe" | "async" | "extern" | "default" | "crate"
-        ) || (k > i
-            && text(k - 1) == "extern"
-            && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
-            || matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis && k > i)
+            "pub" | "unsafe" | "async" | "extern" | "crate"
+        ) || (text(k) == "default"
+            && matches!(
+                text(k + 1).as_str(),
+                "fn" | "impl" | "type" | "const" | "unsafe" | "async" | "extern"
+            ))
+            || (k > i
+                && text(k - 1) == "extern"
+                && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
+            || (k > i
+                && text(k - 1) == "pub"
+                && matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis))
         {
             k += 1;
         }
@@ -254,7 +273,11 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             "mod" => match tokens.get(k + 2) {
                 Some(TokenTree::Group(body)) => {
                     let body: Vec<_> = body.stream().into_iter().collect();
-                    // `#[path]` on an inline module names the directory of its submodules' files.
+                    // `#[path]` on an inline module names the directory of its submodules' files,
+                    // and so does a `#![path]` in it, which rustc reads as one of its attributes.
+                    let (inner_file, inner_conditional) = inner_path(&body);
+                    let file = file.or(inner_file);
+                    let conditional = conditional || inner_conditional;
                     let outermost = place.path.len() == place.depth;
                     let stem = place.stem;
                     place.stem &= !(outermost && file.is_some());
@@ -939,6 +962,21 @@ fn path_attribute(attribute: &Group) -> Option<String> {
 /// Whether `attribute`, the bracketed part of an attribute, is `name(...)` or `name = ...`.
 fn starts_with(attribute: &Group, name: &str) -> bool {
     (attribute.stream().into_iter().next()).is_some_and(|first| is_named(&first, name))
+}
+
+/// The file that the first `#![path]` among the inner attributes that `tokens`, a module's
+/// contents, start with names, if any, and whether a `#![cfg_attr]` there may apply one.
+fn inner_path(tokens: &[TokenTree]) -> (Option<String>, bool) {
+    let (mut file, mut conditional) = (None, false);
+    let mut j = 0;
+    while is_punct(tokens, j, '#') && is_punct(tokens, j + 1, '!') {
+        if let Some(TokenTree::Group(attribute)) = tokens.get(j + 2) {
+            file = file.or_else(|| path_attribute(attribute));
+            conditional |= under_cfg_attr(attribute, "path");
+        }
+        j += 3;
+    }
+    (file, conditional)
 }
 
 /// Whether `attribute`, the bracketed part of an attribute, is a `cfg_attr` that may apply the

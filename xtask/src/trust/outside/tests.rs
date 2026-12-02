@@ -180,6 +180,7 @@ unsafe extern "C" { #[cfg(test)] fn test_helper(); fn after() -> [u8; { fn after
 const TRIED: [fn(); 1] = [#[cfg(test)] probe()? < 0, || ()];
 const AWAITED: [fn(); 1] = [#[cfg(test)] probe.await < 0, || ()];
 const AWAITED_OR: bool = { ready.await || done };
+const CALLED: fn() = { default({ fn called() {} called }) };
 "#;
     // A test-only field exempts itself alone, but a test-only function's generics hold no field.
     // A `let`'s type ends at its `=` even after a `>`, glued to it or not, and it's code, unlike
@@ -192,7 +193,8 @@ const AWAITED_OR: bool = { ready.await || done };
     // at braces, as an inline `const {}`, an `if`, and a macro invocation in braces do. A foreign
     // block's declarations aren't code, in a block too, but their types are read. `stringify!`'s
     // braces hold no arms, and a pattern holds no closure, whether an `if let`'s or a struct
-    // pattern's fields.
+    // pattern's fields. `default` is a qualifier only before an item, so a call to a function
+    // named so is code, arguments included.
     let expected = [
         "hv_x::hidden",
         "hv_x::unchecked",
@@ -211,6 +213,7 @@ const AWAITED_OR: bool = { ready.await || done };
         "hv_x::after_test",
         "hv_x::{closure}",
         "hv_x::{closure}",
+        "hv_x::called",
     ];
     assert_eq!(unverified(source), expected);
 }
@@ -337,6 +340,8 @@ mod r#type;
 mod r#async { mod child; }
 #[r#path = "actual.rs"]
 mod raw_path;
+mod inner { #![path = "inner_actual"] use core::mem; mod child; }
+mod inner_switched { #![cfg_attr(all(), path = "elsewhere")] mod child; }
 "#;
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
     let module = |inline: &[&str], dirs: &[&str], name: &str, path: Option<&str>| Module {
@@ -371,6 +376,22 @@ mod raw_path;
         module(&[], &[], "type", None),
         module(&["r#async"], &["async"], "child", None),
         module(&[], &[], "raw_path", Some("actual.rs")),
+        // An inline module's `#![path]` is its own, as rustc reads it, not the next item's.
+        from_file(module(&["inner"], &["inner_actual"], "child", None)),
+        conditional(module(
+            &["inner_switched"],
+            &["inner_switched"],
+            "child",
+            None,
+        )),
     ];
     assert_eq!(found(source).modules, expected);
+
+    // A file's `#![path]` moves its submodules' files elsewhere, which the walk doesn't follow.
+    for file in [
+        "#![path = \"elsewhere\"]\nmod inner;\n",
+        "#![cfg_attr(all(), path = \"elsewhere\")]\nmod inner;\n",
+    ] {
+        assert!(outside(file, &[]).is_err(), "{file}");
+    }
 }
