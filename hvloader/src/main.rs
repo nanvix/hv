@@ -79,6 +79,7 @@ fn run() -> Result<Infallible> {
         image,
         pool: handover.add(pool),
         ap_trampoline: handover.add(trampoline),
+        deposit_limit: config.hv.deposit_mib.map_or(0, |mib| u64::from(mib) << 20),
     };
     println!(
         "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",

@@ -10,7 +10,7 @@ use hv_abi_verus::boot::{
     HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat, RootPayloads,
 };
 
-use super::{BOOT_INFO_SIZE, Error, Frames, Range, validate};
+use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
 use crate::testing::{DESCRIPTOR_SIZE, memory_map};
 
 const LIMIT: u64 = 1 << 24;
@@ -56,6 +56,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             image: range(0x20_0000, 0x40_0000),
             pool: range(0x100_0000, 0x40_0000),
             ap_trampoline: range(0x9_e000, 0x1000),
+            deposit_limit: 0,
         },
         entry: EntryState {
             page_tables: range(0x60_0000, 0x4000),
@@ -163,6 +164,12 @@ fn covers_the_memory_that_the_loader_hands_over() {
         check(&boot, &map, &cmdline),
         Err(Error::Range(Range::MemoryMap))
     );
+    // No bytes take no frame, even at an address that isn't on a page.
+    let none = Frames {
+        start: 0x1500,
+        end: 0x1500,
+    };
+    assert_eq!(covering(0x150_0f80, 0, LIMIT, Range::MemoryMap), Ok(none));
 }
 
 #[test]

@@ -316,9 +316,9 @@ no kick call.
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
 number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv; the address space and stack at
-hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it
-doesn't know.
+tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, and hv's deposit-pool limit;
+the address space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a
+record whose magic or version it doesn't know.
 
 ## Versioning
 
