@@ -34,7 +34,11 @@ fn finds_annotations_outside_comments_and_literals() {
         .collect();
     let expected = [
         ("external_body", "hv_x::msr::read_msr", 4),
-        ("external_body", "hv_x::msr::port::Port::write", 10),
+        (
+            "external_body",
+            "<hv_x::msr::port::Port as Trait>::write",
+            10,
+        ),
         ("assume_specification", "<[T]>::len", 15),
         ("assume", "hv_x::msr::lemma", 21),
         ("admit", "hv_x::msr::lemma", 22),
@@ -145,7 +149,7 @@ pub(crate) const unsafe extern "C" fn twice(x: u64) -> u64 { x * 2 }
 fn unrelated() {}
 "#;
     let expected = [
-        ("external", "hv_x::Port"),
+        ("external", "<hv_x::Port as Device>"),
         ("external", "hv_x::raw"),
         ("external", "hv_x::LIMIT"),
         ("external", "hv_x::COUNTER"),
@@ -214,6 +218,26 @@ pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T);
     let expected = [
         ("assume_specification", "<u64 as Clone>::clone"),
         ("assume_specification", "core::mem::swap::<T>"),
+    ];
+    assert_eq!(kinds_and_items(source), pairs(&expected));
+}
+
+#[test]
+fn a_trait_method_and_an_inherent_one_have_different_paths() {
+    let source = r#"
+impl Dev {
+    #[verifier::external_body]
+    fn reset(&self) {}
+}
+
+impl<T> device::Reset<T> for Dev {
+    #[verifier::external_body]
+    fn reset(&self) {}
+}
+"#;
+    let expected = [
+        ("external_body", "hv_x::Dev::reset"),
+        ("external_body", "<hv_x::Dev as Reset>::reset"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

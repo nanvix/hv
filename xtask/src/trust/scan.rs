@@ -109,14 +109,29 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
 }
 
 /// A finding's item: `name` in the scope `path`, or, in a macro's body, the macro itself
-/// (`crate::module::name!`), which trusts the same way wherever it's used.
+/// (`crate::module::name!`), which trusts the same way wherever it's used. A trait impl's scope,
+/// `<Type as Trait>`, qualifies the path before it: `<crate::module::Type as Trait>::method`.
 fn item(path: &[String], name: Option<String>) -> String {
-    match path.iter().position(|scope| scope.ends_with('!')) {
-        Some(macro_scope) => path[..=macro_scope].join("::"),
-        None => (path.iter().cloned().chain(name))
-            .collect::<Vec<_>>()
-            .join("::"),
+    let (path, name) = match path.iter().position(|scope| scope.ends_with('!')) {
+        Some(macro_scope) => (&path[..=macro_scope], None),
+        None => (path, name),
+    };
+    let mut item = String::new();
+    for scope in path.iter().chain(&name) {
+        let qualified = (scope.strip_prefix('<'))
+            .and_then(|scope| scope.strip_suffix('>'))
+            .and_then(|scope| scope.split_once(" as "));
+        match qualified {
+            Some((ty, tr)) if !item.is_empty() => item = format!("<{item}::{ty} as {tr}>"),
+            _ => {
+                if !item.is_empty() {
+                    item.push_str("::");
+                }
+                item.push_str(scope);
+            }
+        }
     }
+    item
 }
 
 /// The name of the item that `tokens` start, past its other attributes and its qualifiers: a
@@ -226,10 +241,12 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
         })
 }
 
-/// The type that an `impl` block implements, from the tokens after `impl`.
+/// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait
+/// impl, `<Type as Trait>`, so that a trait's method and an inherent one of the same name differ.
 fn impl_type(tokens: &[TokenTree]) -> Option<String> {
     let mut angles = 0;
     let mut name = None;
+    let mut implemented = None;
     for token in tokens {
         match token {
             TokenTree::Punct(punct) if punct.as_char() == '<' => angles += 1,
@@ -237,13 +254,16 @@ fn impl_type(tokens: &[TokenTree]) -> Option<String> {
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => break,
             TokenTree::Ident(ident) if angles == 0 => match ident.to_string().as_str() {
                 "where" => break,
-                "for" => name = None,
+                "for" => implemented = name.take(),
                 ident => name = Some(ident.to_owned()),
             },
             _ => {}
         }
     }
-    name
+    match implemented {
+        Some(implemented) => name.map(|name| format!("<{name} as {implemented}>")),
+        None => name,
+    }
 }
 
 #[cfg(test)]
