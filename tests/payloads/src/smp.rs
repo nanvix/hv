@@ -215,7 +215,7 @@ impl Trampoline {
     }
 
     /// Sends `sequence` to the AP that the trampoline is prepared for. Returns whether the APIC
-    /// took the IPIs.
+    /// took the IPIs, and the PM timer timed the waits: a failure stops the sequence.
     pub fn signal(&self, sequence: Sequence) -> bool {
         let Some((_, id)) = self.ap.get() else {
             return false;
@@ -224,20 +224,20 @@ impl Trampoline {
         // SAFETY: INIT stops the AP, and a SIPI starts it in the trampoline, which leads it to its
         // own stack: no other AP gets its mailbox.
         let send = |command| unsafe { apic::send(id, command) }.is_ok();
+        let wait = |us| time::delay(us).is_ok();
         match sequence {
-            Sequence::Sdm | Sequence::Linux => {
-                let init = send(INIT);
-                let deassert = matches!(sequence, Sequence::Sdm) || send(INIT_DEASSERT);
-                time::delay(INIT_US);
-                let first = send(sipi);
-                time::delay(SIPI_US);
-                init && deassert && first && send(sipi)
+            Sequence::Sdm => {
+                send(INIT) && wait(INIT_US) && send(sipi) && wait(SIPI_US) && send(sipi)
             }
-            Sequence::Init => {
-                let init = send(INIT);
-                time::delay(INIT_US);
-                init
+            Sequence::Linux => {
+                send(INIT)
+                    && send(INIT_DEASSERT)
+                    && wait(INIT_US)
+                    && send(sipi)
+                    && wait(SIPI_US)
+                    && send(sipi)
             }
+            Sequence::Init => send(INIT) && wait(INIT_US),
             Sequence::Sipi => send(sipi),
         }
     }

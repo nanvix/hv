@@ -90,19 +90,20 @@ fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Tr
     }
     smp::park(index);
     check_init_state(h, id, second.init_state(), second.vector());
-    time::delay(QUIET_US);
+    // The AP halts with interrupts off, as CPU hotplug's play-dead does, before INIT reaches it.
+    let halted = time::delay(QUIET_US).is_ok();
     first.prepare(index, id);
-    let linux = first.signal(Sequence::Linux) && smp::reached(index, smp::ONLINE, ONLINE_US);
+    let linux =
+        halted && first.signal(Sequence::Linux) && smp::reached(index, smp::ONLINE, ONLINE_US);
     h.check(
         format_args!("Linux's INIT-SIPI-SIPI, with INIT de-assert, restarts cpu {id}"),
         linux,
     );
     if linux {
         smp::park(index);
-        time::delay(QUIET_US);
         h.check(
             format_args!("Linux's second SIPI doesn't restart cpu {id}"),
-            first.starts() == 1,
+            time::delay(QUIET_US).is_ok() && first.starts() == 1,
         );
     }
 }
