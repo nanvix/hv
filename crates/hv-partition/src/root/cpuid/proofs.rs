@@ -26,6 +26,7 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
                 &&& r.ebx & LEAF7_EBX_HIDDEN == 0 && r.ecx & SGX_LC == 0 && r.edx & PCONFIG == 0
                 &&& !c.invpcid ==> r.ebx & INVPCID == 0
                 &&& !c.user_wait ==> r.ecx & WAITPKG == 0
+                &&& !c.rdtscp ==> r.ecx & RDPID == 0
             }
             &&& leaf == 7 && subleaf == 1 ==> r.eax & FRED == 0
             &&& leaf == 0xd && subleaf == 1 ==> r.ecx & XSS_PT == 0
@@ -44,9 +45,20 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     assert((LEAF7_EBX_HIDDEN | INVPCID) & LEAF7_EBX_HIDDEN == LEAF7_EBX_HIDDEN) by (compute);
     assert((LEAF7_EBX_HIDDEN | INVPCID) & INVPCID == INVPCID && 0u32 & INVPCID == 0) by (compute);
     assert(0u32 & LEAF7_EBX_HIDDEN == 0) by (compute);
-    assert(SGX_LC & SGX_LC == SGX_LC && (SGX_LC | WAITPKG) & SGX_LC == SGX_LC) by (compute);
-    assert((SGX_LC | WAITPKG) & WAITPKG == WAITPKG) by (compute);
-    assert(OSPKE & SGX_LC == 0 && OSPKE & WAITPKG == 0) by (compute);
+    assert(OSPKE & SGX_LC == 0 && OSPKE & WAITPKG == 0 && OSPKE & RDPID == 0) by (compute);
+    lemma_or_covers(
+        SGX_LC,
+        if c.user_wait {
+            0
+        } else {
+            WAITPKG
+        },
+        if c.rdtscp {
+            0
+        } else {
+            RDPID
+        },
+    );
     assert(PCONFIG & PCONFIG == PCONFIG && ARCH_CAPABILITIES & PCONFIG == 0) by (compute);
     assert(FRED & FRED == FRED && 0u32 & FRED == 0) by (compute);
     assert(XSS_PT & XSS_PT == XSS_PT && 0u32 & XSS_PT == 0) by (compute);
@@ -64,6 +76,9 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     lemma_clear_then_set(n.ecx, leaf7_ecx_hidden(c), OSPKE, SGX_LC);
     if !c.user_wait {
         lemma_clear_then_set(n.ecx, leaf7_ecx_hidden(c), OSPKE, WAITPKG);
+    }
+    if !c.rdtscp {
+        lemma_clear_then_set(n.ecx, leaf7_ecx_hidden(c), OSPKE, RDPID);
     }
     lemma_clear_then_set(n.edx, PCONFIG, ARCH_CAPABILITIES, PCONFIG);
     lemma_clear_then_set(n.eax, FRED, 0, FRED);
@@ -141,6 +156,16 @@ proof fn lemma_clear_then_set(x: u32, hidden: u32, mask: u32, keep: u32)
         (x & !hidden) & keep == 0,
         ((x & !hidden) | mask) & keep == 0,
         ((x & !hidden) & !mask) & keep == 0,
+{
+}
+
+/// Each operand of an OR of three masks is within it.
+#[verifier::bit_vector]
+proof fn lemma_or_covers(a: u32, b: u32, c: u32)
+    ensures
+        (a | b | c) & a == a,
+        (a | b | c) & b == b,
+        (a | b | c) & c == c,
 {
 }
 
