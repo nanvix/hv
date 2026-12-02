@@ -313,7 +313,14 @@ impl<T: Table> VpCalls for Components<T> {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>) {
+    ) -> (
+        Status,
+        usize,
+        Ghost<State>,
+        Ghost<Output>,
+        Ghost<State>,
+        Ghost<State>,
+    ) {
         self.table_mut().vp_call(pre, cpu, regs, input, output)
     }
 }
