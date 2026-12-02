@@ -23,8 +23,9 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 
 1. This page, then the [threat model](../threat-model.md).
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
-3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md), and
-   [exits and interrupts](exits-and-interrupts.md): how children run.
+3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
+   [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
+   how children run.
 4. [The hypercall interface](hypercall-interface.md) and [root-side software](root-software.md): how the root
    drives hv.
 5. [Consoles and logging](consoles-and-logging.md).
@@ -157,6 +158,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
