@@ -79,7 +79,12 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
             apic_ids@,
             final(out)@.subrange(off as int, off + n),
         ) && spec::filtered(t, apic_ids@, final(out)@.subrange(off as int, off + n)),
-        r matches Ok(n) ==> same_outside(old(out)@, final(out)@, off as int, off + n),
+        r matches Ok(n) ==> off + n <= old(out).len() && same_outside(
+            old(out)@,
+            final(out)@,
+            off as int,
+            off + n,
+        ),
         r is Err ==> final(out)@ == old(out)@,
 {
     let t = sdt::validate(bytes, SIGNATURE, FIXED_LEN)?;
