@@ -52,7 +52,8 @@ drivers.
 |---|---|---|---|
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
-| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §30.5 and §33.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
+| `hv_intrinsics::vmx::vm_enter` | `crates/hv-intrinsics/src/vmx.rs` | Assembly (`#[verifier::external]`), the VM entry trampoline: saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME | Review against SDM Vol. 3C §30.5 and §33.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
+| `hv_intrinsics::vmx::vm_exit` | `crates/hv-intrinsics/src/vmx.rs` | Assembly (`#[verifier::external]`), the trampoline's exit path, where the host RIP field points: saves the guest's registers and returns to `vm_enter`'s caller | The same scenario: every VM exit returns through it |
 
 ### hv wiring
 
