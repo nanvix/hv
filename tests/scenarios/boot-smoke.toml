@@ -1,0 +1,17 @@
+# hvloader loads everything that hv.toml names, exits boot services, and enters hv, which prints a
+# BootInfo summary on COM1 and reports success through isa-debug-exit (docs/PLAN.md section 8.2).
+# Until the root images exist, the kernel and the initramfs are placeholders: hvloader only loads them.
+timeout-secs = 120
+debug-exit = 0x10
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    "hv: BootInfo v1",
+    'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+]
