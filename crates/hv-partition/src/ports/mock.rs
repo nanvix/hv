@@ -1,0 +1,80 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A double of the ports for host tests: an address space whose translations are a map, with a
+//! pool frame for its root and one for each run of 512 guest frames that it maps.
+
+extern crate std;
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use super::*;
+
+pub struct Space {
+    pub root: u64,
+    pub translations: BTreeMap<u64, (u64, Rights)>,
+    /// The table frame of each run of 512 guest frames that has translations.
+    pub tables: BTreeMap<u64, u64>,
+}
+
+impl AddressSpace for Space {
+    fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
+        let root = frames.take(p).map_err(|_| NoMemory)?;
+        Ok(Space {
+            root,
+            translations: BTreeMap::new(),
+            tables: BTreeMap::new(),
+        })
+    }
+
+    fn root(&self) -> u64 {
+        self.root
+    }
+
+    fn is_empty(&self) -> bool {
+        self.translations.is_empty()
+    }
+
+    fn lookup(&self, gfn: u64) -> Option<(u64, Rights)> {
+        self.translations.get(&gfn).copied()
+    }
+
+    fn map(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+    ) -> Result<(), NoMemory> {
+        assert!(gfn < MAX_GFN && rights.read && !self.translations.contains_key(&gfn));
+        if let Entry::Vacant(slot) = self.tables.entry(gfn >> 9) {
+            slot.insert(frames.take(p).map_err(|_| NoMemory)?);
+        }
+        self.translations.insert(gfn, (frame, rights));
+        Ok(())
+    }
+
+    fn unmap(&mut self, frames: &mut Frames, p: u16, gfn: u64) -> Option<u64> {
+        let (frame, _) = self.translations.remove(&gfn)?;
+        if !self.translations.keys().any(|g| g >> 9 == gfn >> 9) {
+            let table = self.tables.remove(&(gfn >> 9)).unwrap();
+            frames.release(table, p).unwrap();
+        }
+        Some(frame)
+    }
+
+    fn protect(&mut self, gfn: u64, rights: Rights) {
+        assert!(rights.read);
+        self.translations.get_mut(&gfn).unwrap().1 = rights;
+    }
+
+    fn destroy(self, frames: &mut Frames, p: u16) {
+        assert!(self.translations.is_empty());
+        for table in self.tables.into_values() {
+            frames.release(table, p).unwrap();
+        }
+        frames.release(self.root, p).unwrap();
+    }
+}

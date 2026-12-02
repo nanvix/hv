@@ -176,6 +176,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-partition"
+version = "0.1.0"
+dependencies = [
+ "hv-mm",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
