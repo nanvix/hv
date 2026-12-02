@@ -14,7 +14,25 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
-  change under "Trusted base" in its description, and the owner approves it explicitly.
+  change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
+  approvals on 2026-12-02:
+  - **Routine additions** are approved explicitly by the orchestrator:
+    - assembly entry and exit paths, and trampolines;
+    - thin hardware-access wrappers: MSRs, port I/O, control registers, VMX and SVM instructions, atomic
+      physical-memory loads and stores, and MMIO;
+    - hv's unverified wiring that only connects verified components;
+    - boot glue and the linker layout;
+    - external type specifications that make plain-data types usable in verified code, such as `hv-abi-verus`'s
+      `Ex*` types;
+    - test-only items.
+  - **Novel additions** go to the owner:
+    - new axioms, or `assume_specification` on library functions;
+    - new or changed hardware models (`hv-hwspec`);
+    - widening an existing entry's trust;
+    - trusted code that itself makes a security decision.
+  - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
+    orchestrator (2026-12-02)".
+  - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
 
 ## Entry format
@@ -60,7 +78,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
-| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §11.12; boot-smoke's kick round trip |
+| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §13.12; boot-smoke's kick round trip |
 | hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring and the GOP console | Every scenario checks hv's serial log |
 | hv's NMI handler | `hv/src/nmi.rs` | Serves the CPU's mailbox and returns; ignores NMIs that no request explains | boot-smoke's kick round trip |
 | hv's per-CPU data | `hv/src/percpu.rs` | Lists the CPUs: the bootstrap processor, then the MADT's other enabled processors, with roles from `hv_smp::topology`'s verified rule and the SMT shift that this module reads from CPUID leaf 0x0B. Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it; QEMU with `-smp 8,cores=4,threads=2` lists 8 CPUs, 4 of them SMT siblings |
@@ -127,7 +145,7 @@ check.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
-| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
+| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
 
 ### Hardware models
 
