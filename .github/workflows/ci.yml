@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its superseded run. Runs on main all complete, so every
-# merge commit gets a result.
+# A new push to a pull request cancels its superseded run. Each push to main gets a group of its own:
+# GitHub keeps only the newest pending run of a group, so a shared group would drop the runs of
+# merges that land close together. That way every merge commit on main gets a result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
