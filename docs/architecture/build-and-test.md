@@ -62,8 +62,9 @@ flowchart TB
   ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
   `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
   run a partition), and no APICv, VMCS shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR
-  exiting. hv parks APs and intercepts the x2APIC ICR on every platform anyway, so the fallbacks that nesting forces
-  are no preemption timer and no APICv.
+  exiting. It advertises the HLT activity state, but every VM entry in it fails. hv parks APs and intercepts the
+  x2APIC ICR on every platform anyway, so the fallbacks that nesting forces are no preemption timer, no APICv, and
+  no halted state, under which the root's idle loop spins through HLT exits.
 - An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
   and xtask keeps its timeouts.
 - Nested VMX needs QEMU 11.2. QEMU 11.1.0 can't boot OVMF while CPUID shows VMX, and runs only with
@@ -135,9 +136,9 @@ flowchart LR
     SC -. "results reported<br/>in the PR body" .-> PR
 ```
 
-- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Draft pull
-  requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each runs one
-  `cargo xtask` command, so CI and the development host share their entry points.
+- The PR workflow runs on every pull request, whatever its base branch, on every push to `main`, and on demand.
+  Draft pull requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each
+  runs one `cargo xtask` command, so CI and the development host share their entry points.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
 - `main` is protected: it requires resolved review conversations and every check of the PR workflow.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and

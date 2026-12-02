@@ -5,8 +5,10 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{MAX_FRAMES, from_regions, kind};
+use super::{from_regions, kind, restrict};
+use crate::info::MAX_FRAMES;
 use crate::linux::e820::{self, Kind, Region};
+use crate::linux::place::Span;
 use crate::map::{FirmwareKind, Kind as MapKind};
 use crate::regions;
 
@@ -16,6 +18,10 @@ fn frames(start: u64, pages: u64, kind: MapKind) -> regions::Region {
 
 fn region(start: u64, end: u64, kind: Kind) -> Region {
     Region { start, end, kind }
+}
+
+fn span(start: u64, end: u64) -> Span {
+    Span { start, end }
 }
 
 #[test]
@@ -90,4 +96,80 @@ fn leaves_touching_regions_for_build_to_merge() {
             region(0x30_0000, 0x32_0000, Kind::Reserved),
         ]
     );
+}
+
+#[test]
+fn narrows_ram_to_what_the_root_owns() {
+    let map = [
+        region(0, 0x9_f000, Kind::Ram),
+        region(0x9_f000, 0x10_0000, Kind::Reserved),
+        region(0x10_0000, 0x8000_0000, Kind::Ram),
+        region(0x8000_0000, 0x8010_0000, Kind::Acpi),
+        region(0x1_0000_0000, 0x2_0000_0000, Kind::Ram),
+    ];
+    // hv keeps the first page, 0x7000_0000..0x7800_0000, and everything from 6 GiB on. The
+    // root's last span runs over the ACPI tables and the hole above them, which stay as they are.
+    let own = [
+        span(0x1000, 0x9_f000),
+        span(0x10_0000, 0x7000_0000),
+        span(0x7800_0000, 0x1_8000_0000),
+    ];
+    assert_eq!(
+        restrict(&map, &own),
+        [
+            region(0, 0x1000, Kind::Reserved),
+            region(0x1000, 0x9_f000, Kind::Ram),
+            region(0x9_f000, 0x10_0000, Kind::Reserved),
+            region(0x10_0000, 0x7000_0000, Kind::Ram),
+            region(0x7000_0000, 0x7800_0000, Kind::Reserved),
+            region(0x7800_0000, 0x8000_0000, Kind::Ram),
+            region(0x8000_0000, 0x8010_0000, Kind::Acpi),
+            region(0x1_0000_0000, 0x1_8000_0000, Kind::Ram),
+            region(0x1_8000_0000, 0x2_0000_0000, Kind::Reserved),
+        ]
+    );
+}
+
+#[test]
+fn reserves_all_the_ram_that_the_root_doesnt_own() {
+    let map = [
+        region(0x10_0000, 0x20_0000, Kind::Ram),
+        region(0x20_0000, 0x30_0000, Kind::Nvs),
+        region(0x30_0000, 0x40_0000, Kind::Ram),
+    ];
+    assert_eq!(
+        e820::build(&restrict(&map, &[])),
+        [
+            region(0x10_0000, 0x20_0000, Kind::Reserved),
+            region(0x20_0000, 0x30_0000, Kind::Nvs),
+            region(0x30_0000, 0x40_0000, Kind::Reserved),
+        ]
+    );
+    assert_eq!(restrict(&[], &[span(0, 0x1000)]), Vec::new());
+}
+
+#[test]
+fn keeps_a_region_that_one_span_covers_whole() {
+    let map = [
+        region(0x10_0000, 0x20_0000, Kind::Ram),
+        region(0x30_0000, 0x40_0000, Kind::Ram),
+    ];
+    let own = [span(0, 0x100_0000)];
+    assert_eq!(restrict(&map, &own), map);
+}
+
+#[test]
+fn cuts_a_region_at_many_spans() {
+    let map = [region(0, 0x80_0000, Kind::Ram)];
+    // The root owns every other page.
+    let own: Vec<Span> = (0..1024u64)
+        .map(|i| span(0x1000 + i * 0x2000, 0x2000 + i * 0x2000))
+        .collect();
+    let out = restrict(&map, &own);
+    assert_eq!(out.len(), 2048);
+    assert_eq!(out[0], region(0, 0x1000, Kind::Reserved));
+    assert_eq!(out[1], region(0x1000, 0x2000, Kind::Ram));
+    assert_eq!(out[2046], region(0x7f_e000, 0x7f_f000, Kind::Reserved));
+    assert_eq!(out[2047], region(0x7f_f000, 0x80_0000, Kind::Ram));
+    assert_eq!(e820::build(&out).len(), 2048);
 }
