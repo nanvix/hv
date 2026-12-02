@@ -97,7 +97,7 @@ fn boot(image: &[u8], machine: &[Region], acpi: u64, loaded: Loaded) -> Boot {
             end: r.end,
         })
         .collect();
-    let boot_size = block::size(header.cmdline_size, most) as u64;
+    let boot_size = block::size(header.cmdline_size, most);
     let layout = layout::plan(&header, &free, loaded, boot_size, firmware).unwrap();
     let view = layout.firmware.start + tables;
     let mut regions: Vec<Region> = Vec::new();
@@ -129,7 +129,7 @@ fn boot(image: &[u8], machine: &[Region], acpi: u64, loaded: Loaded) -> Boot {
         acpi_rsdp: rsdp,
         efi: info,
     };
-    let mut block = vec![0; block::size(header.cmdline_size, map.len())];
+    let mut block = vec![0; block::size(header.cmdline_size, map.len()) as usize];
     let user = b"console=ttyS1 root=PARTUUID=6e7b1d2a-02";
     let entry = block::write(&mut block, layout.boot.start, image, user, &map, &root).unwrap();
     Boot {
