@@ -126,18 +126,18 @@ to the owner. Module signing waits ("Module signing", above).
 
 The options that the decision weighed:
 
-1. **An out-of-tree Rust module with a small C shim inside it** (chosen; what the spike does). hvdrv is a
-   Rust crate built against `kernel-hv-devel` as `hvdrv-kmod`; a C file in the same module wraps
-   the kernel APIs that are macros or inline (preemption and interrupt control, `need_resched`,
-   `page_to_pfn`, folio queries, per-CPU state), with no logic of its own.
+1. **An out-of-tree Rust module with a small C shim inside it** (chosen; what the spike does).
+   hvdrv is a Rust crate built against `kernel-hv-devel` as `hvdrv-kmod`; a C file in the same
+   module wraps the kernel APIs that are macros or inline (preemption and interrupt control,
+   `need_resched`, `page_to_pfn`, folio queries, per-CPU state), with no logic of its own.
    - For: works today; shares hv-abi through `#[path]` with the kernel's rustc; builds in seconds,
      without rebuilding the kernel; `kernel-hv` stays a configuration overlay (PLAN §10); the
      logic (ioctl decoding, pinned-page ownership, partition bookkeeping, the run loop) stays in
      Rust.
    - Against: pinning goes through raw bindings (`unsafe`, owned by a small wrapper); the module
      tracks the kernel crate's API at each kernel series; signing needs a key (above).
-2. **An in-tree build inside `kernel-hv`** (not chosen): a source patch that adds hvdrv to the kernel tree,
-   built by `kernel-hv`'s rpmbuild.
+2. **An in-tree build inside `kernel-hv`** (not chosen): a source patch that adds hvdrv to the
+   kernel tree, built by `kernel-hv`'s rpmbuild.
    - For: hvdrv can add its helpers to `rust/helpers/` instead of a shim; it's signed with the
      kernel's key; no `vermagic` drift.
    - Against: every hvdrv change rebuilds `kernel-hv` (about 1 h 40 min at 5 CPUs); a source patch
