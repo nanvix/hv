@@ -415,8 +415,12 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - VMCALL: hypercalls from the root kernel, and #UD from root user mode (CPL 3);
   - CR, XSETBV, INVD, and GETSEC.
 - **Under nested VMX** (§7.5):
-  - HLT, MWAIT, and MONITOR exiting are forced on. hv resumes the root in the HLT activity state after a HLT exit,
-    and hides MONITOR and MWAIT from the root's CPUID.
+  - HLT, MWAIT, and MONITOR exiting are forced on, and hv hides MONITOR and MWAIT from the root's CPUID.
+  - hv resumes the root in the HLT activity state after a HLT exit only when no hypervisor runs below it
+    (CPUID.1:ECX[31] clear), as on bare metal. WHPX fails every VM entry in that state as invalid guest state
+    (exit reason 0x80000021), although `IA32_VMX_MISC` bit 6 advertises it. So under nesting, a halted root vCPU
+    re-enters active past its HLT, and the root's idle loop spins through HLT exits, which is acceptable for
+    development and testing (2026-12-02, #614).
   - There's no WBINVD exiting, so hv can't intercept WBINVD there.
 - **Root triple fault:** hv panics. hv's panic path always resets the platform explicitly (port 0xcf9), or, when
   CPUID reports a hypervisor, ends QEMU through `isa-debug-exit`, because under QEMU/WHPX a triple fault of hv
@@ -962,8 +966,9 @@ $qemu = Get-HvToolDir qemu
     - no VMX preemption timer: the root's own LAPIC timer bounds guest time instead (§4.6);
     - no wait-for-SIPI activity state, and an INIT IPI to a CPU that runs L2 is dropped: hv parks APs and
       intercepts the root's ICR writes, re-INIT included (§4.2);
-    - HLT, MWAIT, and MONITOR exiting are forced on: hv resumes the root in the HLT activity state and hides
-      MONITOR and MWAIT from its CPUID (§4.3);
+    - HLT, MWAIT, and MONITOR exiting are forced on: hv hides MONITOR and MWAIT from the root's CPUID. The HLT
+      activity state fails on entry, although `IA32_VMX_MISC` advertises it, so a halted root vCPU re-enters
+      active past its HLT, and the root's idle loop spins through HLT exits (corrected 2026-12-02, §4.3);
     - no APIC virtualization or posted interrupts; no VMCS shadowing, PML, VMFUNC, monitor trap flag, or
       PAUSE-loop exiting; no WBINVD exiting, so WBINVD can't be intercepted; no CR3-target values; and EPT
       paging structures must be write-back;
@@ -971,6 +976,7 @@ $qemu = Get-HvToolDir qemu
       xtask keeps its timeouts;
     - QEMU's DMAR lists explicit device scopes (no INCLUDE_PCI_ALL), its VT-d keeps one fault record, and
       interrupt remapping isn't available under WHPX (no split irqchip).
+  - WHPX reports `PSCHANGE_MC_NO` = 1, so children get real 2 MiB EPT leaves there (§4.5).
   - QEMU hides the hybrid P/E-core topology, so CPUID normalization (§3.3) can only be tested on bare metal.
 
 ### 7.6 TCG, CI, and AMD
