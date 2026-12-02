@@ -1,6 +1,5 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
-
 use hv_abi_verus::hypercall::status as code;
 use hv_abi_verus::memory::{Access, access};
 use hv_hypercall::handler::spec::{perms, rep_fails, simple_fails};
@@ -8,12 +7,12 @@ use hv_spec::abi::explain::{frame_unusable, in_use};
 use hv_spec::hypercall::memory::{in_page, max_gfn};
 use hv_spec::hypercall::partition::{default_props, property_valid};
 use hv_spec::hypercall::rep::{rep_needs_memory, rep_valid};
-use hv_spec::hypercall::{Call, Rep, explains, needs_memory, rep_explains, valid};
+use hv_spec::hypercall::{Call, Rep, StatsScope, explains, needs_memory, rep_explains, valid};
 use hv_spec::prim::{Frame, Gfn, Perms};
 use hv_spec::state::State;
 use vstd::prelude::*;
 
-use super::spec::{refused, rep_refused, status};
+use super::spec::{refused, rep_refused, stats_refused, status};
 use crate::partition::spec::{abi_properties, map_refused, root_ram};
 use crate::partition::{Error, Reason};
 use crate::ports::MAX_GFN;
@@ -98,6 +97,18 @@ pub(super) proof fn lemma_fails(s: State, call: Call, e: Error)
             assert(frame_unusable(s, f, code::ACCESS_DENIED.0 as nat));
         }
     }
+}
+
+/// A Stats call that the table refuses fails as hv-spec says, with the status of its failure. Its
+/// cases stay out of `refused`, which the other calls' proofs unfold.
+pub(super) proof fn lemma_stats_fails(s: State, scope: StatsScope, reason: Reason)
+    requires
+        !valid(s, Call::Stats { scope }),
+        stats_refused(s, scope, reason),
+    ensures
+        simple_fails(s, Call::Stats { scope }, status(Error::Invalid(reason))),
+{
+    reveal(explains);
 }
 
 /// A rep that the table refuses fails as hv-spec says, with the status of its failure.

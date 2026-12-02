@@ -1,6 +1,5 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
-
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
@@ -82,18 +81,23 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
             _ => false,
         },
-        Call::Stats { scope } => match scope {
-            StatsScope::Hv => false,
-            StatsScope::Partition { partition } => reason == Reason::Partition && !s.is_child(
-                partition,
-            ),
-            StatsScope::Vp { vp: v } => match reason {
-                Reason::Partition => !s.is_child(v.partition),
-                Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
-                _ => false,
-            },
-        },
         _ => false,
+    }
+}
+
+/// What `reason` says about `s` when the table refuses a Stats call of `scope`: the scope names a
+/// partition that isn't a child, or a VP that the child doesn't have.
+pub open spec fn stats_refused(s: State, scope: StatsScope, reason: Reason) -> bool {
+    match scope {
+        StatsScope::Hv => false,
+        StatsScope::Partition { partition } => reason == Reason::Partition && !s.is_child(
+            partition,
+        ),
+        StatsScope::Vp { vp: v } => match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
+            _ => false,
+        },
     }
 }
 

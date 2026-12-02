@@ -1,11 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
-
 //! The partition and memory calls as hv's dispatcher hands them over (hv-hypercall's
 //! `PartitionCalls` and `MemoryCalls`), and the table's counters for its Stats call: the table's
 //! calls, with the ABI's status for each failure. The status says why the call isn't valid, as
 //! hv-spec's `explains` does, from the reason that the table reports.
-
 use hv_abi_verus::diag::{PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::memory::{Access, access};
@@ -437,11 +435,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             None => {
                 proof {
                     let scope = StatsScope::Partition { partition: partition as nat };
-                    proofs::lemma_fails(
-                        _pre@,
-                        Call::Stats { scope },
-                        Error::Invalid(Reason::Partition),
-                    );
+                    proofs::lemma_stats_fails(_pre@, scope, Reason::Partition);
                 }
                 Err(status(Error::Invalid(Reason::Partition)))
             },
@@ -475,7 +469,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     let scope = StatsScope::Vp {
                         vp: VpRef { partition: partition as nat, index: vp as nat },
                     };
-                    proofs::lemma_fails(pre@, Call::Stats { scope }, e);
+                    if let Error::Invalid(reason) = e {
+                        proofs::lemma_stats_fails(pre@, scope, reason);
+                    }
                 }
                 Err(status(e))
             },
