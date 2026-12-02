@@ -20,7 +20,7 @@ pub open spec fn idle(hw: Hw) -> bool {
 /// submitted descriptors, in order. A completed "set root table pointer" latches RTADDR_REG and
 /// sets RTPS, and TES, QIES, and IRES follow TE, QIE, and IRE (§6.5.2, §11.4.4, §11.4.5).
 pub open spec fn progress(pre: Hw, post: Hw) -> bool {
-    &&& post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap
+    &&& post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap && post.haw == pre.haw
     &&& post.rtaddr == pre.rtaddr && post.te == pre.te && post.qie == pre.qie
     &&& post.ire == pre.ire
     &&& post.tes == pre.tes || post.tes == pre.te
@@ -64,9 +64,20 @@ pub open spec fn fits(hw: Hw, tail: u64) -> bool {
     slots(hw.tail, tail) + (hw.submitted.len() - hw.completed) < SLOTS
 }
 
-/// The unit's version and capability registers, which never change, are as they were.
+/// Every wait among `descs` writes its status word below 2^HAW, where the unit can reach it.
+pub open spec fn waits_below(hw: Hw, descs: Seq<Descriptor>) -> bool {
+    forall|i: int|
+        #![trigger decode(descs[i])]
+        0 <= i < descs.len() ==> match decode(descs[i]) {
+            Some(Desc::Wait { addr, .. }) => addr >> hw.haw == 0,
+            _ => true,
+        }
+}
+
+/// The unit's version and capability registers, which never change, and the platform's host
+/// address width are as they were.
 pub open spec fn same_unit(pre: Hw, post: Hw) -> bool {
-    post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap
+    post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap && post.haw == pre.haw
 }
 
 /// The queue and interrupt remapping are as they were, but for descriptors that completed.

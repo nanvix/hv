@@ -5,12 +5,12 @@ use std::cell::Cell;
 
 use super::*;
 use crate::descriptor::{iotlb_global, wait};
-use sim::{Pages, Sim, Word};
+use sim::{Pages, QEMU_HAW, Sim, Word};
 
 #[test]
 fn submits_to_the_invalidation_queue() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     let (mut queue, frame) = Pages::one();
     let word = Word::alloc();
     let status = word.status();
@@ -41,7 +41,7 @@ fn turns_off_what_firmware_left_on() {
         tail: Cell::new(5),
         ..Sim::default()
     };
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     regs.mask_fault_events();
     assert_eq!(sim.fectl.get(), IM);
     regs.clear_ire();
@@ -61,7 +61,7 @@ fn keeps_a_queue_with_descriptors_to_fetch() {
         tail: Cell::new(5),
         ..Sim::default()
     };
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     assert_eq!(regs.queue_ends(), (3 << 4, 5 << 4));
     regs.clear_qie();
     assert_eq!(regs.status() & QIE, QIE);

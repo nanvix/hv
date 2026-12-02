@@ -98,6 +98,11 @@ pub struct Hw {
     pub ver: u32,
     pub cap: u64,
     pub ecap: u64,
+    /// The platform's host address width, HAW: the DMAR's Host Address Width field plus one. The
+    /// unit reaches no memory at or above 2^HAW: it ignores those bits of RTADDR_REG and IQA_REG
+    /// (§11.4.6, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
+    /// below.
+    pub haw: u64,
     /// RTADDR_REG.
     pub rtaddr: u64,
     /// The root table that the unit translates with: the RTADDR_REG value that the last
@@ -142,12 +147,16 @@ impl<B: Bus> Regs<B> {
         self.hw@
     }
 
-    /// Takes over the unit whose registers `bus` reaches. Firmware hands units over with no
-    /// command in progress.
+    /// Takes over the unit whose registers `bus` reaches, on a platform whose host address width
+    /// is `haw` bits. Firmware hands units over with no command in progress.
     #[verifier::external_body]
-    pub fn new(bus: B) -> (regs: Self)
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn new(bus: B, haw: u64) -> (regs: Self)
+        requires
+            12 <= haw <= 52,
         ensures
             spec::idle(regs.hw()),
+            regs.hw().haw == haw,
             regs.hw().submitted.len() == 0,
             regs.hw().completed == 0,
     {
@@ -192,11 +201,12 @@ impl<B: Bus> Regs<B> {
         self.bus.read32(GSTS)
     }
 
-    /// Writes RTADDR_REG: the root table at `rta`, in legacy mode (TTM = 00b).
+    /// Writes RTADDR_REG: the root table at `rta`, below 2^HAW, in legacy mode (TTM = 00b).
     #[verifier::external_body]
     pub fn set_rtaddr(&mut self, rta: u64)
         requires
             rta & 0xfff == 0,
+            rta >> old(self).hw().haw == 0,
             !old(self).hw().srtp,
         ensures
             final(self).hw() == (Hw { rtaddr: rta, ..old(self).hw() }),
@@ -335,11 +345,12 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQA_REG, while queued invalidation is off: a queue of [`SLOTS`] 128-bit
-    /// descriptors in the frame at `frame` (QS = 0, DW = 0).
+    /// descriptors in the frame at `frame`, below 2^HAW (QS = 0, DW = 0).
     #[verifier::external_body]
     pub fn set_iqa(&mut self, frame: u64)
         requires
             frame & 0xfff == 0,
+            frame >> old(self).hw().haw == 0,
             !old(self).hw().qie,
             !old(self).hw().qies,
         ensures
@@ -365,8 +376,9 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
-    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed. A fence
-    /// first makes hv's earlier writes to memory, queue and tables alike, visible to the unit.
+    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed, and their
+    /// waits must write status words below 2^HAW. A fence first makes hv's earlier writes to
+    /// memory, queue and tables alike, visible to the unit.
     #[verifier::external_body]
     pub fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
@@ -375,6 +387,10 @@ impl<B: Bus> Regs<B> {
             tail < SLOTS,
             spec::holds_queue(queue, old(self).hw().iqa),
             spec::fits(old(self).hw(), tail),
+            spec::waits_below(
+                old(self).hw(),
+                spec::queued(queue.contents()[old(self).hw().iqa], old(self).hw().tail, tail),
+            ),
         ensures
             final(self).hw() == (Hw {
                 tail,

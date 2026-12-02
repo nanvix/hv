@@ -38,11 +38,12 @@ pub struct Queue<M: TableMem> {
 }
 
 impl<M: TableMem> Queue<M> {
-    /// The queue is the unit's, every descriptor submitted to it has completed, and no wait
-    /// submitted to it wrote the next wait's data or more.
+    /// The queue is the unit's, every descriptor submitted to it has completed, no wait submitted
+    /// to it wrote the next wait's data or more, and its waits write a status word below 2^HAW.
     pub closed spec fn wf(&self, hw: Hw) -> bool {
         &&& holds_queue(&self.mem, self.frame)
         &&& self.status.spec_addr() & 3 == 0
+        &&& self.status.spec_addr() >> hw.haw == 0
         &&& hw.qie && hw.qies && hw.iqa == self.frame
         &&& hw.tail == self.tail && self.tail < SLOTS
         &&& hw.completed == hw.submitted.len()
@@ -63,7 +64,7 @@ impl<M: TableMem> Queue<M> {
 }
 
 /// Turns queued invalidation on, with the queue in `frame` of `mem` and waits that write
-/// `status`, and waits until the unit has turned it on.
+/// `status`, both below 2^HAW, and waits until the unit has turned it on.
 ///
 /// # Safety
 ///
@@ -79,8 +80,10 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
         !old(regs).hw().qie,
         old(regs).hw().submitted.len() == 0,
         frame & 0xfff == 0,
+        frame >> old(regs).hw().haw == 0,
         holds_queue(&mem, frame),
         status.spec_addr() & 3 == 0,
+        status.spec_addr() >> old(regs).hw().haw == 0,
     ensures
         final(regs).hw().te == old(regs).hw().te,
         final(regs).hw().rta == old(regs).hw().rta,
@@ -106,6 +109,7 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
             same_unit(old(regs).hw(), regs.hw()),
             holds_queue(&mem, frame),
             status.spec_addr() & 3 == 0,
+            status.spec_addr() >> regs.hw().haw == 0,
         decreases POLLS - polls,
     {
         if regs.status() & QIE != 0 {
@@ -185,6 +189,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
     let tail = advance(start, descs.len() as u64 + 1);
     proof {
         proofs::lemma_queued(written, queue.mem.contents()[queue.frame], start, last, descs@, wait);
+        proofs::lemma_waits_below(regs.hw(), descs@, wait, queue.status.spec_addr(), data);
     }
     regs.submit(&queue.mem, tail);
     queue.tail = tail;
@@ -204,6 +209,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             holds_queue(&queue.mem, queue.frame),
             queue.status == old(queue).status,
             queue.status.spec_addr() & 3 == 0,
+            queue.status.spec_addr() >> regs.hw().haw == 0,
             queue.tail < SLOTS,
             queue.next == data + 1,
             1 <= data < u32::MAX,

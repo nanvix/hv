@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::*;
 use crate::descriptor::{context_global, iotlb_domain, iotlb_global, wait};
-use crate::regs::sim::{Pages, Sim, Word};
+use crate::regs::sim::{Pages, QEMU_HAW, Sim, Word};
 
 /// Turns on a queue in a page of its own, whose waits write `word`.
 fn start(regs: &mut Regs<&Sim>, word: &Word) -> Result<Queue<Pages>, Timeout> {
@@ -27,7 +27,7 @@ fn run(
 #[test]
 fn invalidates_through_the_queue() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     let word = Word::alloc();
     let mut queue = start(&mut regs, &word).unwrap();
     assert_eq!(word.get(), 0);
@@ -48,7 +48,7 @@ fn invalidates_through_the_queue() {
 #[test]
 fn wraps_around_the_queue() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     let word = Word::alloc();
     let mut queue = start(&mut regs, &word).unwrap();
     for n in 1..=300 {
@@ -73,7 +73,7 @@ fn wraps_around_the_queue() {
 #[test]
 fn gives_up_on_a_stuck_unit() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     let word = Word::alloc();
     let mut queue = start(&mut regs, &word).unwrap();
     sim.stuck.set(true);
@@ -86,14 +86,17 @@ fn gives_up_on_a_stuck_unit() {
         ..Sim::default()
     };
     let word = Word::alloc();
-    assert!(matches!(start(&mut Regs::new(&sim), &word), Err(Timeout)));
+    assert!(matches!(
+        start(&mut Regs::new(&sim, QEMU_HAW), &word),
+        Err(Timeout)
+    ));
     assert_eq!(sim.gsts.get(), 0);
 }
 
 #[test]
 fn runs_out_of_wait_data() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     let word = Word::alloc();
     let mut queue = start(&mut regs, &word).unwrap();
     queue.next = u32::MAX;

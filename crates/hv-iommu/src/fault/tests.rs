@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::regs::sim::{QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim};
+use crate::regs::sim::{QEMU_CAP, QEMU_ECAP, QEMU_HAW, QEMU_HAW_FIELD, QEMU_VER, Sim};
 
 fn records() -> Records {
     let caps = Caps::new(QEMU_HAW_FIELD, QEMU_VER, QEMU_CAP, QEMU_ECAP);
@@ -12,7 +12,7 @@ fn records() -> Records {
 #[test]
 fn takes_and_clears_a_recorded_fault() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     assert_eq!(take_fault(&mut regs, &records()), None);
     // A blocked DMA write from 00:02.0 to 0x1234_5678, as the nested-VMX probe saw: reason 5.
     sim.record_fault(0x1234_5000, 0x5_0000_0010);
@@ -30,7 +30,7 @@ fn takes_and_clears_a_recorded_fault() {
 #[test]
 fn reports_dropped_faults_once() {
     let sim = Sim::default();
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     sim.record_fault(0x1000, 1 << 62 | 1 << 32);
     sim.record_fault(0x2000, 1 << 32);
     assert!(take_overflow(&mut regs));

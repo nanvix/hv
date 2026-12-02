@@ -99,3 +99,22 @@ fn turns_protected_memory_off_once_translating() {
     assert_eq!(sim.pmen.get(), 0);
     assert_eq!(sim.gsts.get() & TE, TE);
 }
+
+#[test]
+fn refuses_what_lies_beyond_the_host_address_width() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let start_with = |haw_field, rta| {
+        let (pages, frame) = Pages::one();
+        // SAFETY: the test builds no waits of its own.
+        unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
+    };
+    assert_eq!(
+        start_with(QEMU_HAW_FIELD, 1 << 48),
+        Some(Error::AddressWidth)
+    );
+    assert_eq!(start_with(52, 0x7000), Some(Error::AddressWidth));
+    // The queue and the status word, in host memory, lie above 2^12.
+    assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
+    assert!(sim.commands.borrow().is_empty());
+}
