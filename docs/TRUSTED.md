@@ -39,6 +39,7 @@ it belongs to: for example, a `#[verifier::external]` routine of a console drive
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | Saves hv's callee-saved registers, points the host RSP and RIP fields at its own frame and exit path, loads the guest's general-purpose registers, runs VMLAUNCH or VMRESUME, and at the VM exit saves the guest's registers and returns | Review against SDM Vol. 3C §28.5 and §32.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
 
 ### Instruction wrappers
 
@@ -68,6 +69,16 @@ in every QEMU scenario.
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
 | `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
 | `hv_intrinsics::segment::load_segments` | `crates/hv-intrinsics/src/segment.rs` | Reloads CS with a far return, then DS, ES, SS, FS, and GS | Boot switches to hv's GDT |
+| `hv_intrinsics::vmx::vmxon` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxon` and reports CF and ZF | VMXON on every CPU in `vmx-enable`'s QEMU scenario |
+| `hv_intrinsics::vmx::vmxoff` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxoff` and reports CF and ZF | The same scenario leaves VMX operation |
+| `hv_intrinsics::vmx::vmclear` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmclear` and reports CF and ZF | The same scenario clears each VMCS before its first VMPTRLD |
+| `hv_intrinsics::vmx::vmptrld` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmptrld` and reports CF and ZF | The same scenario loads each CPU's VMCS |
+| `hv_intrinsics::vmx::vmread` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmread` and reports CF and ZF | The same scenario reads the exit reason and the guest state |
+| `hv_intrinsics::vmx::vmwrite` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmwrite` and reports CF and ZF | VM entry checks every field the scenario writes |
+| `hv_intrinsics::vmx::vmlaunch` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMLAUNCH | The scenario's trivial guest runs and exits on every CPU |
+| `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME | The scenario's trivial guest resumes after its first exit |
+| `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
+| `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
 
 ### hvloader (the UEFI phase)
 
