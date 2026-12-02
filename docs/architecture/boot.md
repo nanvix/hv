@@ -356,6 +356,27 @@ flowchart LR
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
 
+### Booting the root kernel
+
+`hv/src/linux.rs` runs the setup at boot, on the entry identity map: after hv has built its frame table and the
+root's EPT, before VT-d and hv's own page tables come up, and only if hv runs a root.
+
+1. It parses the bzImage that hvloader loaded, and narrows the memory map to the RAM that the root owns in the
+   frame table (`memmap::from_regions`, then `memmap::restrict`), so hv's memory and the RMRRs become reserved.
+2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
+   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
+   tables. The EFI memory map caps the map at 6,548 entries.
+3. `layout::plan` places the kernel, the initrd, and both blocks in the root's free RAM. hv copies the kernel's
+   protected-mode code there, and the initrd if the kernel can't reach hvloader's copy.
+4. It builds the root's ACPI view in the firmware block (`root_view::build`). Then it overlays the RMRRs and the
+   view's pages (`root_view::reserved`) and hv's EFI tables on the map (`overlay::overlay_all`), and writes the EFI
+   tables and the boot block (`efi::write`, `block::write`).
+5. `root::run` starts the bootstrap processor's root vCPU in the entry state that `block::write` returned
+   (`linux::start`).
+
+If a step fails, as it does with the smoke scenarios' placeholder kernels, hv logs why and runs no root. The
+`root-azurelinux` scenario boots the Azure Linux root disk this way.
+
 ## Design rationale
 
 hv boots the root directly after ExitBootServices, rather than late-launching under the running firmware and
