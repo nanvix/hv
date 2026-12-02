@@ -14,3 +14,20 @@ fn kernel_scenarios_boot_without_an_esp() {
         assert!(error.contains("without an ESP"), "{esp:?}: {error:?}");
     }
 }
+
+#[test]
+fn hv_features_are_feature_names_in_order() {
+    let parse = |features: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x11\nhv-features = {features}\n"
+        ))
+    };
+    let scenario = parse(r#"["test-ud", "test-pf", "test-ud"]"#).unwrap();
+    assert_eq!(scenario.hv_features, ["test-pf", "test-ud"]);
+    for features in [r#"[""]"#, r#"["test-ud,test-pf"]"#, r#"[" test-ud"]"#] {
+        let Err(error) = parse(features) else {
+            panic!("{features} parsed");
+        };
+        assert!(error.to_string().contains("isn't the name"), "{error}");
+    }
+}

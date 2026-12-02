@@ -23,7 +23,9 @@
 //! hardware tags that stand for it, can be reused.
 //!
 //! The protocol is a VerusSync tokenized state machine ([`protocol`]), whose invariants give T4.
+//! Its shared state lives in atomic words ([`words`]).
 
 #![no_std]
 
 pub mod protocol;
+pub mod words;
