@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Interprocessor interrupts (IPIs) in x2APIC mode (SDM Vol. 3A §13.6, §13.12): what an IPI
-//! that software sends by writing the interrupt command register (ICR, MSR 830H) delivers, which
-//! local APICs it addresses, and what it does to a processor in VMX operation (Vol. 3C §26.8,
-//! §28.2).
+//! Interprocessor interrupts (IPIs) in x2APIC mode (SDM Vol. 3A §13.6, §13.8, §13.12): what an
+//! IPI that software sends by writing the interrupt command register (ICR, MSR 830H) delivers,
+//! which local APICs it addresses, and what it does to a processor in VMX operation (Vol. 3C
+//! §26.8, §28.2, §28.4.1).
 //!
 //! hv puts every local APIC in x2APIC mode before it starts the root, so xAPIC mode isn't
 //! modeled. Each logical processor has a unique x2APIC ID, and FFFF_FFFFH is never one
@@ -29,10 +29,11 @@ pub enum DeliveryMode {
     StartUp,
 }
 
-/// Whether ICR value `icr` sets no reserved bit: bits 31:20, 17:16, and 13:12. WRMSR raises
-/// #GP for a write that sets one (§13.12.1.3, Figure 13-28).
+/// Whether ICR value `icr` sets no reserved bit that WRMSR checks: bits 31:20, 17:16, and 13.
+/// WRMSR raises #GP for a write that sets one (§13.12.1.3, Figure 13-28). Bit 12, the delivery
+/// status of xAPIC mode, which x2APIC mode removes (§13.12.9), is ignored on writes.
 pub open spec fn icr_reserved_clear(icr: u64) -> bool {
-    icr & (mask(31, 20) | mask(17, 16) | mask(13, 12)) == 0
+    icr & (mask(31, 20) | mask(17, 16) | mask(13, 13)) == 0
 }
 
 /// The delivery mode that ICR value `icr` names, or `None` for the reserved values 001b (lowest
@@ -101,13 +102,14 @@ pub enum CpuState {
     /// VMX root operation, in which hv runs.
     Root,
     /// VMX non-root operation, with the current VMCS's "external-interrupt exiting", "NMI
-    /// exiting", and "virtual NMIs" controls (Table 27-5), its blocking by NMI (bit 3 of the
-    /// interruptibility state, Table 27-3), and its activity state: 0 active, 1 HLT, 2 shutdown,
-    /// or 3 wait-for-SIPI (§27.4.2).
+    /// exiting", and "virtual NMIs" controls (Table 27-5), its blocking by STI or by MOV SS (bit
+    /// 0 or 1 of the interruptibility state) and by NMI (bit 3, Table 27-3), and its activity
+    /// state: 0 active, 1 HLT, 2 shutdown, or 3 wait-for-SIPI (§27.4.2).
     NonRoot {
         external_interrupt_exiting: bool,
         nmi_exiting: bool,
         virtual_nmis: bool,
+        blocking_by_sti_or_mov_ss: bool,
         blocking_by_nmi: bool,
         activity: u32,
     },
@@ -118,8 +120,14 @@ pub enum IpiEffect {
     /// A VM exit with this basic exit reason (Appendix C): 0 for an NMI ("exception or NMI"), 1
     /// for an external interrupt, 3 for an INIT signal, and 4 for a SIPI.
     VmExit(u64),
-    /// Delivery through the IDT of the software that runs, with this vector, once RFLAGS.IF, the
-    /// TPR, or NMI blocking allow it: a fixed interrupt's vector, or 2 for an NMI.
+    /// Either `VmExit` with this basic exit reason, at once, or `Pending`: while blocking by STI
+    /// or by MOV SS lasts, which is implementation-specific (§28.4.1), and, for a fixed
+    /// interrupt, until the local APIC dispatches it, which it does only once the interrupt's
+    /// priority class exceeds the processor-priority class (§13.8.3.1, §13.8.4).
+    VmExitOrPending(u64),
+    /// Delivery through the IDT of the software that runs, with this vector, once RFLAGS.IF,
+    /// blocking by STI or by MOV SS, the processor priority, or NMI blocking allow it: a fixed
+    /// interrupt's vector, or 2 for an NMI.
     Delivered(u64),
     /// Held pending while the processor's state blocks it.
     Pending,
@@ -130,11 +138,14 @@ pub enum IpiEffect {
 /// The effect of an accepted IPI with delivery mode `mode` and vector `vector` at a processor
 /// in state `cpu`, or `None` for an SMI, which isn't modeled. VMX root operation blocks INIT
 /// (§26.8). In VMX non-root operation, an external interrupt or an NMI causes a VM exit if the
-/// corresponding control is 1, and an INIT always does. With "virtual NMIs" 0, blocking by NMI
-/// holds NMIs pending, also with "NMI exiting" 1; with "virtual NMIs" 1, NMIs are never blocked
-/// that way (Table 27-5). A SIPI causes a VM exit in the wait-for-SIPI state and is discarded in
-/// any other. The wait-for-SIPI state blocks external interrupts, NMIs, and INIT, and the
-/// shutdown state blocks external interrupts (§28.2).
+/// corresponding control is 1, and an INIT always does. With such a control 1, blocking by STI
+/// or by MOV SS may or may not hold the external interrupt or the NMI pending (§28.4.1), and the
+/// local APIC holds a fixed interrupt until the processor priority lets it dispatch it
+/// (§13.8.3.1), so the VM exit may come later. With "virtual NMIs" 0, blocking by NMI holds
+/// NMIs pending, also with "NMI exiting" 1; with "virtual NMIs" 1, NMIs are never blocked that
+/// way (Table 27-5). A SIPI causes a VM exit in the wait-for-SIPI state and is discarded in any
+/// other. The wait-for-SIPI state blocks external interrupts, NMIs, and INIT, and the shutdown
+/// state blocks external interrupts (§28.2).
 pub open spec fn ipi_effect(cpu: CpuState, mode: DeliveryMode, vector: u64) -> Option<IpiEffect> {
     match cpu {
         CpuState::Root => match mode {
@@ -148,6 +159,7 @@ pub open spec fn ipi_effect(cpu: CpuState, mode: DeliveryMode, vector: u64) -> O
             external_interrupt_exiting,
             nmi_exiting,
             virtual_nmis,
+            blocking_by_sti_or_mov_ss,
             blocking_by_nmi,
             activity,
         } => {
@@ -156,12 +168,14 @@ pub open spec fn ipi_effect(cpu: CpuState, mode: DeliveryMode, vector: u64) -> O
                 DeliveryMode::Fixed => if wait_for_sipi || activity == 2 {
                     Some(IpiEffect::Pending)
                 } else if external_interrupt_exiting {
-                    Some(IpiEffect::VmExit(1))
+                    Some(IpiEffect::VmExitOrPending(1))
                 } else {
                     Some(IpiEffect::Delivered(vector))
                 },
                 DeliveryMode::Nmi => if wait_for_sipi || (blocking_by_nmi && !virtual_nmis) {
                     Some(IpiEffect::Pending)
+                } else if nmi_exiting && blocking_by_sti_or_mov_ss {
+                    Some(IpiEffect::VmExitOrPending(0))
                 } else if nmi_exiting {
                     Some(IpiEffect::VmExit(0))
                 } else {
