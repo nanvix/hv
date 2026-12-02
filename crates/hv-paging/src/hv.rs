@@ -410,4 +410,84 @@ pub fn build<M: TableMem, A: FrameAlloc>(layout: &Layout, caps: Caps, mem: M, al
     Ok(t)
 }
 
+/// The regions of `span` bytes that the `size` bytes from `virt` reach.
+fn reached(virt: u64, size: u64, span: u64) -> (n: u64)
+    requires
+        0 < size <= 0x8000_0000_0000,
+        span == 0x20_0000 || span == 0x4000_0000 || span == 0x80_0000_0000,
+    ensures
+        n <= 0x800_0000,
+{
+    (virt % span + size - 1) / span + 1
+}
+
+/// A bound on the tables that `map_range` adds to map the `pages` pages from `virt` onto the
+/// frames from `phys`: at each level, one for each region of a table's span that the pages reach;
+/// but where the addresses allow pages of a table's span, only the two at the ends.
+fn tables(virt: u64, phys: u64, pages: u64, page_1g: bool) -> u64
+    requires
+        0 < pages <= 0x8_0000_0000,
+{
+    let size = pages * 0x1000;
+    let offset = virt.wrapping_sub(phys);
+    let pdpts = reached(virt, size, 0x80_0000_0000);
+    let pds = reached(virt, size, 0x4000_0000);
+    let pds = if page_1g && offset & 0x3fff_ffff == 0 && pds > 2 {
+        2
+    } else {
+        pds
+    };
+    let pts = reached(virt, size, 0x20_0000);
+    let pts = if offset & 0x1f_ffff == 0 && pts > 2 {
+        2
+    } else {
+        pts
+    };
+    pdpts + pds + pts
+}
+
+/// A bound on the frames that `build` takes from its allocator for `layout` on a processor with
+/// `caps`, or `None` if `check` rejects the layout. hv sets that many frames aside for its tables
+/// before it builds them. Tested rather than verified: `build` with a [`crate::mem::Bump`] of that
+/// many frames doesn't run out.
+pub fn frames_needed(layout: &Layout, caps: Caps) -> (n: Option<u64>)
+    ensures
+        n is Some ==> spec::valid(layout.segments@, layout.direct@, caps),
+        !spec::valid(layout.segments@, layout.direct@, caps) ==> n is None,
+{
+    if !check(layout, caps) {
+        return None;
+    }
+    let mut n: u64 = 1;
+    let mut i: usize = 0;
+    while i < layout.segments.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.segments.len() - i,
+    {
+        let s = &layout.segments[i];
+        let m = tables(s.virt, s.phys, s.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < layout.direct.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.direct.len() - k,
+    {
+        let r = &layout.direct[k];
+        let m = tables(DIRECT_BASE + r.phys, r.phys, r.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        k += 1;
+    }
+    Some(n)
+}
+
 } // verus!
