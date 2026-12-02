@@ -6,8 +6,9 @@ extern crate std;
 use std::vec::Vec;
 
 use hv_abi_verus::boot::{
-    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, EntryState, FirmwareTables, Framebuffer,
-    HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat, RootPayloads,
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, DEFAULT_PARTITIONS, EntryState,
+    FirmwareTables, Framebuffer, HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat,
+    RootPayloads,
 };
 
 use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
@@ -58,6 +59,8 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             pool: range(0x100_0000, 0x40_0000),
             ap_trampoline: range(0x9_e000, 0x1000),
             deposit_limit: 0,
+            partitions: DEFAULT_PARTITIONS,
+            reserved: 0,
         },
         entry: EntryState {
             page_tables: range(0x60_0000, 0x4000),
