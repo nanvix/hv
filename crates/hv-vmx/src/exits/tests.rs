@@ -1,0 +1,158 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::boxed::Box;
+
+use hv_virt::block::ControlBlock;
+use hv_virt::guest::{Owned, Reg};
+
+use super::*;
+use crate::caps::discover;
+use crate::filter::{Bitmaps, Filter};
+use crate::fixtures::{NESTED, host};
+
+/// A block under nested VMX whose filter intercepts COM1's data port and no covered MSR.
+fn block() -> Block {
+    let caps = discover(&NESTED).unwrap();
+    let mut bitmaps = Box::new(Bitmaps {
+        io: [0; 1024],
+        msr: [0; 512],
+    });
+    bitmaps.io[0x3f8 / 64] = 1 << (0x3f8 % 64);
+    let bitmaps: &'static Bitmaps = Box::leak(bitmaps);
+    // SAFETY: the test never hands the filter or the block to a processor.
+    unsafe {
+        let filter = Filter::new(bitmaps, 0x30_0000);
+        Block::new(&caps, host(), 0x40_0000, &filter)
+    }
+}
+
+/// An exit for `reason` with qualification `qualification` and an instruction 2 bytes long.
+fn raw(reason: u32, qualification: u64) -> run::Exit {
+    run::Exit {
+        reason,
+        qualification,
+        instruction_length: 2,
+        interruption_info: 0,
+        interruption_error_code: 0,
+        idt_vectoring_info: 0,
+        idt_vectoring_error_code: 0,
+        guest_physical: 0,
+    }
+}
+
+#[test]
+fn instruction_exits_carry_their_length() {
+    let info = decode(&raw(10, 0), &block());
+    assert_eq!(
+        (info.exit, info.insn_len, info.interrupted),
+        (Exit::Cpuid, 2, None)
+    );
+    assert_eq!(decode(&raw(18, 0), &block()).exit, Exit::Hypercall);
+}
+
+#[test]
+fn exits_that_the_controls_dont_enable_are_unsupported() {
+    let mut block = block();
+    // Nested VMX forces HLT exiting on.
+    assert_eq!(decode(&raw(12, 0), &block).exit, Exit::Hlt);
+    block.vmcs.checked.controls.proc1 &= !0x80;
+    let unsupported = Exit::Unsupported { reason: 12 };
+    assert_eq!(decode(&raw(12, 0), &block).exit, unsupported);
+    // A failed entry is never an exit of the guest's.
+    let failed = Exit::Unsupported {
+        reason: 0x8000_0021,
+    };
+    assert_eq!(decode(&raw(0x8000_0021, 0), &block).exit, failed);
+}
+
+#[test]
+fn exceptions_exit_by_the_exception_bitmap() {
+    let mut block = block();
+    let mut page_fault = raw(0, 0);
+    page_fault.interruption_info = 0x8000_0b0e;
+    page_fault.interruption_error_code = 2;
+    let unsupported = Exit::Unsupported { reason: 0 };
+    assert_eq!(decode(&page_fault, &block).exit, unsupported);
+    block.vmcs.unchecked.exception_bitmap = 1 << 14;
+    let exit = Exit::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(decode(&page_fault, &block).exit, exit);
+    let mut nmi = raw(0, 0);
+    nmi.interruption_info = 0x8000_0202;
+    // hv's VMCSs always set NMI exiting.
+    assert_eq!(decode(&nmi, &block).exit, Exit::Nmi);
+}
+
+#[test]
+fn port_io_and_msrs_exit_by_the_filter() {
+    let mut block = block();
+    // OUT DX, AL to COM1's data port, then to its next port.
+    let com1 = Exit::PortIo {
+        port: 0x3f8,
+        size: 1,
+        write: true,
+        string: false,
+        rep: false,
+    };
+    assert_eq!(decode(&raw(30, 0x3f8 << 16), &block).exit, com1);
+    let unsupported = Exit::Unsupported { reason: 30 };
+    assert_eq!(decode(&raw(30, 0x3f9 << 16), &block).exit, unsupported);
+    // RDMSR of a covered MSR that the filter doesn't intercept, then of an uncovered one.
+    block.set_reg(Reg::Gpr(1), 0x10);
+    let unsupported = Exit::Unsupported { reason: 31 };
+    assert_eq!(decode(&raw(31, 0), &block).exit, unsupported);
+    block.set_reg(Reg::Gpr(1), 0x4000_0000);
+    let msr = Exit::Msr {
+        msr: 0x4000_0000,
+        write: false,
+    };
+    assert_eq!(decode(&raw(31, 0), &block).exit, msr);
+}
+
+#[test]
+fn cr_accesses_exit_where_hv_owns_bits() {
+    let mut block = block();
+    // MOV CR0, RCX.
+    let mov = raw(28, 0x100);
+    let unsupported = Exit::Unsupported { reason: 28 };
+    assert_eq!(decode(&mov, &block).exit, unsupported);
+    let owned = Owned {
+        mask: 0x20,
+        shadow: 0,
+    };
+    block.set_cr_ownership(owned, owned);
+    let exit = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Write { gpr: 1 },
+    };
+    assert_eq!(decode(&mov, &block).exit, exit);
+}
+
+#[test]
+fn an_interrupted_delivery_comes_back_for_redelivery() {
+    let mut ept_violation = raw(48, 0x2);
+    ept_violation.guest_physical = 0xfee0_0000;
+    ept_violation.idt_vectoring_info = 0x8000_0b0e;
+    ept_violation.idt_vectoring_error_code = 3;
+    let info = decode(&ept_violation, &block());
+    let access = Rights {
+        read: false,
+        write: true,
+        execute: false,
+    };
+    let exit = Exit::NestedFault {
+        gpa: 0xfee0_0000,
+        access,
+    };
+    assert_eq!(info.exit, exit);
+    let page_fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(3),
+    };
+    assert_eq!(info.interrupted, Some(page_fault));
+}

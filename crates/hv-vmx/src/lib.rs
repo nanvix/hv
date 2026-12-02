@@ -19,6 +19,7 @@ pub mod block;
 pub mod caps;
 pub mod checks;
 pub mod cpu;
+pub mod exits;
 pub mod filter;
 #[cfg(test)]
 mod fixtures;
