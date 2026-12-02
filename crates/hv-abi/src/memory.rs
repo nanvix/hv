@@ -6,9 +6,11 @@
 //!
 //! Pages are named by page number: a guest-physical address divided by 4 KiB. For the root, a
 //! guest page number is the host frame number. Child RAM is mapped write-back, with the child's PAT
-//! in effect, and a root frame is mapped at most once, into one child. Unmapping and protecting
-//! never need memory, and they return only after no CPU and no IOMMU can still use a translation
-//! that they removed or narrowed.
+//! in effect on CPUs with self-snoop (CPUID.01H:EDX.SS): without it, a child's uncached or
+//! write-combining alias of the root's write-back mapping wouldn't stay coherent, so hv ignores
+//! the child's PAT there and every access is write-back. A root frame is mapped at most once, into
+//! one child. Unmapping and protecting never need memory, and they return only after no CPU and no
+//! IOMMU can still use a translation that they removed or narrowed.
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
