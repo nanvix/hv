@@ -1,0 +1,263 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The Linux build container (docker/README.md): `cargo xtask build-image`, and `rpms`, `images`,
+//! and `openvmm`, which run `docker/scripts/<command>.sh` in it (`images` also runs the Image
+//! Customizer).
+
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+
+use crate::workspace::Workspace;
+use crate::{process, tools};
+
+/// `HV_JOBS`'s default outside CI: the development host is shared, so a build leaves CPUs to the
+/// others.
+const LOCAL_JOBS: usize = 5;
+
+/// The build arguments, and the tools/versions.toml pins that make up each one (joined by `@`), in
+/// docker/README.md's order.
+const BUILD_ARGS: [(&str, &[&str]); 8] = [
+    (
+        "BUILD_IMAGE",
+        &["azurelinux.build-image", "azurelinux.build-image-digest"],
+    ),
+    ("KERNEL_RUST", &["rust-kernel.toolchain"]),
+    ("KERNEL_LLVM", &["rust-kernel.llvm"]),
+    ("BINDGEN_CLI", &["rust-kernel.bindgen-cli"]),
+    ("RUSTUP", &["azurelinux.rustup"]),
+    ("RUSTUP_INIT_SHA256", &["azurelinux.rustup-init-sha256"]),
+    ("RUST_TOOLCHAIN", &["rust.toolchain"]),
+    ("OPENVMM_RUST_TOOLCHAIN", &["openvmm.rust-toolchain"]),
+];
+
+/// Builds the image unless its tag already exists, and returns the tag.
+pub fn build_image(workspace: &Workspace) -> Result<String> {
+    let dir = workspace.root.join("docker");
+    let path = dir.join("Dockerfile");
+    let dockerfile = fs::read(&path).with_context(|| {
+        format!(
+            "failed to read {}: the azurelinux-images todo adds it",
+            path.display()
+        )
+    })?;
+    let mut args = Vec::new();
+    for (name, keys) in BUILD_ARGS {
+        let values: Vec<_> = keys
+            .iter()
+            .map(|key| tools::pin(workspace, key))
+            .collect::<Result<_>>()?;
+        args.push(format!("{name}={}", values.join("@")));
+    }
+    let tag = tag(&dockerfile, &args);
+    let inspect = Command::new("docker")
+        .args(["image", "inspect", &tag])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("failed to run docker: is Docker Desktop installed and running?")?;
+    if !inspect.success() {
+        let mut build = Command::new("docker");
+        build.args(["build", "--tag", &tag]);
+        build.args(args.iter().flat_map(|arg| ["--build-arg", arg]));
+        // The tag is this command's only output, so the build's log goes to stderr, as BuildKit's
+        // does: the legacy builder writes it to stdout.
+        build.stdout(io::stderr());
+        process::run(build.arg(&dir))?;
+    }
+    Ok(tag)
+}
+
+/// The image's tag: a digest of the Dockerfile and the build arguments, so that a pin change makes
+/// a new image.
+fn tag(dockerfile: &[u8], args: &[String]) -> String {
+    let lines: String = args.iter().map(|arg| format!("{arg}\n")).collect();
+    format!(
+        "hv-build:{}",
+        &sha256(&[dockerfile, lines.as_bytes()])[..12]
+    )
+}
+
+/// The hexadecimal SHA-256 digest of the concatenated `parts`.
+fn sha256(parts: &[&[u8]]) -> String {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part);
+    }
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Runs `docker/scripts/<command>.sh` with `args` in a throwaway container of the image, holding
+/// the checkout's lock.
+pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+    let _lock = lock(&workspace.root)?;
+    run_locked(workspace, command, args)
+}
+
+/// [`run`], for a caller that already holds the checkout's lock.
+fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+    let script = workspace
+        .root
+        .join("docker")
+        .join("scripts")
+        .join(format!("{command}.sh"));
+    ensure!(
+        script.is_file(),
+        "{} doesn't exist yet: the azurelinux-images todo adds it",
+        script.display()
+    );
+    let tag = build_image(workspace)?;
+    let out = workspace.root.join("target").join("images");
+    fs::create_dir_all(&out).with_context(|| format!("failed to create {}", out.display()))?;
+    // Name the cache volume after the checkout, and the container too: Docker refuses a second
+    // container with the same name, so commands in one checkout never share the cache at once.
+    let root = workspace.root.to_string_lossy();
+    let checkout = checkout(&workspace.root);
+    // A CI runner runs one job at a time, so a build there takes every CPU (GitHub sets $CI).
+    let jobs = env::var("HV_JOBS").unwrap_or_else(|_| match env::var_os("CI") {
+        Some(_) => thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .to_string(),
+        None => LOCAL_JOBS.to_string(),
+    });
+    let mut docker = Command::new("docker");
+    docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
+    docker.args(["--env", &format!("HV_JOBS={jobs}")]);
+    docker.args(["--volume", &format!("{root}:/src:ro")]);
+    docker.arg("--volume").arg(cache_mount(&checkout)?);
+    docker.args(["--volume", &format!("{}:/out", out.display())]);
+    docker.args([&tag, "bash", &format!("/src/docker/scripts/{command}.sh")]);
+    docker.args(args);
+    process::run(&mut docker)
+}
+
+/// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
+/// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
+/// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
+/// publishes the results. The checkout's lock covers all of these steps.
+pub fn images(workspace: &Workspace) -> Result<()> {
+    let _lock = lock(&workspace.root)?;
+    let customizer = [
+        tools::pin(workspace, "azurelinux.image-customizer")?,
+        tools::pin(workspace, "azurelinux.image-customizer-digest")?,
+    ]
+    .join("@");
+    let names = configs(&workspace.root.join("images").join("azurelinux"))?;
+    run_locked(workspace, "images", &["stage"])?;
+    let checkout = checkout(&workspace.root);
+    let cache = cache_mount(&checkout)?;
+    for name in names {
+        // The build container's name, so that no build of the checkout starts meanwhile, even one
+        // after a killed xtask that left this container running.
+        let mut docker = Command::new("docker");
+        docker.args(["run", "--rm", "--privileged"]);
+        docker.args(["--name", &format!("hv-build-{checkout}")]);
+        docker.arg("--volume").arg(&cache);
+        docker.args([&customizer, "--build-dir", "/build"]);
+        docker.args(["--image-file", "/cache/images/base.vhdx"]);
+        docker.args([
+            "--config-file",
+            &format!("/cache/images/config/{name}.yaml"),
+        ]);
+        docker.args(["--rpm-source", "/cache/rpms"]);
+        docker.args(["--output-image-format", "raw"]);
+        docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
+        docker.arg("--disable-telemetry");
+        process::run(&mut docker)?;
+    }
+    run_locked(workspace, "images", &["finish"])
+}
+
+/// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
+/// exits): a command that runs several containers, such as `images`, must not interleave with
+/// another command on the checkout's cache volume.
+fn lock(root: &Path) -> Result<File> {
+    let dir = root.join("target");
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let path = dir.join("docker.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!(
+            "another build of this checkout is running ({} is locked)",
+            path.display()
+        ),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("failed to lock {}", path.display()))
+        }
+    }
+}
+
+/// The names of the Image Customizer configurations in `dir` (its `*.yaml` files), sorted.
+fn configs(dir: &Path) -> Result<Vec<String>> {
+    let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "yaml")
+            && let Some(stem) = path.file_stem()
+        {
+            names.push(stem.to_string_lossy().into_owned());
+        }
+    }
+    ensure!(!names.is_empty(), "{} holds no *.yaml", dir.display());
+    names.sort();
+    Ok(names)
+}
+
+/// The checkout's name in its cache volume and containers: the directory's name and 8 hex digits
+/// of its path's SHA-256, so that concurrent builds never share a cache volume.
+fn checkout(root: &Path) -> String {
+    let name = root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    format!(
+        "{name}-{}",
+        &sha256(&[root.to_string_lossy().as_bytes()])[..8]
+    )
+}
+
+/// The `--volume` argument for `/cache`: the checkout's named volume, or the host directory
+/// `$HV_CACHE_DIR`, which CI saves and restores between runs (a named volume is out of its
+/// reach). It stays an `OsString`, so a path that isn't UTF-8 reaches Docker unchanged.
+fn cache_mount(checkout: &str) -> Result<OsString> {
+    let mut mount = match env::var_os("HV_CACHE_DIR") {
+        None => OsString::from(format!("hv-cache-{checkout}")),
+        Some(dir) => {
+            let dir = std::path::absolute(&dir)
+                .with_context(|| format!("failed to make HV_CACHE_DIR ({dir:?}) absolute"))?;
+            fs::create_dir_all(&dir)
+                .with_context(|| format!("failed to create {}", dir.display()))?;
+            dir.into_os_string()
+        }
+    };
+    mount.push(":/cache");
+    Ok(mount)
+}
+
+#[cfg(test)]
+mod tests;
