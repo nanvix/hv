@@ -5,6 +5,7 @@
 //! expectations that depend on where the payload runs.
 
 mod boot;
+mod control;
 mod cpuid;
 mod exceptions;
 mod msr;
@@ -18,6 +19,7 @@ use crate::harness::Case;
 pub const ALL: &[Case] = &[
     ("boot", boot::run),
     ("cpuid", cpuid::run),
+    ("control", control::run),
     ("exceptions", exceptions::run),
     ("msr", msr::run),
     ("pio", pio::run),
