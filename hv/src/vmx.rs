@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_abi::boot::BootInfo;
 use hv_virt::caps::Caps;
+use hv_vmx::caps::LargeLeaves;
 use hv_vmx::cpu::{self, HostTables, Region};
 use hv_vmx::offer;
 
@@ -114,8 +115,9 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// Logs how many of the online CPUs are in VMX root operation, and publishes the capabilities that
 /// they all share (`hv_vmx::offer::meet` over their offers), so that hv-virt's generic code sees
 /// the same capabilities on every CPU: each CPU adopts them (`Cpu::share`) before it runs a guest.
-/// It also publishes, and logs, how children's large pages are backed (`large_leaves`). Only the
-/// first call publishes.
+/// It also publishes, and logs, how children's large pages are backed (`large_leaves`), as the
+/// verified `hv_vmx::caps::LargeLeaves` decides from every CPU in VMX operation. Only the first
+/// call publishes.
 ///
 /// # Safety
 ///
@@ -129,9 +131,11 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     let met = vmx()
         .map(|vmx| vmx.caps().offer())
         .reduce(|a, b| offer::meet(&a, &b));
-    let large_leaves = vmx()
-        .map(|vmx| vmx.caps().pschange_mc_no())
-        .reduce(|a, b| a && b);
+    let mut leaves = LargeLeaves::start();
+    for vmx in vmx() {
+        leaves.add(vmx.caps());
+    }
+    let large_leaves = met.map(|_| leaves.allowed());
     info!(
         "vmx: {} of {} online CPUs in VMX operation",
         vmx().count(),
@@ -167,7 +171,7 @@ pub fn shared() -> Option<Caps> {
 }
 
 /// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
-/// enumerates PSCHANGE_MC_NO (`hv_vmx::caps::Caps::pschange_mc_no`). If one doesn't, a guest
+/// enumerates PSCHANGE_MC_NO (`hv_vmx::caps::LargeLeaves`). If one doesn't, a guest
 /// could cause a machine check on it by executing from a page whose size its EPT changes (iTLB
 /// multihit, CVE-2018-12207), and a child's VPs may run on any CPU, so every child's large page is
 /// a table of 512 4-KiB entries instead (owner decision, 2026-12-02). `None` before the bootstrap
