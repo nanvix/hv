@@ -167,6 +167,9 @@ Each protocol is a state machine whose global state is split into tokens, held b
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
 say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
+EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
+([world switch](partitions-and-world-switch.md#vmcs-migration)).
 
 ## What the proofs don't cover
 
@@ -194,10 +197,6 @@ guarantees hold only if every component that touches the tables, the world switc
 The cost is managed with early specifications, a layered invariant, per-module verification, and proof budgets.
 Prior art includes VeriSMo, Atmosphere, HyperEnclave's page-table verification, COCONUT-SVSM, and Verus's own
 page-table work.
-
-## Open points
-
-None.
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
 [threat model](../threat-model.md).

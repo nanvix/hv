@@ -134,7 +134,9 @@ pub proof fn lemma_set_cpuid(s: State, v: VpRef, entries: Map<CpuidKey, (nat, na
     ensures
         inv(set_cpuid(s, v, entries)),
 {
-    lemma_vp_update(s, v, Vp { cpuid: s.vp(v).cpuid.union_prefer_right(entries), ..s.vp(v) });
+    let cpuid = s.vp(v).cpuid.union_prefer_right(entries);
+    let regs = s.vp(v).regs.remove_keys(cpuid_reset_regs(s.vp(v).cpuid, cpuid));
+    lemma_vp_update(s, v, Vp { cpuid, regs, ..s.vp(v) });
 }
 
 pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat)
