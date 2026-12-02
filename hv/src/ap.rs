@@ -100,7 +100,10 @@ extern "C" fn ap_main(cpu: &'static PerCpu) -> ! {
         // entered VMX operation before it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
-        vmx_smoke::run(cpu);
+        // SAFETY: this is the CPU's own data, and it isn't online yet.
+        unsafe {
+            vmx_smoke::run(cpu)
+        };
         cpu.online.store(true, Ordering::Release);
     }
     park()

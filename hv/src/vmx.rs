@@ -4,12 +4,17 @@
 //! VMX on every CPU (docs/PLAN.md section 9.4, vmx-enable): each CPU enters VMX root operation as
 //! it starts, once its descriptor tables, its IDT, and its x2APIC are set up, with a VMXON region
 //! of its own in hv's image. It takes the CPU's host state then, which its VMCSs return to. A CPU
-//! that hv can't use logs why and stays outside VMX operation.
+//! that hv can't use logs why and stays outside VMX operation. Once the APs are online, the
+//! bootstrap processor publishes the capabilities that the CPUs share, which each CPU adopts
+//! before it runs a guest.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_abi::boot::BootInfo;
+use hv_virt::caps::Caps;
 use hv_vmx::cpu::{self, HostTables, Region};
+use hv_vmx::offer;
 
 use crate::gdt;
 use crate::idt;
@@ -23,6 +28,23 @@ static mut REGIONS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS]
 /// this is its physical address. The bootstrap processor records it before any CPU enters VMX
 /// operation.
 static IMAGE_OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// The capabilities that the CPUs share: written once (`claimed`), then `published`.
+struct Shared {
+    claimed: AtomicBool,
+    published: AtomicBool,
+    caps: UnsafeCell<Option<Caps>>,
+}
+
+// SAFETY: only the call to `share` that claims the capabilities writes them, before it publishes
+// them, and `shared` reads them only once they're published.
+unsafe impl Sync for Shared {}
+
+static SHARED: Shared = Shared {
+    claimed: AtomicBool::new(false),
+    published: AtomicBool::new(false),
+    caps: UnsafeCell::new(None),
+};
 
 /// The physical address of `addr`, a linear address in hv's image.
 pub fn physical(addr: u64) -> u64 {
@@ -87,11 +109,45 @@ fn tables(cpu: &PerCpu) -> HostTables {
     }
 }
 
-/// Logs how many of the online CPUs are in VMX root operation.
-pub fn summarize(cpus: &[PerCpu]) {
-    let online = cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire));
-    let (count, vmx) = online.fold((0, 0), |(count, vmx), cpu| {
-        (count + 1, vmx + usize::from(cpu.vmx().is_some()))
-    });
-    info!("vmx: {vmx} of {count} online CPUs in VMX operation");
+/// Logs how many of the online CPUs are in VMX root operation, and publishes the capabilities that
+/// they all share (`hv_vmx::offer::meet` over their offers), so that hv-virt's generic code sees
+/// the same capabilities on every CPU: each CPU adopts them (`Cpu::share`) before it runs a guest.
+/// Only the first call publishes.
+///
+/// # Safety
+///
+/// The bootstrap processor runs this once the APs are online, while they don't hold their VMX
+/// state mutably (`PerCpu::vmx_mut`).
+pub unsafe fn share(cpus: &[PerCpu]) {
+    let online = || cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire));
+    // SAFETY: the CPUs are online, and they hold their VMX state mutably only once the shared
+    // capabilities are published, below.
+    let vmx = || online().filter_map(|cpu| unsafe { cpu.vmx() });
+    let met = vmx()
+        .map(|vmx| vmx.caps().offer())
+        .reduce(|a, b| offer::meet(&a, &b));
+    info!(
+        "vmx: {} of {} online CPUs in VMX operation",
+        vmx().count(),
+        online().count()
+    );
+    if SHARED.claimed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: only the call that claimed the capabilities writes them, before it publishes them,
+    // and no CPU reads them before that.
+    unsafe { *SHARED.caps.get() = met };
+    SHARED.published.store(true, Ordering::Release);
+}
+
+/// The capabilities that every CPU in VMX operation shares, once the bootstrap processor has
+/// published them (`share`); `None` before, or if no CPU is in VMX operation.
+#[allow(dead_code, reason = "the root's run loop, from root-vmx, needs it")]
+pub fn shared() -> Option<Caps> {
+    if SHARED.published.load(Ordering::Acquire) {
+        // SAFETY: the capabilities never change once published.
+        unsafe { *SHARED.caps.get() }
+    } else {
+        None
+    }
 }

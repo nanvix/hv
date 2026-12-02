@@ -215,6 +215,7 @@ dependencies = [
  "hv-console",
  "hv-intrinsics",
  "hv-smp",
+ "hv-virt",
  "hv-vmx",
 ]
 

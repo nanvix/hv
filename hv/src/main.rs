@@ -117,10 +117,19 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, and no AP runs yet.
     unsafe { vmx::start_bsp(cpu, &boot) };
     #[cfg(feature = "test-vmx")]
-    vmx_smoke::run(cpu);
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
-    vmx::summarize(cpus);
+    // SAFETY: the APs are online, and parked: none holds its VMX state yet.
+    unsafe { vmx::share(cpus) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
+    unsafe {
+        vmx_smoke::adopt(cpu)
+    };
     for cpu in cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)) {
         smp::send(cpu, smp::kind::PING);
         info!(
