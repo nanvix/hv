@@ -322,7 +322,7 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 | Call | Inputs | Outputs | Used by |
 |---|---|---|---|
 | `MapGpaPages` | partition, start GPA, access (read, write, execute), the large-page flag, and one root page frame per rep: without the flag, the frame that the rep's 4 KiB GPA maps to; with it, the first of 512 contiguous frames, 2 MiB-aligned, that the rep's 2 MiB GPA range maps to | none | `PartitionMemoryMap::map_range` |
-| `UnmapGpaPages` | partition, start GPA, the large-page flag, and the rep count: without the flag, each rep unmaps one 4 KiB page; with it, one whole 2 MiB large mapping | none | `PartitionMemoryMap::unmap_range` |
+| `UnmapGpaPages` | partition, start GPA, the large-page flag, and the rep count: without the flag, each rep unmaps one 4 KiB page; with it, each rep clears one aligned 2 MiB range, however it was mapped, and skips it if nothing is mapped there | none | `PartitionMemoryMap::unmap_range` |
 
 - `map_range` passes a VMM virtual range. hvdrv pins it (`pin_user_pages` with `FOLL_LONGTERM`)
   and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
@@ -331,11 +331,13 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 - `UnmapGpaPages` returns only after the acked TLB shootdown (T4); hvdrv unpins afterwards.
   OpenVMM's `unmap_range` may cover zero, one, or many earlier mappings, each wholly inside the
   range, and must not fail. So `UnmapGpaPages` skips pages that aren't mapped, and hv must not
-  need memory to unmap. With the large-page flag, each unmap rep removes one whole 2 MiB large
-  mapping, so every rep, and every point where a time-bounded call continues, falls between whole
-  large mappings. An unmap without the flag that reaches a page inside a large mapping fails with
-  `INVALID_PARAMETER` (#471). hvdrv knows which of its mappings are large and unmaps them with the
-  flag, so hv never splits a large mapping.
+  need memory to unmap. With the large-page flag, each unmap rep clears one aligned 2 MiB range,
+  whether a large mapping, 4 KiB mappings, or a mix covers it, so every rep, and every point
+  where a time-bounded call continues, falls on a 2 MiB boundary. hvdrv unmaps every 2 MiB-aligned
+  2 MiB part of the range with the flag, and only the unaligned ends 4 KiB at a time. A large
+  mapping lies inside one earlier `MapGpaPages` range, which `unmap_range` covers wholly, so those
+  4 KiB reps never reach one, and hv never splits a large mapping; a 4 KiB rep that did would fail
+  with `INVALID_PARAMETER` (#471).
 - OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
   it needs no `ProtectGpaPages`.
 
