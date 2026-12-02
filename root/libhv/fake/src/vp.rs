@@ -7,6 +7,7 @@
 use std::alloc::{self, Layout};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::mem;
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -42,14 +43,17 @@ impl Vp {
 
     pub(crate) fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
         let data = self.states.get(&arg.state).map_or(&[][..], Vec::as_slice);
-        if data.len() as u64 > arg.size {
+        // hvdrv reports the state's size even when the buffer is too small for it.
+        let size = mem::replace(&mut arg.size, data.len() as u64);
+        if data.len() as u64 > size {
             let full = io::ErrorKind::StorageFull;
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
-        let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
-        // SAFETY: libhv passes a buffer that's valid for writes of its size.
-        unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
-        arg.size = data.len() as u64;
+        if !data.is_empty() {
+            let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
+            // SAFETY: libhv passes a buffer that's valid for writes of its size.
+            unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
+        }
         Ok(())
     }
 
