@@ -98,6 +98,26 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
   whose proofs need it.
 
+### Pitfalls
+
+Verus `0.2026.11.29.f823b28` and verusfmt 0.7.4 get these wrong or surprising:
+
+- **An `exists` nested under `||`:** Z3 may fail to prove such a goal even when a hypothesis gives the
+  witness. Split the cases first (an `if`, or a lemma per case), and in each case take the witness from
+  the hypothesis (`let w = choose|w| p(w);`) and assert the goal's body for it.
+- **`==` on a derived enum:** in executable code, Verus doesn't know what a `#[derive(PartialEq)]`
+  comparison returns, so a contract such as `ensures r == (x == y)` fails. Compare with `match` or
+  `matches!`, which it understands.
+- **Constants written as shifts:** proofs don't see the value of `const X: u64 = 1 << 16;`, so a
+  contract such as `ensures r == 65536` fails. Write the literal: `0x1_0000`.
+- **Ghost-only dependencies:** a crate that uses a dependency only in ghost-only modules (a spec crate
+  whose modules are all gated, say) doesn't use it in plain builds, and Cargo warns
+  (`cargo::unused_dependencies`). Add `use vstd as _;` (or the dependency's name) to `lib.rs`.
+- **verusfmt** writes an array repeat expression without the space, `[0;N]`: keep its output, since
+  rustfmt doesn't format inside `verus!`. It also adds a blank line after a comment that directly follows
+  an `if` block, which moves a `// SAFETY:` comment there one line away from its `unsafe` block. clippy's
+  `undocumented_unsafe_blocks` still finds the comment.
+
 ### hv-abi in verified code
 
 `hv-abi` is plain Rust, so Verus knows none of its items. Verified crates use it through `hv-abi-verus`,
@@ -121,23 +141,29 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 
 | Task | Command |
 |---|---|
-| Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --fwd-verus-args-to roots --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --target x86_64-unknown-none` |
 | Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
 | Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
 | Build | `cargo build -p <package> --target <target>`: plain cargo |
 | Test | `cargo test -p <crate>`: plain cargo, on the host |
-| Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and with `--target x86_64-unknown-none` |
+| Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and `cargo clippy -p <crate> --target x86_64-unknown-none -- -D warnings` (no `--all-targets`: that target has no `test` crate) |
 | Check formatting | `cargo fmt --all --check`, and `verusfmt --check --verus-only <files>` for verified crates |
 
 - **Argument order:** cargo-verus's own options (`-p`, `--check-toolchain`, `--fwd-verus-args-to`,
   `--release`, …) come first, then cargo's (`--target`, `-j`), then `--` and Verus's. cargo-verus passes
   everything from its first unknown option on to cargo.
-- **`--fwd-verus-args-to roots`** gives the Verus options to the named crate only. Otherwise vstd gets
-  them as well, and every new set of options re-verifies vstd, which takes minutes.
-- **`verify`** runs `cargo check` with `RUSTC_WRAPPER=verus`. It verifies vstd (2,095 functions) once per
-  target directory, and Cargo caches the result like any other build artifact.
-- **`focus`** verifies only the named crate; its dependencies are processed without verification, in a
-  separate target directory (`target/verus-partial`). `--verify-module` and `--verify-function` need it.
+- **`focus`** verifies only the named crate, so each crate is verified once, under its own budget. It
+  builds the dependencies without verifying them, in a separate target directory
+  (`target/verus-partial`), and gives the Verus options to the named crate only (`--fwd-verus-args-to
+  roots` is its default). `--verify-module` and `--verify-function` need it.
+- **`verify`** runs `cargo check` with `RUSTC_WRAPPER=verus`, and verifies every verified dependency too:
+  vstd (2,095 functions) once per target directory, and the workspace crates that the named crate uses.
+  Give every run the same Verus options, or none. They reach vstd and every dependency, and a new set
+  re-verifies vstd, which takes minutes. `--fwd-verus-args-to roots` keeps them from the dependencies,
+  but those then run with Verus's defaults (`--rlimit 10`, no `--expand-errors`): a dependency whose
+  budget is above 10 fails, and since the driver re-verifies a crate whenever its options change, crates
+  verified one after another keep re-verifying their shared dependencies.
 - **`--check-toolchain`** fails if the vstd that Cargo resolved isn't the one for the installed Verus.
 - **verusfmt** formats the code inside `verus!` with `--verus-only`, and rustfmt formats the rest.
   Without `--verus-only`, verusfmt runs rustfmt as edition 2021 unless it gets `--edition 2024`, and its
@@ -145,11 +171,21 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 - **Diagnosis:** `--expand-errors` narrows a failing assertion down; `--time` and `--time-expanded`
   break the verification time down; `--profile` reports quantifier instantiations when a query hits its
   rlimit.
+- **xtask's environment:** `cargo xtask verify` and `cargo xtask lint` take Verus and verusfmt from
+  `HV_VERUS_DIR` and `HV_VERUSFMT_DIR` when they're set, and otherwise from
+  `%LOCALAPPDATA%\hv\tools\<tool>\<version>\`. Verus runs one solver thread per CPU unless it gets
+  `--num-threads`, so concurrent runs on a shared machine oversubscribe it. `cargo xtask verify` passes
+  `--num-threads <n>` from its `--threads <n>`, or else from `HV_VERUS_THREADS`; with neither, as in CI,
+  Verus keeps its default. A different thread count is a different set of Verus options, so the crates
+  that get it are verified again.
 
 ## Build pipeline
 
-**Builds and tests use plain cargo, which erases the ghost code. `cargo verus verify` is a separate gate
-that every PR passes.** `cargo verus build` works too, for both bare-metal targets, but hv doesn't use it.
+**Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
+PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
+`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
+([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
+hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -174,12 +210,17 @@ only direct `verus <file>` runs use them.
 
 ## Budgets and proof stability
 
-- **rlimit budget:** each verified crate states its budget as `[package.metadata.hv] rlimit`, and
-  `cargo xtask verify` passes it to that crate only (`--rlimit`). The rlimit counts solver resources
-  (roughly seconds), so a budget means the same on every machine. Verus's default is 10. A function that
-  needs more gets `#[verifier::rlimit(<n>)]` and a comment that says why.
+- **rlimit budget:** each verified crate states its budget as `[package.metadata.hv] rlimit`, and is
+  verified alone under it (`focus`, as in [Commands](#commands)): no other crate's run verifies it again,
+  with another budget. The rlimit counts solver resources (roughly seconds), so a budget means the same on
+  every machine. Verus's default is 10. A function that needs more than its crate's budget gets
+  `#[verifier::rlimit(<n>)]` and a comment that says why: the attribute holds however the crate is
+  verified, as a dependency included. `cargo xtask verify` doesn't read the budgets yet; it passes
+  `--rlimit 60` to every crate.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
   `assume`, `admit`, `external_body`, and `assume_specification`.
-- **Stability:** a proof must not depend on luck. Nightly CI re-verifies every crate with other Z3 seeds
-  (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with one solver instance per function
-  (`-V spinoff-all`). A proof that fails any of these is fixed before more code builds on it.
+- **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
+  re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
+  one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
+  passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
+  builds on it.
