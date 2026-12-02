@@ -290,3 +290,61 @@ fn split_fails_without_a_table_and_changes_nothing() {
     assert_eq!(t.split(&mut a, 0x4000_0000, 3), Err(Error::OutOfMemory));
     assert_eq!(t.lookup(0x7fff_ffff), leaf(0xc000_0000, 3, 3));
 }
+
+#[test]
+fn map_range_uses_the_largest_pages_that_fit() {
+    let (mut t, mut a) = table(6);
+    let (va, pa) = (0x3fdf_e000, 0x1_3fdf_e000);
+    let pages = 2 + 0x200 + 0x4_0000 + 0x200 + 3;
+    t.map_range(&mut a, va, pa, pages, 4).unwrap();
+    assert_eq!(t.lookup(va - 0x1000), None);
+    assert_eq!(t.lookup(va), leaf(pa, 1, 4));
+    assert_eq!(t.lookup(0x3fdf_f000), leaf(0x1_3fdf_f000, 1, 4));
+    assert_eq!(t.lookup(0x3fe0_0000), leaf(0x1_3fe0_0000, 2, 4));
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x1_4000_0000, 3, 4));
+    assert_eq!(t.lookup(0x7fff_ffff), leaf(0x1_4000_0000, 3, 4));
+    assert_eq!(t.lookup(0x8000_0000), leaf(0x1_8000_0000, 2, 4));
+    assert_eq!(t.lookup(0x8020_2fff), leaf(0x1_8020_2000, 1, 4));
+    assert_eq!(t.lookup(0x8020_3000), None);
+    assert_eq!(t.mem.frames.len(), 6);
+}
+
+#[test]
+fn map_range_follows_the_alignment_of_both_addresses() {
+    let (mut t, mut a) = table(4);
+    t.map_range(&mut a, 0x4000_0000, 0x20_1000, 0x200, 1)
+        .unwrap();
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x20_1000, 1, 1));
+    assert_eq!(t.lookup(0x401f_f000), leaf(0x40_0000, 1, 1));
+    assert_eq!(t.lookup(0x4020_0000), None);
+    let mut a = Frames::new(0x10_0000, 4);
+    let mut t = PageTable::<Toy, _>::new(MapMem::default(), &mut a, 4, 2, MAX_PHYS).unwrap();
+    t.map_range(&mut a, 0x4000_0000, 0x4000_0000, 0x4_0000, 2)
+        .unwrap();
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x4000_0000, 2, 2));
+    assert_eq!(t.lookup(0x7fff_ffff), leaf(0x7fe0_0000, 2, 2));
+}
+
+#[test]
+fn map_range_uses_smaller_pages_beside_tables() {
+    let (mut t, mut a) = table(5);
+    t.map(&mut a, 0x4020_0000, 1, 0x1000, 0).unwrap();
+    t.unmap(0x4020_0000, 1);
+    t.map_range(&mut a, 0x4000_0000, 0x8000_0000, 0x4_0000, 3)
+        .unwrap();
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x8000_0000, 2, 3));
+    assert_eq!(t.lookup(0x4020_0000), leaf(0x8020_0000, 1, 3));
+    assert_eq!(t.lookup(0x403f_f000), leaf(0x803f_f000, 1, 3));
+    assert_eq!(t.lookup(0x4040_0000), leaf(0x8040_0000, 2, 3));
+    assert_eq!(t.lookup(0x7fff_ffff), leaf(0xbfe0_0000, 2, 3));
+    assert_eq!(t.mem.frames.len(), 4);
+}
+
+#[test]
+fn map_range_fails_without_a_table() {
+    let (mut t, mut a) = table(3);
+    let r = t.map_range(&mut a, 0x3fe0_0000, 0x3fe0_0000, 0x201, 0);
+    assert_eq!(r, Err(Error::OutOfMemory));
+    assert_eq!(t.lookup(0x3fe0_0000), leaf(0x3fe0_0000, 2, 0));
+    assert_eq!(t.lookup(0x4000_0000), None);
+}
