@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The MCFG layout (PCI Firmware Specification 3.3 Tables 4-2 and 4-3).
 use super::{ALLOCATION_LEN, AllocationKind, FIXED_LEN, McfgAllocation};
 use crate::bytes::spec::*;
