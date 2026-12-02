@@ -1,4 +1,4 @@
-# The PR workflow: lint, build, and host tests (docs/PLAN.md section 2.1, CI).
+# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI).
 name: CI
 
 on:
@@ -43,7 +43,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-verus
+        id: verus
       - run: cargo xtask lint
+        env:
+          HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
   build:
     runs-on: ubuntu-26.04
@@ -64,3 +68,17 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
       - run: cargo xtask test
+
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-verus
+        id: verus
+      - run: cargo xtask verify
+        env:
+          HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}

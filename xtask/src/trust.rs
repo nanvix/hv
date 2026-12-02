@@ -29,7 +29,8 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         };
         println!("{status:<9} {kind:<28} {item}  {location}:{line}");
     }
-    // An entry for a Rust item (a path in a .rs file) must still match a finding.
+    // An entry for a Rust item (a path in a .rs file) must still match a finding, or else name the
+    // module that the file defines, as the hardware models' entries do.
     let stale: Vec<_> = (entries.iter())
         .filter(|(item, location)| item.contains("::") && location.ends_with(".rs"))
         .filter(|(item, location)| {
@@ -37,6 +38,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
                 .iter()
                 .any(|(l, f)| f.item == *item && l == location)
         })
+        .filter(|(item, location)| module_at(workspace, location).as_ref() != Some(item))
         .collect();
     for (item, location) in &stale {
         println!("{:<9} {item}  {location}", "STALE");
@@ -85,6 +87,18 @@ fn module(package: &str, relative: &Path) -> Vec<String> {
         module.pop();
     }
     module
+}
+
+/// The path of the module that the existing file `location` (repository-relative) defines.
+fn module_at(workspace: &Workspace, location: &str) -> Option<String> {
+    let file = workspace.root.join(location);
+    if !file.is_file() {
+        return None;
+    }
+    workspace.packages.iter().find_map(|package| {
+        let relative = file.strip_prefix(package.dir.join("src")).ok()?;
+        Some(module(&package.name, relative).join("::"))
+    })
 }
 
 /// The (item, location) pairs in the rows of the Markdown tables that have Item and Location
