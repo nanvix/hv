@@ -131,6 +131,7 @@ impl MiscDevice for HvFile {
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => me.finalize_partition(user),
             uapi::MAP_GPA => me.map_gpa(user),
+            uapi::UNMAP_GPA => me.unmap_gpa(user),
             uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
@@ -224,6 +225,19 @@ impl HvFile {
         }
         let partition = self.partition(arg.partition)?;
         let result = partition.map(first, address, count, access);
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
+    }
+
+    fn unmap_gpa(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::UnmapGpa = reader.read()?;
+        let (first, count) = pages(arg.guest_address, arg.size)?;
+        if arg.reserved != [0; 3] {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let result = partition.unmap(first, count as u64);
         arg.status = result.as_ref().map_or(0, |status| status.0);
         reply(writer, &arg, result)
     }

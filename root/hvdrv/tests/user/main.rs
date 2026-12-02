@@ -33,6 +33,7 @@ unsafe extern "C" {
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const ENOMEM: i32 = 12;
+const EFAULT: i32 = 14;
 const EBUSY: i32 = 16;
 const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
@@ -60,7 +61,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 13] = [
+const CASES: [Case; 16] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -70,6 +71,9 @@ const CASES: [Case; 13] = [
     ("partition-teardown", partitions::teardown),
     ("memory", memory::lifecycle),
     ("memory-large-pages", memory::large_pages),
+    ("memory-unmapping", memory::unmapping),
+    ("memory-arguments", memory::arguments),
+    ("memory-rollback", memory::rollback),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),

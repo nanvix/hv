@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The memory ioctls: `MAP_GPA`.
+//! The memory ioctls: `MAP_GPA` and `UNMAP_GPA`.
 
 use std::{
     ffi::{c_int, c_void},
@@ -10,9 +10,10 @@ use std::{
 };
 
 use crate::{
-    EEXIST, Outcome, call, fails,
+    EEXIST, EFAULT, EINVAL, ENOENT, ENOMEM, INSUFFICIENT_MEMORY, Outcome, call, fails,
     hv_abi::memory::Access,
     hvcall::stats,
+    open,
     partitions::{create, delete},
     uapi,
 };
@@ -39,6 +40,8 @@ const MADV_NOHUGEPAGE: c_int = 15;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
+/// hv's `INVALID_PARAMETER` status.
+const INVALID_PARAMETER: u16 = 0x0005;
 /// The pages that hvdrv deposits at a time, the pool frames that a partition's metadata takes in
 /// the fake hv, and those of the table of each 2 MiB guest chunk that holds 4 KiB mappings.
 const DEPOSIT_PAGES: u64 = 64;
@@ -52,10 +55,10 @@ struct Memory {
 }
 
 impl Memory {
-    /// Writable anonymous memory, with the `mmap` flags `flags` too.
-    fn new(size: u64, flags: c_int) -> Result<Self, String> {
+    /// Anonymous memory with the protection `prot`, and the `mmap` flags `flags` too.
+    fn new(size: u64, prot: c_int, flags: c_int) -> Result<Self, String> {
         let size = size as usize;
-        let (prot, flags) = (PROT_READ | PROT_WRITE, flags | MAP_PRIVATE | MAP_ANONYMOUS);
+        let flags = flags | MAP_PRIVATE | MAP_ANONYMOUS;
         // SAFETY: A new anonymous mapping aliases nothing.
         let address = unsafe { mmap(ptr::null_mut(), size, prot, flags, -1, 0) };
         if address.addr() == usize::MAX {
@@ -64,9 +67,9 @@ impl Memory {
         Ok(Self { address, size })
     }
 
-    /// Memory of 4 KiB pages: no transparent huge pages.
+    /// Writable memory of 4 KiB pages: no transparent huge pages.
     fn small(size: u64) -> Result<Self, String> {
-        let memory = Self::new(size, 0)?;
+        let memory = Self::new(size, PROT_READ | PROT_WRITE, 0)?;
         // SAFETY: The range is the mapping's.
         if unsafe { madvise(memory.address, memory.size, MADV_NOHUGEPAGE) } != 0 {
             return Err(format!("madvise: {}", io::Error::last_os_error()));
@@ -74,9 +77,9 @@ impl Memory {
         Ok(memory)
     }
 
-    /// Memory of 2 MiB huge pages, from the ones that `tests/check.sh` reserves.
+    /// Writable memory of 2 MiB huge pages, from the ones that `tests/check.sh` reserves.
     fn huge(size: u64) -> Result<Self, String> {
-        Self::new(size, MAP_HUGETLB)
+        Self::new(size, PROT_READ | PROT_WRITE, MAP_HUGETLB)
     }
 
     fn address(&self) -> u64 {
@@ -103,6 +106,18 @@ fn map(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> (io:
         ..Default::default()
     };
     (call(file, uapi::MAP_GPA, &mut arg), arg.status)
+}
+
+/// Unmaps the mappings in the `size` bytes of guest memory from `guest`; returns the result and
+/// the failed call's status.
+fn unmap(file: &File, partition: u64, guest: u64, size: u64) -> (io::Result<()>, u16) {
+    let mut arg = uapi::UnmapGpa {
+        partition,
+        guest_address: guest,
+        size,
+        ..Default::default()
+    };
+    (call(file, uapi::UNMAP_GPA, &mut arg), arg.status)
 }
 
 /// The frames in the fake hv's pool, and how many are free.
@@ -176,4 +191,186 @@ pub(crate) fn large_pages(file: &File) -> Outcome {
     }
     // The teardown unmaps the large pages whole, and the 4 KiB ones 4 KiB at a time.
     deleted(file, id)
+}
+
+/// `UNMAP_GPA` takes ranges that cover whole mappings, and holes; its memory can map again.
+pub(crate) fn unmapping(file: &File) -> Outcome {
+    let id = create(file)?;
+    let (small, huge) = (Memory::small(2 * MIB)?, Memory::huge(4 * MIB)?);
+    let mapped = |file| {
+        let (result, _) = map(file, id, PAGE, small.address(), 2 * MIB);
+        result.map_err(|e| format!("MAP_GPA of 4 KiB pages: {e}"))?;
+        let (result, _) = map(file, id, 4 * MIB, huge.address(), 4 * MIB);
+        result.map_err(|e| format!("MAP_GPA of large pages: {e}"))
+    };
+    mapped(file)?;
+    let (result, status) = unmap(file, id, 0, 2 * MIB);
+    fails(result, EINVAL, "unmapping part of a mapping")?;
+    if status != 0 {
+        return Err(format!("unmapping part of a mapping: status {status:#x}"));
+    }
+    fails(
+        unmap(file, id, 6 * MIB, 4 * MIB).0,
+        EINVAL,
+        "unmapping a large page's end",
+    )?;
+    // Both mappings, and the holes around them.
+    let (result, _) = unmap(file, id, 0, 16 * MIB);
+    result.map_err(|e| format!("UNMAP_GPA: {e}"))?;
+    let free = DEPOSIT_PAGES - PARTITION_FRAMES;
+    if pool(file)? != (DEPOSIT_PAGES, free) {
+        return Err(format!("unmapped: {:?}", pool(file)?));
+    }
+    // hv unmapped the pages too, so the same guest pages map again; and a range of holes unmaps.
+    mapped(file)?;
+    let (result, _) = unmap(file, id, 12 * MIB, 4 * MIB);
+    result.map_err(|e| format!("UNMAP_GPA of holes: {e}"))?;
+    let (result, _) = unmap(file, id, PAGE, 2 * MIB);
+    result.map_err(|e| format!("UNMAP_GPA of one mapping: {e}"))?;
+    deleted(file, id)
+}
+
+/// Malformed arguments, memory that can't be pinned for writing, and another file's partition
+/// fail before they change anything; so does a range that hv refuses.
+pub(crate) fn arguments(file: &File) -> Outcome {
+    let id = create(file)?;
+    let memory = Memory::small(2 * MIB)?;
+    let rw = (Access::READ.0 | Access::WRITE.0) as u32;
+    let valid = uapi::MapGpa {
+        partition: id,
+        guest_address: 0,
+        user_address: memory.address(),
+        size: 2 * MIB,
+        access: rw,
+        ..Default::default()
+    };
+    let invalid = [
+        (
+            "an unaligned guest address",
+            uapi::MapGpa {
+                guest_address: 1,
+                ..valid
+            },
+        ),
+        (
+            "an unaligned address",
+            uapi::MapGpa {
+                user_address: valid.user_address + 1,
+                ..valid
+            },
+        ),
+        ("no size", uapi::MapGpa { size: 0, ..valid }),
+        (
+            "a partial page",
+            uapi::MapGpa {
+                size: PAGE + 1,
+                ..valid
+            },
+        ),
+        (
+            "an overflow",
+            uapi::MapGpa {
+                guest_address: u64::MAX - PAGE + 1,
+                ..valid
+            },
+        ),
+        (
+            "write-only rights",
+            uapi::MapGpa {
+                access: Access::WRITE.0 as u32,
+                ..valid
+            },
+        ),
+        (
+            "a reserved right",
+            uapi::MapGpa {
+                access: rw | 8,
+                ..valid
+            },
+        ),
+        (
+            "a reserved field",
+            uapi::MapGpa {
+                reserved: 1,
+                ..valid
+            },
+        ),
+    ];
+    for (what, mut arg) in invalid {
+        fails(call(file, uapi::MAP_GPA, &mut arg), EINVAL, what)?;
+    }
+    let read_only = Memory::new(2 * MIB, PROT_READ, 0)?;
+    let mut arg = uapi::MapGpa {
+        user_address: read_only.address(),
+        ..valid
+    };
+    fails(
+        call(file, uapi::MAP_GPA, &mut arg),
+        EFAULT,
+        "read-only memory",
+    )?;
+    let other = open().map_err(|e| format!("open: {e}"))?;
+    fails(
+        call(&other, uapi::MAP_GPA, &mut { valid }),
+        ENOENT,
+        "another file's map",
+    )?;
+    fails(
+        unmap(&other, id, 0, 2 * MIB).0,
+        ENOENT,
+        "another file's unmap",
+    )?;
+    let mut arg = uapi::UnmapGpa {
+        partition: id,
+        size: 2 * MIB,
+        reserved: [0, 1, 0],
+        ..Default::default()
+    };
+    fails(
+        call(file, uapi::UNMAP_GPA, &mut arg),
+        EINVAL,
+        "an unmap's reserved field",
+    )?;
+    // The fake hv maps 16 MiB of guest pages: past them, MapGpaPages fails at its second rep,
+    // after it mapped the first.
+    let (result, status) = map(file, id, 16 * MIB - PAGE, memory.address(), 2 * MIB);
+    fails(result, EINVAL, "guest pages that hv refuses")?;
+    if status != INVALID_PARAMETER {
+        return Err(format!("guest pages that hv refuses: status {status:#x}"));
+    }
+    // Nothing of the range stays mapped or pinned, so the same memory maps elsewhere.
+    let (result, _) = map(file, id, 0, memory.address(), 2 * MIB);
+    result.map_err(|e| format!("MAP_GPA after a refused one: {e}"))?;
+    deleted(file, id)
+}
+
+/// A map that fails after it mapped some pages leaves nothing mapped or pinned, so it can be
+/// made again.
+pub(crate) fn rollback(file: &File) -> Outcome {
+    let other = open().map_err(|e| format!("open: {e}"))?;
+    let mut partitions = Vec::new();
+    // Seven partitions leave the pool full, with one table's frames free.
+    for _ in 0..7 {
+        partitions.push(create(&other)?);
+    }
+    let (id, spare) = (partitions[6], partitions[5]);
+    let memory = Memory::small(2 * MIB)?;
+    // Two tables: the first takes the last free frames, and the deposit for the second fails.
+    let (result, status) = map(&other, id, PAGE, memory.address(), 2 * MIB);
+    fails(result, ENOMEM, "a map without memory for its tables")?;
+    if status != INSUFFICIENT_MEMORY {
+        return Err(format!("a map without memory: status {status:#x}"));
+    }
+    if pool(file)? != (2 * DEPOSIT_PAGES, TABLE_FRAMES) {
+        return Err(format!("after the rollback: {:?}", pool(file)?));
+    }
+    delete(&other, spare).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
+    let (result, _) = map(&other, id, PAGE, memory.address(), 2 * MIB);
+    result.map_err(|e| format!("MAP_GPA again: {e}"))?;
+    drop(other);
+    let stats = stats(file)?;
+    if (stats.partitions, stats.pool_frames) != (0, 0) {
+        return Err(format!("after the teardown: {stats:?}"));
+    }
+    Ok(())
 }

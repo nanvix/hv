@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Guest memory (docs/hvdrv.md, "Memory"): `MAP_GPA` pins memory of the VMM's and maps it into a
-//! partition, as large pages wherever it can; the partition's teardown unmaps it, and unpins it
-//! once hv has.
+//! partition, as large pages wherever it can; `UNMAP_GPA` and the partition's teardown unmap it,
+//! and unpin it once hv has.
 
 use kernel::{alloc::kvec::PushError, bindings, page::PAGE_SIZE, prelude::*};
 
@@ -266,6 +266,34 @@ impl Partition {
                 result
             }
         }
+    }
+
+    /// `UNMAP_GPA`: unmaps the regions inside the `count` guest pages from `first`, and unpins
+    /// them. A region that sticks out of the range fails the call before it changes anything.
+    pub(crate) fn unmap(&self, first: u64, count: u64) -> Result<Status> {
+        let end = first + count;
+        let mut regions = self.regions.lock();
+        let inside = |region: &Region| region.first >= first && region.end() <= end;
+        if regions
+            .iter()
+            .any(|region| region.overlaps(first, count) && !inside(region))
+        {
+            return Err(EINVAL);
+        }
+        let call = Pages::new()?;
+        let mut index = 0;
+        while index < regions.len() {
+            if !regions[index].overlaps(first, count) {
+                index += 1;
+                continue;
+            }
+            let status = regions[index].unmap(self, &call)?;
+            if status != Status::SUCCESS {
+                return Ok(status);
+            }
+            regions.remove(index)?.pages.unpin();
+        }
+        Ok(Status::SUCCESS)
     }
 
     /// Unmaps every region and unpins it, for the partition's teardown. Returns false if a region

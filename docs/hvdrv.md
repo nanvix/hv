@@ -3,7 +3,7 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, `MAP_GPA`, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
+and memory ioctls, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
 describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
 [root-side software](architecture/root-software.md) its place in the root.
 
@@ -115,9 +115,9 @@ page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has ph
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
 and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
-caller can retry the same call. `UNMAP_GPA` takes a range that covers whole
-mappings, and holes, as OpenVMM unmaps: it unmaps the range's aligned 2 MiB pieces as large pages, which clears them
-however they're mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
+caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
+it unmaps each mapping inside the range, its aligned 2 MiB pieces as large pages, which clears them however they're
+mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
 call (`EINVAL`) before it changes anything. Unmapping returns after hv's acknowledged shootdown, and hvdrv unpins the
 memory then. There's no ioctl to protect or query pages: OpenVMM changes rights by mapping again, and a query would
 show host frame numbers.

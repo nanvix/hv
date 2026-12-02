@@ -31,6 +31,7 @@ plain!(
     uapi::CreatePartition,
     uapi::Partition,
     uapi::MapGpa,
+    uapi::UnmapGpa,
     uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
