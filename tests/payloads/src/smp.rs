@@ -146,7 +146,7 @@ impl Trampoline {
 }
 
 /// Starts the AP with the x2APIC ID `id` in `trampoline`, with the SDM's sequence (Vol. 3A,
-/// section 9.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again. Returns whether the APIC took the
+/// section 10.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again. Returns whether the APIC took the
 /// IPIs.
 pub fn start(id: u32, trampoline: &Trampoline) -> bool {
     let sipi = SIPI | trampoline.vector();
