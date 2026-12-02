@@ -26,14 +26,15 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   they build on. A trust annotation in the `macro_rules!` of a workspace package that a verified crate builds on needs
   an entry here too. In these packages and in the verified crates, no `macro_rules!` or `use ... as` may take a name
   that the report trusts, or a name that a macro generates (`macro_rules! $name`). The identifier `include` may not
-  appear, so no code comes from `include!` under any name, and nor may `macro_rules` other than in a definition, or a
-  definition whose `macro_rules` a macro passes on (`$kw! name { ... }`). The keyword `mod` appears only among a
-  module's items (a file's, an inline module's, or an outermost `verus!`'s), not in a function or a macro, and every
-  crate root and module file is a `.rs` file in the package's `src`, outside any directory named `target`: the report
-  reads nothing else. A macro can't make up those identifiers and keywords, so it can't assemble what they build from
-  its arguments either. The report reads tokens without expanding macros, though, so a macro that assembles an import
-  only from keywords passed to it, `use` and `as` among them, is for review to reject: other code needs those keywords
-  too often to reject them the same way.
+  appear, so no code comes from `include!` under any name, and nor may `macro_rules` other than in a definition, a
+  definition in a macro's arguments, which the macro could pass on under any name (an outermost `verus!`'s arguments are
+  items), or a definition whose `macro_rules` a macro passes on (`$kw! name { ... }`). The keyword `mod` appears only
+  among a module's items (a file's, an inline module's, or an outermost `verus!`'s), not in a function or a macro, and
+  every crate root and module file is a `.rs` file in the package's `src`, outside any directory named `target`: the
+  report reads nothing else. A macro can't make up those identifiers and keywords, so it can't assemble what they build
+  from its arguments either. The report reads tokens without expanding macros, though, so a macro that assembles an
+  import only from keywords passed to it, `use` and `as` among them, is for review to reject: other code needs those
+  keywords too often to reject them the same way.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.

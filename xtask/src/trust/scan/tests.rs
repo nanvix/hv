@@ -199,6 +199,13 @@ macro_rules! trusted {
     };
 }
 
+// What a macro passes on may hold a specification's generics and brackets.
+macro_rules! generic {
+    ($($generics:tt)*) => {
+        pub assume_specification $($generics)* [ core::mem::swap::<u8> ](a: &mut u8, b: &mut u8);
+    };
+}
+
 // A field of that name specifies nothing, accessed or declared.
 macro_rules! field {
     ($x:expr) => { $x.assume_specification + $x.assume_specification[0] };
@@ -213,6 +220,7 @@ trusted!(first);
         ("external_body", "hv_x::trusted!"),
         ("assume", "hv_x::trusted!"),
         ("assume_specification", "hv_x::trusted!"),
+        ("assume_specification", "hv_x::generic!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

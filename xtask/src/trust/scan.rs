@@ -105,23 +105,24 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                             }
                         }
                     }
-                    let brackets = match tokens.get(after) {
+                    // In a macro's body, like any annotation there, it's the macro's, and there a
+                    // metavariable or a repetition may give it its generics and its brackets.
+                    let in_macro = path.iter().any(|scope| scope.ends_with('!'));
+                    match tokens.get(after) {
+                        Some(TokenTree::Group(group))
+                            if group.delimiter() == Delimiter::Bracket && !in_macro =>
+                        {
+                            found("assume_specification", render(group.stream()));
+                        }
                         Some(TokenTree::Group(group))
                             if group.delimiter() == Delimiter::Bracket =>
                         {
-                            Some(group.stream())
+                            found("assume_specification", item(path, None));
                         }
-                        _ => None,
-                    };
-                    if let Some(brackets) = brackets {
-                        // In a macro's body, like any annotation there, it's the macro's.
-                        let in_macro = path.iter().any(|scope| scope.ends_with('!'));
-                        let name = if in_macro {
-                            item(path, None)
-                        } else {
-                            render(brackets)
-                        };
-                        found("assume_specification", name);
+                        Some(TokenTree::Punct(punct)) if punct.as_char() == '$' && in_macro => {
+                            found("assume_specification", item(path, None));
+                        }
+                        _ => {}
                     }
                 }
                 call @ ("assume" | "admit")

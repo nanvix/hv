@@ -168,11 +168,14 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 ///   type so; and a `use` whose tree holds a metavariable other than `$crate`, which could give it
 ///   any binding;
 /// - the identifier `include`, raw or not, through which `include!` reads a file that the report
-///   doesn't, and `macro_rules` other than in a definition: a macro can't make up an identifier,
-///   so a macro that would build an `include!` or a `macro_rules!` from what it's given needs it
-///   written where this finds it. A macro that gets `macro_rules` with a definition around it, to
-///   pass on as `$kw! name { ... }`, is found by that shape: an invocation has braces right after
-///   its `!`;
+///   doesn't, and `macro_rules` other than in a definition, or in a macro's arguments: a macro
+///   can't make up an identifier, so a macro that would build an `include!` or a `macro_rules!`
+///   from what it's given needs it written where this finds it, and a definition that a macro
+///   gets can come out under any name. The arguments of an outermost `verus!` among a module's
+///   items are items. A macro that passes on `macro_rules` as `$kw! name { ... }` is found by that
+///   shape too: a name after the `!`, then rules, or what the macro passes on, which neither an
+///   invocation, with its group right after its `!`, nor a negation, such as
+///   `$($x &&)* !done`, has;
 /// - the keyword `mod` anywhere but among a module's items, such as in a function or a macro,
 ///   where the report can't follow a declaration to its file. The module's items are a file's, an
 ///   inline module's, and an outermost `verus!`'s among them, which the walk follows too.
@@ -184,11 +187,12 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 /// It runs on the verified crates, and on the workspace packages that they build on, whose macros
 /// expand in them.
 pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
-    // `items` says whether `tokens` are a module's items, and `verus` whether they're in `verus!`.
+    // `items` says whether `tokens` are a module's items, `verus` whether they're in `verus!`, and
+    // `args` whether they're in a macro's arguments.
     fn scan(
         tokens: &[TokenTree],
         module: &[String],
-        (items, verus): (bool, bool),
+        (items, verus, args): (bool, bool, bool),
         found: &mut Vec<(String, usize)>,
     ) {
         let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
@@ -200,7 +204,7 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
             match token {
                 TokenTree::Ident(ident) if ident == "macro_rules" => {
                     let name = named(&text(j + 2), &text(j + 3));
-                    if text(j + 1) != "!" {
+                    if text(j + 1) != "!" || args {
                         add(found, "macro_rules!".to_owned(), line);
                     } else if trusted_name(&name) || name.starts_with('$') {
                         add(found, format!("{name}!"), line);
@@ -209,10 +213,7 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                 // `$kw! name { ... }` or `$($kw)*! name { ... }`: a definition whose
                 // `macro_rules` a macro passes on.
                 TokenTree::Punct(punct)
-                    if punct.as_char() == '!'
-                        && (matches!(tokens.get(j + 1), Some(TokenTree::Ident(_)))
-                            || is_punct(tokens, j + 1, '$'))
-                        && passed_on(tokens, j) =>
+                    if punct.as_char() == '!' && passed_on(tokens, j) && defines(tokens, j + 1) =>
                 {
                     add(
                         found,
@@ -246,9 +247,11 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                         && text(j - 2) == "verus"
                         && text(j - 1) == "!"
                         && (j < 3 || text(j - 3) != ":");
+                    let outermost_verus = items && verus_body && !verus;
                     let inner = (
-                        items && (module_body || (verus_body && !verus)),
+                        items && (module_body || outermost_verus),
                         verus || verus_body,
+                        args || (j >= 1 && text(j - 1) == "!" && !outermost_verus),
                     );
                     let tokens = group.stream().into_iter().collect::<Vec<_>>();
                     scan(&tokens, module, inner, found);
@@ -267,6 +270,34 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
         let repetition = punct(1, &['*', '+', '?'])
             && ((group(2) && punct(3, &['$'])) || (group(3) && punct(4, &['$'])));
         metavariable || repetition
+    }
+    // Whether `tokens[k..]` are a definition's name, then its rules, either of which a macro may
+    // pass on: a metavariable or a repetition. Rules start with a matcher's group and `=>`.
+    fn defines(tokens: &[TokenTree], k: usize) -> bool {
+        let operator = |o: usize| ['*', '+', '?'].iter().any(|&c| is_punct(tokens, o, c));
+        let body = match (tokens.get(k), tokens.get(k + 1)) {
+            (Some(TokenTree::Ident(_)), _) => k + 1,
+            (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_))) if p.as_char() == '$' => k + 2,
+            // A repetition, `$(...)`, then its separator, if any, and its operator.
+            (Some(TokenTree::Punct(p)), Some(TokenTree::Group(_))) if p.as_char() == '$' => {
+                match (k + 2..k + 4).find(|&o| operator(o)) {
+                    Some(o) => o + 1,
+                    None => return true,
+                }
+            }
+            _ => return false,
+        };
+        match tokens.get(body) {
+            Some(TokenTree::Punct(p)) => p.as_char() == '$',
+            Some(TokenTree::Group(group)) => {
+                let rules: Vec<_> = group.stream().into_iter().collect();
+                is_punct(&rules, 0, '$')
+                    || (matches!(rules.first(), Some(TokenTree::Group(_)))
+                        && is_punct(&rules, 1, '=')
+                        && is_punct(&rules, 2, '>'))
+            }
+            _ => false,
+        }
     }
     // Whether `tokens` hold a metavariable, at any depth, other than `$crate`.
     fn generated(tokens: &[TokenTree]) -> bool {
@@ -293,7 +324,7 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
     scan(
         &tokens.into_iter().collect::<Vec<_>>(),
         module,
-        (true, false),
+        (true, false, false),
         &mut found,
     );
     Ok(found)

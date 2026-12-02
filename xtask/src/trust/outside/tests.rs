@@ -512,6 +512,10 @@ macro_rules! wrapped { ($kw:ident ! $unused:ident $body:tt) => { #[macro_export]
 wrapped!(macro_rules! harmless {});
 macro_rules! repeated { ($($kw:ident)* ! $unused:ident $body:tt) => { #[macro_export] $($kw)* ! verus { () => {} }; }; }
 repeated!(macro_rules! harmless {});
+macro_rules! relay { ($kw:ident $rules:tt) => { #[macro_export] $kw! verus $rules }; }
+macro_rules! split { ($kw:ident $bang:tt $name:ident $body:tt) => { $kw $bang verus { () => {} } }; }
+split!(macro_rules! harmless {});
+macro_rules! all { ($($x:expr),*) => { $($x &&)* !false && !done(1) }; }
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -521,10 +525,10 @@ include!("../macros.rs");
     .collect();
     // A cast's `as` never names a trusted macro, and a `use` may rename anything to another name,
     // unless a macro generates its tree. What a macro gets from its arguments was written where
-    // the report reads it, such as `include` in `load!(include)` and `as verus` in `forward!`. The
-    // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
-    // follow. A matcher with the shape of a passed-on definition head is reported too, as
-    // `repeated!`'s is.
+    // the report reads it, such as `include` in `load!(include)` and `as verus` in `forward!`, and
+    // a definition there, as in `split!(...)`, may come out under another name. The module
+    // declarations among a module's items, in an outermost `verus!` too, are the walk's to follow.
+    // A negation after a repetition, as in `all!`, defines nothing.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -546,8 +550,11 @@ include!("../macros.rs");
         "hv_abi::verus!",
         "hv_abi::use",
         "hv_abi::verus!",
-        "hv_abi::$unused!",
+        "hv_abi::macro_rules!",
         "hv_abi::verus!",
+        "hv_abi::macro_rules!",
+        "hv_abi::verus!",
+        "hv_abi::macro_rules!",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);
