@@ -37,6 +37,9 @@ pub enum Kind {
     Unusable,
     /// Persistent memory.
     Pmem,
+    /// Memory for specific uses (`EFI_MEMORY_SP`), such as high-bandwidth memory, which the
+    /// kernel leaves to drivers instead of its allocator.
+    SoftReserved,
 }
 
 impl Kind {
@@ -52,6 +55,7 @@ impl Kind {
             Kind::Nvs => 4,
             Kind::Unusable => 5,
             Kind::Pmem => 7,
+            Kind::SoftReserved => 0xefff_ffff,
         }
     }
 }
