@@ -7,12 +7,18 @@
 extern crate alloc;
 
 mod error;
+mod handoff;
 mod memory;
+mod platform;
 mod volume;
 
+use core::convert::Infallible;
 use core::str;
 
-use hv_abi::boot::{HvMemory, PAGE_SIZE, PhysRange, RootPayloads};
+use hv_abi::boot::{
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
+    PhysRange, RootPayloads,
+};
 use hvloader_core::config::{self, Config};
 use hvloader_core::elf::Image;
 use uefi::{Status, entry, println};
@@ -24,21 +30,17 @@ use crate::volume::Volume;
 /// hvloader's configuration, on the boot volume.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
-/// The highest address that the AP trampoline page may include.
+/// The highest address that the AP startup pages may include.
 const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
 
 #[entry]
 fn main() -> Status {
-    match run() {
-        Ok(()) => Status::SUCCESS,
-        Err(error) => {
-            println!("hvloader: {error}");
-            Status::LOAD_ERROR
-        }
-    }
+    let Err(error) = run();
+    println!("hvloader: {error}");
+    Status::LOAD_ERROR
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<Infallible> {
     let mut volume = Volume::open()?;
     let config = read_config(&mut volume)?;
     // What hvloader allocates for hv; returning to the firmware frees it.
@@ -48,6 +50,9 @@ fn run() -> Result<()> {
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
     let mut memory = Pages::allocate(image.size())?;
     image.load(memory.as_mut_slice());
+    let framebuffer = platform::framebuffer();
+    let memory_end = platform::memory_end()?.max(framebuffer.memory.base + framebuffer.memory.size);
+    let entry = handoff::entry_state(&image, memory.base(), memory_end, &mut handover)?;
     let entry_point = image.entry();
     let image = PhysRange {
         base: handover.add(memory).base,
@@ -68,7 +73,8 @@ fn run() -> Result<()> {
     };
     drop(volume);
     let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
-    let trampoline = Pages::allocate_below(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
+    // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
+    let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
         image,
         pool: handover.add(pool),
@@ -78,7 +84,24 @@ fn run() -> Result<()> {
         "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
         config.hv.reserve_mib, hv.pool.base, hv.ap_trampoline.base, root.cmdline.base
     );
-    Ok(())
+    let info = BootInfo {
+        magic: BOOT_INFO_MAGIC,
+        version: BOOT_INFO_VERSION,
+        size: size_of::<BootInfo>() as u32,
+        console: Console {
+            serial_port: config.hv.serial_port,
+            reserved: 0,
+            log_level: config.hv.log_level,
+        },
+        memory_map: MemoryMap::default(),
+        firmware: platform::firmware_tables(),
+        framebuffer,
+        hv,
+        entry,
+        root,
+    };
+    println!("hvloader: starting hv");
+    handoff::enter(info, entry_point, handover)
 }
 
 fn read_config(volume: &mut Volume) -> Result<Config> {
