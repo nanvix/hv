@@ -5,7 +5,13 @@
 
 use kernel::{bindings, prelude::*};
 
+// `struct page` holds an empty `struct lockdep_map` without lockdep, as `kernel::bindings` allows.
+#[allow(improper_ctypes)]
 unsafe extern "C" {
+    /// `page_to_pfn`.
+    pub(crate) fn hv_spike_page_to_pfn(page: *mut bindings::page) -> c_ulong;
+    /// `folio_order(page_folio(page))`.
+    pub(crate) fn hv_spike_folio_order(page: *mut bindings::page) -> c_uint;
     /// `preempt_disable`.
     pub(crate) fn hv_spike_preempt_disable();
     /// `preempt_enable`.
