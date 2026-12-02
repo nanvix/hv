@@ -62,11 +62,25 @@ fn rejects_unaligned_empty_and_oversized_descriptors() {
 }
 
 #[test]
-fn rejects_overlapping_or_unsorted_descriptors() {
+fn rejects_overlapping_descriptors_in_any_order() {
     let overlapping = map(&[(7, 0, 2), (7, 0x1000, 1)]);
-    assert_eq!(check(&overlapping, SIZE, 1, LIMIT), Err(Error::Order(1)));
-    let unsorted = map(&[(7, 0, 1), (7, 0x5000, 1), (7, 0x2000, 1)]);
-    assert_eq!(check(&unsorted, SIZE, 1, LIMIT), Err(Error::Order(2)));
+    assert_eq!(
+        check(&overlapping, SIZE, 1, LIMIT),
+        Err(Error::Overlap(0, 1))
+    );
+    let later = map(&[(7, 0x5000, 1), (7, 0, 1), (7, 0x4000, 2)]);
+    assert_eq!(check(&later, SIZE, 1, LIMIT), Err(Error::Overlap(0, 2)));
+}
+
+#[test]
+fn accepts_disjoint_descriptors_out_of_order() {
+    // As OVMF lists them with 4 GiB of RAM: the RAM above 4 GiB before the MMIO below it.
+    let ovmf = map(&[
+        (7, 0, 0x7_ff00),
+        (7, 0x1_0000_0000, 0x8_0000),
+        (0, 0xe000_0000, 0x1_0000),
+    ]);
+    assert_eq!(check(&ovmf, SIZE, 1, LIMIT), Ok(3));
 }
 
 #[test]
