@@ -28,12 +28,12 @@ pub open spec fn values_valid(v: Vp, regs: Regs) -> bool {
     forall|id: RegId| #[trigger] regs.contains_key(id) ==> crate::abi::value_valid(v, id, regs[id])
 }
 
-/// The most VPs a partition can have: VP indices are below it. It's hv's choice, below 2^32, and
-/// hv reports it in the limits discovery leaf (`abi::discovery`); hypercall-core defines it.
+/// The most VPs a partition can have: VP indices are below it. hv reports it in the limits
+/// discovery leaf (`abi::discovery`), and v0's value is hv-abi's `discovery::MAX_VPS`, 256: above
+/// every root VP index, since the root's VPs are its CPUs, whose x2APIC IDs are below 255.
 #[verifier::opaque]
 pub open spec fn max_vps() -> nat {
-    // Tag 1, apart from `memory::max_gfn`, which has the same type (crate docs).
-    arbitrary::<spec_fn(nat) -> nat>()(1)
+    256
 }
 
 /// The TSC's register. Writing it sets the partition's TSC offset, which all its VPs share, as in
