@@ -13,4 +13,5 @@ pub mod cmdline;
 pub mod e820;
 pub mod header;
 pub mod layout;
+pub mod params;
 pub mod place;
