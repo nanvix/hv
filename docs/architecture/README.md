@@ -135,9 +135,9 @@ flowchart LR
 
 | | Boundary | Crossed by | Enforced by | Theorems |
 |---|---|---|---|---|
-| B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9 |
+| B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9, T10 |
 | B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, HLT | The VMM (trusted, not verified); one process per child | — |
-| B3 | Child ↔ child | Nothing directly | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6 |
+| B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |
 | B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) | — |

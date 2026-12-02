@@ -21,8 +21,8 @@
 //!   own before it reuses that memory or takes an exception.
 //!
 //! # Layout
-//! - Every structure is `repr(C)`, with explicit padding (reserved fields that are zero) and a size
-//!   that is checked at compile time.
+//! - Every structure is `repr(C)`, with explicit padding and a compile-time size check. Reserved
+//!   fields are zero, apart from [`MemoryDescriptor::reserved`], the firmware's padding.
 //! - Addresses are physical, and a [`PhysRange`] with a size of zero is absent.
 //! - [`BOOT_INFO_VERSION`] changes whenever a layout or a meaning changes. hv rejects a record whose
 //!   magic or version it doesn't know.
@@ -116,7 +116,8 @@ pub struct MemoryMap {
 pub struct MemoryDescriptor {
     /// What the range holds.
     pub memory_type: MemoryType,
-    /// Padding.
+    /// The padding that C adds before `physical_start`. UEFI leaves its contents unspecified, so
+    /// readers ignore it.
     pub reserved: u32,
     /// The first byte of the range, page aligned.
     pub physical_start: u64,
