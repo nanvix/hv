@@ -38,7 +38,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             log_level: LogLevel::INFO,
         },
         memory_map: MemoryMap {
-            base: 0x1f0_0000,
+            base: 0x150_0000,
             size: map.len() as u64,
             descriptor_size: DESCRIPTOR_SIZE,
             descriptor_version: 1,
@@ -72,8 +72,11 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
     (boot, map, b"console=1\0".to_vec())
 }
 
+/// Where the platform's BootInfo record lies.
+const BOOT_INFO: u64 = 0x160_0000;
+
 fn check(boot: &BootInfo, map: &[u8], cmdline: &[u8]) -> Result<super::Layout, Error> {
-    validate(boot, map, cmdline, LIMIT, IMAGE_VIRT, IMAGE_SIZE)
+    validate(boot, BOOT_INFO, map, cmdline, LIMIT, IMAGE_VIRT, IMAGE_SIZE)
 }
 
 #[test]
@@ -107,6 +110,58 @@ fn accepts_a_consistent_record_and_returns_its_frames() {
             start: 0xf00,
             end: 0xf01
         }
+    );
+}
+
+#[test]
+fn covers_the_memory_that_the_loader_hands_over() {
+    let (mut boot, map, cmdline) = platform();
+    // A pool allocation, 8-byte aligned, that straddles a page boundary.
+    boot.memory_map.base = 0x150_0f80;
+    let layout = check(&boot, &map, &cmdline).expect("the record is valid");
+    assert_eq!(
+        layout.stack,
+        Frames {
+            start: 0x700,
+            end: 0x710
+        }
+    );
+    assert_eq!(
+        layout.boot_info,
+        Frames {
+            start: 0x1600,
+            end: 0x1601
+        }
+    );
+    assert_eq!(
+        layout.memory_map,
+        Frames {
+            start: 0x1500,
+            end: 0x1502
+        }
+    );
+    boot.memory_map.base = 0x160_0200;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Overlap(Range::BootInfo, Range::MemoryMap))
+    );
+    let (mut boot, ..) = platform();
+    boot.entry.stack.base = 0x110_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Overlap(Range::Pool, Range::Stack))
+    );
+    let (mut boot, ..) = platform();
+    boot.memory_map.base = 0x800_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::NotRam(Range::MemoryMap))
+    );
+    let (mut boot, ..) = platform();
+    boot.memory_map.base = u64::MAX - 8;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Range(Range::MemoryMap))
     );
 }
 

@@ -22,8 +22,9 @@ unsafe extern "C" {
     static __hv_end: u8;
 }
 
-/// Validates `boot`, or stops hv with the reason.
-pub fn validate(boot: &BootInfo) -> Layout {
+/// Validates `boot`, which hvloader handed over at the address `boot_info`, or stops hv with the
+/// reason.
+pub fn validate(boot: &BootInfo, boot_info: u64) -> Layout {
     let map = boot.memory_map;
     // SAFETY: hvloader wrote the memory map there, and the entry page tables identity-map it.
     let map = unsafe { bytes(map.base, map.size) };
@@ -31,7 +32,15 @@ pub fn validate(boot: &BootInfo) -> Layout {
     // SAFETY: hvloader wrote the command line and its NUL there, identity-mapped.
     let cmdline = unsafe { bytes(cmdline.base, cmdline.size.saturating_add(1)) };
     let (start, end) = (&raw const __hv_start as u64, &raw const __hv_end as u64);
-    match info::validate(boot, map, cmdline, frame_limit(), start, end - start) {
+    match info::validate(
+        boot,
+        boot_info,
+        map,
+        cmdline,
+        frame_limit(),
+        start,
+        end - start,
+    ) {
         Ok(layout) => layout,
         Err(reason) => stop::fatal(|| error!("BootInfo is invalid: {reason:?}")),
     }

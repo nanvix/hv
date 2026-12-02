@@ -41,7 +41,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     }
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
-    let layout = validation::validate(&boot);
+    let layout = validation::validate(&boot, boot_info);
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
@@ -75,6 +75,9 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         ("pool", layout.pool),
         ("AP trampoline", layout.trampoline),
         ("entry page tables", layout.page_tables),
+        ("entry stack", layout.stack),
+        ("BootInfo", layout.boot_info),
+        ("memory map", layout.memory_map),
         ("kernel", layout.kernel),
         ("initrd", layout.initrd),
     ];
