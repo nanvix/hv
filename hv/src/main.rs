@@ -153,9 +153,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     stop::done()
 }
 
-/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name (the
-/// HPET only if its registers lie on the entry identity map, which ends at `identity_end`), and
-/// logs what it found.
+/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
 fn survey(tables: &acpi::Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
