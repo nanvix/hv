@@ -1,16 +1,26 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Each CPU's side of the protocol: the word that it publishes, which unmaps read.
+//! Each CPU's side of the protocol: the word that it publishes, which unmaps read, and its own
+//! state, which only it changes, through its dispatches.
 
+use alloc::vec::Vec;
 use vstd::atomic_ghost::AtomicU64;
+use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
+#[cfg(test)]
+mod tests;
+
+use crate::partition::Generation;
 use crate::protocol::ShootdownProtocol;
 #[cfg(verus_keep_ghost)]
+use crate::protocol::{Local, Phase};
 use crate::words;
+#[cfg(verus_keep_ghost)]
+use crate::words::{MAX_GENERATION, MAX_PARTITION};
 
 verus! {
 
@@ -61,6 +71,282 @@ impl Words {
 
     pub open(crate) spec fn instance_id(&self) -> InstanceId {
         self.instance@.id()
+    }
+}
+
+/// The partition is closed: its retirement has begun, so the CPU must dispatch another one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Closed;
+
+/// The processor's TLB, as far as the protocol needs it.
+pub trait Tlb {
+    /// The partitions whose translations the processor may cache.
+    spec fn cached(&self) -> Set<nat>;
+
+    /// Invalidates every translation of partition `p` that the processor caches: INVEPT, single
+    /// context, on p's EPT.
+    fn flush(&mut self, p: u16)
+        ensures
+            final(self).cached() == old(self).cached().remove(p as nat),
+    ;
+}
+
+/// A CPU's own state in the protocol, which only the CPU changes: what it dispatches, and the
+/// generation that it last flushed for each partition.
+pub struct Dispatcher {
+    flushed: Vec<u64>,
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    token: Tracked<Option<ShootdownProtocol::local>>,
+    #[allow(dead_code)]
+    instance: Tracked<ShootdownProtocol::Instance>,
+}
+
+impl Dispatcher {
+    /// The dispatcher of the CPU whose state token `local` holds, before the CPU first
+    /// dispatches. It can dispatch the partition identifiers below `ids`.
+    pub(crate) fn new(
+        Tracked(local): Tracked<ShootdownProtocol::local>,
+        Tracked(instance): Tracked<ShootdownProtocol::Instance>,
+        ids: u16,
+    ) -> (r: Dispatcher)
+        requires
+            local.instance_id() == instance.id(),
+            local.value() == Local::idle(),
+            ids <= MAX_PARTITION + 1,
+        ensures
+            r.wf(),
+            r.cpu() == local.key(),
+            r.local() == Local::idle(),
+            r.ids() == ids,
+            r.instance_id() == instance.id(),
+    {
+        let mut flushed: Vec<u64> = Vec::new();
+        let mut p: u16 = 0;
+        while p < ids
+            invariant
+                p <= ids,
+                flushed.len() == p,
+                forall|q: int| 0 <= q < p ==> #[trigger] flushed[q] == 0,
+            decreases ids - p,
+        {
+            flushed.push(0);
+            p += 1;
+        }
+        let tracked local = Some(local);
+        Dispatcher { flushed, token: Tracked(local), instance: Tracked(instance) }
+    }
+
+    /// The dispatcher holds its CPU's state, and mirrors the generations that the CPU flushed.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.token@ is Some
+        &&& self.token@->0.instance_id() == self.instance@.id()
+        &&& self.flushed.len() <= MAX_PARTITION + 1
+        &&& forall|p: int|
+            #![trigger self.flushed[p]]
+            0 <= p < self.flushed.len() ==> self.flushed[p] == self.local().flushed_gen(p as nat)
+                && self.flushed[p] <= MAX_GENERATION
+    }
+
+    /// The CPU.
+    pub closed spec fn cpu(&self) -> nat {
+        self.token@->0.key()
+    }
+
+    /// The CPU's state.
+    pub closed spec fn local(&self) -> Local {
+        self.token@->0.value()
+    }
+
+    /// How many partition identifiers the CPU can dispatch: those below it.
+    pub closed spec fn ids(&self) -> nat {
+        self.flushed.len() as nat
+    }
+
+    pub closed spec fn instance_id(&self) -> InstanceId {
+        self.instance@.id()
+    }
+
+    /// Dispatches partition `p`, whose generation word is `generation`: publishes it, then
+    /// checks its generation and enters it, as [`Dispatcher::refresh`] does. It fails if the
+    /// partition is closed, and the CPU must then dispatch another one.
+    pub fn dispatch(
+        &mut self,
+        words: &Words,
+        p: u16,
+        generation: &Generation,
+        tlb: &mut impl Tlb,
+    ) -> (r: Result<(), Closed>)
+        requires
+            old(self).wf(),
+            (p as nat) < old(self).ids(),
+            words.cpu() == old(self).cpu(),
+            words.instance_id() == old(self).instance_id(),
+            generation.partition() == p as nat,
+            generation.instance_id() == old(self).instance_id(),
+            old(self).local().covers(old(tlb).cached()),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local().phase.partition() == Some(p as nat),
+            final(self).local().covers(final(tlb).cached()),
+            r is Ok ==> {
+                &&& final(self).local().phase == (Phase::Inside { p: p as nat })
+                &&& final(self).local().covers(final(tlb).cached().insert(p as nat))
+            },
+    {
+        self.publish(words, p);
+        self.refresh(words, p, generation, tlb)
+    }
+
+    /// Checks the generation of partition `p`, which the CPU dispatches, before the CPU enters or
+    /// re-enters it, as after every exit or kick. If the CPU is behind, it flushes p's
+    /// translations first and shows the generation in its word. Then the processor may cache
+    /// p's translations again (`covers` with `p`). It fails if the partition is closed.
+    pub fn refresh(
+        &mut self,
+        words: &Words,
+        p: u16,
+        generation: &Generation,
+        tlb: &mut impl Tlb,
+    ) -> (r: Result<(), Closed>)
+        requires
+            old(self).wf(),
+            (p as nat) < old(self).ids(),
+            old(self).local().phase.partition() == Some(p as nat),
+            words.cpu() == old(self).cpu(),
+            words.instance_id() == old(self).instance_id(),
+            generation.partition() == p as nat,
+            generation.instance_id() == old(self).instance_id(),
+            old(self).local().covers(old(tlb).cached()),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local().phase.partition() == Some(p as nat),
+            final(self).local().covers(final(tlb).cached()),
+            r is Ok ==> {
+                &&& final(self).local().phase == (Phase::Inside { p: p as nat })
+                &&& final(self).local().covers(final(tlb).cached().insert(p as nat))
+            },
+    {
+        proof {
+            use_type_invariant(generation);
+        }
+        let ghost c = self.cpu();
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        let w =
+            atomic_with_ghost!(
+            &generation.word => load();
+            returning w;
+            ghost g => {
+                if !words::closed_of(w) {
+                    next = Some(self.instance.borrow().check(c, p as nat, &g.0, &g.1, local));
+                } else {
+                    next = Some(local);
+                }
+            }
+        );
+        self.token = Tracked(next);
+        let (g, closed) = words::read_generation(w);
+        if closed {
+            return Err(Closed);
+        }
+        if self.flushed[p as usize] < g {
+            tlb.flush(p);
+            self.flush(words, p, g);
+        }
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked local = self.instance.borrow().enter(c, p as nat, g as nat, local);
+        let tracked local = Some(local);
+        self.token = Tracked(local);
+        Ok(())
+    }
+
+    /// Publishes that the CPU dispatches partition `p`.
+    fn publish(&mut self, words: &Words, p: u16)
+        requires
+            old(self).wf(),
+            (p as nat) < old(self).ids(),
+            words.cpu() == old(self).cpu(),
+            words.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local() == (Local {
+                phase: Phase::Published { p: p as nat },
+                ..old(self).local()
+            }),
+    {
+        proof {
+            use_type_invariant(words);
+        }
+        let ghost c = self.cpu();
+        let w = words::cpu_word(p, self.flushed[p as usize]);
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        atomic_with_ghost!(
+            &words.word => store(w);
+            ghost shown => {
+                let tracked (Tracked(word), Tracked(local)) = self.instance.borrow().publish(
+                    c,
+                    p as nat,
+                    shown,
+                    local,
+                );
+                shown = word;
+                next = Some(local);
+            }
+        );
+        self.token = Tracked(next);
+    }
+
+    /// Flushes partition `p`'s translations at generation `g`, which the CPU read, once the
+    /// processor has, and shows `g` in the CPU's word.
+    fn flush(&mut self, words: &Words, p: u16, g: u64)
+        requires
+            old(self).wf(),
+            (p as nat) < old(self).ids(),
+            old(self).local().phase == (Phase::Checked { p: p as nat, g: g as nat }),
+            g <= MAX_GENERATION,
+            words.cpu() == old(self).cpu(),
+            words.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local() == old(self).local().flush(p as nat, g as nat),
+    {
+        proof {
+            use_type_invariant(words);
+        }
+        let ghost c = self.cpu();
+        let w = words::cpu_word(p, g);
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        atomic_with_ghost!(
+            &words.word => store(w);
+            ghost shown => {
+                let tracked (Tracked(word), Tracked(local)) = self.instance.borrow().flush(
+                    c,
+                    p as nat,
+                    g as nat,
+                    shown,
+                    local,
+                );
+                shown = word;
+                next = Some(local);
+            }
+        );
+        self.token = Tracked(next);
+        self.flushed[p as usize] = g;
     }
 }
 

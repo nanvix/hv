@@ -16,7 +16,7 @@ impl Kick for Kicks {
 
 #[test]
 fn new_partitions_take_the_next_generations() {
-    let (mut counter, _words, mut slots) = crate::new(2, 4);
+    let (mut counter, _words, _dispatchers, mut slots) = crate::new(2, 4);
     let first = counter.create(&mut slots[1]).unwrap();
     let second = counter.create(&mut slots[3]).unwrap();
     assert_eq!(first.load(), (1, false));
@@ -25,7 +25,7 @@ fn new_partitions_take_the_next_generations() {
 
 #[test]
 fn bumps_renew_the_generation_while_an_unmap_waits() {
-    let (mut counter, _words, mut slots) = crate::new(3, 2);
+    let (mut counter, _words, _dispatchers, mut slots) = crate::new(3, 2);
     let generation = counter.create(&mut slots[0]).unwrap();
     assert_eq!(counter.bump(&mut slots[0], &generation), Ok(2));
     assert_eq!(counter.bump(&mut slots[0], &generation), Ok(3));
@@ -34,7 +34,7 @@ fn bumps_renew_the_generation_while_an_unmap_waits() {
 
 #[test]
 fn a_wait_kicks_no_cpu_that_dispatches_nothing() {
-    let (mut counter, words, mut slots) = crate::new(3, 2);
+    let (mut counter, words, _dispatchers, mut slots) = crate::new(3, 2);
     let generation = counter.create(&mut slots[0]).unwrap();
     counter.bump(&mut slots[0], &generation).unwrap();
     let kicks = Kicks(Cell::new(0));
@@ -45,7 +45,7 @@ fn a_wait_kicks_no_cpu_that_dispatches_nothing() {
 
 #[test]
 fn the_counter_stops_at_the_last_generation() {
-    let (mut counter, _words, mut slots) = crate::new(1, 2);
+    let (mut counter, _words, _dispatchers, mut slots) = crate::new(1, 2);
     let generation = counter.create(&mut slots[0]).unwrap();
     counter.last = MAX_GENERATION;
     assert_eq!(counter.bump(&mut slots[0], &generation), Err(Exhausted));

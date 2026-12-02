@@ -50,16 +50,16 @@ pub struct Counter {
 struct_with_invariants! {
     /// A partition's generation word, which CPUs read before they enter the partition.
     pub struct Generation {
-        word: AtomicU64<_, (ShootdownProtocol::gens, ShootdownProtocol::closed), _>,
+        pub(crate) word: AtomicU64<_, (ShootdownProtocol::gens, ShootdownProtocol::closed), _>,
         // Only ghost code reads them, and plain builds erase ghost code.
         #[allow(dead_code)]
-        instance: Tracked<ShootdownProtocol::Instance>,
+        pub(crate) instance: Tracked<ShootdownProtocol::Instance>,
         #[allow(dead_code)]
-        partition: Ghost<nat>,
+        pub(crate) partition: Ghost<nat>,
     }
 
     #[verifier::type_invariant]
-    spec fn wf(&self) -> bool {
+    pub(crate) open spec fn wf(&self) -> bool {
         invariant on word with (instance, partition)
             is (v: u64, g: (ShootdownProtocol::gens, ShootdownProtocol::closed)) {
             &&& g.0.instance_id() == instance@.id()
@@ -243,11 +243,11 @@ impl Counter {
 
 impl Generation {
     /// The partition whose generation the word holds.
-    pub closed spec fn partition(&self) -> nat {
+    pub open(crate) spec fn partition(&self) -> nat {
         self.partition@
     }
 
-    pub closed spec fn instance_id(&self) -> InstanceId {
+    pub open(crate) spec fn instance_id(&self) -> InstanceId {
         self.instance@.id()
     }
 

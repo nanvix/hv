@@ -23,6 +23,18 @@ impl Phase {
 }
 
 impl Local {
+    /// A CPU's state before it first dispatches.
+    pub open spec fn idle() -> Local {
+        Local { phase: Phase::Idle, flushed: Map::empty(), tlb: Set::empty(), purging: None }
+    }
+
+    /// Whether every partition in `cached`, those whose translations the processor may cache,
+    /// is one whose translations the CPU's state says it may cache, under the generation that it
+    /// flushed for the partition.
+    pub open spec fn covers(self, cached: Set<nat>) -> bool {
+        forall|q: nat| #[trigger] cached.contains(q) ==> self.tlb.contains((q, self.flushed_gen(q)))
+    }
+
     /// The generation that the CPU last flushed for partition `p`, 0 if it never has.
     pub open spec fn flushed_gen(self, p: nat) -> nat {
         if self.flushed.contains_key(p) {
