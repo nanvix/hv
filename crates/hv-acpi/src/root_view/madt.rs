@@ -76,7 +76,7 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
             t,
             apic_ids@,
             final(out)@.subrange(off as int, off + n),
-        ),
+        ) && spec::filtered(t, apic_ids@, final(out)@.subrange(off as int, off + n)),
         r matches Ok(n) ==> same_outside(old(out)@, final(out)@, off as int, off + n),
         r is Err ==> final(out)@ == old(out)@,
 {
@@ -131,7 +131,10 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
     write_u32(out, off + 4, n as u32);
     let ghost written = out@;
     seal(out, off, end, off + 9);
-    proof { proofs::lemma_header(copied, written, out@, t@, apic_ids@, off as int, end as int) }
+    proof {
+        proofs::lemma_header(copied, written, out@, t@, apic_ids@, off as int, end as int);
+        proofs::lemma_filtered(t@, apic_ids@, out@.subrange(off as int, end as int));
+    }
     Ok(n)
 }
 
