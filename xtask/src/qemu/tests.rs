@@ -1,4 +1,19 @@
-use super::{check_exit, first_missing, printable, version};
+use super::{check_exit, first_missing, hv_toml, printable, version};
+
+#[test]
+fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
+    // Both quotes would make a TOML serializer pick a multi-line string, which hvloader rejects.
+    let cmdline = r#"root=PARTUUID=0f1e console=ttyS1,115200 hv.test="it's \b""#;
+    let config = hvloader_core::config::parse(&hv_toml(cmdline).unwrap()).unwrap();
+    assert_eq!(config.hv.image, r"\EFI\hv\hv.elf");
+    assert_eq!(config.root.kernel, r"\EFI\hv\vmlinuz");
+    assert_eq!(
+        config.root.initrd.as_deref(),
+        Some(r"\EFI\hv\initramfs.img")
+    );
+    assert_eq!(config.root.cmdline, cmdline);
+    assert!(hv_toml("console=ttyS1\nquiet").is_err());
+}
 
 #[test]
 fn exit_codes_map_to_outcomes() {
