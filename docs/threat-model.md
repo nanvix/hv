@@ -103,12 +103,13 @@ flowchart LR
 | Malformed hypercall or exit inputs | Verified dispatcher and handlers; inputs copied in once | T7, T9; fuzzing; `isolation-negative` |
 | Crafted state breaks VM entry | A typed VMCS shadow, checked against the modeled entry checks | T8 |
 | A child crashes or stalls hv | Panic freedom; any physical interrupt ends a child's dispatch | T9; `child-tests` |
+| A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv | Verified exit handlers |
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions | IBPB, VERW where needed, RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
 | SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions | Verified exit handler; `hvdrv` |
-| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; refused S3 and S4; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept | Verified exit handlers |
+| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; every sleep state but S5 (soft-off) refused; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept | Verified exit handlers |
 
 ## Residual risks and known limitations
 

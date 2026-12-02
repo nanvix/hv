@@ -1,0 +1,118 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! CPUID. Under hv, the root sees the processor's CPUID minus the features that hv keeps for itself
+//! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
+//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view).
+
+use crate::cmdline::Env;
+use crate::harness::Harness;
+use crate::x86;
+
+/// The features that hv hides: their CPUID leaves and subleaves, their bits in EAX, EBX, ECX, or
+/// EDX, and their checks.
+#[rustfmt::skip]
+const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
+    (1, 0, Reg::Ecx, 1 << 31, "the hypervisor bit is hidden"),
+    (1, 0, Reg::Ecx, 1 << 5, "VMX is hidden"),
+    (1, 0, Reg::Ecx, 1 << 6, "SMX is hidden"),
+    (1, 0, Reg::Ecx, 1 << 2, "DTES64 is hidden"),
+    (1, 0, Reg::Ecx, 1 << 4, "DS_CPL is hidden"),
+    (1, 0, Reg::Ecx, 1 << 11, "SDBG is hidden"),
+    (1, 0, Reg::Ecx, 1 << 18, "DCA is hidden"),
+    (1, 0, Reg::Edx, 1 << 21, "DS is hidden"),
+    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23, "HDC, fast HWP, HFI, and ITD are hidden"),
+    (6, 0, Reg::Ecx, 0xff << 8, "leaf 6's ECX[15:8], for Thread Director, is 0"),
+    (6, 0, Reg::Edx, u32::MAX, "leaf 6's EDX, for HFI and Thread Director, is 0"),
+    (7, 0, Reg::Ebx, 1 << 2, "SGX is hidden"),
+    (7, 0, Reg::Ebx, 1 << 12 | 1 << 15, "RDT is hidden"),
+    (7, 0, Reg::Ebx, 1 << 14, "MPX is hidden"),
+    (7, 0, Reg::Ebx, 1 << 25, "Intel PT is hidden"),
+    (7, 0, Reg::Ecx, 1 << 24, "bus-lock detection is hidden"),
+    (7, 0, Reg::Ecx, 1 << 29, "ENQCMD is hidden"),
+    (7, 0, Reg::Ecx, 1 << 30, "SGX launch control is hidden"),
+    (7, 0, Reg::Edx, 1 << 5, "UINTR is hidden"),
+    (7, 0, Reg::Edx, 1 << 13, "TSX force-abort is hidden"),
+    (7, 0, Reg::Edx, 1 << 18, "PCONFIG is hidden"),
+    (7, 0, Reg::Edx, 1 << 19, "arch LBR is hidden"),
+    (7, 1, Reg::Eax, 1 << 17, "FRED is hidden"),
+    (7, 1, Reg::Eax, 1 << 22, "HRESET is hidden"),
+    (7, 1, Reg::Eax, 1 << 27, "MSRLIST is hidden"),
+    (7, 1, Reg::Ebx, 1 << 0, "PPIN is hidden"),
+    (7, 1, Reg::Ecx, 1 << 5, "MSR_IMM is hidden"),
+    (7, 1, Reg::Edx, 1 << 21, "APX is hidden"),
+    (0x19, 0, Reg::Ebx, 1 << 4, "Key Locker's IWKey backup is hidden"),
+];
+/// The leaves of hidden features, which read zeros under hv.
+const EMPTY: &[(u32, &str)] = &[
+    (0x9, "leaf 0x9, DCA's, reads zeros"),
+    (0xf, "leaf 0xf, RDT monitoring's, reads zeros"),
+    (0x10, "leaf 0x10, RDT allocation's, reads zeros"),
+    (0x12, "leaf 0x12, SGX's, reads zeros"),
+    (0x14, "leaf 0x14, Intel PT's, reads zeros"),
+    (0x1b, "leaf 0x1b, PCONFIG's, reads zeros"),
+    (0x1c, "leaf 0x1c, arch LBR's, reads zeros"),
+    (0x20, "leaf 0x20, HRESET's, reads zeros"),
+];
+/// The XSAVE leaf, and the state components that hv lets the root see: XCR0's in its subleaf 0's
+/// EAX, and IA32_XSS's (CET_U, CET_S, and HWP) in its subleaf 1's ECX.
+const LEAF_XSAVE: u32 = 0xd;
+const XCR0_COMPONENTS: u32 = 0x6_02e7;
+const XSS_COMPONENTS: u32 = 0x1_1800;
+/// hv's vendor leaf, the first of its discovery leaves (hv-abi's `discovery` module).
+const LEAF_VENDOR: u32 = 0x4000_0000;
+/// The vendor leaf's EBX, ECX, and EDX: "Nanvix hv", padded with NULs.
+const SIGNATURE: [u32; 3] = [
+    u32::from_le_bytes(*b"Nanv"),
+    u32::from_le_bytes(*b"ix h"),
+    u32::from_le_bytes(*b"v\0\0\0"),
+];
+
+/// A CPUID register, as an index into EAX, EBX, ECX, and EDX.
+#[derive(Clone, Copy)]
+enum Reg {
+    Eax,
+    Ebx,
+    Ecx,
+    Edx,
+}
+
+pub fn run(h: &mut Harness) {
+    // A leaf past the highest basic one reads as the highest one, so it counts as zeros here.
+    let max = x86::cpuid(0, 0).eax;
+    let read = |leaf: u32, subleaf: u32| {
+        let values = x86::cpuid(leaf, subleaf);
+        let values = [values.eax, values.ebx, values.ecx, values.edx];
+        if leaf <= max { values } else { [0; 4] }
+    };
+    for &(leaf, subleaf, reg, bits, what) in HIDDEN {
+        let value = read(leaf, subleaf)[reg as usize];
+        h.check_under_hv(what, || value & bits == 0);
+    }
+    for &(leaf, what) in EMPTY {
+        let values = read(leaf, 0);
+        h.check_under_hv(what, || values == [0; 4]);
+    }
+    let [xcr0, _, _, xcr0_high] = read(LEAF_XSAVE, 0);
+    let [_, _, xss, xss_high] = read(LEAF_XSAVE, 1);
+    h.check_under_hv(
+        "leaf 0xd lists only the XSAVE components that hv allows",
+        || xcr0 & !XCR0_COMPONENTS == 0 && xss & !XSS_COMPONENTS == 0 && xcr0_high | xss_high == 0,
+    );
+    let allowed = XCR0_COMPONENTS | XSS_COMPONENTS;
+    h.check_under_hv(
+        "leaf 0xd's subleaves of other components read zeros",
+        || {
+            (2..64)
+                .filter(|&component| component >= 32 || allowed & 1 << component == 0)
+                .all(|component| read(LEAF_XSAVE, component) == [0; 4])
+        },
+    );
+    let vendor = x86::cpuid(LEAF_VENDOR, 0);
+    let signed = [vendor.ebx, vendor.ecx, vendor.edx] == SIGNATURE;
+    if h.env() == Env::Hv {
+        h.check("hv's discovery leaves are present", signed);
+    } else {
+        h.check("hv's discovery leaves are absent", !signed);
+    }
+}
