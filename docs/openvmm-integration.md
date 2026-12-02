@@ -2,7 +2,8 @@
 
 How OpenVMM runs child partitions on hv through a new `virt_hv` backend, and what that requires
 from hv. These are the findings of `openvmm-backend-spike` (PLAN §9.4) and the input to
-`hv-abi-v0`. Requirements are stated at the semantic level; `hv-abi-v0` fixes the encodings in
+`hv-abi-v0`. Requirements are stated at the semantic level, except for the formats that the owner
+fixed (the TLFS layouts in §2, the calling convention in §6); `hv-abi-v0` fixes the encodings in
 `docs/abi.md`.
 
 OpenVMM paths below are relative to the OpenVMM tree at the pinned upstream commit (§1).
@@ -249,7 +250,19 @@ moves into `GetVpState`. `virt_hv` picks the stage with a partition creation fla
 ## 6. Hypercalls
 
 These are the root-only calls that `virt_hv` needs, through `libhv` and hvdrv (PLAN §4.8 lists
-the v0 set). Inputs and outputs are semantic; "rep" marks a batched call with continuation.
+the v0 set). Inputs and outputs are semantic; `hv-abi-v0` defines the call codes, the status
+codes, and the input and output layouts.
+
+**Calling convention** (owner decision, 2026-12-01): hvdrv issues `VMCALL` in the TLFS style.
+- RCX holds the control word: the call code in bits 15:0, the fast flag in bit 16, the rep count
+  in bits 43:32, and the rep start index in bits 59:48.
+- RDX and R8 hold the GPAs of the input and output pages, or a fast call's input data.
+- RAX returns the status and the number of reps completed.
+- A rep call (marked "rep" below) processes a list of elements and is time-bounded. When its time
+  is up, hv returns to the root without advancing RIP and with the rep start index in RCX updated.
+  Pending interrupts then reach the root, which executes the same `VMCALL` again, and the call
+  resumes where it stopped. hvdrv sees a single call.
+- Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery and partitions:**
 
@@ -273,7 +286,8 @@ the v0 set). Inputs and outputs are semantic; "rep" marks a batched call with co
 - `FinalizePartition` freezes the CPUID policy and the VP set. `DispatchVp` fails before it.
 - `DeletePartition` unmaps all guest memory (with the acked shootdown) and deletes the VPs.
 - Calls that need hv metadata pages fail with an out-of-memory status. hvdrv then deposits pages
-  and retries, so deposits and withdrawals stay invisible to OpenVMM.
+  and retries from the first rep that didn't complete, so deposits and withdrawals stay invisible
+  to OpenVMM.
 
 **Guest memory:**
 
