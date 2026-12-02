@@ -11,6 +11,8 @@ use vstd::prelude::*;
 
 use super::e820::{Kind, Region};
 use super::place::Span;
+#[cfg(verus_only)]
+use crate::info::MAX_FRAMES;
 use crate::map::{FirmwareKind, Kind as MapKind};
 use crate::regions;
 
@@ -26,10 +28,6 @@ use super::e820::spec::{has, sorted};
 use super::layout::spec::ascending;
 
 verus! {
-
-/// The frames of a 52-bit physical address space, the most that x86-64 has. The region list's
-/// frames lie below the limit that hv checks the memory map against, which is at most this.
-pub const MAX_FRAMES: u64 = 0x100_0000_0000;
 
 /// The e820 type of the memory-map kind `k`: RAM stays RAM, hv's memory is reserved, and the
 /// firmware's memory keeps its class.
@@ -52,7 +50,9 @@ pub fn kind(k: MapKind) -> (r: Kind)
 }
 
 /// The e820 regions of `rs`, the memory map's regions sorted by address: one for each, with the
-/// same memory, by byte address, and the e820 type of its kind.
+/// same memory, by byte address, and the e820 type of its kind. The regions lie below
+/// [`crate::info::MAX_FRAMES`], as those of a memory map that `info::validate` accepted do, so
+/// their byte addresses fit.
 pub fn from_regions(rs: &[regions::Region]) -> (out: Vec<Region>)
     requires
         regions::spec::ordered(rs@, rs@.len() as int),
@@ -63,12 +63,14 @@ pub fn from_regions(rs: &[regions::Region]) -> (out: Vec<Region>)
         forall|i: int| 0 <= i < rs@.len() ==> #[trigger] out@[i] == spec::region(rs@[i]),
         super::e820::spec::sorted(out@),
 {
+    assert(MAX_FRAMES == 0x100_0000_0000) by (compute);
     let mut out: Vec<Region> = Vec::new();
     let mut i = 0;
     while i < rs.len()
         invariant
             i <= rs@.len(),
             out@.len() == i,
+            MAX_FRAMES == 0x100_0000_0000,
             forall|t: int|
                 0 <= t < rs@.len() ==> #[trigger] rs@[t].pages > 0 && rs@[t].end() <= MAX_FRAMES,
             forall|t: int| 0 <= t < i ==> #[trigger] out@[t] == spec::region(rs@[t]),
