@@ -17,6 +17,7 @@
 use hv_hwspec as _;
 
 pub mod format;
+pub mod hv;
 pub mod mem;
 pub mod table;
 pub mod x64;
