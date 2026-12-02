@@ -62,7 +62,7 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
     assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
-    assert_eq!(t.generation, 3);
+    assert_eq!(t.cpus.last, 3);
 }
 
 #[test]
@@ -70,12 +70,13 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
     let root = t.child_at(1).space.root;
-    assert_eq!(t.ept(1), Some((root, 1)));
+    assert_eq!(t.ept(1), Some(root));
+    assert_eq!(t.cpus.generations[&1], 1);
     assert_eq!(t.child_at(1).phase, Phase::Setup);
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });
     assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
     assert!(t.children[2].is_none());
-    assert_eq!(t.generation, 1);
+    assert_eq!(t.cpus.last, 1);
 }
 
 #[test]
@@ -158,8 +159,10 @@ fn delete_retires_the_child_on_every_cpu_and_returns_its_tables_to_the_pool() {
     );
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: None });
     assert_eq!(t.ept(1), None);
+    assert!(!t.cpus.generations.contains_key(&1));
     assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::Partition)));
     assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(t.cpus.generations[&1], 3);
 }
 
 #[test]

@@ -143,27 +143,60 @@ impl Iommu for Domain {
 /// An invalidation that the CPUs were asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flush {
+    /// A wait for the CPUs that run `partition` to flush it at `generation`, its generation.
     Invalidate { partition: u16, generation: u64 },
+    /// The retirement of `partition`, when the last generation issued was `generation`.
     Retire { partition: u16, generation: u64 },
 }
 
-#[derive(Default)]
+/// The generations, as hv-shootdown's protocol keeps them, and the invalidations that the CPUs
+/// were asked for. The root starts with generation 0.
 pub struct Cpus {
+    pub last: u64,
+    pub generations: BTreeMap<u16, u64>,
+    pub pending: BTreeSet<u16>,
     pub flushes: Vec<Flush>,
 }
 
+impl Default for Cpus {
+    fn default() -> Self {
+        Cpus {
+            last: 0,
+            generations: BTreeMap::from([(0, 0)]),
+            pending: BTreeSet::new(),
+            flushes: Vec::new(),
+        }
+    }
+}
+
 impl Shootdown for Cpus {
-    fn invalidate(&mut self, partition: u16, generation: u64) {
+    fn create(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_none());
+        self.last
+    }
+
+    fn bump(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_some());
+        self.pending.insert(p);
+        self.last
+    }
+
+    fn wait(&mut self, partition: u16) {
+        assert!(self.pending.remove(&partition));
         self.flushes.push(Flush::Invalidate {
             partition,
-            generation,
+            generation: self.generations[&partition],
         });
     }
 
-    fn retire(&mut self, partition: u16, generation: u64) {
+    fn retire(&mut self, partition: u16) {
+        assert!(!self.pending.contains(&partition));
+        self.generations.remove(&partition).unwrap();
         self.flushes.push(Flush::Retire {
             partition,
-            generation,
+            generation: self.last,
         });
     }
 }

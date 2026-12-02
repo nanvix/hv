@@ -10,8 +10,6 @@ use hv_spec::prim::*;
 use hv_spec::state::{FrameState, State, root_identity};
 use vstd::prelude::*;
 
-use super::super::memory::proofs::{lemma_invalidated_state, lemma_pend};
-use super::super::memory::spec::others_flushed;
 use super::*;
 use crate::ports::spec::pool_of;
 
@@ -30,10 +28,8 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames.wf(),
         after.frames@ == before.frames@,
         after.children == before.children,
-        after.generation == before.generation,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.root.generation == before.root.generation,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view(),
@@ -119,8 +115,6 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.children == before.children,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
-        mid.generation == before.generation + 1,
-        mid.root.generation == mid.generation,
         mid.root.drain,
         mid.root.ept.wf(),
         mid.root.ept.view() == before.root.ept.view().remove(f),
@@ -131,18 +125,17 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames == mid.frames,
         after.children == mid.children,
         after.root == mid.root,
-        after.generation == mid.generation,
-        after.pending == Some((0u16, mid.generation)),
-        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, 0u16),
+        after.pending == Some(0u16),
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(ROOT) == Some(after.cpus.last()),
+        forall|q: nat| q != ROOT ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == ROOT),
     ensures
         rep_ok(pre, Rep::Deposit { frame: f }, Output::None),
         after.refines_reps(deposit(pre, f)),
 {
     let post = deposit(pre, f);
     lemma_identity(before, pre, f);
-    lemma_pend(mid, after, 0u16, mid.generation);
-    lemma_invalidated_state(pre, ROOT);
-    assert(post.cpus == after.cpus_view());
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -183,10 +176,8 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames.wf(),
         after.frames@ == before.frames@.insert(f, FrameState::Root),
         after.children == before.children,
-        after.generation == before.generation,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.root.generation == before.root.generation,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view().insert(

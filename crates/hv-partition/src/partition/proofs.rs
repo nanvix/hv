@@ -12,12 +12,12 @@ use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
-use crate::ports::spec::{pool_of, retabled, retired};
+use crate::ports::spec::{pool_of, retabled};
 
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// the root's identity maps, and its CPUs, and last generation 0.
+/// the root's identity maps, and its generations, where only the root has one.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     t: Partitions<A, S, E, I>,
     s: State,
@@ -26,16 +26,16 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         init(s),
         t.frames.wf(),
         t.frames@ == s.frames,
-        t.cpus.cpus() == s.cpus,
         t.root.ept.wf(),
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
         t.root.iommu.stale().is_empty(),
-        t.root.generation == 0,
         !t.root.drain,
-        s.last_gen == 0,
-        t.generation == 0,
+        s.last_gen == t.cpus.last(),
+        s.partitions[ROOT].ept_gen == t.cpus.generation(ROOT)->0,
+        forall|p: nat| #[trigger] t.cpus.generation(p) is Some <==> p == ROOT,
+        forall|p: nat| !#[trigger] t.cpus.pending(p),
         t.pending is None,
         1 <= t.children@.len() <= PARTITIONS,
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
@@ -97,13 +97,15 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         !before.live(id),
         after.frames.wf(),
         after.root == before.root,
-        after.cpus == before.cpus,
         after.pending == before.pending,
-        after.generation == before.generation + 1,
+        after.cpus.last() == before.cpus.last() + 1,
+        after.cpus.generation(id) == Some(after.cpus.last()),
+        !after.cpus.pending(id),
+        forall|q: nat| q != id ==> #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
+        forall|q: nat| q != id ==> #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.children@ == before.children@.update(id as int, after.children@[id as int]),
         after.live(id),
         after.child(id).phase == Phase::Setup,
-        after.child(id).generation == after.generation,
         after.child(id).tsc_offset is None,
         after.child(id).space.wf(),
         after.child(id).space.view().is_empty(),
@@ -160,12 +162,10 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.generation == before.generation,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
-        after.child(p).generation == before.child(p).generation,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
@@ -210,12 +210,10 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.generation == before.generation,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
-        after.child(p).generation == before.child(p).generation,
         after.child(p).tsc_offset == Some(value as u64),
         0 <= value < 0x1_0000_0000_0000_0000,
     ensures
@@ -263,9 +261,15 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         child.space.view().is_empty(),
         after.frames.wf(),
         after.root == before.root,
-        after.cpus.cpus() == retired(before.cpus.cpus(), p, before.generation as nat),
+        after.cpus.last() == before.cpus.last(),
+        forall|q: nat| #[trigger]
+            after.cpus.generation(q) == if q == p {
+                None
+            } else {
+                before.cpus.generation(q)
+            },
+        forall|q: nat| #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.pending == before.pending,
-        after.generation == before.generation,
         after.children@ == before.children@.update(p as int, None),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
     ensures
@@ -296,7 +300,6 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         }
     }
     assert(post.frames =~= after.frames@);
-    assert(post.cpus =~= after.cpus.cpus());
     assert(post.domains =~= pre.domains);
     assert(post.devices =~= pre.devices);
     assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)

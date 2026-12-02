@@ -12,9 +12,7 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::prim::{CpuId, Frame, Gfn, Mapping, Perms};
-#[cfg(verus_only)]
-use hv_spec::state::Cpu;
+use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
 #[cfg(test)]
@@ -321,28 +319,80 @@ pub trait Iommu: Sized {
     ;
 }
 
-/// What the CPUs cache of the address spaces, and the cross-CPU invalidation that keeps it safe
-/// (§4.5, T4): hv's mailboxes and NMI kicks, and each CPU's comparison of generations when it
-/// enters a partition.
+/// The EPT generations, and the cross-CPU invalidation that keeps what the CPUs cache of the
+/// address spaces safe (§4.5, T4): hv-shootdown's protocol, over hv's mailboxes and NMI kicks, and
+/// each CPU's comparison of generations when it enters a partition. What the CPUs cache is the
+/// protocol's to relate to hv-spec, when each call returns (hv-spec's `caches_settle`).
+/// Generations are never reused; if they run out, at 2^48 of them, the implementation stops hv,
+/// since no call may fail for that.
 pub trait Shootdown {
-    /// The CPUs: what each runs, the generation that it last flushed for each partition, and the
-    /// translations that it may cache.
-    spec fn cpus(&self) -> Map<CpuId, Cpu>;
+    /// The last generation issued.
+    spec fn last(&self) -> nat;
 
-    /// Has every CPU that runs partition `p` (for the root, every CPU in root mode) flush `p`'s
-    /// translations and record `generation`, and returns once each one has. The others flush
-    /// `p` when they next enter it, because the generation that they recorded is behind.
-    fn invalidate(&mut self, p: u16, generation: u64)
+    /// The generation of partition `p`, while a partition holds identifier `p`.
+    spec fn generation(&self, p: nat) -> Option<nat>;
+
+    /// A CPU that runs partition `p` may still use translations that `p`'s last generation
+    /// removed or narrowed, until a wait.
+    spec fn pending(&self, p: nat) -> bool;
+
+    /// Takes identifier `p`, which is free, for a new partition with the next generation.
+    fn create(&mut self, p: u16) -> (generation: u64)
+        requires
+            old(self).generation(p as nat) is None,
         ensures
-            final(self).cpus() == spec::invalidated(old(self).cpus(), p as nat, generation as nat),
+            final(self).last() == old(self).last() + 1,
+            generation == final(self).last(),
+            final(self).generation(p as nat) == Some(generation as nat),
+            !final(self).pending(p as nat),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).pending(q) == old(self).pending(q),
     ;
 
-    /// Has every CPU flush partition `p`'s translations and record `generation`, and returns once
-    /// each one has. A partition's identifier and its EPT root are the tags under which CPUs
-    /// cache its translations, so hv reuses them only after this (T4).
-    fn retire(&mut self, p: u16, generation: u64)
+    /// Gives partition `p` the next generation, after a change removed or narrowed one of its
+    /// translations: a CPU that enters `p` from then on flushes it first.
+    fn bump(&mut self, p: u16) -> (generation: u64)
+        requires
+            old(self).generation(p as nat) is Some,
         ensures
-            final(self).cpus() == spec::retired(old(self).cpus(), p as nat, generation as nat),
+            final(self).last() == old(self).last() + 1,
+            generation == final(self).last(),
+            final(self).generation(p as nat) == Some(generation as nat),
+            final(self).pending(p as nat),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).pending(q) == old(self).pending(q),
+    ;
+
+    /// Has every CPU that runs partition `p` (for the root, every CPU in root mode) flush `p` at
+    /// its generation, and returns once each one has: the acked unmap. The others flush `p` when
+    /// they next enter it, because the generation that they flushed is behind.
+    fn wait(&mut self, p: u16)
+        requires
+            old(self).pending(p as nat),
+        ensures
+            final(self).last() == old(self).last(),
+            forall|q: nat| #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| #[trigger] final(self).pending(q) == (old(self).pending(q) && q != p),
+    ;
+
+    /// Has every CPU drop what it caches of partition `p`, and frees identifier `p`. A
+    /// partition's identifier and its EPT root are the tags under which CPUs cache its
+    /// translations, so hv reuses them only after this (T4).
+    fn retire(&mut self, p: u16)
+        requires
+            old(self).generation(p as nat) is Some,
+            !old(self).pending(p as nat),
+        ensures
+            final(self).last() == old(self).last(),
+            forall|q: nat| #[trigger]
+                final(self).generation(q) == if q == p {
+                    None
+                } else {
+                    old(self).generation(q)
+                },
+            forall|q: nat| #[trigger] final(self).pending(q) == old(self).pending(q),
     ;
 }
 

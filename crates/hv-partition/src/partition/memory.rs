@@ -26,8 +26,6 @@ use hv_spec::prim::Mapping;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
-#[cfg(verus_keep_ghost)]
-pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -58,8 +56,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 old(self).refines_reps(s) ==> final(self).refines(s),
     {
         let ghost before = *self;
-        if let Some((p, generation)) = self.pending {
-            self.cpus.invalidate(p, generation);
+        if let Some(p) = self.pending {
+            self.cpus.wait(p);
             self.pending = None;
         }
         if self.root.drain {
@@ -78,26 +76,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         Ok(())
     }
 
-    /// Leaves an invalidation of partition `p` at `generation` pending, after carrying out the one
-    /// that another partition left, if any.
-    pub(super) fn pend(&mut self, p: u16, generation: u64)
+    /// Gives partition `p`, the root or a child, the next generation, after a rep removed or
+    /// narrowed one of its translations, and leaves its invalidation pending, after carrying out
+    /// the one that another partition left, if any.
+    pub(super) fn pend(&mut self, p: u16)
+        requires
+            old(self).cpus.generation(p as nat) is Some,
+            forall|q: nat| #[trigger] old(self).cpus.pending(q) == pends(old(self).pending, q),
         ensures
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
             final(self).root == old(self).root,
-            final(self).generation == old(self).generation,
-            final(self).pending == Some((p, generation)),
-            final(self).cpus_now() == spec::others_flushed(
-                old(self).cpus_now(),
-                old(self).pending,
-                p,
-            ),
+            final(self).pending == Some(p),
+            final(self).cpus.last() == old(self).cpus.last() + 1,
+            final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).cpus.generation(q) == old(self).cpus.generation(
+                    q,
+                ),
+            forall|q: nat| #[trigger] final(self).cpus.pending(q) == (q == p),
     {
         match self.pending {
-            Some((q, g)) if q != p => self.cpus.invalidate(q, g),
+            Some(q) if q != p => self.cpus.wait(q),
             _ => {},
         }
-        self.pending = Some((p, generation));
+        self.cpus.bump(p);
+        self.pending = Some(p);
     }
 
     /// One rep of MapGpaPages: guest frame `gfn` of child `p`, which isn't mapped and is below the
@@ -259,15 +263,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
             },
         };
-        self.generation = next(self.generation);
-        self.children[i] = Some(Child { generation: self.generation, ..child });
+        self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
         }
         // The frame was shared with the child alone, so it's the root's alone again.
         let _unshared = self.frames.unshare(frame, i as u16);
-        self.pend(i as u16, self.generation);
+        self.pend(i as u16);
         proof {
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
@@ -320,13 +323,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
         child.space.protect(gfn, rights);
-        self.generation = next(self.generation);
-        self.children[i] = Some(Child { generation: self.generation, ..child });
+        self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
         }
-        self.pend(i as u16, self.generation);
+        self.pend(i as u16);
         proof {
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }

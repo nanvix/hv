@@ -61,7 +61,7 @@ fn protecting_changes_the_rights_and_invalidates_once_the_reps_end() {
             generation: 4
         }]
     );
-    assert_eq!(t.child_at(1).generation, 4);
+    assert_eq!(t.cpus.generations[&1], 4);
     assert_eq!(t.child_at(1).space.lookup(0x10), Some((0x20, RX)));
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(t.cpus.flushes.len(), 1);
@@ -115,7 +115,7 @@ fn protecting_refuses_unmapped_pages_and_rights_without_read() {
     }
     assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    assert_eq!(t.generation, 2);
+    assert_eq!(t.cpus.last, 2);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn unmapping_returns_frames_and_tables_and_invalidates_once_the_reps_end() {
             generation: 4
         }]
     );
-    assert_eq!(t.child_at(1).generation, 4);
+    assert_eq!(t.cpus.generations[&1], 4);
     for frame in [0x20, 0x21] {
         assert_eq!(t.frames.table().owner(frame), Owner::Root);
     }
@@ -152,7 +152,7 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
     }
     assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    assert_eq!(t.generation, 2);
+    assert_eq!(t.cpus.last, 2);
 }
 
 #[test]
