@@ -174,10 +174,11 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
+| String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
@@ -205,6 +206,8 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
   [root's ACPI view](boot.md#the-roots-acpi-view), with the flag that forces physical destination mode (bit 19)
   set.
 - The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
+- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
+  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
 - How an unexplained NMI that arrives while a child runs reaches the root (`world-switch`).
 - hv-managed early microcode (not scheduled).
 
