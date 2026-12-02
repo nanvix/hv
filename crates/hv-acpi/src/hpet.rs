@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The High Precision Event Timer table (IA-PC HPET Specification 1.0a §3.2.4).
 #[cfg(verus_keep_ghost)]
 pub mod spec;
