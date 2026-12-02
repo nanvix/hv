@@ -11,6 +11,8 @@ use std::boxed::Box;
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
 
+use hv_paging::mem::FrameAlloc;
+
 use super::*;
 
 /// The DMAR's Host Address Width, VER_REG, CAP_REG, and ECAP_REG of QEMU's intel-iommu.
@@ -227,6 +229,60 @@ impl Drop for Pages {
     fn drop(&mut self) {
         for &page in &self.0 {
             // SAFETY: `one` allocated the page with `PAGE`.
+            unsafe { dealloc(page as *mut u8, PAGE) }
+        }
+    }
+}
+
+/// A frame allocator over host pages: frame `f` is the page at host address `f`. It hands out at
+/// most `limit` pages at a time.
+pub struct HostFrames {
+    pages: Vec<u64>,
+    limit: usize,
+}
+
+impl HostFrames {
+    pub fn new(limit: usize) -> HostFrames {
+        HostFrames {
+            pages: Vec::new(),
+            limit,
+        }
+    }
+
+    /// The pages that the allocator handed out and that haven't come back.
+    pub fn pages(&self) -> &[u64] {
+        &self.pages
+    }
+}
+
+impl FrameAlloc for HostFrames {
+    fn alloc(&mut self) -> Option<u64> {
+        if self.pages.len() == self.limit {
+            return None;
+        }
+        // SAFETY: `PAGE` isn't zero-sized.
+        let page = unsafe { alloc_zeroed(PAGE) } as u64;
+        assert_ne!(page, 0, "out of memory");
+        self.pages.push(page);
+        Some(page)
+    }
+
+    fn release(&mut self, frame: u64) {
+        let i = self
+            .pages
+            .iter()
+            .position(|&p| p == frame)
+            .expect("unknown frame");
+        self.pages.swap_remove(i);
+        // SAFETY: `alloc` allocated the page with `PAGE`.
+        unsafe { dealloc(frame as *mut u8, PAGE) }
+    }
+}
+
+impl Drop for HostFrames {
+    fn drop(&mut self) {
+        for &page in &self.pages {
+            // SAFETY: `alloc` allocated the page with `PAGE`.
             unsafe { dealloc(page as *mut u8, PAGE) }
         }
     }
