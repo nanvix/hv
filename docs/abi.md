@@ -128,9 +128,9 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
 | `0101h` | `DepositMemory` | Rep (511) | Flags; one root page per rep |
 | `0102h` | `WithdrawMemory` | Rep (512) | Flags → one root page per rep |
-| `0103h` | `MapGpaPages` | Rep (509) | Child, first guest page, rights; one root page per rep |
-| `0104h` | `UnmapGpaPages` | Rep (4095) | Child, first guest page |
-| `0105h` | `ProtectGpaPages` | Rep (4095) | Child, first guest page, rights |
+| `0103h` | `MapGpaPages` | Rep (509) | Child, first guest page, rights, large flag; one root page per rep |
+| `0104h` | `UnmapGpaPages` | Rep (4095) | Child, first guest page, large flag |
+| `0105h` | `ProtectGpaPages` | Rep (4095) | Child, first guest page, rights, large flag |
 | `0106h` | `QueryGpaPages` | Rep (512) | Partition, first guest page → one mapping per rep |
 | `0201h` | `CreateVp` | Simple | Child, VP index, the run page's two root pages |
 | `0202h` | `DeleteVp` | Fast | RDX: child; R8: VP index |
@@ -170,6 +170,14 @@ child's that they removed or narrowed (T4), so a well-formed unmap of a child's 
 its own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result
 is zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
 2^52, the pages of 64-bit addresses: a call whose range reaches past them fails with `INVALID_PARAMETER`.
+
+With the large-page flag (`HV_MAP_GPA_LARGE_PAGE`'s bit, 31), each rep of a map, unmap, or protect covers a 2 MiB
+large page, and the rep count counts large pages: 512 guest pages from a multiple of 512, mapped to 512 contiguous
+root frames from a multiple of 512, as one mapping. hvdrv maps large pages where its pinned memory is 2 MiB
+contiguous, and 4 KiB pages elsewhere. hv maps, protects, and unmaps a large mapping whole: a large unmap clears its
+2 MiB however it was mapped, and a rep without the flag on a page inside a large mapping fails with
+`INVALID_PARAMETER`, since it would split it. A misaligned large page fails the same way. Queries stay per 4 KiB
+page.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
