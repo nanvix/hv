@@ -2,21 +2,26 @@
 // Licensed under the MIT License.
 
 //! The partition and memory calls as hv's dispatcher hands them over (hv-hypercall's
-//! `PartitionCalls` and `MemoryCalls`): the table's calls, with the ABI's status for each
-//! failure. The status says why the call isn't valid, as hv-spec's `explains` does, from the
-//! reason that the table reports.
+//! `PartitionCalls` and `MemoryCalls`), and the table's counters for its Stats call: the table's
+//! calls, with the ABI's status for each failure. The status says why the call isn't valid, as
+//! hv-spec's `explains` does, from the reason that the table reports.
 
+use hv_abi_verus::diag::{PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::memory::{Access, access};
 #[cfg(verus_only)]
-use hv_hypercall::handler::spec::perms;
+use hv_hypercall::handler::spec::{perms, simple_failed};
 use hv_hypercall::handler::{MemoryCalls, Model, PartitionCalls};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::create;
 #[cfg(verus_only)]
 use hv_spec::hypercall::rep::rep_effect;
 #[cfg(verus_only)]
-use hv_spec::hypercall::{Call, Output, Rep};
+use hv_spec::hypercall::{Call, Output, Rep, StatsScope, valid};
+#[cfg(verus_only)]
+use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
 use hv_spec::state::State;
 use vstd::prelude::*;
 
@@ -393,6 +398,84 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
                 proof {
                     let rep = Rep::QueryGpa { partition: partition as nat, gfn: gfn as nat };
                     proofs::lemma_rep_fails(_pre@, rep, e);
+                }
+                Err(status(e))
+            },
+        }
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// The counters of child `partition`, for the Stats call, or the status that says why it has
+    /// none: it isn't a child.
+    pub fn partition_stats(&self, _pre: Ghost<State>, partition: u64) -> (r: Result<
+        PartitionStats,
+        Status,
+    >)
+        requires
+            self.refines(_pre@),
+            inv(_pre@),
+        ensures
+            ({
+                let call = Call::Stats {
+                    scope: StatsScope::Partition { partition: partition as nat },
+                };
+                match r {
+                    Ok(_) => valid(_pre@, call),
+                    Err(status) => simple_failed(_pre@, _pre@, call, status),
+                }
+            }),
+    {
+        match self.partition_counts(partition) {
+            Some(counts) => Ok(
+                PartitionStats {
+                    vps: counts.vps as u64,
+                    mapped_pages: counts.mapped_pages,
+                    pool_frames: counts.pool_frames,
+                },
+            ),
+            None => {
+                proof {
+                    let scope = StatsScope::Partition { partition: partition as nat };
+                    proofs::lemma_fails(
+                        _pre@,
+                        Call::Stats { scope },
+                        Error::Invalid(Reason::Partition),
+                    );
+                }
+                Err(status(Error::Invalid(Reason::Partition)))
+            },
+        }
+    }
+
+    /// The counters of VP `vp` of child `partition`, for the Stats call, or the status that says
+    /// why it has none: the partition isn't a child, or has no such VP.
+    pub fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> (r: Result<
+        VpStats,
+        Status,
+    >)
+        requires
+            self.refines(pre@),
+            inv(pre@),
+        ensures
+            ({
+                let scope = StatsScope::Vp {
+                    vp: VpRef { partition: partition as nat, index: vp as nat },
+                };
+                match r {
+                    Ok(_) => valid(pre@, Call::Stats { scope }),
+                    Err(status) => simple_failed(pre@, pre@, Call::Stats { scope }, status),
+                }
+            }),
+    {
+        match self.vp_counts(partition, vp, pre) {
+            Ok(stats) => Ok(stats),
+            Err(e) => {
+                proof {
+                    let scope = StatsScope::Vp {
+                        vp: VpRef { partition: partition as nat, index: vp as nat },
+                    };
+                    proofs::lemma_fails(pre@, Call::Stats { scope }, e);
                 }
                 Err(status(e))
             },

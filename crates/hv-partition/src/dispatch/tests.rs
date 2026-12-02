@@ -166,3 +166,24 @@ fn passes_the_abi_access_rights_both_ways() {
     assert_eq!(MemoryCalls::query_gpa(&t, pre(), 1, 6), Ok(None));
     MemoryCalls::end_reps(&mut t, pre());
 }
+
+#[test]
+fn reports_the_counters_or_why_there_are_none() {
+    let mut t = table(3);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    MemoryCalls::begin_reps(&mut t, pre());
+    assert_eq!(
+        MemoryCalls::map_gpa(&mut t, pre(), 1, 0, 0x10, READ_WRITE, false).0,
+        Ok(())
+    );
+    MemoryCalls::end_reps(&mut t, pre());
+    let stats = PartitionStats {
+        vps: 0,
+        mapped_pages: 1,
+        pool_frames: 2,
+    };
+    assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
+    assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 2, 0), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 1, 0), Err(code::INVALID_VP_INDEX));
+}
