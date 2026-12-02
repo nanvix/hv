@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;

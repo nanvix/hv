@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Linux build container (docker/README.md): `cargo xtask build-image`, and `rpms`, `images`,
 //! and `openvmm`, which run `docker/scripts/<command>.sh` in it (`images` also runs the Image
 //! Customizer).
