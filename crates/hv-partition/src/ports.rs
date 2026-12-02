@@ -357,18 +357,35 @@ pub trait AddressSpace: Sized {
 }
 
 /// The root's EPT: the identity map, with every right, over the frames that the root may access
-/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again.
+/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again. The memory
+/// types of its translations follow the root's MTRRs (§4.3), whose values it keeps.
 ///
 /// Hiding a frame may split a large page, with a table from hv's own memory rather than the pool,
 /// whose frames the root may still reach until the invalidation that ends a deposit. Revealing a
 /// frame that it hid needs no memory: the split left the table. It never invalidates what CPUs
-/// cache: its callers do that once a hide.
+/// cache: its callers do that once a hide, and around a retype.
+///
+/// A retype comes in two steps, because no CPU may hold a large translation and a smaller one of
+/// another memory type for one frame. The SDM's TLB application note leaves that undefined, and
+/// on CPUs without PSCHANGE_MC_NO it's the iTLB-multihit machine check (CVE-2018-12207). So it
+/// first splits the large pages that the new types cut, keeping their types, and changes the
+/// types only after the CPUs have dropped the large translations.
 pub trait RootEpt: Sized {
+    /// The root's MTRR values.
+    type Mtrrs;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
+
+    /// The MTRR values that the memory types of its translations follow.
+    spec fn mtrrs(&self) -> Self::Mtrrs;
+
+    /// Each of its translations maps frames with one memory type under MTRR values `mtrrs`, so
+    /// giving them those types changes no page size.
+    spec fn fits(&self, mtrrs: Self::Mtrrs) -> bool;
 
     spec fn wf(&self) -> bool;
 
@@ -403,6 +420,44 @@ pub trait RootEpt: Sized {
                 Mapping { frame: frame as nat, perms: Perms::all() },
             ),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
+    ;
+
+    /// The MTRR values that the memory types of its translations follow.
+    fn current_mtrrs(&self) -> (mtrrs: &Self::Mtrrs)
+        requires
+            self.wf(),
+        ensures
+            *mtrrs == self.mtrrs(),
+    ;
+
+    /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
+    /// translation and its memory type, and returns whether it split any. The tables come from
+    /// hv's own memory. When there aren't enough, it fails with the translations, their types and
+    /// the MTRR values as they were; pages that it split may stay split.
+    fn split_mtrrs(&mut self, new: &Self::Mtrrs) -> (r: Result<bool, NoMemory>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).mtrrs() == old(self).mtrrs(),
+            r is Ok ==> final(self).fits(*new),
+    ;
+
+    /// Gives the root's frames, the hidden ones included, the memory types of MTRR values `new`,
+    /// which it fits, and returns whether any frame's type changed. It splits nothing and needs
+    /// no memory. The translations and the hidden frames stay as they are: hv-spec's mappings
+    /// have no memory type.
+    fn retype_mtrrs(&mut self, new: &Self::Mtrrs) -> (changed: bool)
+        requires
+            old(self).wf(),
+            old(self).fits(*new),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).mtrrs() == *new,
     ;
 }
 

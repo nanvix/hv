@@ -35,12 +35,13 @@ use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, map_refused, pends, pool_moves, root_ram};
+use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
 
 pub mod memory;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
