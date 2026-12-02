@@ -25,8 +25,10 @@ fn image() -> Vec<u8> {
     let mut image = vec![0; (SECTS + 1) * 512 + CODE];
     image[SETUP_SECTS] = SECTS as u8;
     put(&mut image, SYSSIZE, &((CODE / 16) as u32).to_le_bytes());
-    put(&mut image, BOOT_FLAG, &[0x55, 0xaa, 0xeb, 0x6a]);
-    put(&mut image, HEADER, b"HdrS\x0f\x02");
+    put(&mut image, BOOT_FLAG, &BOOT_FLAG_MAGIC.to_le_bytes());
+    put(&mut image, JUMP, &[JMP_SHORT, 0x6a]);
+    put(&mut image, HEADER, &HDRS.to_le_bytes());
+    put(&mut image, VERSION, &0x020fu16.to_le_bytes());
     image[LOADFLAGS] = LOADED_HIGH;
     put(&mut image, INITRD_ADDR_MAX, &0x7fff_ffffu32.to_le_bytes());
     put(&mut image, KERNEL_ALIGNMENT, &0x20_0000u32.to_le_bytes());

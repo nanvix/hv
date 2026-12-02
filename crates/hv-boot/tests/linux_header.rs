@@ -5,15 +5,19 @@
 
 use hv_boot::linux::header::{self, Error, SetupHeader};
 
-/// An image of `len` bytes with `header` at offset `0x1f1`: the parser reads nothing else.
+/// An image of `len` bytes with `header`, or as much of it as fits, at offset `0x1f1`: the parser
+/// reads nothing else.
 fn image(header: &[u8], len: usize) -> Vec<u8> {
     let mut image = vec![0; len];
-    image[0x1f1..0x1f1 + header.len()].copy_from_slice(header);
+    let fits = header.len().min(len.saturating_sub(0x1f1));
+    if fits > 0 {
+        image[0x1f1..0x1f1 + fits].copy_from_slice(&header[..fits]);
+    }
     image
 }
 
 /// A header of these kernels, which differ only in the fields given.
-fn expected(
+fn header_with(
     code_offset: u64,
     code_size: u64,
     xloadflags: u16,
@@ -46,21 +50,21 @@ fn reads_real_kernels() {
         (
             AZL4,
             16_403_304,
-            expected(0x5000, 16_372_224, 0x7f, 0x20_0000, 0x3ea_9000),
+            header_with(0x5000, 16_372_224, 0x7f, 0x20_0000, 0x3ea_9000),
         ),
         (
             AZL4_HV,
             16_525_560,
-            expected(0x5000, 16_503_296, 0x7f, 0x20_0000, 0x3ea_b000),
+            header_with(0x5000, 16_503_296, 0x7f, 0x20_0000, 0x3ea_b000),
         ),
         (
             AZL3,
             15_260_008,
-            expected(0x4000, 15_233_024, 0x3b, 0x100_0000, 0x37c_f000),
+            header_with(0x4000, 15_233_024, 0x3b, 0x100_0000, 0x37c_f000),
         ),
     ];
-    for (header, len, expected) in kernels {
-        assert_eq!(header::parse(&image(header, len)), Ok(expected));
+    for (bytes, len, want) in kernels {
+        assert_eq!(header::parse(&image(bytes, len)), Ok(want));
     }
 }
 
@@ -68,4 +72,6 @@ fn reads_real_kernels() {
 fn rejects_a_real_header_in_a_truncated_image() {
     assert_eq!(header::parse(&image(AZL4, 0x5000)), Err(Error::Size));
     assert_eq!(header::parse(&image(AZL4, 0x4fff)), Err(Error::Truncated));
+    assert_eq!(header::parse(&image(AZL4, 0x263)), Err(Error::Truncated));
+    assert_eq!(header::parse(&image(AZL4, 0x100)), Err(Error::Truncated));
 }
