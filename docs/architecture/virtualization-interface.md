@@ -56,13 +56,16 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   others (WBINVD exiting). Every control block has the forced intercepts on, only available ones, and NMI exits,
   since hv owns the physical NMIs, which carry its kicks
   ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)). A child's block also has hv's own on,
-  whatever its VMM asks: external interrupts, #AC, #DB, and RDPMC ([exits and interrupts](exits-and-interrupts.md)).
-  hv answers RDPMC with #GP: the PMU stays hidden from children, and in kernel mode RDPMC would read the CPU's
-  counters.
+  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, and CR8 accesses
+  ([exits and interrupts](exits-and-interrupts.md)). hv answers RDPMC with #GP: the PMU stays hidden from children,
+  and in kernel mode RDPMC would read the CPU's counters. CR8 is the CPU's TPR, which belongs to the root: a child
+  that set it could mask the interrupts that end its runs.
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
-- **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
-  VP in the guest. Otherwise the VP waits in hv.
+- **Halted state:** where the backend has one, hv resumes a halted VP in the guest. VMX's HLT activity state counts
+  only when no hypervisor runs below hv (CPUID.1:ECX[31] clear): WHPX advertises it, but every VM entry in it fails
+  as invalid guest state. Without a halted state, a halted VP re-enters active, past its HLT, so under nesting the
+  root's idle loop spins through HLT exits, which only development and test runs see.
 - **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
   backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
@@ -104,8 +107,12 @@ stateDiagram-v2
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
-- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, and RDPMC). The
-  backend fixes whether a block is a child's when it creates the block.
+- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, RDPMC, and CR8
+  accesses);
+- for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
+  which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
+  PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
+  whether a block is a child's when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
@@ -126,7 +133,7 @@ delivery that the exit interrupted. hv routes it by partition:
 |---|---|---|
 | CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
-| HLT | hv resumes the root halted (forced under nesting) | the VMM, once hv completes the HLT |
+| HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
@@ -185,8 +192,11 @@ message, since only the VMM knows the event.
   RAM on a CPU without self-snoop, where hv sets ignore-PAT: the child's uncached or write-combining alias of the
   VMM's write-back mapping wouldn't stay coherent there ([ABI](../abi.md#calls), "Memory").
 - CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
-  flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
-  to partitions one to one, and reused only after every CPU has flushed them (T4).
+  flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. A nested-table
+  tag is bound to one partition, and reused only after every CPU has flushed it (T4). A VP tag can serve several
+  VPs, because a CPU uses only the translations that it cached itself: before a CPU enters a VP under a tag, hv
+  flushes that tag on the CPU, unless the CPU last used it for that VP and the VP has since neither run elsewhere
+  nor had its registers set ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 - Each processor tracks the tags under which its CPU may cache translations, and updates them exactly: an entry adds
   the block's tag, and a flush removes the tags it names. A backend can't report less than the CPU may hold, so hv
   knows when no CPU can still use a tag.
