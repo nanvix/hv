@@ -149,6 +149,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
     unsafe {
         child_smoke::migrate(cpu);
+        child_smoke::delivery_loop(cpu);
         child_smoke::interrupt(cpu);
     };
     for cpu in percpu::cpus()

@@ -10,8 +10,10 @@
 //! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
 //! itself, so every later dispatch returns once hv has handled 64 exits in a row. The bootstrap
 //! processor builds the child and dispatches it three times, each AP dispatches it once as it
-//! starts, and the bootstrap processor dispatches it once more after the APs, and then again with
-//! an interrupt waiting, which ends the run and stays for the root.
+//! starts, and the bootstrap processor dispatches it once more after the APs. Then it dispatches
+//! the child's second VP, whose #DB deliveries each raise another #DB (a data breakpoint on its
+//! interrupt table's entry), a delivery loop that hv's bounds still end, and last the first VP
+//! again with an interrupt waiting, which ends the run and stays for the root.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -63,11 +65,16 @@ static mut BITMAPS: Bitmaps = Bitmaps {
 /// The child VP's VMCS region, which moves with the VP from CPU to CPU.
 static mut VMCS: Region = Region([0; 1024]);
 
+/// The VMCS region of the child's second VP, which runs into a #DB delivery loop.
+static mut LOOP_VMCS: Region = Region([0; 1024]);
+
 /// The frame that holds the child VP's record.
 #[repr(C, align(4096))]
 struct Frame(MaybeUninit<Record<Block>>);
 
 static mut RECORD: Frame = Frame(MaybeUninit::uninit());
+
+static mut LOOP_RECORD: Frame = Frame(MaybeUninit::uninit());
 
 /// The directory of the child's VPs: one partition, with VP 0, once the bootstrap processor has
 /// built them (`BUILT`).
@@ -77,6 +84,21 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The child's code, at the start of its page: OUT E9h, AL; HLT; then CPUID in a loop.
 const CHILD_CODE: [u8; 7] = [0xe6, 0xe9, 0xf4, 0x0f, 0xa2, 0xeb, 0xfc];
+
+/// Where the second VP's code and its interrupt table are in the code page. Its stack ends at the
+/// page's end.
+const LOOP_IP: u64 = 0x800;
+const LOOP_IVT: u64 = 0x400;
+
+/// The second VP's code: MOV EAX, imm32, the linear address of its table's #DB entry, which `build`
+/// fills in; MOV DR0, EAX; MOV EAX, F0001h, a 4-byte read or write breakpoint in DR0 (DR7's L0,
+/// R/W0, and LEN0); MOV DR7, EAX; INT1, which raises #DB; JMP $. Each #DB's delivery reads the
+/// entry, which raises #DB again, before the handler runs: a delivery loop, which would keep the
+/// CPU for good without hv's bounds.
+const LOOP_CODE: [u8; 21] = [
+    0x66, 0xb8, 0, 0, 0, 0, 0x0f, 0x23, 0xc0, 0x66, 0xb8, 0x01, 0x00, 0x0f, 0x00, 0x0f, 0x23, 0xf8,
+    0xf1, 0xeb, 0xfe,
+];
 
 /// The physical address of page `i`.
 fn page(i: usize) -> u64 {
@@ -166,8 +188,10 @@ impl Host<Block> for Smoke {
 }
 
 /// Builds the child on the bootstrap processor, `vmx`: its EPT, which maps its code page to
-/// itself, its bitmaps, its control block in `VMCS`, its record in `RECORD`, and the directory,
-/// with the VP idle in partition 0's slot 0.
+/// itself, its bitmaps, and its two VPs, each with its control block and its record, idle in
+/// partition 0's slots 0 and 1 of the directory. The first runs the code at the page's start, and
+/// the second the delivery loop at `LOOP_IP`, with its interrupt table at `LOOP_IVT` and its stack
+/// at the page's end.
 fn build(vmx: &Cpu) {
     let code = page(CODE);
     let entries = [
@@ -184,18 +208,41 @@ fn build(vmx: &Cpu) {
     // SAFETY: as above.
     let bytes = unsafe { &mut *(&raw mut (*pages)[CODE]).cast::<[u8; 4096]>() };
     bytes[..CHILD_CODE.len()].copy_from_slice(&CHILD_CODE);
+    let at = LOOP_IP as usize;
+    bytes[at..at + LOOP_CODE.len()].copy_from_slice(&LOOP_CODE);
+    let entry = (code + LOOP_IVT + 4) as u32;
+    bytes[at + 2..at + 6].copy_from_slice(&entry.to_le_bytes());
     let bitmaps = &raw mut BITMAPS;
     // SAFETY: as above, for the child's bitmaps.
     unsafe { (*bitmaps).fill(&Ports) };
     // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
     let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
-    let region = &raw mut VMCS;
-    // SAFETY: no CPU uses the child's VMCS region yet.
+    let directory = Directory::new(1);
+    let first = child_block(vmx, &filter, &raw mut VMCS, code);
+    park(&directory, 0, &raw mut RECORD, first);
+    let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS, code);
+    looping.set_reg(Reg::Rip, LOOP_IP);
+    looping.set_reg(Reg::Base(Segment::Ss), code);
+    looping.set_reg(Reg::Gpr(4), 0x1000);
+    looping.set_reg(Reg::IdtrBase, code + LOOP_IVT);
+    looping.set_reg(Reg::IdtrLimit, 0x3ff);
+    park(&directory, 1, &raw mut LOOP_RECORD, looping);
+    let directory_slot = &raw mut DIRECTORY;
+    // SAFETY: only the bootstrap processor writes the directory, before any CPU reads it.
+    unsafe { *directory_slot = Some(directory) };
+    BUILT.store(true, Ordering::Release);
+}
+
+/// A child VP's control block in VMCS region `region`, on the bootstrap processor, `vmx`: with the
+/// child's EPT, filter, forced intercepts, and hv's ownership of its CR0 and CR4 bits, in real
+/// mode with its code segment at `code`.
+fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region, code: u64) -> Block {
+    // SAFETY: no CPU uses the VP's VMCS region yet.
     unsafe { (*region).0[0] = vmx.caps().revision() };
     let (host, _) = vmx.host();
-    // SAFETY: the region is the child's VMCS region, which starts with the revision identifier,
-    // and no other block uses it.
-    let mut block = unsafe { Block::new(vmx.caps(), host, physical(region as u64), &filter, true) };
+    // SAFETY: the region is the VP's VMCS region, which starts with the revision identifier, and
+    // no other block uses it.
+    let mut block = unsafe { Block::new(vmx.caps(), host, physical(region as u64), filter, true) };
     block.set_translation(page(EPT_PML4), CHILD_VPID);
     block.set_intercepts(
         Intercepts {
@@ -207,20 +254,20 @@ fn build(vmx: &Cpu) {
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
     block.set_reg(Reg::Base(Segment::Cs), code);
-    let record = &raw mut RECORD;
+    block
+}
+
+/// Puts the VP of control block `block`, with its record in frame `record`, idle in slot `i` of
+/// partition 0 of `directory`.
+fn park(directory: &Directory<Record<Block>, Image>, i: u64, record: *mut Frame, block: Block) {
     // SAFETY: the frame is the record's, and nothing reads it yet.
     unsafe { (*record).0.write(Record::new(block)) };
-    let directory = Directory::new(1);
-    let slot = directory.slot(0, 0);
+    let slot = directory.slot(0, i);
     // The record's frame holds the record, and the directory owns it from now on.
     let Ok(vp) = slot.create(physical(record as u64), Tracked::assume_new()) else {
-        stop::fatal(|| error!("child: slot 0 isn't empty"));
+        stop::fatal(|| error!("child: slot {i} isn't empty"));
     };
     slot.park(vp);
-    let directory_slot = &raw mut DIRECTORY;
-    // SAFETY: only the bootstrap processor writes the directory, before any CPU reads it.
-    unsafe { *directory_slot = Some(directory) };
-    BUILT.store(true, Ordering::Release);
 }
 
 /// The directory, once the bootstrap processor built it.
@@ -236,14 +283,19 @@ fn directory() -> &'static Directory<Record<Block>, Image> {
     }
 }
 
-/// Dispatches the child's VP on the CPU with index `index`, `vmx`, which remembers the children
+/// Dispatches the child's VP `vp` on the CPU with index `index`, `vmx`, which remembers the children
 /// that it ran in `binding`, and returns why hv stopped.
-fn go(index: u32, vmx: &mut Cpu, binding: &mut Binding) -> Stop {
-    let slot = directory().slot(0, 0);
-    match dispatch(vmx, binding, slot, 0, 0, &mut Smoke, Ghost::assume_new()) {
+fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Stop {
+    let slot = directory().slot(0, vp);
+    match dispatch(vmx, binding, slot, vp, 0, &mut Smoke, Ghost::assume_new()) {
         Ok(stop) => stop,
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
+}
+
+/// Dispatches the child's first VP, as `go_vp` does.
+fn go(index: u32, vmx: &mut Cpu, binding: &mut Binding) -> Stop {
+    go_vp(index, vmx, binding, 0)
 }
 
 /// Dispatches the child's VP until hv returns for something other than a physical interrupt, and
@@ -384,4 +436,54 @@ pub unsafe fn interrupt(cpu: &PerCpu) {
         stop::fatal(|| error!("child: CPU {index}: {stop:?} with the interrupt sent"));
     }
     info!("child: CPU {index}: a physical interrupt ended the run, and waits for the root");
+}
+
+/// How many times the bootstrap processor dispatches the second VP, in its #DB delivery loop.
+const LOOP_RUNS: u32 = 3;
+
+/// DR6's B0: DR0's breakpoint was hit.
+const DR6_B0: u64 = 1 << 0;
+
+/// Dispatches the child's second VP on `cpu`, which ends up in a #DB delivery loop: each #DB that
+/// hv reflects raises another as the processor delivers it. Each dispatch must still return the CPU
+/// to the root, through hv's bounds: after a reflected exception that interrupted a delivery, or
+/// after 64 exits that hv handled. DR6 then shows the breakpoint's hits.
+///
+/// # Safety
+///
+/// As for `migrate`.
+pub unsafe fn delivery_loop(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees.
+    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
+        stop::fatal(|| error!("child: CPU {}: not in VMX operation", cpu.index));
+    };
+    let index = cpu.index;
+    let mut binding = Binding {
+        cpu: u64::from(index),
+        last: None,
+    };
+    for _ in 0..LOOP_RUNS {
+        let stop = go_vp(index, vmx, &mut binding, 1);
+        if stop != Stop::Interrupted {
+            stop::fatal(|| error!("child: CPU {index}: the delivery loop stopped with {stop:?}"));
+        }
+    }
+    let slot = directory().slot(0, 1);
+    let Ok(mut vp) = slot.hold() else {
+        stop::fatal(|| error!("child: the looping VP isn't idle"));
+    };
+    let (dr6, rsp) = (
+        vp.get_mut().block.reg(Reg::Dr6),
+        vp.get_mut().block.reg(Reg::Gpr(4)),
+    );
+    slot.park(vp);
+    if dr6 & DR6_B0 == 0 {
+        stop::fatal(|| error!("child: CPU {index}: no breakpoint hit, DR6 {dr6:#x}"));
+    }
+    // Each delivery that completed pushed 6 bytes from the stack's top, at the page's end.
+    let deliveries = 0x1000u64.wrapping_sub(rsp) / 6;
+    info!(
+        "child: CPU {index}: a #DB delivery loop returned to the root {LOOP_RUNS} times, after \
+         {deliveries} deliveries"
+    );
 }
