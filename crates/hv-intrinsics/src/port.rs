@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Port I/O: `in` and `out` (SDM Vol. 1 §19.4).
+//! Port I/O: `in` and `out` (SDM Vol. 1 §20.4).
 //!
 //! The accesses aren't `nomem`, so the compiler doesn't move memory accesses across them: a device
 //! may read memory that hv wrote before the access.
