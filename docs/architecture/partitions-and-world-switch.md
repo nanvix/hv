@@ -105,10 +105,10 @@ cases, so that a child can never keep a physical CPU in hv:
 Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
 about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same
 holds after an NMI or a held-back entry. `DispatchVp` reports all of these returns as `interrupted`, as after a
-physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop dispatches the VP again once it has taken any pending
-interrupt and checked for signals and rescheduling. The normal path costs nothing: an exception that the child
-raises outside an event's delivery, such as a single-step debug trap, is reflected, and hv re-enters the child at
-once.
+physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
+dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
+normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
+debug trap, is reflected, and hv re-enters the child at once.
 
 ## VP run ownership
 

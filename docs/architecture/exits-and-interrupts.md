@@ -14,7 +14,7 @@ flowchart TD
     K -- "VMX instruction, or MONITOR or MWAIT<br/>under nested VMX" --> UD["hv injects an invalid-opcode fault"]
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
-    K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
+    K -- "external interrupt or NMI" --> RT["return to the root, with the interrupt still pending"]
     K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
