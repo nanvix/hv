@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The GDT and the TSS (SDM Vol. 3A §3.4.5, §8.7): hv's flat code and data segments, and the
+//! The GDT and the TSS (SDM Vol. 3A §3.4.5, §10.7): hv's flat code and data segments, and the
 //! stacks that the interrupt stack table (IST) switches to for exceptions that may arrive on a
 //! broken stack.
 
@@ -97,7 +97,7 @@ pub unsafe fn load(tables: *mut CpuTables) {
     }
 }
 
-/// The 16-byte system-segment descriptor of the TSS at `base` (SDM Vol. 3A §8.2.3).
+/// The 16-byte system-segment descriptor of the TSS at `base` (SDM Vol. 3A §10.2.3).
 fn tss_descriptor(base: u64) -> [u64; 2] {
     let limit = size_of::<Tss>() as u64 - 1;
     let low = (limit & 0xffff)
