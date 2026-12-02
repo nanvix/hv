@@ -32,13 +32,13 @@ pub fn send(cpu: &PerCpu, kinds: u16) {
     loop {
         apic::send(Icr::nmi(cpu.apic_id));
         let kicked = cpu::read_tsc();
-        while !cpu.mailbox.is_acked(&request) {
+        while !request.is_acked() {
             if cpu::read_tsc().wrapping_sub(kicked) > KICK_RETRY_TICKS {
                 break;
             }
             cpu::pause();
         }
-        if cpu.mailbox.is_acked(&request) {
+        if request.is_acked() {
             return;
         }
     }
