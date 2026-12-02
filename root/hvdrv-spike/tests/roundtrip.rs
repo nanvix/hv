@@ -156,7 +156,7 @@ fn run_page(device: &File) -> Result {
     let mut seen = 0u64;
     request(device, uapi::RUN_PAGE, &mut seen)?;
     // SAFETY: The test mapped `page` above.
-    unsafe { munmap(page, size) };
+    expect(unsafe { munmap(page, size) } == 0, "the run page unmaps")?;
     expect(
         magic == uapi::RUN_PAGE_MAGIC,
         "the run page holds the module's magic word",
@@ -333,7 +333,9 @@ impl Region {
 impl Drop for Region {
     fn drop(&mut self) {
         // SAFETY: The region owns the reservation, which holds its mapping.
-        unsafe { munmap(self.reservation, REGION + LARGE) };
+        if unsafe { munmap(self.reservation, REGION + LARGE) } != 0 {
+            println!("hv-spike-test: munmap: {}", Error::last_os_error());
+        }
     }
 }
 
@@ -388,8 +390,9 @@ fn errno() -> i32 {
 /// folding the per-CPU counters.
 fn pins_held() -> Result<i64> {
     fs::write("/proc/sys/vm/stat_refresh", "1")
-        .map_err(|error| format!("stat_refresh: {error}"))?;
-    let vmstat = fs::read_to_string("/proc/vmstat").map_err(|error| error.to_string())?;
+        .map_err(|error| format!("writing /proc/sys/vm/stat_refresh: {error}"))?;
+    let vmstat = fs::read_to_string("/proc/vmstat")
+        .map_err(|error| format!("reading /proc/vmstat: {error}"))?;
     let counter = |name: &str| {
         vmstat
             .lines()
