@@ -342,6 +342,7 @@ dependencies = [
 name = "hv-smp"
 version = "0.1.0"
 dependencies = [
+ "hv-intrinsics",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -381,6 +382,17 @@ dependencies = [
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",
+]
+
+[[package]]
+name = "hvctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde",
+ "toml",
 ]
 
 [[package]]
