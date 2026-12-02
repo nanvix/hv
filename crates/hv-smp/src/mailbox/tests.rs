@@ -20,9 +20,9 @@ fn a_round_takes_every_pending_kind() {
     let (round, kinds) = service.take();
     assert_eq!(kinds, 0b11);
     assert!(!mailbox.has_pending());
-    assert!(!mailbox.is_acked(&first) && !mailbox.is_acked(&second));
+    assert!(!first.is_acked() && !second.is_acked());
     let service = round.ack();
-    assert!(mailbox.is_acked(&first) && mailbox.is_acked(&second));
+    assert!(first.is_acked() && second.is_acked());
     let (round, kinds) = service.take();
     assert_eq!(kinds, 0);
     round.ack().end();
@@ -35,11 +35,22 @@ fn a_request_after_the_take_waits_for_the_next_round() {
     let (round, _) = mailbox.begin().unwrap().take();
     let second = mailbox.post(0b01);
     let service = round.ack();
-    assert!(mailbox.is_acked(&first) && !mailbox.is_acked(&second));
+    assert!(first.is_acked() && !second.is_acked());
     let (round, kinds) = service.take();
     assert_eq!(kinds, 0b01);
     round.ack().end();
-    assert!(mailbox.is_acked(&second));
+    assert!(second.is_acked());
+}
+
+#[test]
+fn a_request_waits_for_its_own_mailbox() {
+    let (a, b) = (Mailbox::new(), Mailbox::new());
+    // Both requests get generation 1, each in its own mailbox.
+    let to_a = a.post(0b01);
+    let to_b = b.post(0b01);
+    let (round, _) = b.begin().unwrap().take();
+    round.ack().end();
+    assert!(to_b.is_acked() && !to_a.is_acked());
 }
 
 #[test]
@@ -74,7 +85,7 @@ fn every_request_is_acked_after_its_kinds_are_taken() {
             thread::spawn(move || {
                 for _ in 0..REQUESTS {
                     let request = MAILBOX.post(1 << sender);
-                    while !MAILBOX.is_acked(&request) {
+                    while !request.is_acked() {
                         thread::yield_now();
                     }
                 }

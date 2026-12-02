@@ -9,7 +9,12 @@ use super::{Mailbox, Request, Round, Service};
 
 verus! {
 
-impl Request {
+impl<'a> Request<'a> {
+    /// The mailbox that the request was posted to.
+    pub open(super) spec fn mailbox(self) -> Mailbox {
+        *self.mailbox
+    }
+
     /// The request's kinds.
     pub open(super) spec fn kinds(self) -> u64 {
         self.token@.value()

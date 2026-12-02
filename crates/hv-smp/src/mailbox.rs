@@ -85,8 +85,9 @@ struct_with_invariants! {
     }
 }
 
-/// A posted request: the sender polls it with [`Mailbox::is_acked`].
-pub struct Request {
+/// A request posted to a mailbox: the sender polls it with [`Request::is_acked`].
+pub struct Request<'a> {
+    mailbox: &'a Mailbox,
     generation: u64,
     // Only ghost code reads it, and plain builds erase ghost code.
     #[allow(dead_code)]
@@ -136,10 +137,11 @@ impl Mailbox {
 
     /// Posts a request for `kinds`. Once the generations run out, it spins for good.
     #[verifier::exec_allows_no_decreases_clause]
-    pub fn post(&self, kinds: u16) -> (request: Request)
+    pub fn post(&self, kinds: u16) -> (request: Request<'_>)
         requires
             kinds != 0,
         ensures
+            request.mailbox() == *self,
             request.kinds() == kinds as u64,
     {
         proof {
@@ -170,7 +172,11 @@ impl Mailbox {
                 match result {
                     Ok(_) => {
                         let tracked token = token.tracked_unwrap();
-                        return Request { generation: generation + 1, token: Tracked(token) };
+                        return Request {
+                            mailbox: self,
+                            generation: generation + 1,
+                            token: Tracked(token),
+                        };
                     },
                     Err(current) => word = current,
                 }
@@ -178,15 +184,6 @@ impl Mailbox {
                 word = atomic_with_ghost!(&self.word => load(); ghost g => {});
             }
         }
-    }
-
-    /// Whether the target has acked `request`.
-    pub fn is_acked(&self, request: &Request) -> bool {
-        proof {
-            use_type_invariant(self);
-        }
-        let acked = atomic_with_ghost!(&self.acked => load(); ghost g => {});
-        acked >= request.generation
     }
 
     /// Whether any request waits for a round.
@@ -228,6 +225,24 @@ impl Mailbox {
 impl Default for Mailbox {
     fn default() -> (mailbox: Self) {
         Self::new()
+    }
+}
+
+impl<'a> Request<'a> {
+    #[verifier::type_invariant]
+    spec fn wf(self) -> bool {
+        &&& self.mailbox.wf()
+        &&& self.token@.instance_id() == self.mailbox.instance@.id()
+        &&& self.token@.key() == self.generation as nat
+    }
+
+    /// Whether the target has acked the request.
+    pub fn is_acked(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        let acked = atomic_with_ghost!(&self.mailbox.acked => load(); ghost g => {});
+        acked >= self.generation
     }
 }
 
