@@ -98,6 +98,25 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
   whose proofs need it.
 
+### hv-abi in verified code
+
+`hv-abi` is plain Rust, so Verus knows none of its items. Verified crates use it through `hv-abi-verus`,
+which re-exports each hv-abi module under the same name, and depend on that crate only:
+
+- **Types:** `hv-abi-verus` gives each hv-abi type a transparent external type specification, in the
+  module's ghost-only `spec.rs`. Verus then sees the type's fields, which must all be public, and assumes
+  nothing else. Verus accepts one specification per type in a build, so no other crate specifies hv-abi
+  types: a second one fails with "duplicate specification".
+- **Constants:** Verus can't evaluate hv-abi's constants, so `hv-abi-verus` defines them again as verified
+  constants with the same names, next to a compile-time assertion that checks each against hv-abi. An
+  associated constant becomes a constant in a module named after its type:
+  `hv_abi_verus::boot::memory_type::CONVENTIONAL` for `MemoryType::CONVENTIONAL`.
+- **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
+  its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
+- **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
+  `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
+
 ## Commands
 
 | Task | Command |
