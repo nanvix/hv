@@ -10,7 +10,7 @@
 //! doesn't check live beside them.
 
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_hwspec::vmx::entry::Vmcs as Checked;
+pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
