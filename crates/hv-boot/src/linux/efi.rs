@@ -163,24 +163,35 @@ fn write_table(b: &mut [u8], at: usize, guid: Guid, table: u64)
     write_u64(b, at + 16, table);
 }
 
-/// Writes the system table, the vendor's name, and the configuration table that lists `tables`
-/// at the start of `b`, whose first [`CONFIG_END`] bytes are zeros and which lies at the physical
-/// address `base`. Leaves the other bytes alone.
-pub fn write_systab(b: &mut [u8], base: u64, tables: Tables)
+/// Writes the system table, whose configuration table has `count` entries, and the vendor's name
+/// at the start of `b`, whose first [`CONFIG`] bytes are zeros and which lies at the physical
+/// address `base`.
+fn write_header(b: &mut [u8], base: u64, count: u64)
     requires
-        CONFIG_END <= old(b).len(),
-        forall|i: int| 0 <= i < CONFIG_END ==> #[trigger] old(b)@[i] == 0,
-        base + CONFIG_END <= u64::MAX,
+        CONFIG <= old(b).len(),
+        forall|i: int| 0 <= i < CONFIG ==> #[trigger] old(b)@[i] == 0,
+        base + CONFIG <= u64::MAX,
     ensures
-        spec::systab(final(b)@, base, tables),
-        unchanged(old(b)@, final(b)@, 0, CONFIG_END as int),
+        spec::header(final(b)@, base, count),
+        unchanged(old(b)@, final(b)@, 0, CONFIG as int),
 {
     write_u64(b, 0, SIGNATURE);
     write_u32(b, HDR_REVISION, REVISION);
     write_u32(b, HDR_HEADERSIZE, SYSTAB_SIZE as u32);
     write_u64(b, FW_VENDOR, base + VENDOR as u64);
+    write_u64(b, NR_TABLES, count);
     write_u64(b, TABLES, base + CONFIG as u64);
     write_u64(b, VENDOR, VENDOR_NAME);
+}
+
+/// Writes the configuration table that lists `tables` at [`CONFIG`] in `b`.
+fn write_config(b: &mut [u8], tables: Tables)
+    requires
+        CONFIG_END <= old(b).len(),
+    ensures
+        spec::config(final(b)@, tables),
+        unchanged(old(b)@, final(b)@, CONFIG as int, (CONFIG_END - CONFIG) as int),
+{
     write_table(b, CONFIG, ACPI_20_TABLE_GUID, tables.acpi_rsdp);
     if tables.smbios3 != 0 {
         write_table(b, CONFIG + CONFIG_ENTRY, SMBIOS3_TABLE_GUID, tables.smbios3);
@@ -193,6 +204,20 @@ pub fn write_systab(b: &mut [u8], base: u64, tables: Tables)
         };
         write_table(b, at, SMBIOS_TABLE_GUID, tables.smbios);
     }
+}
+
+/// Writes the system table, the vendor's name, and the configuration table that lists `tables`
+/// at the start of `b`, whose first [`CONFIG_END`] bytes are zeros and which lies at the physical
+/// address `base`. Leaves the other bytes alone.
+pub fn write_systab(b: &mut [u8], base: u64, tables: Tables)
+    requires
+        CONFIG_END <= old(b).len(),
+        forall|i: int| 0 <= i < CONFIG_END ==> #[trigger] old(b)@[i] == 0,
+        base + CONFIG_END <= u64::MAX,
+    ensures
+        spec::systab(final(b)@, base, tables),
+        unchanged(old(b)@, final(b)@, 0, CONFIG_END as int),
+{
     let count: u64 = if tables.smbios3 != 0 && tables.smbios != 0 {
         3
     } else if tables.smbios3 != 0 || tables.smbios != 0 {
@@ -200,7 +225,20 @@ pub fn write_systab(b: &mut [u8], base: u64, tables: Tables)
     } else {
         1
     };
-    write_u64(b, NR_TABLES, count);
+    write_header(b, base, count);
+    let ghost written = b@;
+    write_config(b, tables);
+    proof {
+        // The configuration table lies past the header, so the header's fields stay.
+        let (at, n) = (CONFIG as int, (CONFIG_END - CONFIG) as int);
+        crate::bytes::proofs::lemma_unchanged_u64(written, b@, at, n, 0);
+        crate::bytes::proofs::lemma_unchanged_u32(written, b@, at, n, HDR_REVISION as int);
+        crate::bytes::proofs::lemma_unchanged_u32(written, b@, at, n, HDR_HEADERSIZE as int);
+        crate::bytes::proofs::lemma_unchanged_u64(written, b@, at, n, FW_VENDOR as int);
+        crate::bytes::proofs::lemma_unchanged_u64(written, b@, at, n, NR_TABLES as int);
+        crate::bytes::proofs::lemma_unchanged_u64(written, b@, at, n, TABLES as int);
+        crate::bytes::proofs::lemma_unchanged_u64(written, b@, at, n, VENDOR as int);
+    }
 }
 
 /// Writes `map`, whose regions are page-aligned, as consecutive memory descriptors at [`MEMMAP`]

@@ -88,7 +88,7 @@ fn writes_the_boot_block_of_a_long_map() {
     let root = root(&image);
     let map = map(300);
     let user = b"console=ttyS1 root=PARTUUID=0b2e1e1a-01";
-    let mut b = vec![0; size(0x7ff, map.len())];
+    let mut b = vec![0; size(0x7ff, map.len()) as usize];
     let entry = write(&mut b, BASE, &image, user, &map, &root).unwrap();
     assert_eq!(entry.rip, 0x100_0200);
     assert_eq!(entry.rsi, BASE);
@@ -110,7 +110,7 @@ fn writes_the_boot_block_of_a_long_map() {
 #[test]
 fn needs_no_setup_data_for_a_short_map() {
     let image = image();
-    let mut b = vec![0; size(0x7ff, 10)];
+    let mut b = vec![0; size(0x7ff, 10) as usize];
     write(&mut b, BASE, &image, b"quiet", &map(10), &root(&image)).unwrap();
     assert_eq!(read_u64(&b, SETUP_DATA), 0);
     assert_eq!(b[ZEROPAGE_COUNT], 10);
@@ -120,7 +120,7 @@ fn needs_no_setup_data_for_a_short_map() {
 fn leaves_the_block_alone_on_an_error() {
     let image = image();
     let root = root(&image);
-    let mut b = vec![0; size(0x7ff, 10)];
+    let mut b = vec![0; size(0x7ff, 10) as usize];
     assert_eq!(
         write(&mut b, BASE, &image, b"quiet", &map(1), &root),
         Err(Error::Map)

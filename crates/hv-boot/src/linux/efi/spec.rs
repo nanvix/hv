@@ -98,19 +98,27 @@ pub open spec fn systab_field(i: int) -> bool {
     ||| NR_TABLES <= i < SYSTAB_SIZE
 }
 
+/// `b`, at the physical address `base`, starts with hv's system table, whose configuration table
+/// has `count` entries and which has no runtime services, boot services, or consoles, then the
+/// vendor's name.
+pub open spec fn header(b: Seq<u8>, base: u64, count: u64) -> bool {
+    &&& CONFIG <= b.len()
+    &&& le_u64(b, 0) == SIGNATURE
+    &&& le_u32(b, HDR_REVISION as int) == REVISION
+    &&& le_u32(b, HDR_HEADERSIZE as int) == SYSTAB_SIZE
+    &&& le_u64(b, FW_VENDOR as int) == base + VENDOR
+    &&& le_u64(b, NR_TABLES as int) == count
+    &&& le_u64(b, TABLES as int) == base + CONFIG
+    &&& forall|i: int| 0 <= i < SYSTAB_SIZE && !systab_field(i) ==> #[trigger] b[i] == 0
+    &&& le_u64(b, VENDOR as int) == VENDOR_NAME
+}
+
 /// `b`, at the physical address `base`, starts with hv's system table, which lists `t` and has
 /// no runtime services, boot services, or consoles, then the vendor's name and the configuration
 /// table.
 pub open spec fn systab(b: Seq<u8>, base: u64, t: Tables) -> bool {
     &&& CONFIG_END <= b.len()
-    &&& le_u64(b, 0) == SIGNATURE
-    &&& le_u32(b, HDR_REVISION as int) == REVISION
-    &&& le_u32(b, HDR_HEADERSIZE as int) == SYSTAB_SIZE
-    &&& le_u64(b, FW_VENDOR as int) == base + VENDOR
-    &&& le_u64(b, NR_TABLES as int) == count(t)
-    &&& le_u64(b, TABLES as int) == base + CONFIG
-    &&& forall|i: int| 0 <= i < SYSTAB_SIZE && !systab_field(i) ==> #[trigger] b[i] == 0
-    &&& le_u64(b, VENDOR as int) == VENDOR_NAME
+    &&& header(b, base, count(t))
     &&& config(b, t)
 }
 
