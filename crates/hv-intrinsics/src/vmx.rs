@@ -15,6 +15,11 @@ use vstd::prelude::*;
 /// The VMCS field encoding of the host RSP (Appendix B.4.3), which the entry trampoline sets.
 const HOST_RSP: u64 = 0x6c14;
 
+// The trampoline addresses register n of `Gprs` as `[rdi + 8 * n]`: the registers are its only
+// field, in register-number order.
+const _: () =
+    assert!(core::mem::size_of::<Gprs>() == 16 * 8 && core::mem::offset_of!(Gprs, regs) == 0);
+
 /// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME otherwise,
 /// after loading its general-purpose registers from `gprs`. Returns 1 on VMfailInvalid and 2 on
 /// VMfailValid. Otherwise the next VM exit returns 0 from here through `vm_exit`, with the guest's
@@ -392,7 +397,9 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
     };
     let descriptor: [u64; 2] = [eptp, 0];
     let (cf, zf): (u8, u8);
-    // SAFETY: INVEPT only drops cached translations, and it reads only the descriptor.
+    // SAFETY: INVEPT only drops cached translations, and it reads only the descriptor. Without
+    // `readonly` or `nomem`, the compiler orders every memory access around it, such as the EPT
+    // writes whose stale translations it drops.
     unsafe {
         asm!(
             "invept {kind}, xmmword ptr [{descriptor}]",
@@ -402,7 +409,7 @@ pub fn invept(kind: InveptType, eptp: u64) -> Result<(), VmFail>
             descriptor = in(reg) &descriptor,
             cf = out(reg_byte) cf,
             zf = out(reg_byte) zf,
-            options(nostack, readonly),
+            options(nostack),
         );
     }
     status(cf, zf)
@@ -423,7 +430,8 @@ pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
     };
     let descriptor: [u64; 2] = [u64::from(vpid), addr];
     let (cf, zf): (u8, u8);
-    // SAFETY: INVVPID only drops cached translations, and it reads only the descriptor.
+    // SAFETY: INVVPID only drops cached translations, and it reads only the descriptor. As for
+    // INVEPT, the compiler orders every memory access around it.
     unsafe {
         asm!(
             "invvpid {kind}, xmmword ptr [{descriptor}]",
@@ -433,7 +441,7 @@ pub fn invvpid(kind: InvvpidType, vpid: u16, addr: u64) -> Result<(), VmFail>
             descriptor = in(reg) &descriptor,
             cf = out(reg_byte) cf,
             zf = out(reg_byte) zf,
-            options(nostack, readonly),
+            options(nostack),
         );
     }
     status(cf, zf)
