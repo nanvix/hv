@@ -130,6 +130,13 @@ delivery that the exit interrupted. hv routes it by partition:
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
 | Malformed nested tables | platform reset | platform reset |
 
+Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv
+reflects an exception whose exit interrupted another event's delivery, as every exit of an exception-delivery loop does
+(CVE-2015-5307, CVE-2015-8104), it returns the CPU to the root instead of entering the child again, and injects the
+exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, it returns the CPU to
+the root as well. Either way, DispatchVp returns as it does for a physical interrupt, and the root dispatches the VP
+again.
+
 ```mermaid
 flowchart LR
     P["plan the VP's events"] --> C{"block passes<br/>the checks?"}
@@ -140,13 +147,15 @@ flowchart LR
     X -- "deliver" --> P
     X -- "to the root" --> T["return to the root VP with the exit message"]
     X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]
+    H -. "a child: 64 handled in a row, or an exception<br/>that cut a delivery short" .-> Y["return to the root, which<br/>dispatches the VP again"]
 ```
 
 ## Events and windows
 
-Each entry injects at most one event: first a delivery that the last exit interrupted, then a pending NMI, then the
-pending interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an
-interrupt or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+Each entry injects at most one event: first an exception that hv reflects or a delivery that the last exit
+interrupted, combined as the CPU combines them (into a double fault, for example), then a pending NMI, then the pending
+interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an interrupt
+or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
 
 Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's
