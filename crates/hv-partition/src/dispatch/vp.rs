@@ -64,6 +64,7 @@ use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+mod registers;
 
 verus! {
 

@@ -5,6 +5,7 @@ use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX};
+use hv_abi_verus::register::register_name;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -394,6 +395,58 @@ fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
     t.directory().running.insert((1, 0), 3);
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
+}
+
+/// GET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `names`.
+fn get_registers(p: u64, index: u32, count: u32, names: &[u32]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, count.into(), 4);
+    for (k, &name) in names.iter().enumerate() {
+        put(&mut page, 16 + 4 * k, name.into(), 4);
+    }
+    page
+}
+
+#[test]
+fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
+    let mut t = child_with_vp(true);
+    let (rax, rip) = (register_name::RAX.0, register_name::RIP.0);
+    // The register page's dirty general registers give RAX.
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1, 4);
+    put(&mut registers, 8, 7, 8);
+    t.directory().register_pages.insert((1, 0), registers);
+    let mut out = [0xff; PAGE_SIZE];
+    let page = get_registers(1, 0, 2, &[rip, rax, rip]);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!(out[..16], 0xfff0u128.to_le_bytes());
+    assert_eq!(out[16..32], 7u128.to_le_bytes());
+    assert_eq!(out[32], 0xff);
+    let cases = [
+        (get_registers(1, 0, 257, &[]), code::INVALID_PARAMETER),
+        (
+            get_registers(1, 0, 2, &[rip, 0x0009_9999]),
+            code::UNKNOWN_REGISTER_NAME,
+        ),
+        (get_registers(2, 0, 1, &[rip]), code::INVALID_PARTITION_ID),
+        (get_registers(1, 1, 1, &[rip]), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (status, 0));
+    }
+    // A reserved dirty bit, and a VP that runs.
+    put(&mut registers, 4, 1 << 5, 4);
+    t.directory().register_pages.insert((1, 0), registers);
+    let page = get_registers(1, 0, 1, &[rip]);
+    let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!(st, code::INVALID_PARAMETER);
+    t.directory().running.insert((1, 0), 3);
+    let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!(st, code::INVALID_VP_STATE);
 }
 
 #[test]

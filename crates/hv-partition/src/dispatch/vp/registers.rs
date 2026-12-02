@@ -1,0 +1,307 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The register calls as hv's dispatcher hands them over: their register names from the input
+//! page, which must be v0's, the copy of the VP's register page that the table makes under the
+//! VP's hold, which the decoding reads as `Inputs::registers`, and the values, 16 bytes each, in
+//! the output page.
+
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::hypercall::{Status, status as code};
+use hv_abi_verus::register::{RegisterName, register_name as name};
+use hv_abi_verus::vp::GET_REGISTERS_MAX;
+#[cfg(verus_only)]
+use hv_abi_verus::vp::call_code::GET_VP_REGISTERS;
+#[cfg(verus_only)]
+use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
+#[cfg(verus_only)]
+use hv_spec::abi::code as call_code;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::{self, Inputs, le_u32, value};
+#[cfg(verus_only)]
+use hv_spec::abi::encode::{le_bytes, register_values};
+#[cfg(verus_only)]
+use hv_spec::abi::reset_value;
+#[cfg(verus_only)]
+use hv_spec::env::proofs::lemma_runs_settle_refl;
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
+#[cfg(verus_only)]
+use hv_spec::hypercall::Call;
+use hv_spec::hypercall::Output;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::tsc_register;
+#[cfg(verus_only)]
+use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
+use hv_spec::state::State;
+use vstd::prelude::*;
+
+use super::super::status;
+#[cfg(verus_keep_ghost)]
+use super::proofs;
+use crate::partition::Partitions;
+#[cfg(verus_only)]
+use crate::partition::{Error, Reason};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
+
+verus! {
+
+/// What a register call returns: its status, the length of its output, the lock holder's view
+/// after it, its output, the state that it ran in, the state after it, and the register page that
+/// the decoding reads.
+pub type Ran = (
+    Status,
+    usize,
+    Ghost<State>,
+    Ghost<Output>,
+    Ghost<State>,
+    Ghost<State>,
+    Ghost<Seq<u8>>,
+);
+
+/// `n` is a register name in `first..=first + extra` (hv-spec's `decode::vp::in_names`).
+fn in_names(n: u32, first: RegisterName, extra: u32) -> (r: bool)
+    requires
+        first.0 + extra <= u32::MAX,
+    ensures
+        r == decode::vp::in_names(n as nat, first, extra as nat),
+{
+    first.0 <= n && n <= first.0 + extra
+}
+
+/// `n` is one of v0's register names (hv-spec's `decode::vp::known_register`).
+fn known(n: u32) -> (r: bool)
+    ensures
+        r == known_register(n as nat),
+{
+    n == name::INTERNAL_ACTIVITY_STATE.0 || in_names(n, name::PENDING_INTERRUPTION, 3) || in_names(
+        n,
+        name::RAX,
+        0x11,
+    ) || in_names(n, name::XMM0, 15) || in_names(n, name::CR0, 5) || in_names(n, name::DR0, 5)
+        || in_names(n, name::ES, 7) || in_names(n, name::IDTR, 1) || in_names(n, name::TSC, 2)
+        || in_names(n, name::PAT, 7) || n == name::MTRR_DEF_TYPE.0 || in_names(
+        n,
+        name::MTRR_PHYS_BASE0,
+        7,
+    ) || in_names(n, name::MTRR_PHYS_MASK0, 7) || in_names(n, name::MTRR_FIX64K_00000, 10) || n
+        == name::TSC_AUX.0 || n == name::XSS.0 || in_names(n, name::S_CET, 1) || n
+        == name::INTERRUPT_SSP_TABLE_ADDR.0 || n == name::TSC_DEADLINE.0
+}
+
+/// Writes `v`, little-endian, to `page[off..off + 16]`.
+fn write_u128(page: &mut Page, off: usize, v: u128)
+    requires
+        off + 16 <= PAGE_SIZE,
+    ensures
+        final(page)@ == old(page)@.take(off as int) + le_bytes(v as nat, 16) + old(page)@.skip(
+            off + 16,
+        ),
+{
+    let ghost before = page@;
+    write_u64(page, off, v as u64);
+    write_u64(page, off + 8, (v >> 64u32) as u64);
+    proof {
+        proofs::lemma_le_bytes_u128(v);
+        assert(page@ =~= before.take(off as int) + le_bytes(v as nat, 16) + before.skip(off + 16));
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`: the VP that the
+    /// header names, and as many register names after the header as the count at 12 says, up to
+    /// `GET_REGISTERS_MAX`, each v0's. The output holds their values, 16 bytes each, in order. It
+    /// returns its status, the output's length, the lock holder's view after it, its output, the
+    /// state that it ran in, the state after it, as DELETE_VP's, and the register page that the
+    /// decoding reads: the table's copy, or a zeroed page if the call made none.
+    pub fn get_vp_registers_call(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: Ran)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+        ensures
+            final(self).refines(r.2@),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            forall|i: Inputs|
+                i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
+                    GET_VP_REGISTERS,
+                ) ==> {
+                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+                    &&& simple_wrote(
+                        r.4@,
+                        i,
+                        decode::vp::decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    {
+        let mut page = [0u8;4096];
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+            proofs::lemma_zero_page(page@);
+        }
+        let count = read_u32(input, 12);
+        if count > GET_REGISTERS_MAX {
+            return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
+        }
+        let mut names = [0u32;GET_REGISTERS_MAX as usize];
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                runs_settle(pre@, pre@, me as nat),
+                count == le_u32(input@, 12),
+                count <= GET_REGISTERS_MAX,
+                k <= count,
+                names@.len() == GET_REGISTERS_MAX,
+                forall|j: int| 0 <= j < k ==> #[trigger] names@[j] == le_u32(input@, 16 + 4 * j),
+                forall|j: int|
+                    0 <= j < k ==> known_register(#[trigger] le_u32(input@, 16 + 4 * j) as nat),
+            decreases count - k,
+        {
+            let n = read_u32(input, 16 + 4 * k);
+            if !known(n) {
+                proof {
+                    assert(!known_register(le_u32(input@, 16 + 4 * k) as nat));
+                }
+                return (
+                    code::UNKNOWN_REGISTER_NAME,
+                    0,
+                    pre,
+                    Ghost(Output::None),
+                    pre,
+                    pre,
+                    Ghost(page@),
+                );
+            }
+            names[k] = n;
+            k += 1;
+        }
+        let all: &[u32] = &names;
+        let names = &all[..count as usize];
+        let mut values = [0u128;GET_REGISTERS_MAX as usize];
+        proof {
+            assert(names@ == all@.take(count as int));
+            proofs::lemma_names(input@, all@, count as nat);
+            reveal(tsc_register);
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
+        let (r, post, lin, _out) = self.get_vp_registers(
+            p,
+            index,
+            names,
+            &mut page,
+            &mut values,
+            me,
+            pre,
+        );
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost call = Call::GetVpState {
+            vp: v,
+            ids: decode::vp::names(input@, count as nat),
+            dirty: if lin@.has_vp(v) {
+                decode::vp::dirty(page@)
+            } else {
+                Map::empty()
+            },
+        };
+        match r {
+            Ok(()) => {
+                proof {
+                    assert forall|j: int| 0 <= j < count implies #[trigger] values@[j] as int
+                        == hv_spec::abi::reg_value(_out@, le_u32(input@, 16 + 4 * j) as nat) by {
+                        assert(names@[j] == le_u32(input@, 16 + 4 * j));
+                    }
+                }
+                let mut k: usize = 0;
+                while k < count as usize
+                    invariant
+                        k <= count <= GET_REGISTERS_MAX,
+                        values@.len() == GET_REGISTERS_MAX,
+                        output@.len() == PAGE_SIZE,
+                        forall|j: int|
+                            0 <= j < count ==> #[trigger] values@[j] as int
+                                == hv_spec::abi::reg_value(
+                                _out@,
+                                le_u32(input@, 16 + 4 * j) as nat,
+                            ),
+                        output@.take(16 * k) == register_values(input@, _out@, k as nat),
+                    decreases count - k,
+                {
+                    let ghost before = output@;
+                    write_u128(output, 16 * k, values[k]);
+                    proof {
+                        proofs::lemma_register_values_step(
+                            input@,
+                            _out@,
+                            k as int,
+                            before,
+                            output@,
+                            values@[k as int],
+                        );
+                    }
+                    k += 1;
+                }
+                proof {
+                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
+                    proofs::lemma_register_values_len(input@, _out@, count as nat);
+                    assert(lin@.has_vp(v));
+                    assert(output@.take(16 * count) == register_values(
+                        input@,
+                        _out@,
+                        count as nat,
+                    ));
+                }
+                (
+                    code::SUCCESS,
+                    16 * count as usize,
+                    post,
+                    Ghost(Output::State { regs: _out@ }),
+                    lin,
+                    post,
+                    Ghost(page@),
+                )
+            },
+            Err(e) => {
+                let ghost failed = e == Error::Invalid(Reason::VpState);
+                let ghost malformed = e == Error::Invalid(Reason::Parameter);
+                proof {
+                    if failed {
+                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
+                        proofs::lemma_ran(lin@, lin@, call, Err(e));
+                    } else if malformed {
+                        assert(lin@.has_vp(v));
+                    } else {
+                        proofs::lemma_ran(pre@, post@, call, Err(e));
+                    }
+                }
+                let ghost after = if failed {
+                    lin@
+                } else {
+                    post@
+                };
+                (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@))
+            },
+        }
+    }
+}
+
+} // verus!

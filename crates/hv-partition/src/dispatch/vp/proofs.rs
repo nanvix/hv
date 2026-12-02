@@ -2,23 +2,35 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::event::translate_flags;
+use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
 use hv_hypercall::call::spec::simple_ran;
+use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
+use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
+use hv_spec::abi::decode::vp::{dirty_wf, names as decode_names};
+use hv_spec::abi::decode::{le_u16, le_u32};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
+use hv_spec::abi::encode::register_values;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::explain::in_use;
+use hv_spec::abi::reg_value;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
+use hv_spec::prim::Regs;
 use hv_spec::prim::{Frame, VpRef};
 use hv_spec::state::{CpuidKey, State};
+use vstd::arithmetic::div_mod::lemma_div_denominator;
+use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
+use crate::partition::vp::spec::names_of;
 use crate::partition::{Error, Reason};
 use crate::ports::spec::{cpuid_of, msr_set};
 use crate::ports::vps::{CpuidEntry, MAX_VPS};
@@ -254,6 +266,119 @@ pub(super) proof fn lemma_cpuid_results_step(
     lemma_le_bytes_len(r[3] as nat, 4);
     assert(results.take(k + 1).drop_last() =~= results.take(k));
     assert(after.take(16 * (k + 1)) =~= cpuid_results(results.take(k + 1)));
+}
+
+/// `le_bytes(x, a + b)` is `x`'s first `a` bytes and then the first `b` of what's above them.
+pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
+    ensures
+        pow(256, a) > 0,
+        le_bytes(x, a + b) == le_bytes(x, a) + le_bytes(x / pow(256, a) as nat, b),
+    decreases a,
+{
+    lemma_pow_positive(256, a);
+    if a == 0 {
+        reveal(pow);
+        assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
+        assert(le_bytes(x, b) =~= le_bytes(x, 0) + le_bytes(x / pow(256, 0) as nat, b));
+    } else {
+        let m = (a - 1) as nat;
+        lemma_le_bytes_split(x / 256, m, b);
+        lemma_pow_positive(256, m);
+        assert(pow(256, a) == 256 * pow(256, m)) by {
+            reveal(pow);
+        }
+        lemma_div_denominator(x as int, 256, pow(256, m));
+        assert((x / 256) as int / pow(256, m) == x as int / pow(256, a));
+        assert(le_bytes(x, a + b) =~= seq![(x % 256) as u8] + le_bytes(x / 256, (m + b) as nat));
+        assert(le_bytes(x, a) =~= seq![(x % 256) as u8] + le_bytes(x / 256, m));
+        assert(le_bytes(x, a + b) =~= le_bytes(x, a) + le_bytes(x / pow(256, a) as nat, b));
+    }
+}
+
+/// A `u128`'s 16 little-endian bytes are its low half's 8, then its high half's.
+pub(super) proof fn lemma_le_bytes_u128(v: u128)
+    ensures
+        le_bytes(v as nat, 16) == page_le_bytes(v as u64) + page_le_bytes((v >> 64u32) as u64),
+{
+    lemma_le_bytes_split(v as nat, 8, 8);
+    lemma_le_bytes_mod(v as nat, 8);
+    lemma_le_bytes(v as u64);
+    lemma_le_bytes((v >> 64u32) as u64);
+    assert(pow(256, 8) == 0x1_0000_0000_0000_0000) by (compute_only);
+    assert((v as u64) as nat == v as nat % 0x1_0000_0000_0000_0000) by {
+        assert(v as u64 == (v % 0x1_0000_0000_0000_0000) as u64) by (bit_vector);
+    }
+    assert(((v >> 64u32) as u64) as nat == v as nat / 0x1_0000_0000_0000_0000) by {
+        assert((v >> 64u32) as u64 == (v / 0x1_0000_0000_0000_0000) as u64) by (bit_vector);
+        assert(v / 0x1_0000_0000_0000_0000 < 0x1_0000_0000_0000_0000) by (bit_vector);
+    }
+}
+
+/// A page of zeros sets no reserved dirty bit.
+pub(super) proof fn lemma_zero_page(p: Seq<u8>)
+    requires
+        p.len() == PAGE_SIZE,
+        forall|k: int| 0 <= k < p.len() ==> p[k] == 0,
+    ensures
+        dirty_wf(p),
+{
+    assert(p[4] == 0 && p[5] == 0 && p[6] == 0 && p[7] == 0);
+    assert(((0u8 as u16) | ((0u8 as u16) << 8)) == 0) by (bit_vector);
+    assert(le_u16(p, 4) == 0 && le_u16(p, 6) == 0);
+    assert(((0u16 as u32) | ((0u16 as u32) << 16)) == 0) by (bit_vector);
+    assert(le_u32(p, 4) == 0);
+    assert(0u32 & DIRTY_RESERVED == 0) by (bit_vector);
+}
+
+/// The register names of the first `n` of `names`, which are the first `n` names of
+/// GET_VP_REGISTERS' input page `p`, are the page's.
+pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
+    requires
+        n <= names.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] names[j] == le_u32(p, 16 + 4 * j),
+    ensures
+        names_of(names.take(n as int)) == decode_names(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_names(p, names, (n - 1) as nat);
+        assert(names.take(n as int).drop_last() =~= names.take(n - 1));
+    }
+}
+
+/// GET_VP_REGISTERS' values take 16 bytes each.
+pub(super) proof fn lemma_register_values_len(p: Seq<u8>, regs: Regs, n: nat)
+    ensures
+        register_values(p, regs, n).len() == 16 * n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_register_values_len(p, regs, (n - 1) as nat);
+        lemma_le_bytes_len(reg_value(regs, le_u32(p, 16 + 4 * (n - 1)) as nat) as nat, 16);
+    }
+}
+
+/// An output page that starts with the first `k` values, once value `v` of the next name is
+/// written after them, starts with the first `k + 1`.
+pub(super) proof fn lemma_register_values_step(
+    p: Seq<u8>,
+    regs: Regs,
+    k: int,
+    before: Seq<u8>,
+    after: Seq<u8>,
+    v: u128,
+)
+    requires
+        0 <= k,
+        16 * k + 16 <= before.len(),
+        before.take(16 * k) == register_values(p, regs, k as nat),
+        after == before.take(16 * k) + le_bytes(v as nat, 16) + before.skip(16 * k + 16),
+        v as int == reg_value(regs, le_u32(p, 16 + 4 * k) as nat),
+    ensures
+        after.take(16 * (k + 1)) == register_values(p, regs, (k + 1) as nat),
+{
+    lemma_le_bytes_len(v as nat, 16);
+    assert(after.take(16 * (k + 1)) =~= before.take(16 * k) + le_bytes(v as nat, 16));
 }
 
 } // verus!
