@@ -292,7 +292,8 @@ impl Dispatcher {
 
     /// Purges the whole TLB, as a retirement's purge round asks: reads the last purge round
     /// issued, has the processor invalidate every translation (INVEPT, all contexts), and then
-    /// shows the round that it read.
+    /// shows the round that it read. A CPU inside a partition may go on running it: the processor
+    /// may cache the partition's translations again (`covers` with the partition).
     pub fn purge(&mut self, shootdown: &Shootdown, words: &Words, tlb: &mut impl Tlb)
         requires
             old(self).wf(),
@@ -306,6 +307,9 @@ impl Dispatcher {
             final(self).instance_id() == old(self).instance_id(),
             final(self).local().phase == old(self).local().phase,
             final(self).local().covers(final(tlb).cached()),
+            final(self).local().phase matches Phase::Inside { p } ==> final(self).local().covers(
+                final(tlb).cached().insert(p),
+            ),
     {
         proof {
             use_type_invariant(shootdown);
