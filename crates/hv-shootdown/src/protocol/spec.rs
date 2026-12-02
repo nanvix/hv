@@ -50,6 +50,20 @@ impl Local {
         }
     }
 
+    /// Whether the CPU runs partition `p`, or is about to: it has read p's generation.
+    pub open spec fn runs(self, p: nat) -> bool {
+        match self.phase {
+            Phase::Checked { p: q, .. } => q == p,
+            Phase::Inside { p: q } => q == p,
+            _ => false,
+        }
+    }
+
+    /// Whether the CPU caches no translation of partition `p`.
+    pub open spec fn clean(self, p: nat) -> bool {
+        forall|t: nat| !#[trigger] self.tlb.contains((p, t))
+    }
+
     /// Whether the CPU can't use a translation of partition `p` from before generation `g`: if
     /// it has read p's generation, it read `g` or later or flushed `p` at `g` or later, and if it
     /// runs `p`, it flushed `p` at `g` or later.
@@ -61,15 +75,28 @@ impl Local {
         }
     }
 
+    /// The CPU's TLB once it purges everything: only the translations of the partition that it
+    /// runs, if any, which it caches again as it goes on running it, under the generation that it
+    /// flushed for the partition.
+    pub open spec fn purged(self) -> Set<(nat, nat)> {
+        match self.phase {
+            Phase::Inside { p } => Set::empty().insert((p, self.flushed_gen(p))),
+            _ => Set::empty(),
+        }
+    }
+
     /// The invariant of a CPU's state, against the generations `gens` of the live partitions and
     /// the last generation issued, `last`. The CPU reads, runs, and caches translations of live
     /// partitions only. Its flushes are at generations that were issued, and that the partitions
     /// have had. It caches translations of a partition under the generation that it flushed for
-    /// the partition or a later one.
+    /// the partition or a later one. While it runs a partition, it accounts for every translation
+    /// of the partition that it caches as it runs, under the generation that it flushed.
     pub open spec fn ok(self, gens: Map<nat, nat>, last: nat) -> bool {
         &&& match self.phase {
             Phase::Checked { p, g } => gens.contains_key(p) && self.flushed_gen(p) <= g <= gens[p],
-            Phase::Inside { p } => gens.contains_key(p),
+            Phase::Inside { p } => gens.contains_key(p) && self.tlb.contains(
+                (p, self.flushed_gen(p)),
+            ),
             _ => true,
         }
         &&& forall|p: nat| #[trigger]
@@ -82,31 +109,37 @@ impl Local {
 }
 
 impl Op {
-    /// The generation of the unmap in progress.
+    /// The partition's generation, while it's live or in an unmap.
     pub open spec fn generation(self) -> nat {
         match self {
-            Op::Issued { generation } => generation,
+            Op::Live { generation } => generation,
             Op::Unmap { generation, .. } => generation,
             _ => 0,
         }
     }
 
-    /// The CPUs that the unmap in progress hasn't seen yet.
+    /// The purge round of the retirement in progress.
+    pub open spec fn round(self) -> nat {
+        match self {
+            Op::Purging { round, .. } => round,
+            _ => 0,
+        }
+    }
+
+    /// The CPUs that the unmap or retirement in progress waits for.
     pub open spec fn waiting(self) -> Set<nat> {
         match self {
             Op::Unmap { waiting, .. } => waiting,
+            Op::Closing { waiting } => waiting,
+            Op::Purging { waiting, .. } => waiting,
             _ => Set::empty(),
         }
     }
 
-    /// Whether the generation of the unmap in progress is in order with its partition's, `g`,
-    /// and with the last one issued, `last`.
-    pub open spec fn ok(self, g: nat, last: nat) -> bool {
-        match self {
-            Op::Issued { generation } => g < generation <= last,
-            Op::Unmap { generation, .. } => generation == g,
-            _ => true,
-        }
+    /// Whether the operation holds the partition's generation, `g`, while the partition is live
+    /// or in an unmap.
+    pub open spec fn ok(self, g: nat) -> bool {
+        (self is Live || self is Unmap) ==> self.generation() == g
     }
 }
 
