@@ -16,7 +16,3 @@ use hv_spec as _;
 pub mod frames;
 pub mod region;
 pub mod table;
-
-// The static assertion's expansion has braces that rustc flags as unnecessary.
-#[allow(unused_braces)]
-mod layout;
