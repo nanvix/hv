@@ -17,25 +17,27 @@ impl CallCode {
     /// position is past it. A reader passes each call's `next` to its next one.
     pub const LOG_READ: Self = Self(0x0501);
     /// [`StatsInput`]; the output holds the scope's counters: [`HvStats`], [`PartitionStats`], or
-    /// [`VpStats`]. Fails with `INVALID_PARAMETER` (reserved bits, an unknown scope, or a
-    /// partition or VP that the scope doesn't take), `INVALID_PARTITION_ID` (not a child), or
-    /// `INVALID_VP_INDEX`.
+    /// [`VpStats`]. Fails with `INVALID_PARAMETER` (an unknown scope, or a nonzero partition or VP
+    /// that the scope doesn't take), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
     pub const STATS: Self = Self(0x0502);
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogReadInput {
-    /// Where to start; zero reads all that hv keeps.
+    /// Where to start; zero starts at the oldest byte that hv keeps. A call returns at most
+    /// [`LOG_READ_MAX`] bytes, so a reader calls again from `next` until `length` is zero.
     pub position: u64,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogReadHeader {
-    /// The position after the bytes returned.
+    /// The position after the bytes returned. A read at or past the end of the log returns no
+    /// bytes, and the end of the log here.
     pub next: u64,
-    /// The bytes between the position and the first byte returned, which the ring overwrote.
+    /// The bytes from the position on that the ring overwrote before the first byte returned:
+    /// zero unless the position is older than every byte that hv keeps.
     pub lost: u64,
     /// The number of bytes returned, at most [`LOG_READ_MAX`].
     pub length: u32,
