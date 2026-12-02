@@ -21,7 +21,9 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
   addresses for the root (identity EPT). Pages are often named by page number: an address divided by 4 KiB.
 - Every structure is `repr(C)`, with explicit reserved fields, and its size and the offsets that the TLFS fixes are
   checked at compile time, so it's laid out the same under the kernel's Rust (1.94.1) and hv's (1.100.0).
-- Reserved fields and bits must be zero, and hv rejects inputs where they aren't. Reserved outputs are zero.
+- Reserved fields and bits of the hypercall inputs must be zero, and hv rejects inputs where they aren't. Reserved
+  outputs are zero. (BootInfo's memory-map descriptors are the exception: their padding is the firmware's, and
+  readers ignore it.)
 - `hvdrv` includes `hv-abi`'s modules with `#[path]`, in edition 2021, inside an `#[allow(missing_docs)]` module:
   the kernel warns on undocumented items. The modules name each other through `super::`.
 
@@ -63,8 +65,10 @@ to its VMM.
   writes the output once, when the call has its result, so the root can't change an input after hv has checked it.
   hv preserves the other registers.
 - **Forms:** each call has one form. A simple call passes its input and output in pages; a fast call passes them
-  in RDX and R8; a rep call's input page holds a header and then one element per rep, and its output page, if
-  any, one element per rep.
+  in RDX and R8; a rep call's input page holds a header, then one element per rep for the calls whose reps take
+  one (deposit and map: a root page each), and its output page, if any, one element per rep. The other rep calls
+  take only the header: unmap, protect, and query apply it to guest page `first + i`, and withdraw returns one
+  frame per rep.
 - **Rep calls:** hv processes the reps in order, from the start index up to the count, and counts the reps
   completed from rep 0. If all succeed, the call returns `SUCCESS` with the count. If a rep fails, the call returns
   its status with that rep's index: the reps before it keep their effect, and it has none. To bound its time, hv
@@ -237,7 +241,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 
 | Type | Value | Exit | Payload | VMM completes |
 |---|---|---|---|---|
-| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, a string instruction's bytes, DS, ES, RCX, RSI, RDI | RAX for `IN`; RIP |
+| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, a string instruction's bytes, DS, ES, RCX, RSI, RDI | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
 | `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA, up to 16 instruction bytes | The registers the instruction changes |
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
