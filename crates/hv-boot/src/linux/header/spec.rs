@@ -28,16 +28,9 @@ pub open spec fn code_offset(s: Seq<u8>) -> int {
     (sects + 1) * 512
 }
 
-/// The length of the protected-mode code: the rest of the image, or `syssize` 16-byte paragraphs
-/// if that's less.
+/// The length of the protected-mode code: `syssize` 16-byte paragraphs.
 pub open spec fn code_size(s: Seq<u8>) -> int {
-    let paragraphs = le_u32(s, SYSSIZE as int) * 16;
-    let rest = s.len() - code_offset(s);
-    if paragraphs < rest {
-        paragraphs
-    } else {
-        rest
-    }
+    le_u32(s, SYSSIZE as int) * 16
 }
 
 /// The end of the setup header: `0x202` plus the offset of the jump at `0x200`.
@@ -68,6 +61,8 @@ pub open spec fn parse(s: Seq<u8>) -> Result<SetupHeader, Error> {
         Err(Error::Alignment)
     } else if code_size(s) == 0 || code_size(s) > le_u32(s, INIT_SIZE as int) {
         Err(Error::Size)
+    } else if code_size(s) > s.len() - code_offset(s) {
+        Err(Error::Truncated)
     } else {
         Ok(
             SetupHeader {
