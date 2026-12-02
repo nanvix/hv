@@ -1,0 +1,146 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Encoding (docs/abi.md): the bytes that hv writes for a successful call's outputs, in the layouts
+//! of hv-abi's output types. A simple call writes its output page, and `GET_VP_STATE` the pages
+//! that its input lists too. A rep writes its 8-byte element of its call's output page. The
+//! outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s, and `Stats`') are as their
+//! handlers produce them.
+use vstd::prelude::*;
+
+use hv_abi_verus::memory::access;
+use hv_abi_verus::vp::call_code::GET_VP_STATE;
+
+use super::decode::vp::xsave_size;
+use super::decode::{Inputs, le_u32, value};
+use super::*;
+use crate::hypercall::{Call, Output};
+use crate::state::State;
+
+pub mod proofs;
+
+verus! {
+
+/// The `n` little-endian bytes of `v`, modulo 2^(8n).
+pub open spec fn le_bytes(v: nat, n: nat) -> Seq<u8>
+    decreases n,
+{
+    if n == 0 {
+        Seq::empty()
+    } else {
+        seq![(v % 256) as u8] + le_bytes(v / 256, (n - 1) as nat)
+    }
+}
+
+/// The 16-byte value of register `id` in `regs`: zero for a register that `regs` doesn't hold,
+/// such as the internal activity state, which reads as zero in v0.
+pub open spec fn reg_bytes(regs: Regs, id: RegId) -> Seq<u8> {
+    le_bytes(
+        if regs.contains_key(id) {
+            regs[id] as nat
+        } else {
+            0
+        },
+        16,
+    )
+}
+
+/// The values of the first `n` register names in `GET_VP_REGISTERS`'s input page `p`, in order.
+pub open spec fn register_values(p: Seq<u8>, regs: Regs, n: nat) -> Seq<u8>
+    decreases n,
+{
+    if n == 0 {
+        Seq::empty()
+    } else {
+        register_values(p, regs, (n - 1) as nat) + reg_bytes(
+            regs,
+            le_u32(p, 16 + 4 * (n - 1)) as nat,
+        )
+    }
+}
+
+/// `GET_SUPPORTED_CPUID`'s results, 16 bytes each: EAX, EBX, ECX, and EDX.
+pub open spec fn cpuid_results(results: Seq<(nat, nat, nat, nat)>) -> Seq<u8>
+    decreases results.len(),
+{
+    if results.len() == 0 {
+        Seq::empty()
+    } else {
+        let r = results.last();
+        cpuid_results(results.drop_last()) + le_bytes(r.0, 4) + le_bytes(r.1, 4) + le_bytes(r.2, 4)
+            + le_bytes(r.3, 4)
+    }
+}
+
+/// The XSAVE state, in the compacted format, that holds the components `regs` of VP `v`: what
+/// `GET_VP_STATE` writes into the pages that its input lists. world-switch defines it, as the
+/// inverse of `decode::vp::xsave_regs`.
+#[verifier::opaque]
+pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
+    arbitrary::<spec_fn(Vp, Regs) -> Seq<u8>>()(v, regs)
+}
+
+/// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
+/// at the start of its output page for output `out`.
+pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
+    match out {
+        Output::Partition { id } => le_bytes(id, 8),
+        Output::Value { value } => le_bytes(value as nat, 8),
+        Output::State { regs } => match call {
+            Call::GetVpState { vp, ids: _, dirty: _ } => if code(i.rcx) == value(GET_VP_STATE) {
+                le_bytes(xsave_size(s.vp(vp)), 8)
+            } else {
+                register_values(i.page, regs, le_u32(i.page, 12) as nat)
+            },
+            _ => Seq::empty(),
+        },
+        Output::Cpuid { results } => cpuid_results(results),
+        _ => Seq::empty(),
+    }
+}
+
+/// The bytes that `GET_VP_STATE` writes into the pages that its input lists, from the start of
+/// the first, for output `out`.
+pub open spec fn state_pages(s: State, call: Call, out: Output) -> Seq<u8> {
+    match call {
+        Call::GetVpState { vp, ids: _, dirty: _ } => match out {
+            Output::State { regs } => xsave_state(s.vp(vp), regs),
+            _ => Seq::empty(),
+        },
+        _ => Seq::empty(),
+    }
+}
+
+/// The rights of `perms`, as `Access` encodes them.
+pub open spec fn access_bits(perms: Perms) -> nat {
+    (if perms.read {
+        access::READ.0 as nat
+    } else {
+        0
+    }) + (if perms.write {
+        access::WRITE.0 as nat
+    } else {
+        0
+    }) + (if perms.execute {
+        access::EXECUTE.0 as nat
+    } else {
+        0
+    })
+}
+
+/// The 8-byte element that a rep with output `out` writes into its call's output page, at 8 times
+/// its index: a withdrawn frame's page number, or a query's `GpaMapping`, which is zero for an
+/// unmapped page, else the frame's address and the rights.
+pub open spec fn rep_element(out: Output) -> Seq<u8> {
+    let element = match out {
+        Output::Frame { frame } => frame,
+        Output::Mapping { mapping } => match mapping {
+            Some(m) => m.frame * 4096 + access_bits(m.perms),
+            None => 0,
+        },
+        _ => 0,
+    };
+    le_bytes(element, 8)
+}
+
+} // verus!
