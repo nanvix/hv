@@ -23,13 +23,21 @@ fn byte_constants_and_the_root_prefix() {
     assert_eq!(s5(&aml), S5::Types { a: 7, b: 5 });
 }
 
-/// A PkgLength with a byte after its lead byte.
+/// PkgLengths with one, two, and three bytes after the lead byte, which count themselves.
 #[test]
-fn two_byte_package_length() {
-    let aml = [
+fn longer_package_lengths() {
+    let two = [
         0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x46, 0x00, 0x02, 0x0a, 0x07, 0x01,
     ];
-    assert_eq!(s5(&aml), S5::Types { a: 7, b: 1 });
+    assert_eq!(s5(&two), S5::Types { a: 7, b: 1 });
+    let three = [
+        0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x87, 0x00, 0x00, 0x02, 0x0a, 0x07, 0x01,
+    ];
+    assert_eq!(s5(&three), S5::Types { a: 7, b: 1 });
+    let four = [
+        0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0xc8, 0x00, 0x00, 0x00, 0x02, 0x0a, 0x07, 0x01,
+    ];
+    assert_eq!(s5(&four), S5::Types { a: 7, b: 1 });
 }
 
 #[test]

@@ -10,6 +10,11 @@
 //! form that firmware uses, `Name (_S5_, Package (n) { a, b, ... })` with constant `a` and `b`.
 //! Anything else is `Unusable`, and so is a second `_S5_`, which could be another definition or a
 //! reference: the caller then refuses every sleep request, rather than risk a suspend.
+//!
+//! The scan trusts the firmware's AML to be sane, as hv trusts the firmware: it doesn't track
+//! scopes, so it takes a lone `_S5_` defined anywhere, such as in `Scope (\_SB)`, for \_S5_; and it
+//! takes an 08H right before the NameSeg for NameOp, though a PkgLength of 8 before a NameString
+//! (`Method`, `Scope`, or `Device`) would match too.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
