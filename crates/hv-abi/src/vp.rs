@@ -22,8 +22,9 @@ use super::partition::PartitionId;
 use super::register::RegisterAssoc;
 
 impl CallCode {
-    /// [`CreateVpInput`]. Creates a VP of a child in setup: idle, in its reset state, with an
-    /// empty CPUID table, and with its run page. Fails with `INVALID_PARAMETER` (reserved bits,
+    /// [`CreateVpInput`]. Creates a VP of a child in setup: idle, in its reset state (the
+    /// architectural state after power-up, which docs/abi.md lists), with an empty CPUID table,
+    /// and with its run page. Fails with `INVALID_PARAMETER` (reserved bits,
     /// or the two run-page frames are the same), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_PARTITION_STATE` (finalized), `INVALID_VP_INDEX` (at or above the partition's VP
     /// limit), `OBJECT_IN_USE` (the VP exists, or a frame is shared or a run page),
