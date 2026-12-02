@@ -45,6 +45,9 @@ pub fn run(h: &mut Harness) {
         boot.cmdline.is_empty() || in_ram(regions, cmdline.0, cmdline.1),
     );
     if boot.protocol == Protocol::Linux {
+        // Linux ignores an e820 table of fewer than two entries (append_e820_table()), and
+        // guesses the memory size instead.
+        h.check("the e820 table has two entries or more", regions.len() >= 2);
         let entry = linux::entry();
         h.check(
             "the loader entered with CS = __BOOT_CS",
