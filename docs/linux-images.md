@@ -10,7 +10,7 @@ exact container commands. Every external input is pinned in `tools/versions.toml
 flowchart LR
     pins["tools/versions.toml"] --> image["Build image<br/>(docker/)"]
     srpm["Azure Linux kernel<br/>source RPM"] --> rpms
-    image --> rpms["rpms: kernel-hv<br/>(packaging/rpm/)"]
+    image --> rpms["rpms: kernel-hv, hvdrv-kmod<br/>(packaging/rpm/)"]
     rpms --> repo["Local RPM repo"]
     base["minimal-os base image<br/>(OCI artifact)"] --> stage["images stage"]
     stage --> ic["Image Customizer<br/>(privileged container)"]
@@ -30,13 +30,14 @@ flowchart LR
    and their release gains `.hv` (as in `6.18.64-1.1.hv.azl4`), so stock kernel updates never
    replace them and `uname -r` stays distinct from the stock kernel's.
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
-   and the generated bindings) that `hvdrv` compiles against.
+   and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
+   `hvdrv` for that kernel ([hvdrv](hvdrv.md)).
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
    root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
    container, between two build-container steps that stage its inputs and then extract and check
-   its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, the root disk gets the
-   Intel Wi-Fi firmware and regulatory database that the bare-metal client drivers need, and the
-   libraries that OpenVMM links against (OpenSSL 3, zlib, libgcc).
+   its outputs; `cargo xtask images` runs all three. Besides `kernel-hv` and `hvdrv-kmod`, the root
+   disk gets the Intel Wi-Fi firmware and regulatory database that the bare-metal client drivers
+   need, and the libraries that OpenVMM links against (OpenSSL 3, zlib, libgcc).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -44,7 +45,7 @@ flowchart LR
 
 | Artifact | Used by |
 |---|---|
-| `rpms/`: `kernel-hv`, `kernel-hv-devel`, … as a local repository | The images; `hvdrv` builds |
+| `rpms/`: `kernel-hv`, `kernel-hv-devel`, `hvdrv-kmod`, … as a local repository | The images; `hvdrv` builds |
 | `root.raw`: GPT disk with an ESP (shim and GRUB) and an ext4 root | The root partition's disk |
 | `root-boot/`: `vmlinuz`, `initramfs.img`, `cmdline`, `config`, `release` | The hv ESP: hvloader boots the root kernel directly |
 | `child.raw` | Azure Linux children (UEFI and VMBus under OpenVMM) |
@@ -117,6 +118,22 @@ hv's path boots the same disk without firmware: replace the two `pflash` drives 
 (Get-Content target\images\root-boot\cmdline)`. The minimal child needs no disk:
 `-kernel target\images\minimal\vmlinuz -initrd target\images\minimal\initramfs.img -append
 console=ttyS0 -serial stdio`.
+
+## kernel-hv's patches
+
+`packaging/rpm/kernel-hv/patches/` holds `kernel-hv`'s source patches. The owner allowed one, the one below,
+as the only exception to a configuration-only `kernel-hv` (2026-12-02). Each patch is in `git format-patch`
+form, made against the pinned source RPM's kernel, and bound for upstream Linux; drop it once the pinned
+kernel carries it. The patches change Linux, so they're under its license, GPL-2.0-only.
+
+| Patch | Why | Upstream |
+|---|---|---|
+| `0001-x86-apic-Keep-a-locked-x2APIC-usable-without-interru.patch` | hv's root has a locked x2APIC, no interrupt remapping, and no hypervisor bit in CPUID, so Linux hits the `BUG_ON()` in `setup_IO_APIC()` | Not sent yet |
+
+The owner sends each patch upstream: apply it to a mainline tree with `git am`, add a `Signed-off-by`,
+check it with `scripts/checkpatch.pl`, and send it to the addresses that `scripts/get_maintainer.pl` lists.
+Notes about the patches belong here rather than in `packaging/rpm/kernel-hv/`, every file of which feeds
+`kernel-hv`'s rebuild hashes.
 
 ## Updating the pins
 
