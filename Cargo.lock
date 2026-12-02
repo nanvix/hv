@@ -214,6 +214,7 @@ dependencies = [
  "hv-acpi",
  "hv-boot",
  "hv-console",
+ "hv-ept",
  "hv-intrinsics",
  "hv-iommu",
  "hv-mm",
