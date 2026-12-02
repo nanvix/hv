@@ -3,11 +3,14 @@
 
 //! Which instructions cause VM exits in VMX non-root operation (SDM Vol. 3C §28.1): RDMSR,
 //! WRMSR, and the I/O instructions, whose exits the MSR and I/O bitmaps select (§28.1.3,
-//! §27.6.4, §27.6.9).
+//! §27.6.4, §27.6.9), and the control-register accesses, whose exits the CR0 and CR4
+//! guest/host masks and read shadows and the CR3 and CR8 controls select (§28.1.3, §27.6.6,
+//! §27.6.7). It also models how the masks and shadows change the accesses that don't exit
+//! (§28.3).
 //!
 //! The predicates describe executions that pass the checks with priority over VM exits
-//! (§28.1.1), such as the CPL 0 requirement of RDMSR and WRMSR and the I/O-permission checks of
-//! the I/O instructions; other executions fault instead.
+//! (§28.1.1), such as the CPL 0 requirement of RDMSR, WRMSR, and MOV CR and the I/O-permission
+//! checks of the I/O instructions; other executions fault instead.
 
 use vstd::prelude::*;
 
@@ -15,6 +18,8 @@ use vstd::prelude::*;
 use crate::addr::*;
 #[cfg(verus_only)]
 use crate::bits::*;
+#[cfg(verus_only)]
+use crate::vmx::caps::*;
 #[cfg(verus_only)]
 use crate::vmx::controls::*;
 
@@ -88,6 +93,122 @@ pub open spec fn io_access_exits(mem: PhysMem, c: VmcsControls, port: u16, size:
     } else {
         c.unconditional_io_exiting()
     }
+}
+
+/// The CR0 and CR4 guest/host masks and read shadows (§27.6.6). The host owns the bits that a
+/// mask sets: guest reads of them return the read shadow's bits, and guest writes that would
+/// give them values other than the read shadow's cause VM exits.
+pub struct CrShadows {
+    pub cr0_mask: u64,
+    pub cr0_shadow: u64,
+    pub cr4_mask: u64,
+    pub cr4_shadow: u64,
+}
+
+/// Whether MOV to CR0 or CR4 with source `value` causes a VM exit, for that register's
+/// guest/host mask `mask` and read shadow `shadow` (§28.1.3): when `value` differs from the
+/// shadow in a bit that the mask sets.
+pub open spec fn mov_to_cr_exits(mask: u64, shadow: u64, value: u64) -> bool {
+    (value ^ shadow) & mask != 0
+}
+
+/// Whether CLTS causes a VM exit (§28.1.3): when the CR0 guest/host mask and read shadow both
+/// set TS (bit 3).
+pub open spec fn clts_exits(s: CrShadows) -> bool {
+    bit(s.cr0_mask, 3) && bit(s.cr0_shadow, 3)
+}
+
+/// Whether LMSW with source operand `src` causes a VM exit (§28.1.3). LMSW writes CR0 bits 3:0
+/// but never clears PE (bit 0), so it exits when the CR0 guest/host mask and `src` set PE and
+/// the read shadow clears it, or when the mask sets one of bits 3:1 in which `src` and the
+/// read shadow differ.
+pub open spec fn lmsw_exits(s: CrShadows, src: u16) -> bool {
+    let v = src as u64;
+    ||| bit(s.cr0_mask, 0) && bit(v, 0) && !bit(s.cr0_shadow, 0)
+    ||| (v ^ s.cr0_shadow) & s.cr0_mask & 0xe != 0
+}
+
+/// Whether MOV to CR3 with source `value` causes a VM exit (§28.1.3, §27.6.7): with "CR3-load
+/// exiting", unless `value` is one of the first `cr3_target_count` CR3-target values, `targets`.
+pub open spec fn mov_to_cr3_exits(c: VmcsControls, targets: Seq<u64>, value: u64) -> bool {
+    c.cr3_load_exiting() && !(exists|i: int|
+        0 <= i < c.cr3_target_count && i < targets.len() && #[trigger] targets[i] == value)
+}
+
+/// Whether MOV from CR3 causes a VM exit: with "CR3-store exiting" (§28.1.3).
+pub open spec fn mov_from_cr3_exits(c: VmcsControls) -> bool {
+    c.cr3_store_exiting()
+}
+
+/// Whether MOV to CR8 causes a VM exit: with "CR8-load exiting" (§28.1.3). "Use TPR shadow",
+/// which the model leaves out, would change MOV to and from CR8.
+pub open spec fn mov_to_cr8_exits(c: VmcsControls) -> bool {
+    c.cr8_load_exiting()
+}
+
+/// Whether MOV from CR8 causes a VM exit: with "CR8-store exiting" (§28.1.3).
+pub open spec fn mov_from_cr8_exits(c: VmcsControls) -> bool {
+    c.cr8_store_exiting()
+}
+
+/// What a guest read of CR0 or CR4 returns, for the register's guest/host mask `mask`, read
+/// shadow `shadow`, and value `cr` (§28.3): the shadow's bits where the mask is set and the
+/// register's elsewhere. MOV from CR0 and from CR4 read all 64 bits. SMSW reads bits 15:0 into
+/// memory or a 16-bit register, whose other bits it leaves alone, bits 31:0 into a 32-bit
+/// register, whose bits 63:32 it clears, and all 64 bits into a 64-bit register.
+pub open spec fn guest_cr_read(mask: u64, shadow: u64, cr: u64) -> u64 {
+    (shadow & mask) | (cr & !mask)
+}
+
+/// CR0 or CR4 after a MOV to it with source `value` that neither causes a VM exit nor faults,
+/// for the register's guest/host mask `mask` and value `cr` (§28.3): the bits that the mask sets
+/// keep their values, and the others take `value`'s.
+pub open spec fn guest_cr_write(mask: u64, cr: u64, value: u64) -> u64 {
+    (cr & mask) | (value & !mask)
+}
+
+/// Whether a MOV to CR0 with source `value` that doesn't cause a VM exit faults (#GP) because of
+/// VMX operation (§28.3): it would give a bit that the CR0 guest/host mask clears a value that
+/// IA32_VMX_CR0_FIXED0 and IA32_VMX_CR0_FIXED1 don't allow, PE and PG aside with "unrestricted
+/// guest". MOV to CR0's architectural checks, such as the one on PG without PE, apply too.
+pub open spec fn mov_to_cr0_vmx_faults(
+    caps: VmxCaps,
+    c: VmcsControls,
+    s: CrShadows,
+    value: u64,
+) -> bool {
+    let exempt: u64 = if c.unrestricted_guest() {
+        0x8000_0001
+    } else {
+        0
+    };
+    !cr0_fixed_ok(caps, value, s.cr0_mask | exempt)
+}
+
+/// Whether a MOV to CR4 with source `value` that doesn't cause a VM exit faults (#GP) because of
+/// VMX operation (§28.3): it would give a bit that the CR4 guest/host mask clears a value that
+/// IA32_VMX_CR4_FIXED0 and IA32_VMX_CR4_FIXED1 don't allow. MOV to CR4's architectural checks
+/// apply too.
+pub open spec fn mov_to_cr4_vmx_faults(caps: VmxCaps, s: CrShadows, value: u64) -> bool {
+    ((caps.cr4_fixed0 & !value) | (value & !caps.cr4_fixed1)) & !s.cr4_mask != 0
+}
+
+/// CR0 after a CLTS that neither causes a VM exit nor faults (§28.3): CLTS clears TS (bit 3)
+/// unless the CR0 guest/host mask sets it, in which case CR0 keeps its value.
+pub open spec fn clts_cr0(s: CrShadows, cr0: u64) -> u64 {
+    if bit(s.cr0_mask, 3) {
+        cr0
+    } else {
+        cr0 & !0x8u64
+    }
+}
+
+/// CR0 after an LMSW with source operand `src` that neither causes a VM exit nor faults
+/// (§28.3): each of bits 3:0 that the CR0 guest/host mask clears takes `src`'s value, except
+/// that PE can be set but not cleared, and the other bits keep their values.
+pub open spec fn lmsw_cr0(s: CrShadows, cr0: u64, src: u16) -> u64 {
+    let writable = 0xfu64 & !s.cr0_mask;
+    (cr0 & !writable) | (src as u64 & writable) | (cr0 & 1)
 }
 
 } // verus!
