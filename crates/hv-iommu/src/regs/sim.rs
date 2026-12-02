@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! A simulated remapping unit for host tests, with the capabilities of QEMU's intel-iommu
-//! (docs/nested-probe.md). It completes each command at once, unless it's stuck.
+//! (docs/nested-probe.md). It completes each command at once, unless it's stuck, and has QEMU's
+//! one fault-recording register.
 
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
@@ -18,6 +19,12 @@ pub const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
 
 pub const QEMU_ECAP: u64 = 0xf42;
 
+/// QEMU's fault-recording register (CAP_REG.FRO).
+pub const QEMU_FRCD: usize = 0x220;
+
+/// FSTS_REG.PPF.
+const PPF: u32 = 1 << 1;
+
 #[derive(Default)]
 pub struct Sim {
     pub gsts: Cell<u32>,
@@ -28,6 +35,22 @@ pub struct Sim {
     pub stuck: Cell<bool>,
     /// The values written to GCMD_REG, in order.
     pub commands: RefCell<Vec<u32>>,
+    pub fsts: Cell<u32>,
+    /// The fault-recording register: its low and high halves.
+    pub frcd: Cell<(u64, u64)>,
+}
+
+impl Sim {
+    /// Records a fault, as QEMU does: the record and FSTS_REG.PPF, or FSTS_REG.PFO if the record
+    /// is taken.
+    pub fn record_fault(&self, lo: u64, hi: u64) {
+        if self.frcd.get().1 >> 63 != 0 {
+            self.fsts.set(self.fsts.get() | PFO);
+        } else {
+            self.frcd.set((lo, hi | 1 << 63));
+            self.fsts.set(self.fsts.get() | PPF);
+        }
+    }
 }
 
 impl Bus for &Sim {
@@ -35,6 +58,7 @@ impl Bus for &Sim {
         match offset {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
+            FSTS => self.fsts.get(),
             _ => panic!("32-bit read of {offset:#x}"),
         }
     }
@@ -43,12 +67,34 @@ impl Bus for &Sim {
         match offset {
             CAP => QEMU_CAP,
             ECAP => QEMU_ECAP,
+            QEMU_FRCD => self.frcd.get().0,
+            o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),
         }
     }
 
     fn write32(&self, offset: usize, value: u32) {
-        assert_eq!(offset, GCMD, "32-bit write of {offset:#x}");
+        match offset {
+            GCMD => self.command(value),
+            FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
+            o if o == QEMU_FRCD + 12 => {
+                assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
+                let (lo, hi) = self.frcd.get();
+                self.frcd.set((lo, hi & !(1 << 63)));
+                self.fsts.set(self.fsts.get() & !PPF);
+            }
+            _ => panic!("32-bit write of {offset:#x}"),
+        }
+    }
+
+    fn write64(&self, offset: usize, value: u64) {
+        assert_eq!(offset, RTADDR, "64-bit write of {offset:#x}");
+        self.rtaddr.set(value);
+    }
+}
+
+impl Sim {
+    fn command(&self, value: u32) {
         self.commands.borrow_mut().push(value);
         let status = self.gsts.get();
         let changed = (value ^ status) & ENABLES;
@@ -71,10 +117,5 @@ impl Bus for &Sim {
         } else if !self.stuck.get() {
             self.gsts.set(status ^ changed);
         }
-    }
-
-    fn write64(&self, offset: usize, value: u64) {
-        assert_eq!(offset, RTADDR, "64-bit write of {offset:#x}");
-        self.rtaddr.set(value);
     }
 }

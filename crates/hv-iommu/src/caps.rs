@@ -36,11 +36,15 @@ pub struct Caps {
     pub sagaw: u64,
     /// CAP_REG.MGAW (bits 21:16) plus one: the maximum guest address width.
     pub mgaw: u64,
+    /// CAP_REG.FRO (bits 33:24) times 16: the offset of the first fault-recording register.
+    pub fro: u64,
     /// CAP_REG.SSLPS (bits 37:34) bits 0 and 1: 2-MByte and 1-GByte pages.
     pub page_2m: bool,
     pub page_1g: bool,
     /// CAP_REG.PSI (bit 39): page-selective-within-domain IOTLB invalidation.
     pub psi: bool,
+    /// CAP_REG.NFR (bits 47:40) plus one: the number of fault-recording registers.
+    pub nfr: u64,
     /// CAP_REG.MAMV (bits 53:48): the largest address mask of a page-selective invalidation.
     pub mamv: u64,
     /// CAP_REG.DRD (bit 55) and DWD (bit 54): the unit drains reads and writes when an IOTLB
@@ -95,9 +99,11 @@ impl Caps {
             cm: cap & (1u64 << 7u64) != 0,
             sagaw: (cap >> 8u64) & 0x1f,
             mgaw: ((cap >> 16u64) & 0x3f) + 1,
+            fro: ((cap >> 24u64) & 0x3ff) * 16,
             page_2m: cap & (1u64 << 34u64) != 0,
             page_1g: cap & (1u64 << 35u64) != 0,
             psi: cap & (1u64 << 39u64) != 0,
+            nfr: ((cap >> 40u64) & 0xff) + 1,
             mamv: (cap >> 48u64) & 0x3f,
             drd: cap & (1u64 << 55u64) != 0,
             dwd: cap & (1u64 << 54u64) != 0,
