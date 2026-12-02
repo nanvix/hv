@@ -5,6 +5,8 @@
 //! good. VM exits load the GS base from the VMCS's host-state area, so hv's VMCSs must hold the
 //! same address there.
 
+use core::cell::UnsafeCell;
+
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
 
@@ -22,8 +24,8 @@ pub struct PerCpu {
     pub apic_id: u32,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
-    /// The CPU's descriptor tables and IST stacks.
-    tables: CpuTables,
+    /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
+    tables: UnsafeCell<CpuTables>,
 }
 
 impl PerCpu {
@@ -33,7 +35,7 @@ impl PerCpu {
             index: 0,
             apic_id: 0,
             mailbox: Mailbox::new(),
-            tables: CpuTables::new(),
+            tables: UnsafeCell::new(CpuTables::new()),
         }
     }
 }
@@ -51,7 +53,7 @@ pub unsafe fn install(cpu: *mut PerCpu, index: u32) {
     data.apic_id = apic_id();
     // SAFETY: the caller guarantees that the tables stay in place and that only this CPU uses
     // them.
-    unsafe { gdt::load(&raw mut data.tables) };
+    unsafe { gdt::load(data.tables.get()) };
     // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
     // have cleared it, came first.
     unsafe { msr::write(GS_BASE_MSR, cpu as u64) };
@@ -61,7 +63,9 @@ pub unsafe fn install(cpu: *mut PerCpu, index: u32) {
 pub fn current() -> &'static PerCpu {
     // SAFETY: reading IA32_GS_BASE has no side effect.
     let base = unsafe { msr::read(GS_BASE_MSR) };
-    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good.
+    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good. The
+    // CPU writes its descriptor tables while references to its data are live, so the tables sit
+    // in an `UnsafeCell`, which these references don't cover.
     unsafe { &*(base as *const PerCpu) }
 }
 
