@@ -16,6 +16,7 @@
 pub mod addr;
 pub mod apic;
 pub mod bits;
+pub mod cr;
 pub mod ept;
 pub mod init;
 pub mod iotlb;

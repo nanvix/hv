@@ -1,0 +1,428 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's exits that hv completes in place (PLAN §9.4 `root-vmx`,
+//! docs/architecture/root-partition.md), by the root's policies in `hv_partition::root`: CPUID,
+//! MSR accesses, port I/O, XSETBV, CR4 writes, and the instructions that
+//! `hv_partition::root::exits` decides. `handle` either completes the instruction, writing its
+//! results and moving RIP past it, or leaves the root on it with an exception to raise, or hands
+//! the exit to its caller: the hypercall, the ICR, the MTRRs, a platform reset, and the exits that
+//! aren't the root's instructions (NMIs, INIT, windows, interrupts). `spec::step` says what it
+//! does, as a function of the VP's guest state, the exit, the policies, and the CPU's answers.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::cr::xsetbv_faults;
+use hv_partition::root::cpuid::{self, Regs};
+use hv_partition::root::exits::{self, Effect};
+use hv_partition::root::{io, msr};
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Activity, Reg, Segment};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The CPU's own operations that the root's exits need, on the CPU that runs the root VP.
+pub trait Platform {
+    /// The XCR0 states that the CPU supports (CPUID.(EAX=0DH,ECX=0):EDX:EAX).
+    spec fn xcr0_supported(&self) -> u64;
+
+    /// CPUID, with the root's XCR0 and IA32_XSS in place.
+    fn cpuid(&mut self, leaf: u32, subleaf: u32) -> Regs;
+
+    /// WRMSR, which reports whether the CPU took the write, instead of raising #GP.
+    fn write_msr(&mut self, msr: u32, value: u64) -> bool;
+
+    /// XSETBV of XCR0, with a value that the CPU takes.
+    fn xsetbv(&mut self, value: u64)
+        requires
+            !xsetbv_faults(0, value, old(self).xcr0_supported()),
+    ;
+
+    fn wbinvd(&mut self);
+
+    /// IN of `size` bytes (1, 2, or 4) from `port`.
+    fn port_in(&mut self, port: u16, size: u32) -> u32;
+
+    /// OUT of `size` bytes (1, 2, or 4) of `value` to `port`.
+    fn port_out(&mut self, port: u16, size: u32, value: u32);
+}
+
+/// The root's policies on one CPU.
+pub struct Policy {
+    pub cpuid: cpuid::Config,
+    pub msr: msr::Env,
+    pub io: io::Config,
+    /// The XCR0 states that the root's CPUID view reports: its CPUID.(EAX=0DH,ECX=0):EDX:EAX.
+    pub xcr0: u64,
+    /// hv's discovery leaves, 4000_0000H to 4000_0005H (hv-abi's `discovery`).
+    pub discovery: [Regs; 6],
+}
+
+/// What the CPU answered while hv handled an exit: CPUID's results, whether it took a WRMSR, and
+/// what an IN read. An exit uses at most one of them.
+pub struct Observed {
+    pub native: Regs,
+    pub taken: bool,
+    pub input: u32,
+}
+
+/// What comes after `handle`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// hv enters the root VP again, raising `raise` in it first if there is one: an exception at
+    /// the instruction, which the caller plans as the interrupted event (`hv_virt::event::plan`).
+    Enter { raise: Option<Injection> },
+    /// The root's VMCALL, for the hypercall dispatcher.
+    Hypercall,
+    /// The root's write of this value to the x2APIC ICR, for `icr::write`. The caller then
+    /// completes the WRMSR (`complete`) or raises #GP.
+    Icr(u64),
+    /// The root's read (`value` is `None`) or write of MTRR `msr`, for the root's MTRR shadow,
+    /// which the caller also brings the root's EPT in line with. The caller then completes it or
+    /// raises #GP.
+    Mtrr { msr: u32, value: Option<u64> },
+    /// hv resets the platform: the root's triple fault, an EPT violation or misconfiguration at
+    /// the root, an exit that the root's controls rule out, or a re-entry that hv couldn't check.
+    Reset,
+    /// An exit that isn't one of the root's instructions, for the caller: NMIs, INIT, interrupt
+    /// and NMI windows, external interrupts, and the timer.
+    Other,
+}
+
+/// Completes the root's instruction of `len` bytes: RIP moves past it, which wraps at 32 bits
+/// outside 64-bit mode, and the blocking by STI or MOV SS that it was under is over.
+pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
+    ensures
+        final(block).guest() == spec::completed(old(block).guest(), len),
+        final(block).placement() == old(block).placement(),
+{
+    let efer = block.reg(Reg::Efer);
+    let cs = block.reg(Reg::Attributes(Segment::Cs));
+    let long = efer & 0x400 != 0 && cs & 0x2000 != 0;
+    let rip = block.reg(Reg::Rip);
+    let next = (rip as u128 + len as u128) as u64;
+    let next = if long {
+        next
+    } else {
+        next & 0xffff_ffff
+    };
+    block.set_reg(Reg::Rip, next);
+    let nmi_blocked = block.interruptibility().nmi_blocked;
+    block.set_blocking(false, nmi_blocked);
+}
+
+fn gp() -> (n: Next)
+    ensures
+        n == spec::gp(),
+{
+    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+}
+
+fn ud() -> (n: Next)
+    ensures
+        n == spec::ud(),
+{
+    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+}
+
+fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
+    ensures
+        v == spec::edx_eax(block.guest()),
+{
+    ((block.reg(Reg::Gpr(2)) & 0xffff_ffff) << 32) | (block.reg(Reg::Gpr(0)) & 0xffff_ffff)
+}
+
+fn out_value(rax: u64, size: u32) -> (v: u32)
+    ensures
+        v == spec::out_value(rax, size),
+{
+    if size == 1 {
+        (rax & 0xff) as u32
+    } else if size == 2 {
+        (rax & 0xffff) as u32
+    } else {
+        (rax & 0xffff_ffff) as u32
+    }
+}
+
+fn rax_after_in(rax: u64, size: u32, v: u32) -> (r: u64)
+    ensures
+        r == spec::rax_after_in(rax, size, v),
+{
+    if size == 1 {
+        (rax & !0xffu64) | (v as u64 & 0xff)
+    } else if size == 2 {
+        (rax & !0xffffu64) | (v as u64 & 0xffff)
+    } else {
+        v as u64
+    }
+}
+
+/// Handles exit `info` of the root VP whose control block is `block`, by the root's policies
+/// `policy`, with `platform` for what the CPU does on the root's behalf. The ghost result is what
+/// the CPU answered.
+pub fn handle<B: ControlBlock, P: Platform>(
+    block: &mut B,
+    info: ExitInfo,
+    policy: &Policy,
+    platform: &mut P,
+) -> (r: (Next, Ghost<Observed>))
+    requires
+        policy.xcr0 & !old(platform).xcr0_supported() == 0,
+    ensures
+        (final(block).guest(), r.0) == spec::step(old(block).guest(), info, *policy, r.1@),
+        final(block).placement() == old(block).placement(),
+{
+    let len = info.insn_len;
+    let none = Ghost(
+        Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
+    );
+    match info.exit {
+        Exit::Cpuid => {
+            let leaf = block.reg(Reg::Gpr(0)) as u32;
+            let subleaf = block.reg(Reg::Gpr(1)) as u32;
+            let (r, observed) = if leaf >= 0x4000_0000 && leaf - 0x4000_0000 < 6 {
+                (policy.discovery[(leaf - 0x4000_0000) as usize], none)
+            } else {
+                let native = platform.cpuid(leaf, subleaf);
+                let r = cpuid::view(leaf, subleaf, native, block.reg(Reg::Cr4), policy.cpuid);
+                (r, Ghost(Observed { native, taken: false, input: 0 }))
+            };
+            block.set_reg(Reg::Gpr(0), r.eax as u64);
+            block.set_reg(Reg::Gpr(3), r.ebx as u64);
+            block.set_reg(Reg::Gpr(1), r.ecx as u64);
+            block.set_reg(Reg::Gpr(2), r.edx as u64);
+            complete(block, len);
+            (Next::Enter { raise: None }, observed)
+        },
+        Exit::Msr { msr: m, write } => handle_msr(block, len, m, write, policy, platform),
+        Exit::PortIo { port, size, write, string, .. } => handle_io(
+            block,
+            len,
+            (port, size, write, string),
+            policy,
+            platform,
+        ),
+        Exit::Xsetbv => {
+            let ecx = block.reg(Reg::Gpr(1)) as u32;
+            let value = edx_eax(block);
+            match exits::xsetbv(ecx, value, policy.xcr0) {
+                Effect::SetXcr0(v) => {
+                    proof {
+                        exits::proofs::lemma_xsetbv_monotone(
+                            ecx,
+                            value,
+                            policy.xcr0,
+                            platform.xcr0_supported(),
+                        );
+                    }
+                    platform.xsetbv(v);
+                    complete(block, len);
+                    (Next::Enter { raise: None }, none)
+                },
+                _ => (gp(), none),
+            }
+        },
+        Exit::CrAccess { cr, op } => if cr == 4 && matches!(op, CrOp::Write { .. }) {
+            (gp(), none)
+        } else {
+            (Next::Reset, none)
+        },
+        Exit::Invd => decided(block, len, exits::Exit::Invd, platform),
+        Exit::Getsec => decided(block, len, exits::Exit::Getsec, platform),
+        Exit::VirtInstruction => decided(block, len, exits::Exit::Vmx, platform),
+        Exit::Hlt => decided(block, len, exits::Exit::Hlt, platform),
+        Exit::Monitor => decided(block, len, exits::Exit::Monitor, platform),
+        Exit::Mwait => decided(block, len, exits::Exit::Mwait, platform),
+        Exit::TripleFault => decided(block, len, exits::Exit::TripleFault, platform),
+        Exit::Wbinvd => {
+            platform.wbinvd();
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        Exit::Pause => {
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        Exit::Hypercall => (Next::Hypercall, none),
+        Exit::NestedFault { .. }
+        | Exit::NestedMisconfig { .. }
+        | Exit::Unsupported { .. }
+        | Exit::Exception { .. } => (Next::Reset, none),
+        _ => (Next::Other, none),
+    }
+}
+
+/// Applies what `hv_partition::root::exits::decide` says about exit `e`.
+fn decided<B: ControlBlock, P: Platform>(
+    block: &mut B,
+    len: u8,
+    e: exits::Exit,
+    platform: &mut P,
+) -> (r: (Next, Ghost<Observed>))
+    ensures
+        (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e),
+        final(block).placement() == old(block).placement(),
+{
+    let none = Ghost(
+        Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
+    );
+    match exits::decide(e) {
+        Effect::Ud => (ud(), none),
+        Effect::Wbinvd => {
+            platform.wbinvd();
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        Effect::Halt => {
+            complete(block, len);
+            block.set_activity(Activity::Halted);
+            (Next::Enter { raise: None }, none)
+        },
+        Effect::Reset => (Next::Reset, none),
+        _ => (gp(), none),
+    }
+}
+
+fn handle_msr<B: ControlBlock, P: Platform>(
+    block: &mut B,
+    len: u8,
+    m: u32,
+    write: bool,
+    policy: &Policy,
+    platform: &mut P,
+) -> (r: (Next, Ghost<Observed>))
+    ensures
+        (final(block).guest(), r.0) == spec::msr_step(
+            old(block).guest(),
+            len,
+            m,
+            write,
+            *policy,
+            r.1@,
+        ),
+        final(block).placement() == old(block).placement(),
+{
+    let none = Ghost(
+        Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
+    );
+    if !msr::exits(m, write) {
+        return (Next::Other, none);
+    }
+    let value = if write {
+        Some(edx_eax(block))
+    } else {
+        None
+    };
+    match msr::handle(m, value, &policy.msr) {
+        msr::Outcome::Value(v) => {
+            block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
+            block.set_reg(Reg::Gpr(2), v >> 32);
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        msr::Outcome::Done => {
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        msr::Outcome::DebugCtl(v) => {
+            block.set_reg(Reg::DebugCtl, v);
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        msr::Outcome::WriteMsr(v) => {
+            let taken = platform.write_msr(m, v);
+            let observed = Ghost(Observed { native: none@.native, taken, input: 0 });
+            if taken {
+                complete(block, len);
+                (Next::Enter { raise: None }, observed)
+            } else {
+                (gp(), observed)
+            }
+        },
+        msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
+        msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
+        msr::Outcome::Gp => (gp(), none),
+    }
+}
+
+/// Handles the root's port I/O exit ccess: its port, size, and whether it writes and is string I/O.
+fn handle_io<B: ControlBlock, P: Platform>(
+    block: &mut B,
+    len: u8,
+    access: (u16, u8, bool, bool),
+    policy: &Policy,
+    platform: &mut P,
+) -> (r: (Next, Ghost<Observed>))
+    ensures
+        (final(block).guest(), r.0) == spec::io_step(
+            old(block).guest(),
+            len,
+            access.0,
+            access.1,
+            access.2,
+            access.3,
+            *policy,
+            r.1@,
+        ),
+        final(block).placement() == old(block).placement(),
+{
+    let none = Ghost(
+        Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
+    );
+    let (port, size, write, string) = access;
+    let size = size as u32;
+    if !(size == 1 || size == 2 || size == 4) {
+        return (Next::Other, none);
+    }
+    let rax = block.reg(Reg::Gpr(0));
+    let value = if write {
+        Some(out_value(rax, size))
+    } else {
+        None
+    };
+    let out = io::handle(port, size, value, string, &policy.io);
+    if matches!(out, io::Outcome::Gp) {
+        return (gp(), none);
+    }
+    if string {
+        return (Next::Other, none);
+    }
+    match out {
+        io::Outcome::Value(v) => {
+            block.set_reg(Reg::Gpr(0), rax_after_in(rax, size, v));
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        io::Outcome::Dropped => {
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        },
+        io::Outcome::Forward => if write {
+            platform.port_out(port, size, out_value(rax, size));
+            complete(block, len);
+            (Next::Enter { raise: None }, none)
+        } else {
+            let input = platform.port_in(port, size);
+            block.set_reg(Reg::Gpr(0), rax_after_in(rax, size, input));
+            complete(block, len);
+            (
+                Next::Enter { raise: None },
+                Ghost(Observed { native: none@.native, taken: false, input }),
+            )
+        },
+        io::Outcome::Gp => (gp(), none),
+    }
+}
+
+} // verus!
