@@ -50,9 +50,15 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
   view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
   Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
-- hv intercepts only the x2APIC ICR. It handles INIT and SIPI itself ([boot](boot.md#ap-start-the-initsipi-state-machine)),
-  drops them for threads that aren't root vCPUs, and sends every other IPI as the root wrote it. There's no xAPIC
-  MMIO trapping.
+- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
+  and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
+  address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
+  physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
+  destination expands over the root's vCPUs only, and never reaches a parked sibling. The forwarding is verified:
+  an IPI reaches exactly the root vCPUs it addresses, once each, and never as INIT or SIPI.
+- hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling.
+  The ICR emulation and the root's CPUID view both use it, so the IPIs that the root can address and the
+  processors that its CPUID reports always agree.
 - The root owns the physical LAPIC timer, the LVTs, and the TPR.
 - Children never touch the physical LAPIC: their APIC is virtual, with a TPR shadow or CR8 exiting. So the root's
   LAPIC state survives child execution.
@@ -144,7 +150,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Kept within LBR and BTF until the PMU and LBR work needs more |
 | `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
 | `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS` reads | The LAPIC contract | The x2APIC reported as locked |
-| x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI become hv's own signals to the target CPU ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)); other IPIs sent as written |
+| x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
 | ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
