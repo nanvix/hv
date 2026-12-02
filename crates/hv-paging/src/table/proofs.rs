@@ -947,6 +947,43 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// The walk of `va` from table `s` keeps the tables that it reads in `new`, if `new` keeps
+    /// every entry of the tree that references a table.
+    proof fn lemma_keeps_from(&self, new: Map<u64, Seq<u64>>, s: u64, ls: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            self.keeps_links(new),
+        ensures
+            keeps_tables::<F>(self.contents(), new, s, ls, va),
+        decreases ls,
+    {
+        if ls > 0 {
+            let i = table_index(va, ls) as int;
+            lemma_index(va, ls);
+            self.lemma_entry(s, i);
+            if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+                self.lemma_keeps_from(new, addr, (ls - 1) as nat, va);
+            }
+        }
+    }
+
+    /// Every walk from the root keeps the tables that it reads in `new`, if `new` keeps every
+    /// entry of the tree that references a table.
+    pub(super) proof fn lemma_keeps(&self, new: Map<u64, Seq<u64>>)
+        requires
+            self.wf(),
+            self.keeps_links(new),
+        ensures
+            forall|va: u64| #[trigger]
+                keeps_tables::<F>(self.contents(), new, self.root, self.levels as nat, va),
+    {
+        assert forall|va: u64| #[trigger]
+            keeps_tables::<F>(self.contents(), new, self.root, self.levels as nat, va) by {
+            self.lemma_keeps_from(new, self.root, self.levels as nat, va);
+        }
+    }
+
     /// If every empty table but the root is on the walk of `va`, the only one that may be empty
     /// is the last that the walk reaches, `t`: the others reference the next one.
     pub(super) proof fn lemma_pruned_last(&self, va: u64, t: u64)
