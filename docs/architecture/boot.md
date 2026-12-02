@@ -73,15 +73,34 @@ Why this order:
 
 BootInfo is the only interface between the trusted loader and hv. It's defined by the boot protocol in the shared
 ABI crate, and carries:
+- hv's console settings from the boot configuration: the serial port and the log level;
 - the UEFI memory map, the ACPI RSDP, SMBIOS, and the GOP framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
 - hv's reserved memory, including the AP trampoline page;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
+The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
+record's physical address, and `RSP` points into a stack that the loader allocated. The initial page tables use
+4-level paging: they identity-map physical memory, at least its first 4 GiB, and map hv's image at its link
+addresses in the higher half. The firmware's GDT and IDT are still loaded, and they live in boot-services memory, so
+hv installs its own before it reuses that memory.
+
 hv validates BootInfo in verified code before it uses it. Validation turns the record into the facts that later
 proofs start from: for example, that the memory map is consistent, and that the payloads and hv's memory lie in RAM
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
+
+## hv's load and link model
+
+hv is a static executable, linked at fixed addresses in the top 2 GiB of the virtual address space, from
+`0xffffffff80000000`. It has one page-aligned segment per permission: code (read and execute), read-only data, and
+data (read and write). hvloader places the segments in one physically contiguous range anywhere in RAM, keeping
+their offsets from each other, and maps them at their link addresses in the initial page tables, next to the
+identity map. BootInfo tells hv where its image lies physically, so hv's early boot can build its own verified page
+tables with the same virtual layout, and later drop the identity map.
+
+A static executable needs no relocations, so the trusted loader applies none, and paging already decouples hv's
+physical placement from its addresses. The linker layout itself is part of the [trusted base](../TRUSTED.md).
 
 ## Root construction
 
