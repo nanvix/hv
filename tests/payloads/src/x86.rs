@@ -47,6 +47,43 @@ pub fn cr2() -> u64 {
     value
 }
 
+/// CR0.
+pub fn cr0() -> u64 {
+    let value;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Writes `value` to CR0.
+///
+/// # Safety
+///
+/// The new CR0 must keep the payload running: protected mode and paging stay on.
+pub unsafe fn write_cr0(value: u64) {
+    // SAFETY: the caller guarantees the new CR0 is harmless.
+    unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
+}
+
+/// Writes back and invalidates the caches.
+pub fn wbinvd() {
+    // SAFETY: WBINVD keeps memory as it is; it only empties the caches.
+    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// Flushes the TLBs, by reloading CR3. The payload maps no global pages.
+pub fn flush_tlb() {
+    // SAFETY: reloading CR3 keeps the same page tables.
+    unsafe {
+        asm!(
+            "mov {0}, cr3",
+            "mov cr3, {0}",
+            out(reg) _,
+            options(nostack, preserves_flags)
+        )
+    };
+}
+
 /// The time-stamp counter.
 pub fn rdtsc() -> u64 {
     let (low, high): (u32, u32);

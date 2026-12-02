@@ -100,13 +100,13 @@ fn other_pat(pat: u64) -> u64 {
 }
 
 /// Whether the MSR `msr` reads back `change(value)` once written with it. `value` is restored.
-fn keeps(msr: u32, change: impl Fn(u64) -> u64) -> bool {
+fn keeps(msr: u32, change: impl FnOnce(u64) -> u64) -> bool {
     let Ok(value) = catch::rdmsr(msr) else {
         return false;
     };
+    let changed = change(value);
     // SAFETY: the callers' changes reach MSRs that the payload doesn't use, and get undone.
-    let kept = unsafe { catch::wrmsr(msr, change(value)) }.is_ok()
-        && catch::rdmsr(msr) == Ok(change(value));
+    let kept = unsafe { catch::wrmsr(msr, changed) }.is_ok() && catch::rdmsr(msr) == Ok(changed);
     // SAFETY: the MSR gets back the value it had.
     unsafe { restore(msr, value) };
     kept
