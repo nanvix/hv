@@ -69,8 +69,8 @@ pub fn run(workspace: &Workspace) -> Result<()> {
 /// The trust annotations of the verified crates, each with its repository-relative file.
 fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
     let verified = workspace.packages.iter().filter(|package| package.verified);
-    let findings = verified.map(|package| findings(workspace, package));
-    Ok(findings
+    let per_crate = verified.map(|package| findings(workspace, package));
+    Ok(per_crate
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .flatten()

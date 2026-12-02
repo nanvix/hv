@@ -5,13 +5,10 @@ use std::env::{self, consts::EXE_SUFFIX};
 use std::ffi::OsString;
 use std::iter;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-use crate::workspace::Workspace;
+use crate::workspace::{VERIFIED_TARGET, Workspace};
 use crate::{process, tools, trust};
-
-/// The target that verified crates are verified and linted for: hv's.
-pub const TARGET: &str = "x86_64-unknown-none";
 
 /// The environment variable behind `--threads`'s default, so that runs on a shared machine can
 /// leave CPUs to each other.
@@ -56,11 +53,19 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let verus = tools::dir(workspace, "verus", Some("verus-x86-win"))?;
     let z3 = verus.join(format!("z3{EXE_SUFFIX}"));
+    ensure!(
+        z3.is_file(),
+        "z3 isn't in {}: install Verus with tools/setup-windows.ps1, or set HV_VERUS_DIR",
+        verus.display()
+    );
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths(iter::once(verus).chain(env::split_paths(&path)))?;
-    let threads = threads(args.threads, env::var_os(THREADS_VAR))?.map(|n| n.to_string());
+    let threads = threads(args.threads, env::var_os(THREADS_VAR))?;
     let mut commands = Vec::new();
     for package in crates {
+        // A crate that trusts nothing must keep it that way, unless it uses VerusSync, whose
+        // generated code fails --no-cheating.
+        let no_cheating = !package.verus_sync && trust::findings(workspace, package)?.is_empty();
         let mut cargo = workspace.cargo();
         // Unset, the verus driver sets VERUS_Z3_PATH for its children only, and then cargo
         // re-verifies everything on every run.
@@ -68,36 +73,45 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         // focus verifies this crate alone, with these options: it builds the dependencies without
         // verifying them, and each verified one has its own run, under its own budget.
         cargo.args(["verus", "focus", "--package", &package.name]);
-        cargo.args(["--check-toolchain", "--target", TARGET]);
-        cargo.args(["--", "--expand-errors"]);
-        if let Some(rlimit) = args.rlimit.or(package.rlimit) {
-            cargo.args(["--rlimit", &rlimit.to_string()]);
-        }
-        if let Some(threads) = &threads {
-            cargo.args(["--num-threads", threads]);
-        }
-        // A crate that trusts nothing must keep it that way. Verus refuses --no-cheating with
-        // partial verification, and VerusSync's generated code fails it.
-        if args.verify_module.is_none()
-            && !package.verus_sync
-            && trust::findings(workspace, package)?.is_empty()
-        {
-            cargo.arg("--no-cheating");
-        }
-        match (&args.verify_module, &args.verify_function) {
-            (Some(module), Some(function)) => cargo.args([
-                "--verify-only-module",
-                module,
-                "--verify-function",
-                function,
-            ]),
-            (Some(module), None) => cargo.args(["--verify-module", module]),
-            (None, _) => &mut cargo,
-        };
-        cargo.args(&args.verus_options);
+        cargo.args(["--check-toolchain", "--target", VERIFIED_TARGET, "--"]);
+        cargo.args(verus_args(args, package.rlimit, threads, no_cheating));
         commands.push(cargo);
     }
     process::run_all(commands)
+}
+
+/// The Verus options of one crate's run, given the crate's budget (`rlimit`) and whether it can
+/// take `--no-cheating`.
+fn verus_args(
+    args: &Args,
+    rlimit: Option<u64>,
+    threads: Option<u32>,
+    no_cheating: bool,
+) -> Vec<String> {
+    let mut verus = vec!["--expand-errors".to_owned()];
+    if let Some(rlimit) = args.rlimit.or(rlimit) {
+        verus.extend(["--rlimit".to_owned(), rlimit.to_string()]);
+    }
+    if let Some(threads) = threads {
+        verus.extend(["--num-threads".to_owned(), threads.to_string()]);
+    }
+    // Verus refuses --no-cheating with partial verification.
+    if let Some(module) = &args.verify_module {
+        let only = match &args.verify_function {
+            Some(function) => vec![
+                "--verify-only-module",
+                module.as_str(),
+                "--verify-function",
+                function.as_str(),
+            ],
+            None => vec!["--verify-module", module.as_str()],
+        };
+        verus.extend(only.into_iter().map(str::to_owned));
+    } else if no_cheating {
+        verus.push("--no-cheating".to_owned());
+    }
+    verus.extend(args.verus_options.iter().cloned());
+    verus
 }
 
 /// Verus's thread count: `flag` (`--threads`), else `var` ($HV_VERUS_THREADS) unless it's empty,

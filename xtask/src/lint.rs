@@ -6,8 +6,8 @@ use std::process::Command;
 
 use anyhow::Result;
 
-use crate::workspace::{self, Workspace};
-use crate::{process, tools, verify};
+use crate::workspace::{self, VERIFIED_TARGET, Workspace};
+use crate::{process, tools};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
     let mut fmt = workspace.cargo();
@@ -32,7 +32,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
                 "--package",
                 &package.name,
                 "--target",
-                verify::TARGET,
+                VERIFIED_TARGET,
             ]);
             clippy.args(["--", "-D", "warnings"]);
             let mut check = Command::new(&verusfmt);

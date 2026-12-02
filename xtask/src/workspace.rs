@@ -10,6 +10,9 @@ use serde_json::Value;
 
 use crate::process;
 
+/// The target that the verified crates are verified and linted for: hv's.
+pub const VERIFIED_TARGET: &str = "x86_64-unknown-none";
+
 pub struct Workspace {
     pub root: PathBuf,
     pub packages: Vec<Package>,
