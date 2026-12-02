@@ -1,11 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The runs of frames that the root's identity EPT can map.
+//! The runs of frames that the root's identity EPT can map, and what it maps.
 
 use vstd::prelude::*;
 
 use super::*;
+use hv_paging::ept::Attrs;
+use hv_paging::table::Leaf;
+use hv_paging::table::spec::{low, translates};
 
 verus! {
 
@@ -54,6 +57,71 @@ pub open spec fn valid(runs: Seq<Run>, caps: Caps) -> bool {
     &&& caps_ok(caps)
     &&& forall|k: int| 0 <= k < runs.len() ==> run_ok(#[trigger] runs[k], max_phys(caps))
     &&& forall|k: int| 0 < k < runs.len() ==> sorted(runs[k - 1], #[trigger] runs[k])
+}
+
+/// The highest level of the root's EPT whose entries map pages: 1 GiB pages if the processor has
+/// them and 2 MiB ones, 2 MiB pages if it has those.
+pub open spec fn max_leaf(caps: Caps) -> u64 {
+    if caps.page_2m && caps.page_1g {
+        3
+    } else if caps.page_2m {
+        2
+    } else {
+        1
+    }
+}
+
+/// The attributes of the root's mappings with memory type `memtype`: readable, writable, and
+/// executable, with IPAT clear.
+pub open spec fn attrs(memtype: u8) -> Attrs {
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+}
+
+/// Whether `gpa` is the address of one of the frames of `r`.
+pub open spec fn in_run(r: Run, gpa: u64) -> bool {
+    r.start <= gpa < r.start + size(r.pages)
+}
+
+/// Whether `view`, the view of the root's EPT, maps the frames of `runs` and nothing else: each
+/// guest-physical address of a run's frame onto itself, with the run's attributes, and no other
+/// address below `GPA_END`.
+pub open spec fn identity(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run>) -> bool {
+    &&& forall|k: int, gpa: u64|
+        #![trigger runs[k], view(gpa)]
+        0 <= k < runs.len() && in_run(runs[k], gpa) ==> translates(
+            view(gpa),
+            gpa,
+            gpa as int,
+            attrs(runs[k].memtype),
+        )
+    &&& forall|gpa: u64|
+        #![trigger view(gpa)]
+        gpa < GPA_END && (forall|k: int| 0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], gpa))
+            ==> view(gpa) is None
+}
+
+/// Whether the walked bits of `x` fall in those of the `pages` frames from `start`.
+pub open spec fn in_low(start: u64, pages: u64, x: u64) -> bool {
+    low(start) <= low(x) < low(start) + size(pages)
+}
+
+/// Whether the walked bits of `x` fall in those of one of the first `k` runs.
+pub open spec fn covered(runs: Seq<Run>, k: int, x: u64) -> bool {
+    exists|c: int| #![trigger runs[c]] 0 <= c < k && in_low(runs[c].start, runs[c].pages, x)
+}
+
+/// `identity` for the first `k` runs, in terms of the walked bits of addresses: what `build`
+/// keeps as it maps the runs one after the other.
+pub open spec fn mapped(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run>, k: int) -> bool {
+    &&& forall|c: int, x: u64|
+        #![trigger runs[c], view(x)]
+        0 <= c < k && in_low(runs[c].start, runs[c].pages, x) ==> translates(
+            view(x),
+            x,
+            runs[c].start + (low(x) - low(runs[c].start)),
+            attrs(runs[c].memtype),
+        )
+    &&& forall|x: u64| #![trigger view(x)] !covered(runs, k, x) ==> view(x) is None
 }
 
 /// An address is 4 KiB aligned when its low 12 bits are clear.

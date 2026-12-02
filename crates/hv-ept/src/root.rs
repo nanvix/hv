@@ -7,6 +7,12 @@
 
 use vstd::prelude::*;
 
+use hv_paging::ept::{Attrs, Ept};
+use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::PageTable;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -114,6 +120,107 @@ pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
         k += 1;
     }
     true
+}
+
+/// Why `build` failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `check` rejects the runs.
+    InvalidRuns,
+    /// The allocator ran out of frames for the tables.
+    OutOfMemory,
+}
+
+/// The attributes of the root's mappings with memory type `memtype`.
+fn attrs(memtype: u8) -> (a: Attrs)
+    ensures
+        a == spec::attrs(memtype),
+{
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+}
+
+/// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
+/// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
+/// writable, and executable, with the run's memory type and IPAT clear, and nothing else
+/// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
+/// frames come from `alloc`, which held none of them before.
+pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
+    Result<PageTable<Ept, M>, Error>)
+    requires
+        mem.inv(),
+        mem.contents().dom() =~= Set::<u64>::empty(),
+        old(alloc).inv(),
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(t) => {
+                &&& spec::valid(runs@, caps)
+                &&& t.wf()
+                &&& t.spec_levels() == 4
+                &&& t.spec_max_leaf() == spec::max_leaf(caps)
+                &&& t.spec_max_phys() == spec::max_phys(caps)
+                &&& spec::identity(t@, runs@)
+                &&& t.frames() <= final(alloc).used()
+                &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
+            },
+            Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+            Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+        },
+{
+    if !check(runs, caps) {
+        return Err(Error::InvalidRuns);
+    }
+    let max = max_phys(caps);
+    let max_leaf: u64 = if caps.page_2m && caps.page_1g {
+        3
+    } else if caps.page_2m {
+        2
+    } else {
+        1
+    };
+    let mut t = match PageTable::new(mem, alloc, 4, max_leaf, max) {
+        Ok(t) => t,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    proof {
+        assert(alloc.used().difference(t.frames()) =~= old(alloc).used());
+    }
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            spec::valid(runs@, caps),
+            max == spec::max_phys(caps),
+            max_leaf == spec::max_leaf(caps),
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            k <= runs@.len(),
+            spec::mapped(t@, runs@, k as int),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_run(*r, caps);
+            proofs::lemma_run_unmapped(t@, runs@, caps, k as int);
+        }
+        match t.map_range(alloc, r.start, r.start, r.pages, attrs(r.memtype)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_run(pre@, t@, runs@, caps, k as int);
+        }
+        k += 1;
+    }
+    proof {
+        proofs::lemma_identity(t@, runs@, caps);
+    }
+    Ok(t)
 }
 
 } // verus!
