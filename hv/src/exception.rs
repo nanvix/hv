@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The exception stubs and handler. Every exception is fatal in hv for now: the handler logs a
-//! diagnostic and stops hv.
+//! diagnostic and stops hv. NMIs aren't exceptions in this sense: vector 2's entry is the NMI
+//! handler, which returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
@@ -65,7 +66,7 @@ global_asm!(
     "jmp exception_common",
     ".endm",
     // The processor pushes an error code for #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP, #VC, and #SX.
-    ".irp vector, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31",
+    ".irp vector, 0,1,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31",
     "exception_stub \\vector, 0",
     ".endr",
     ".irp vector, 8,10,11,12,13,14,17,21,29,30",
@@ -86,7 +87,8 @@ global_asm!(
     ".balign 8",
     ".global hv_exception_stubs",
     "hv_exception_stubs:",
-    ".irp vector, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+    ".quad exception_stub_0, exception_stub_1, hv_nmi_entry",
+    ".irp vector, 3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
     ".quad exception_stub_\\vector",
     ".endr",
     ".popsection",
@@ -94,11 +96,11 @@ global_asm!(
 );
 
 unsafe extern "C" {
-    /// The address of each vector's stub.
+    /// The address of each vector's entry.
     static hv_exception_stubs: [u64; VECTORS];
 }
 
-/// The address of each vector's stub.
+/// The address of each vector's entry: its stub, or for NMIs, the NMI handler's.
 pub fn stubs() -> [u64; VECTORS] {
     // SAFETY: the assembly above defines the table, which nothing writes.
     unsafe { hv_exception_stubs }
