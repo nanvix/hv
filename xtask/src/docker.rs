@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use crate::workspace::Workspace;
 use crate::{process, tools};
 
-/// The build arguments, and the tools/versions.toml pins that make up each one (joined by `@`).
-const BUILD_ARGS: [(&str, &[&str]); 7] = [
+/// The build arguments, and the tools/versions.toml pins that make up each one (joined by `@`), in
+/// docker/README.md's order.
+const BUILD_ARGS: [(&str, &[&str]); 8] = [
     (
         "BUILD_IMAGE",
         &["azurelinux.build-image", "azurelinux.build-image-digest"],
@@ -25,6 +26,7 @@ const BUILD_ARGS: [(&str, &[&str]); 7] = [
     ("RUSTUP", &["azurelinux.rustup"]),
     ("RUSTUP_INIT_SHA256", &["azurelinux.rustup-init-sha256"]),
     ("RUST_TOOLCHAIN", &["rust.toolchain"]),
+    ("OPENVMM_RUST_TOOLCHAIN", &["openvmm.rust-toolchain"]),
 ];
 
 /// Builds the image unless its tag already exists, and returns the tag.
