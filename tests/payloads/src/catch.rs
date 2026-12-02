@@ -74,6 +74,26 @@ macro_rules! guarded {
     }};
 }
 
+/// Reads the MSR `msr`.
+pub fn rdmsr(msr: u32) -> Result<u64, Exception> {
+    let (low, high): (u32, u32);
+    // SAFETY: RDMSR doesn't touch memory, and an exception resumes after it.
+    let exception = unsafe { guarded!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high) };
+    exception.map_or(Ok(u64::from(high) << 32 | u64::from(low)), Err)
+}
+
+/// Writes `value` to the MSR `msr`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety.
+pub unsafe fn wrmsr(msr: u32, value: u64) -> Result<(), Exception> {
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: the caller guarantees the write is harmless, and an exception resumes after it.
+    let exception = unsafe { guarded!("wrmsr", in("ecx") msr, in("eax") low, in("edx") high) };
+    exception.map_or(Ok(()), Err)
+}
+
 /// Reads the quadword at `address`.
 ///
 /// # Safety
@@ -86,6 +106,31 @@ pub unsafe fn read(address: u64) -> Result<u64, Exception> {
         guarded!("mov {value}, qword ptr [{address}]", address = in(reg) address, value = out(reg) value)
     };
     exception.map_or(Ok(value), Err)
+}
+
+/// Reads a byte from the I/O port `port` with INSB, string I/O.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn insb(port: u16) -> Result<u8, Exception> {
+    let mut value = 0u8;
+    // SAFETY: the caller guarantees the read is harmless; INSB writes the byte to `value`, as
+    // RFLAGS.DF is clear, and an exception resumes after it.
+    let exception = unsafe { guarded!("insb", in("dx") port, inout("rdi") &raw mut value => _) };
+    exception.map_or(Ok(value), Err)
+}
+
+/// Writes `value` to the I/O port `port` with OUTSB, string I/O.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outsb(port: u16, value: u8) -> Result<(), Exception> {
+    // SAFETY: the caller guarantees the write is harmless; OUTSB reads the byte from `value`, as
+    // RFLAGS.DF is clear, and an exception resumes after it.
+    let exception = unsafe { guarded!("outsb", in("dx") port, inout("rsi") &raw const value => _) };
+    exception.map_or(Ok(()), Err)
 }
 
 /// Divides `dividend` by `divisor` with DIV.

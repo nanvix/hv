@@ -7,6 +7,11 @@
 //!   default is `native`.
 //! - `console=ttyS<n>`, as Linux spells it (COM1 to COM4, optionally followed by `,` and the UART
 //!   settings): the console. The default is `ttyS1`, COM2.
+//! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
+//!   image, through the Linux boot protocol, as hv's root loader would (`chain`), instead of
+//!   running the cases. The payload that boots ignores `chain`.
+//! - `nested`: with `env=hv`, hv runs under another hypervisor, as in QEMU, where it hides MONITOR
+//!   and MWAIT from the root. The cpuid case reads it with [`has`].
 //!
 //! The payload ignores every other word, such as the options of a Linux root's command line.
 
@@ -36,6 +41,8 @@ pub struct Options {
     pub env: Env,
     /// The console's I/O port base.
     pub console: u16,
+    /// Whether to boot the PVH module through the Linux boot protocol.
+    pub chain: bool,
 }
 
 impl Options {
@@ -43,9 +50,12 @@ impl Options {
         let mut options = Self {
             env: Env::Native,
             console: console::DEFAULT,
+            chain: false,
         };
         for word in cmdline.split(u8::is_ascii_whitespace) {
-            if let Some(env) = word.strip_prefix(b"env=") {
+            if word == b"chain" {
+                options.chain = true;
+            } else if let Some(env) = word.strip_prefix(b"env=") {
                 options.env = match env {
                     b"native" => Env::Native,
                     b"hv" => Env::Hv,
@@ -67,4 +77,11 @@ impl Options {
         }
         Ok(options)
     }
+}
+
+/// Whether `cmdline` has the word `word`.
+pub fn has(cmdline: &[u8], word: &[u8]) -> bool {
+    cmdline
+        .split(u8::is_ascii_whitespace)
+        .any(|each| each == word)
 }

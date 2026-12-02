@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::word_of;
+use super::{CLOSED, ID_SHIFT, MAX_GENERATION, word_of};
 use crate::protocol::Word;
 
 verus! {
@@ -15,10 +15,10 @@ verus! {
 pub proof fn lemma_cpu_word(id: u64, g: u64)
     requires
         1 <= id <= 0xffff,
-        g <= 0xffff_ffff_ffff,
+        g <= MAX_GENERATION,
     ensures
-        ((id << 48) | g) >> 48 == id,
-        ((id << 48) | g) & 0xffff_ffff_ffff == g,
+        ((id << ID_SHIFT) | g) >> ID_SHIFT == id,
+        ((id << ID_SHIFT) | g) & MAX_GENERATION == g,
 {
 }
 
@@ -27,12 +27,12 @@ pub proof fn lemma_cpu_word(id: u64, g: u64)
 #[verifier::bit_vector]
 pub proof fn lemma_generation_word(g: u64)
     requires
-        g <= 0xffff_ffff_ffff,
+        g <= MAX_GENERATION,
     ensures
-        (g | 0x8000_0000_0000_0000) & 0xffff_ffff_ffff == g,
-        (g | 0x8000_0000_0000_0000) & 0x8000_0000_0000_0000 != 0,
-        g & 0xffff_ffff_ffff == g,
-        g & 0x8000_0000_0000_0000 == 0,
+        (g | CLOSED) & MAX_GENERATION == g,
+        (g | CLOSED) & CLOSED != 0,
+        g & MAX_GENERATION == g,
+        g & CLOSED == 0,
 {
 }
 
@@ -40,7 +40,7 @@ pub proof fn lemma_generation_word(g: u64)
 #[verifier::bit_vector]
 pub proof fn lemma_id(w: u64)
     ensures
-        w >> 48 <= 0xffff,
+        w >> ID_SHIFT <= 0xffff,
 {
 }
 
@@ -48,7 +48,7 @@ pub proof fn lemma_id(w: u64)
 #[verifier::bit_vector]
 pub proof fn lemma_low(w: u64)
     ensures
-        w & 0xffff_ffff_ffff <= 0xffff_ffff_ffff,
+        w & MAX_GENERATION <= MAX_GENERATION,
 {
 }
 
@@ -57,7 +57,7 @@ pub proof fn lemma_zero()
     ensures
         word_of(0) == (Word { partition: None, flushed: 0 }),
 {
-    assert(0u64 >> 48 == 0 && 0u64 & 0xffff_ffff_ffff == 0) by (bit_vector);
+    assert(0u64 >> ID_SHIFT == 0 && 0u64 & MAX_GENERATION == 0) by (bit_vector);
 }
 
 } // verus!
