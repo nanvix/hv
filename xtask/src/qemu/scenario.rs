@@ -23,6 +23,18 @@ pub struct Scenario {
     pub qemu_args: Vec<String>,
     #[serde(default)]
     pub esp: Esp,
+    #[serde(default)]
+    pub serial: Serial,
+}
+
+/// The text that each serial log must contain, in order, for the scenario to pass.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Serial {
+    #[serde(default)]
+    pub com1: Vec<String>,
+    #[serde(default)]
+    pub com2: Vec<String>,
 }
 
 /// The ESP's contents besides hv.
