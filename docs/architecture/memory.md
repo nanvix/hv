@@ -97,7 +97,7 @@ sequenceDiagram
     V->>D: map this region at a child GPA range
     D->>D: pin the pages long-term
     D->>H: MapGpaPages (batched rep calls)
-    Note over H: under the partition's mapping lock:<br/>every frame must be Root RAM,<br/>then write the EPT entries
+    Note over H: under the lock that serializes the partition<br/>and memory calls: every frame must be Root RAM,<br/>then write the EPT entries
     H-->>D: success, and the frames are now Shared(Root, P)
     D-->>V: done
 ```
@@ -113,15 +113,17 @@ sequenceDiagram
     participant H as hv, calling CPU
     participant R as CPUs running P's VPs
     participant I as Other CPUs
-    D->>H: unmap a GPA range of P
-    Note over H: take P's mapping lock
-    Note over H: clear the EPT entries,<br/>bump P's EPT generation
+    D->>H: unmap a GPA range of P (a rep call)
+    Note over H: take the lock that serializes<br/>the partition and memory calls
+    loop each rep of this VMCALL execution
+        Note over H: clear the EPT entry, bump P's EPT generation,<br/>the frame returns to Root,<br/>emptied tables return to the pool
+    end
     H->>R: mailbox request and NMI kick
     Note over R: leave the child, INVEPT for P
     R-->>H: ack
     Note over I: compare P's generation at their next<br/>dispatch of P, and INVEPT if it moved
-    Note over H: the frames return to Root, release the lock
-    H-->>D: success
+    Note over H: release the lock
+    H-->>D: success, or the rep to continue from
     D->>D: unpin the frames
 ```
 
@@ -131,6 +133,16 @@ CPU sees the new generation and flushes before it enters the child. An idle CPU'
 EPT and can't be used outside P, and EPT and VPID tags are reused only after every CPU has invalidated them (T4).
 Process teardown follows the same path.
 
+- The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
+  before it releases the lock. A frame is the root's again as soon as its rep completes, but no call can map or
+  deposit it, or take a table that a rep freed, until the invalidation is done, because every such call holds the
+  lock.
+- Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
+  and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
+- `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
+  the child, in one mailbox round, so the tags of its cached translations, its identifier and its EPT root, can be
+  reused at once (T4).
+
 ## Deposits and withdrawals
 
 hv's metadata (EPT tables, VMCSs, VP state) comes from a boot-time pool plus pages the root deposits.
@@ -139,22 +151,34 @@ hv's metadata (EPT tables, VMCSs, VP state) comes from a boot-time pool plus pag
 sequenceDiagram
     participant D as hvdrv deposit allocator
     participant H as hv
-    participant O as Every other CPU
+    participant O as CPUs in root mode
     participant IO as VT-d
-    D->>H: deposit pages
-    Note over H: every page must be Root RAM
-    Note over H: remove the pages from the identity EPT,<br/>bump the root's EPT generation
+    D->>H: deposit pages (a rep call)
+    Note over H: take the lock that serializes<br/>the partition and memory calls
+    loop each rep
+        Note over H: the page must be Root RAM, not shared:<br/>remove it from the identity EPT, then the root domain,<br/>and it becomes a free HvPool page.<br/>Bump the root's EPT generation
+    end
     H->>O: mailbox request and NMI kick
     O-->>H: ack after INVEPT
-    H->>IO: remove the pages from the root domain,<br/>invalidate the IOTLB with drain
+    Note over H: CPUs that run a child INVEPT for the root<br/>when they return to it, since its generation moved
+    H->>IO: invalidate the root domain's IOTLB, with drain
     IO-->>H: done
-    Note over H: the pages become HvPool
-    H-->>D: success
+    Note over H: release the lock
+    H-->>D: success, or the rep to continue from
 ```
 
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
   until they're withdrawn. That keeps the root's own drivers correct; the IOTLB drain is what keeps hv safe from
   any DMA still in flight.
+- A page is `HvPool` as soon as its rep completes, but nothing takes it before the invalidation and the drain
+  finish, because every call that takes pool pages holds the lock. If an IOMMU doesn't finish the drain in time,
+  hv can't show that DMA to the pages has ended, and it stops.
+- Removing a page from the identity EPT or the root domain may split a large page. The new table comes from hv's
+  boot-time pool, never from deposits, because the root may still reach the pages it deposited until the
+  invalidation. When the boot-time pool has no table left, the rep fails with an insufficient-memory status and has
+  no effect.
+- hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
+  stale IOTLB entry may still write it before the drain.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
@@ -165,7 +189,9 @@ sequenceDiagram
   capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
   partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
-  domain.
+  domain. This needs no memory, because the tables that the deposit's split added stay, and no invalidation,
+  because it only adds translations. hv doesn't scrub a withdrawn page: in v0, it held at most a child's EPT tables,
+  which only mirror the root's own mappings.
 - Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
   metadata pages into the pool, not to the root, which withdraws them afterwards
   ([teardown](hypercall-interface.md#tearing-down-a-child)).
@@ -180,9 +206,7 @@ sequenceDiagram
 
 ## Open points
 
-- How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
-  (`ept-manager`, `world-switch`).
-- Whether hv scrubs pages on withdrawal (`hypercall-core`).
+- Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The pool's capacity, and how hv picks it at boot (`hv-early`, `smp-bringup`).
 - The memory types of child mappings (`ept-manager`).
 
