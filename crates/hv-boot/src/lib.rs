@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 
 //! hv's verified boot steps (docs/architecture/boot.md): validating the BootInfo record that
-//! hvloader hands over, and the boot-time allocator over hv's pool.
+//! hvloader hands over, the boot-time allocator over hv's pool, and the Linux boot protocol that
+//! starts the root kernel.
 
 #![no_std]
 
 pub mod bump;
 pub mod bytes;
+pub mod linux;

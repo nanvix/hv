@@ -1,0 +1,71 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The setup-header parser against the headers of real kernels (`fixtures/linux`).
+
+use hv_boot::linux::header::{self, Error, SetupHeader};
+
+/// An image of `len` bytes with `header` at offset `0x1f1`: the parser reads nothing else.
+fn image(header: &[u8], len: usize) -> Vec<u8> {
+    let mut image = vec![0; len];
+    image[0x1f1..0x1f1 + header.len()].copy_from_slice(header);
+    image
+}
+
+/// A header of these kernels, which differ only in the fields given.
+fn expected(
+    code_offset: u64,
+    code_size: u64,
+    xloadflags: u16,
+    alignment: u64,
+    init_size: u64,
+) -> SetupHeader {
+    SetupHeader {
+        code_offset,
+        code_size,
+        header_end: 0x26c,
+        version: 0x020f,
+        xloadflags,
+        kernel_alignment: alignment,
+        pref_address: 0x100_0000,
+        init_size,
+        cmdline_size: 0x7ff,
+        initrd_addr_max: 0x7fff_ffff,
+    }
+}
+
+const AZL4: &[u8] = include_bytes!("fixtures/linux/azl4-6.18.64-1.1.bin");
+
+const AZL4_HV: &[u8] = include_bytes!("fixtures/linux/azl4-hv-6.18.64-1.1.bin");
+
+const AZL3: &[u8] = include_bytes!("fixtures/linux/azl3-6.6.162.1-1.bin");
+
+#[test]
+fn reads_real_kernels() {
+    let kernels = [
+        (
+            AZL4,
+            16_403_304,
+            expected(0x5000, 16_372_224, 0x7f, 0x20_0000, 0x3ea_9000),
+        ),
+        (
+            AZL4_HV,
+            16_525_560,
+            expected(0x5000, 16_503_296, 0x7f, 0x20_0000, 0x3ea_b000),
+        ),
+        (
+            AZL3,
+            15_260_008,
+            expected(0x4000, 15_233_024, 0x3b, 0x100_0000, 0x37c_f000),
+        ),
+    ];
+    for (header, len, expected) in kernels {
+        assert_eq!(header::parse(&image(header, len)), Ok(expected));
+    }
+}
+
+#[test]
+fn rejects_a_real_header_in_a_truncated_image() {
+    assert_eq!(header::parse(&image(AZL4, 0x5000)), Err(Error::Size));
+    assert_eq!(header::parse(&image(AZL4, 0x4fff)), Err(Error::Truncated));
+}
