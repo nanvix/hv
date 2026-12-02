@@ -10,6 +10,8 @@
 //! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
 //!   image, through the Linux boot protocol, as hv's root loader would (`chain`), instead of
 //!   running the cases. The payload that boots ignores `chain`.
+//! - `nested`: with `env=hv`, hv runs under another hypervisor, as in QEMU, where it hides MONITOR
+//!   and MWAIT from the root. The cpuid case reads it with [`has`].
 //!
 //! The payload ignores every other word, such as the options of a Linux root's command line.
 
@@ -75,4 +77,11 @@ impl Options {
         }
         Ok(options)
     }
+}
+
+/// Whether `cmdline` has the word `word`.
+pub fn has(cmdline: &[u8], word: &[u8]) -> bool {
+    cmdline
+        .split(u8::is_ascii_whitespace)
+        .any(|each| each == word)
 }
