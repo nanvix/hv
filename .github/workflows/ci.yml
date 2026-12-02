@@ -1,8 +1,10 @@
-# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI).
+# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI). Draft pull
+# requests skip every job, which then reports as skipped; marking a draft ready for review runs them.
 name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -26,6 +28,7 @@ defaults:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -40,6 +43,7 @@ jobs:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -50,6 +54,7 @@ jobs:
       - run: cargo xtask build
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -60,6 +65,7 @@ jobs:
       - run: cargo xtask test
 
   verify:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
