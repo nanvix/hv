@@ -84,7 +84,7 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs),
+                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },

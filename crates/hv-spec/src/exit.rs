@@ -4,6 +4,13 @@
 //! VM exits (§4.6, and the root's intercepts of §4.3) and event injection.
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use hv_abi_verus::register::register_name;
+#[cfg(verus_only)]
+use vstd::arithmetic::power2::pow2;
+
+#[cfg(verus_only)]
+use crate::abi::{field, reg};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -176,16 +183,92 @@ pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: Ex
     arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
 }
 
-/// A VP's state after INIT, which resets most of it (§4.2).
-#[verifier::opaque]
-pub open spec fn init_state(regs: Regs) -> Regs {
-    arbitrary::<spec_fn(Regs) -> Regs>()(regs)
+/// The TLFS value of a segment register with these parts (hv-abi's `SegmentRegister`): the base in
+/// bits 63:0, the limit in bits 95:64, the selector in bits 111:96, and the attributes in bits
+/// 127:112.
+pub open spec fn segment_value(selector: nat, base: nat, limit: nat, attributes: nat) -> int {
+    (base + limit * pow2(64) + selector * pow2(96) + attributes * pow2(112)) as int
 }
 
-/// A VP's state after a SIPI with `vector`: real mode, at the vector's page.
+/// The TLFS value of a descriptor-table register (hv-abi's `TableRegister`): the limit in bits
+/// 63:48, and the base in bits 127:64.
+pub open spec fn table_value(base: nat, limit: nat) -> int {
+    (limit * pow2(48) + base * pow2(64)) as int
+}
+
+/// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is
+/// `signature`: the architectural INIT state of SDM Vol. 3A Table 12-1, as hv-hwspec's `init`
+/// models it and hv-vp sets it. EDX holds the signature, and the other general registers 0; RIP
+/// is FFF0H and RFLAGS 2; CR0 has ET and keeps CD and NW; CR2, CR3, CR4, and CR8 are 0; DR0 to
+/// DR3 are 0, DR6 FFFF_0FF0H, and DR7 400H; IA32_EFER keeps everything but LMA; CS is F000H with
+/// base FFFF_0000H, the other segment registers 0 with base 0, all with limit FFFFH, attributes
+/// 93H for the code and data segments, 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0
+/// and limit FFFFH; and nothing is pending or blocked. Everything else is kept: the XMM and other
+/// XSAVE state, XCR0, the MSRs, the MTRRs, and the TSC.
+#[verifier::opaque]
+pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
+    use register_name::*;
+    let cr0 = regs[reg(CR0)] as nat;
+    let efer = regs[reg(EFER)] as nat;
+    let segment = |selector: nat, attributes: nat| segment_value(selector, 0, 0xffff, attributes);
+    regs.union_prefer_right(
+        map![
+            reg(RAX) => 0,
+            reg(RCX) => 0,
+            reg(RDX) => signature as int,
+            reg(RBX) => 0,
+            reg(RSP) => 0,
+            reg(RBP) => 0,
+            reg(RSI) => 0,
+            reg(RDI) => 0,
+            reg(R8) => 0,
+            reg(R9) => 0,
+            reg(R10) => 0,
+            reg(R11) => 0,
+            reg(R12) => 0,
+            reg(R13) => 0,
+            reg(R14) => 0,
+            reg(R15) => 0,
+            reg(RIP) => 0xfff0,
+            reg(RFLAGS) => 2,
+            reg(CR0) => (0x10 + field(cr0, 29, 4) * pow2(29)) as int,
+            reg(CR2) => 0,
+            reg(CR3) => 0,
+            reg(CR4) => 0,
+            reg(CR8) => 0,
+            reg(DR0) => 0,
+            reg(DR1) => 0,
+            reg(DR2) => 0,
+            reg(DR3) => 0,
+            reg(DR6) => 0xffff_0ff0,
+            reg(DR7) => 0x400,
+            reg(EFER) => (efer - field(efer, 10, 2) * pow2(10)) as int,
+            reg(CS) => segment_value(0xf000, 0xffff_0000, 0xffff, 0x93),
+            reg(SS) => segment(0, 0x93),
+            reg(DS) => segment(0, 0x93),
+            reg(ES) => segment(0, 0x93),
+            reg(FS) => segment(0, 0x93),
+            reg(GS) => segment(0, 0x93),
+            reg(LDTR) => segment(0, 0x82),
+            reg(TR) => segment(0, 0x8b),
+            reg(GDTR) => table_value(0, 0xffff),
+            reg(IDTR) => table_value(0, 0xffff),
+            reg(PENDING_INTERRUPTION) => 0,
+            reg(INTERRUPT_STATE) => 0,
+            reg(PENDING_EVENT0) => 0,
+        ],
+    )
+}
+
+/// A VP's state after a SIPI with `vector`, which reaches it while it waits for one: real mode at
+/// physical address `vector << 12`, with CS selector `vector << 8`, CS base `vector << 12`, the
+/// limit and attributes that INIT gave CS, and IP 0.
 #[verifier::opaque]
 pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
-    arbitrary::<spec_fn(Regs, nat) -> Regs>()(regs, vector)
+    regs.insert(
+        reg(register_name::CS),
+        segment_value(vector * 0x100, vector * 0x1000, 0xffff, 0x93),
+    ).insert(reg(register_name::RIP), 0)
 }
 
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now: an
@@ -234,7 +317,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& post == pre.with_vp(
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs),
+                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
