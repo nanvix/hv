@@ -30,12 +30,16 @@ pub fn command(manifest: &Manifest) -> (&'static str, Vec<OsString>) {
             if let Some(cmdline) = cmdline {
                 boot.extend(["--cmdline".into(), cmdline.into()]);
             }
+            // Disks and NICs are VMBus devices, which need the HV#1 interface: OpenVMM enables it
+            // by default for UEFI boots only.
+            let vmbus = !manifest.disks.is_empty() || !manifest.nics.is_empty();
+            if vmbus && !manifest.args.iter().any(|arg| arg == "--hv") {
+                boot.push("--hv".into());
+            }
         }
         Boot::Uefi { firmware } => {
-            boot.push("--uefi".into());
-            if let Some(firmware) = firmware {
-                boot.push(format!("firmware={}", firmware.display()).into());
-            }
+            let firmware = format!("firmware={}", firmware.display());
+            boot.extend(["--uefi".into(), firmware.into()]);
         }
     }
     (OPENVMM, openvmm(manifest, boot))
