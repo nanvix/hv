@@ -17,6 +17,7 @@
 //! in setup, and while the lock holder holds it.
 
 use hv_abi_verus::diag::VpStats;
+use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -386,6 +387,18 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+    ;
+
+    /// Copies the register page of VP `i` of child `p`, which is still, into `page`: its child is in
+    /// setup, or the lock holder holds it. The page is the root's, which the VMM may write at any
+    /// time, so the copy may hold any bytes, and the call that made it acts on the copy alone.
+    fn copy_registers(&self, p: u16, i: u32, page: &mut Page)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
