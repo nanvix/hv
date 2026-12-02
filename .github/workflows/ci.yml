@@ -26,6 +26,7 @@ defaults:
 jobs:
   # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
   trust-report:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
