@@ -3,6 +3,9 @@
 
 //! Lemmas about the translation caches of a remapping hardware unit.
 
+use vstd::arithmetic::div_mod::lemma_div_denominator;
+use vstd::arithmetic::power2::{lemma_pow2_adds, lemma_pow2_pos, pow2};
+use vstd::bits::lemma_u64_shr_is_div;
 use vstd::prelude::*;
 
 use super::*;
@@ -775,6 +778,274 @@ pub proof fn lemma_vtd_fill_keeps_fresh(
                 assert(pre.ss.contains(x));
             }
         }
+    }
+}
+
+/// Addresses that agree above bit `s` agree above every higher bit.
+proof fn lemma_shift_more(x: u64, y: u64, s: u64, t: u64)
+    requires
+        x >> s == y >> s,
+        s <= t < 64,
+    ensures
+        x >> t == y >> t,
+{
+    let e = (t - s) as nat;
+    lemma_u64_shr_is_div(x, s);
+    lemma_u64_shr_is_div(y, s);
+    lemma_u64_shr_is_div(x, t);
+    lemma_u64_shr_is_div(y, t);
+    lemma_pow2_pos(s as nat);
+    lemma_pow2_pos(e);
+    lemma_pow2_adds(s as nat, e);
+    assert(s as nat + e == t as nat);
+    lemma_div_denominator(x as int, pow2(s as nat) as int, pow2(e) as int);
+    lemma_div_denominator(y as int, pow2(s as nat) as int, pow2(e) as int);
+}
+
+/// A walk that translates to `t` starts at or above the level that maps `t`'s page.
+proof fn lemma_walk_page_level(
+    mem: PhysMem,
+    caps: VtdCaps,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    t: SsTranslation,
+)
+    requires
+        ss_walk_from(mem, caps, addr, level, table, perms) == Some(t),
+        level <= 5,
+    ensures
+        12 <= t.size.shift() <= 30,
+        t.size.shift() <= level_shift(level),
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let size = PageSize::from_level(level);
+    if ss_is_leaf(entry, level) {
+        let k = size.shift();
+        assert(mask(51, k) == (u64::MAX >> 12u64) & (u64::MAX << k));
+        assert(mask((k - 1) as u64, 0) == (u64::MAX >> ((64 - k) as u64)) & (u64::MAX << 0u64));
+        let r = (64 - k) as u64;
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << k))) & ((u64::MAX >> r) & (u64::MAX
+            << 0u64)) == 0) by (bit_vector)
+            requires
+                12 <= k <= 30,
+                r == 64 - k,
+        ;
+    } else {
+        lemma_walk_page_level(
+            mem,
+            caps,
+            addr,
+            (level - 1) as nat,
+            entry & mask(51, 12),
+            perms.and(ss_entry_perms(entry)),
+            t,
+        );
+    }
+}
+
+/// A walk that translates `a1` to `t` translates every other address in `t`'s page alike.
+proof fn lemma_walk_same_page(
+    mem: PhysMem,
+    caps: VtdCaps,
+    a1: DmaAddr,
+    a2: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    t: SsTranslation,
+)
+    requires
+        ss_walk_from(mem, caps, a1, level, table, perms) == Some(t),
+        a1 >> t.size.shift() == a2 >> t.size.shift(),
+        level <= 5,
+    ensures
+        ss_walk_from(mem, caps, a2, level, table, perms) == Some(t),
+    decreases level,
+{
+    lemma_walk_page_level(mem, caps, a1, level, table, perms, t);
+    lemma_shift_more(a1, a2, t.size.shift(), level_shift(level));
+    assert(entry_addr(table, a1, level) == entry_addr(table, a2, level));
+    let entry = mem(entry_addr(table, a1, level));
+    if !ss_is_leaf(entry, level) {
+        lemma_walk_same_page(
+            mem,
+            caps,
+            a1,
+            a2,
+            (level - 1) as nat,
+            entry & mask(51, 12),
+            perms.and(ss_entry_perms(entry)),
+            t,
+        );
+    }
+}
+
+/// A translation of `a1` to `t` is also the translation of every other address in `t`'s page,
+/// and `t`'s page is aligned. It needs a maximum guest address width of at least 30 bits and a
+/// host address width of 12 to 63 bits, which hv checks at boot.
+proof fn lemma_translate_same_page(
+    mem: PhysMem,
+    caps: VtdCaps,
+    ctx: ContextEntry,
+    a1: DmaAddr,
+    a2: DmaAddr,
+    t: SsTranslation,
+)
+    requires
+        ss_translate(mem, caps, ctx, a1) == Some(t),
+        a1 >> t.size.shift() == a2 >> t.size.shift(),
+        12 <= caps.haw < 64,
+        30 <= caps.mgaw,
+        context_aw(ctx) <= 3,
+    ensures
+        ss_translate(mem, caps, ctx, a2) == Some(t),
+        12 <= t.size.shift() <= 30,
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+{
+    if context_tt(ctx) == 2 {
+        lemma_shift_more(a1, a2, 12, caps.haw);
+        assert(mask(63, 12) == (u64::MAX >> 0u64) & (u64::MAX << 12u64));
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert(a1 & ((u64::MAX >> 0u64) & (u64::MAX << 12u64)) == a2 & ((u64::MAX >> 0u64) & (
+        u64::MAX << 12u64))) by (bit_vector)
+            requires
+                a1 >> 12u64 == a2 >> 12u64,
+        ;
+        assert((a1 & ((u64::MAX >> 0u64) & (u64::MAX << 12u64))) & ((u64::MAX >> 52u64) & (u64::MAX
+            << 0u64)) == 0) by (bit_vector);
+    } else {
+        let levels = (context_aw(ctx) + 2) as nat;
+        lemma_walk_page_level(mem, caps, a1, levels, ctx.lo, Perms::all(), t);
+        lemma_shift_more(a1, a2, t.size.shift(), input_width(caps, ctx));
+        lemma_walk_same_page(mem, caps, a1, a2, levels, ctx.lo, Perms::all(), t);
+    }
+}
+
+/// A fractured IOTLB translation `small` of `addr` gives, for every address `a` in its page, the
+/// address that the translation `t` it stands for gives.
+proof fn lemma_fractured_addr(t: SsTranslation, addr: DmaAddr, small: SsTranslation, a: DmaAddr)
+    requires
+        fractures(t, addr, small),
+        addr >> small.size.shift() == a >> small.size.shift(),
+        12 <= small.size.shift(),
+        t.size.shift() <= 30,
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+    ensures
+        small.page | small.size.offset(a) == t.page | t.size.offset(a),
+{
+    let s = small.size.shift();
+    let k = t.size.shift();
+    let rs = (64 - s) as u64;
+    let rk = (64 - k) as u64;
+    let page = t.page;
+    assert(mask(63, s) == (u64::MAX >> 0u64) & (u64::MAX << s));
+    assert(mask((s - 1) as u64, 0) == (u64::MAX >> rs) & (u64::MAX << 0u64));
+    assert(mask((k - 1) as u64, 0) == (u64::MAX >> rk) & (u64::MAX << 0u64));
+    assert(((page | (addr & ((u64::MAX >> rk) & (u64::MAX << 0u64)))) & ((u64::MAX >> 0u64) & (
+    u64::MAX << s))) | (a & ((u64::MAX >> rs) & (u64::MAX << 0u64))) == page | (a & ((u64::MAX
+        >> rk) & (u64::MAX << 0u64)))) by (bit_vector)
+        requires
+            12 <= s <= k <= 30,
+            rs == 64 - s,
+            rk == 64 - k,
+            addr >> s == a >> s,
+            page & ((u64::MAX >> rk) & (u64::MAX << 0u64)) == 0,
+    ;
+}
+
+/// With no cached entries, the hardware translates as memory says.
+proof fn lemma_no_cache_translation(
+    mem: PhysMem,
+    caps: VtdCaps,
+    ctx: ContextEntry,
+    addr: DmaAddr,
+    t: Option<SsTranslation>,
+)
+    requires
+        ss_may_translate(mem, caps, no_cache().ss, ctx, addr, t),
+    ensures
+        t == ss_translate(mem, caps, ctx, addr),
+{
+    if t != ss_translate(mem, caps, ctx, addr) {
+        let c = choose|c: SsCached| #[trigger]
+            no_cache().ss.contains(c) && ss_usable_for(c, context_did(ctx), addr) && t
+                == ss_walk_from(
+                mem,
+                caps,
+                addr,
+                (c.level - 1) as nat,
+                c.entry & mask(51, 12),
+                c.perms,
+            );
+        assert(no_cache().ss.contains(c));
+    }
+}
+
+/// With fresh caches and consistent domains, a request may access with the tags of domain-id
+/// `did` only the frames that it may access with no cached entries: none of the stale entries
+/// that the caches may still hold for other domain-ids is usable. It needs a maximum guest
+/// address width of at least 30 bits and a host address width of 12 to 63 bits, which hv checks
+/// at boot.
+pub proof fn lemma_vtd_fresh_access(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    cache: VtdCache,
+    req: DmaRequest,
+    did: u64,
+    pa: PhysAddr,
+)
+    requires
+        domains_consistent(mem, caps, rta),
+        vtd_fresh(mem, caps, rta, cache, did),
+        12 <= caps.haw < 64,
+        30 <= caps.mgaw,
+        dma_may_access(mem, caps, rta, cache, req, did, pa),
+    ensures
+        dma_may_access(mem, caps, rta, no_cache(), req, did, pa),
+{
+    if exists|e: IotlbCached| #[trigger]
+        cache.iotlb.contains(e) && {
+            &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+            &&& did == e.did && accesses_frame(outcome_through(req, e.t), pa)
+        } {
+        let e = choose|e: IotlbCached| #[trigger]
+            cache.iotlb.contains(e) && {
+                &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+                &&& did == e.did && accesses_frame(outcome_through(req, e.t), pa)
+            };
+        assert(iotlb_may_cache(mem, caps, rta, no_cache(), e));
+        let (ctx, addr, t) = choose|ctx: ContextEntry, addr: DmaAddr, t: SsTranslation| #[trigger]
+            ss_may_translate(mem, caps, no_cache().ss, ctx, addr, Some(t)) && {
+                &&& context_may_use(mem, caps, rta, no_cache().context, e.source_id, ctx)
+                &&& e.did == context_did(ctx) && !in_interrupt_range(addr)
+                &&& e.prefix == addr >> e.t.size.shift() && fractures(t, addr, e.t)
+            };
+        assert(!no_cache().context.contains(ContextCached { source_id: e.source_id, ctx }));
+        lemma_context_aw(mem, caps, rta, e.source_id);
+        lemma_no_cache_translation(mem, caps, ctx, addr, Some(t));
+        lemma_translate_same_page(mem, caps, ctx, addr, addr, t);
+        lemma_shift_more(addr, req.addr, e.t.size.shift(), t.size.shift());
+        lemma_translate_same_page(mem, caps, ctx, addr, req.addr, t);
+        lemma_fractured_addr(t, addr, e.t, req.addr);
+        assert(outcome_through(req, e.t) == outcome_through(req, t));
+        assert(ss_may_translate(mem, caps, no_cache().ss, ctx, req.addr, Some(t)));
+        assert(context_may_use(mem, caps, rta, no_cache().context, req.source_id, ctx));
+    } else {
+        let (ctx, t) = choose|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+            ss_may_translate(mem, caps, cache.ss, ctx, req.addr, t) && {
+                &&& context_may_use(mem, caps, rta, cache.context, req.source_id, ctx)
+                &&& did == context_did(ctx)
+                &&& accesses_frame(dma_outcome_with(caps, ctx, req, t), pa)
+            };
+        lemma_fresh_context(mem, caps, rta, cache, did, req.source_id, ctx);
+        lemma_fresh_translation(mem, caps, rta, cache, did, req.source_id, ctx, req.addr, t);
+        assert(ss_may_translate(mem, caps, no_cache().ss, ctx, req.addr, t));
+        assert(context_may_use(mem, caps, rta, no_cache().context, req.source_id, ctx));
     }
 }
 
