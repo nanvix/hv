@@ -35,10 +35,11 @@ sequenceDiagram
     Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
+    Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
-    Note over B: own page tables and IDT, consoles
+    Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
@@ -68,7 +69,7 @@ guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages t
 enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
 for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
 interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
-DMA-protected and build the structures it depends on: page tables, IDT, VMCSs.
+DMA-protected and build the structures it depends on: page tables, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -112,7 +113,8 @@ ABI crate, and carries:
   is at least 39 bits on real hardware;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
-  32-bit mode, so it must lie below 4 GiB;
+  32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
+  which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
@@ -143,6 +145,17 @@ tables with the same virtual layout, and later drop the identity map.
 
 A static executable needs no relocations, so the trusted loader applies none, and paging already decouples hv's
 physical placement from its addresses. The linker layout itself is part of the [trusted base](../TRUSTED.md).
+
+## hv's first steps
+
+Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
+that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
+(serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
+live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+
+Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
+the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Root construction
 
@@ -296,7 +309,7 @@ flowchart LR
 |---|---|
 | Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
 | Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
-| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys`, last so that they take precedence over the same parameters earlier on the line. The reasons: the root has no runtime services, hv's kicks are NMIs, hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off, and without interrupt remapping, device interrupts reach every CPU only in x2APIC physical destination mode ([root partition](root-partition.md#the-lapic-contract)). hv refuses a command line with a NUL byte or a `--` token, after which Linux would hand hv's parameters to init. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
+| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys`, last so that they take precedence over the same parameters earlier on the line. The reasons: the root has no runtime services, hv's kicks are NMIs, hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off, and without interrupt remapping, device interrupts reach every CPU only in x2APIC physical destination mode ([root partition](root-partition.md#the-lapic-contract)). hv refuses a command line with a NUL byte; with a `--` token, quoted or not, after which Linux would hand hv's parameters to init; or with an unpaired double quote, after which Linux would read them as part of a quoted value. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
