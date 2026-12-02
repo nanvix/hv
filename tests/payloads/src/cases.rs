@@ -16,9 +16,8 @@ mod smp;
 
 use crate::harness::Case;
 
-/// Every case, in the order the payload runs them.
-pub const ALL: &[Case] = &[
-    ("boot", boot::run),
+/// The cases that every CPU runs, in order.
+pub const EVERY_CPU: &[Case] = &[
     ("acpi", acpi::run),
     ("cpuid", cpuid::run),
     ("exceptions", exceptions::run),
@@ -26,5 +25,7 @@ pub const ALL: &[Case] = &[
     ("pio", pio::run),
     ("mtrr", mtrr::run),
     ("nmi", nmi::run),
-    ("smp", smp::run),
 ];
+
+/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too.
+pub const BSP: [&[Case]; 3] = [&[("boot", boot::run)], EVERY_CPU, &[("smp", smp::run)]];

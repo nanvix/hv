@@ -27,10 +27,22 @@ mod smp;
 mod time;
 mod x86;
 
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 use core::panic::PanicInfo;
 
 use crate::cmdline::Options;
 use crate::console::println;
+use crate::harness::Harness;
+
+/// The boot information, which the APs share with the BSP.
+struct Boot(UnsafeCell<MaybeUninit<boot::Info>>);
+
+// SAFETY: `start` writes the boot information once, before any AP starts, and nothing writes it
+// afterwards.
+unsafe impl Sync for Boot {}
+
+static BOOT: Boot = Boot(UnsafeCell::new(MaybeUninit::uninit()));
 
 /// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
 /// protocol and the address of its boot information.
@@ -49,13 +61,19 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
             println!("payloads: {error}");
             exit::exit(false)
         });
+    // SAFETY: the BSP enters `start` once, and no AP runs yet.
+    let boot: &'static boot::Info = unsafe { (*BOOT.0.get()).write(boot) };
     println!(
         "payloads: booted through {} at {:#x}, env {}",
         boot.protocol,
         boot::image_base(),
         options.env
     );
-    let passed = harness::run(options.env, &boot, cases::ALL);
+    let mut harness = Harness::new(options.env, boot, apic::id(), true);
+    for cases in cases::BSP {
+        harness.run(cases);
+    }
+    let passed = harness.summary().report();
     println!("payloads: {}", if passed { "passed" } else { "failed" });
     exit::exit(passed)
 }

@@ -7,22 +7,29 @@
 //!
 //! An AP starts in real mode at the first byte of a trampoline page below 1 MiB. The trampoline
 //! enters long mode on the BSP's page tables and jumps to `ap_virt64` in the image, where the AP
-//! loads the payload's GDT and IDT, enters x2APIC mode, reports to the BSP through its mailbox, and
-//! halts. The BSP starts one AP at a time, so one page serves them all.
+//! loads the payload's GDT and IDT, and enters x2APIC mode. It reports to the BSP through its
+//! mailbox, runs every CPU's cases once the BSP lets it, reports their outcomes, and halts. The BSP
+//! starts one AP at a time, so one page serves them all.
 
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
+use core::hint;
 use core::mem::offset_of;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use crate::boot::Info;
+use crate::cases;
+use crate::cmdline::Env;
+use crate::harness::{Harness, Summary};
 use crate::{apic, idt, time, x86};
 
 /// The most APs that the payload starts.
 pub const APS: usize = 31;
-/// An AP's mailbox state once it has started.
+/// An AP's mailbox states: it has started, the BSP lets it run the cases, and it has.
 pub const ONLINE: u32 = 1;
+const GO: u32 = 2;
+pub const DONE: u32 = 3;
 const STACK_SIZE: usize = 16 * 1024;
 /// The ICR's INIT (level-triggered, asserted), and its SIPI, whose vector is the page number.
 const INIT: u32 = 0xc500;
@@ -50,9 +57,15 @@ struct Params {
     entry: u64,
 }
 
-/// The APs' mailboxes: the x2APIC ID that each AP reports, and its state.
+/// The APs' mailboxes: the x2APIC ID that each AP reports, its state, and how many of its checks
+/// passed, failed, and were skipped.
 static IDS: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static STATES: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
+static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 3] }; APS];
+
+/// What the APs run with, which the BSP sets before it starts any.
+static HV: AtomicBool = AtomicBool::new(false);
+static BOOT: AtomicPtr<Info> = AtomicPtr::new(ptr::null_mut());
 
 #[repr(C, align(16))]
 struct Stacks(UnsafeCell<[[u8; STACK_SIZE]; APS]>);
@@ -84,8 +97,8 @@ pub struct Trampoline {
 
 impl Trampoline {
     /// Copies the trampoline to the highest page below the EBDA that the memory map says is RAM,
-    /// away from the boot information.
-    pub fn new(boot: &Info) -> Option<Self> {
+    /// away from the boot information, for APs that run in `env` with `boot`.
+    pub fn new(env: Env, boot: &'static Info) -> Option<Self> {
         let cmdline = (boot.cmdline.as_ptr() as u64, boot.cmdline.len() as u64 + 1);
         let used = [(boot.address, boot.size), cmdline];
         let free = |page: u64| {
@@ -99,6 +112,8 @@ impl Trampoline {
             .rev()
             .map(|number| number * PAGE)
             .find(|&page| free(page))?;
+        HV.store(env == Env::Hv, Ordering::Relaxed);
+        BOOT.store(ptr::from_ref(boot).cast_mut(), Ordering::Relaxed);
         let len = offset(&raw const ap_trampoline_end);
         // SAFETY: the page is RAM below 1 MiB that nothing uses, which the boot page tables
         // identity-map, and the trampoline fits in it.
@@ -171,6 +186,23 @@ pub fn id(index: usize) -> u32 {
     IDS[index].load(Ordering::Relaxed)
 }
 
+/// Lets the AP with mailbox `index`, which is online, run the cases.
+pub fn release(index: usize) {
+    STATES[index].store(GO, Ordering::Release);
+}
+
+/// The outcomes of the AP with mailbox `index`, once it's done.
+pub fn outcomes(index: usize) -> Summary {
+    let [passed, failed, skipped] = OUTCOMES[index]
+        .each_ref()
+        .map(|count| count.load(Ordering::Relaxed));
+    Summary {
+        passed,
+        failed,
+        skipped,
+    }
+}
+
 /// An AP's Rust entry, on its own stack, with its trampoline's physical address.
 extern "C" fn ap_start(trampoline: u64) -> ! {
     idt::load();
@@ -180,6 +212,24 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     let id = apic::init().map_or(u32::MAX, |()| apic::id());
     IDS[index].store(id, Ordering::Relaxed);
     STATES[index].store(ONLINE, Ordering::Release);
+    while STATES[index].load(Ordering::Acquire) != GO {
+        hint::spin_loop();
+    }
+    let env = if HV.load(Ordering::Relaxed) {
+        Env::Hv
+    } else {
+        Env::Native
+    };
+    // SAFETY: the BSP set the boot information, which is static, before it started any AP.
+    let boot = unsafe { &*BOOT.load(Ordering::Relaxed) };
+    let mut harness = Harness::new(env, boot, id, false);
+    harness.run(cases::EVERY_CPU);
+    let summary = harness.summary();
+    let counts = [summary.passed, summary.failed, summary.skipped];
+    for (count, value) in OUTCOMES[index].iter().zip(counts) {
+        count.store(value, Ordering::Relaxed);
+    }
+    STATES[index].store(DONE, Ordering::Release);
     loop {
         x86::cli_hlt();
     }
