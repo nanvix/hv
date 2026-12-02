@@ -228,7 +228,10 @@ pub unsafe fn vmxoff() -> Result<(), VmFail>
 /// # Safety
 ///
 /// The processor is in VMX root operation, and `vmcs` is a 4-KByte frame that holds a VMCS of hv's,
-/// or that hv prepares as one: it starts with the revision identifier.
+/// or that hv prepares as one: it starts with the revision identifier. The VMCS is clear, or
+/// active on this processor only, and no other processor uses the region meanwhile: VMCLEAR
+/// writes back only this processor's copy of a VMCS, so a copy that another processor holds could
+/// later overwrite the region (SDM Vol. 3C §27.11.1).
 #[verifier::external_body]
 pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
     opens_invariants none
