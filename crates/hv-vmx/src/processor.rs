@@ -106,24 +106,33 @@ impl Cpu {
         let c = block.vmcs.checked;
         hv_hwspec::vmx::entry::vm_entry_checks_pass(
             self.caps@,
-            hv_hwspec::vmx::entry::Vmcs { controls: c.controls, host: self.host, guest: c.guest },
+            hv_hwspec::vmx::entry::Vmcs {
+                controls: view::spec::in_mode(c.controls, c.guest.efer),
+                host: self.host,
+                guest: c.guest,
+            },
             block.launched,
             block.launched,
         )
     }
 
-    /// The VM-entry checks for `block` on this processor (`Processor::valid`).
+    /// The VM-entry checks for `block` on this processor (`Processor::valid`), with the IA-32e mode
+    /// control that `enter` derives from the guest's EFER.
     fn passes(&self, block: &Block) -> (ok: bool)
         ensures
             ok == self.entry_valid(block),
     {
-        let c = &block.vmcs.checked;
-        controls::controls_modeled(&c.controls) && guest::guest_modeled(&c.guest)
-            && controls::controls_ok(&self.caps, &c.controls, c.guest.cr0) && host::host_state_ok(
+        let g = &block.vmcs.checked.guest;
+        let c = view::in_mode(&block.vmcs.checked.controls, g.efer);
+        controls::controls_modeled(&c) && guest::guest_modeled(g) && controls::controls_ok(
             &self.caps,
-            &c.controls,
-            &self.host,
-        ) && guest::guest_state_ok(&self.caps, &c.controls, &c.guest)
+            &c,
+            g.cr0,
+        ) && host::host_state_ok(&self.caps, &c, &self.host) && guest::guest_state_ok(
+            &self.caps,
+            &c,
+            g,
+        )
     }
 }
 
@@ -206,6 +215,11 @@ impl Processor for Cpu {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         block.vmcs.checked.host = copy_host(&self.host);
         block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
+        // The guest's EFER.LMA decides the IA-32e mode control, as `valid` checks it.
+        block.vmcs.checked.controls = view::in_mode(
+            &block.vmcs.checked.controls,
+            block.vmcs.checked.guest.efer,
+        );
         let saved = save(&block.vmcs);
         let controls = &block.vmcs.checked.controls;
         let planned = view::injection(

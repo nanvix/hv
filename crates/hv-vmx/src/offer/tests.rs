@@ -41,7 +41,6 @@ fn nested_vmx_offers_the_fallbacks() {
     };
     assert_eq!(offer.available, all_but_wbinvd);
     assert_eq!(offer.time_bound, TimeBound::ExternalInterrupt);
-    assert!(offer.halt_state);
     let all = Native {
         rdtscp: true,
         invpcid: true,
@@ -51,6 +50,18 @@ fn nested_vmx_offers_the_fallbacks() {
     assert_eq!(offer.native, all);
     assert!(!offer.apic_virtualization && !offer.posted_interrupts);
     assert!(!offer.shadowing && !offer.dirty_logging);
+}
+
+#[test]
+fn the_hlt_state_needs_no_hypervisor_below() {
+    // WHPX's nested VMX reports the HLT activity state (IA32_VMX_MISC[6], set in `NESTED`) but
+    // rejects entries in it, and CPUID.01H:ECX[31], also set, says that a hypervisor runs hv.
+    assert!(!discover(&NESTED).unwrap().offer().halt_state);
+    let bare = Raw {
+        cpuid_1_ecx: NESTED.cpuid_1_ecx & !(1 << 31),
+        ..NESTED
+    };
+    assert!(discover(&bare).unwrap().offer().halt_state);
 }
 
 #[test]
