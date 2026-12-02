@@ -262,17 +262,15 @@ impl FrameTable {
             final(self).wf(),
             final(self).spec_frames() == old(self).spec_frames(),
             spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_frames() && forall|f: nat|
+                start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Hv),
             match result {
-                Ok(()) => {
-                    &&& forall|f: nat|
-                        start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Hv)
-                    &&& final(self)@ == with_range(
-                        old(self)@,
-                        start as nat,
-                        (start + pages) as nat,
-                        FrameState::Reserved,
-                    )
-                },
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Reserved,
+                ),
                 Err(_) => final(self)@ == old(self)@,
             },
     {
@@ -307,17 +305,15 @@ impl FrameTable {
             final(self).wf(),
             final(self).spec_frames() == old(self).spec_frames(),
             spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_span() && forall|f: nat|
+                start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Root),
             match result {
-                Ok(()) => {
-                    &&& forall|f: nat|
-                        start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Root)
-                    &&& final(self)@ == with_range(
-                        old(self)@,
-                        start as nat,
-                        (start + pages) as nat,
-                        FrameState::Hv,
-                    )
-                },
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Hv,
+                ),
                 Err(_) => final(self)@ == old(self)@,
             },
     {
@@ -340,18 +336,15 @@ impl FrameTable {
             final(self).wf(),
             final(self).spec_frames() == old(self).spec_frames(),
             spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_span() && forall|f: nat|
+                start <= f < start + pages ==> #[trigger] old(self)@[f] is Root,
             match result {
-                Ok(()) => {
-                    &&& start + pages <= old(self).spec_frames()
-                    &&& forall|f: nat|
-                        start <= f < start + pages ==> #[trigger] old(self)@[f] is Root
-                    &&& final(self)@ == with_range(
-                        old(self)@,
-                        start as nat,
-                        (start + pages) as nat,
-                        FrameState::Hv,
-                    )
-                },
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Hv,
+                ),
                 Err(_) => final(self)@ == old(self)@,
             },
     {
@@ -369,7 +362,7 @@ impl FrameTable {
             self.inv(),
             start <= end <= self.codes@.len(),
         ensures
-            all ==> forall|f: nat| start <= f < end ==> self@[f] == state_of(code),
+            all <==> forall|f: nat| start <= f < end ==> #[trigger] self@[f] == state_of(code),
     {
         let mut frame = start;
         while frame < end
@@ -380,6 +373,7 @@ impl FrameTable {
             decreases end - frame,
         {
             if self.codes[frame as usize] != code {
+                assert(self@[frame as nat] != state_of(code));
                 return false;
             }
             frame += 1;
@@ -393,7 +387,7 @@ impl FrameTable {
             self.inv(),
             start <= end <= self.codes@.len(),
         ensures
-            !found ==> forall|f: nat| start <= f < end ==> self@[f] != state_of(code),
+            found <==> exists|f: nat| start <= f < end && #[trigger] self@[f] == state_of(code),
     {
         let mut frame = start;
         while frame < end
@@ -404,6 +398,7 @@ impl FrameTable {
             decreases end - frame,
         {
             if self.codes[frame as usize] == code {
+                assert(self@[frame as nat] == state_of(code));
                 return true;
             }
             frame += 1;
