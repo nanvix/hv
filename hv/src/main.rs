@@ -26,8 +26,9 @@ use crate::log::{error, info};
 static mut BSP_TABLES: CpuTables = CpuTables::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, validates the BootInfo and logs a summary
-/// of it, and then stops.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, logs a summary of
+/// the BootInfo, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
@@ -42,6 +43,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
     let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
