@@ -1,18 +1,21 @@
-# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI).
+# The PR workflow: every pull request and every push to main (docs/PLAN.md section 2.1, CI). Draft pull
+# requests skip every job, which then reports as skipped; marking a draft ready for review runs them.
 name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels its superseded run. Runs on main all complete, so every
-# merge commit gets a result.
+# A new push to a pull request cancels its superseded run. Each push to main gets a group of its own:
+# GitHub keeps only the newest pending run of a group, so a shared group would drop the runs of
+# merges that land close together. That way every merge commit on main gets a result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -25,6 +28,7 @@ defaults:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -39,6 +43,7 @@ jobs:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -85,6 +90,7 @@ jobs:
           retention-days: 7
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -95,6 +101,7 @@ jobs:
       - run: cargo xtask test
 
   verify:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
