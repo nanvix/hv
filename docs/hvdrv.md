@@ -95,15 +95,21 @@ version of the interface adds ioctls, and `GET_INFO` reports the version.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
-A deposit that fails with `INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. Teardown withdraws as many
-pages as hvdrv deposited for the partition; the pool is hv's, so hv picks which.
+A deposit that fails with `INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. hv's pool is shared by all the
+partitions, and hv picks the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every
+page that it deposited, and how many it deposited for each partition. A teardown withdraws up to that many, and stops
+early when hv has no free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps
+tracking the rest, which later teardowns withdraw along with their own, and it withdraws everything left when it
+unloads.
 
 **Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
 the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
 mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
-and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). `UNMAP_GPA` takes a range that covers whole
+and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
+range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
+caller can retry the same call. `UNMAP_GPA` takes a range that covers whole
 mappings, and holes, as OpenVMM unmaps: it unmaps the range's aligned 2 MiB pieces as large pages, which clears them
 however they're mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
 call (`EINVAL`) before it changes anything. Unmapping returns after hv's acknowledged shootdown, and hvdrv unpins the
@@ -129,7 +135,10 @@ call, and copies the start of its output page back. The calls that pass root fra
 `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
 **Errors.** An ioctl that makes hypercalls writes the status of the one that failed to its argument's `status`, and
-zero otherwise, so the errno is only a summary:
+zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
+file's reach, the teardown runs when the file's last call that uses the partition returns, so it can finish after
+the ioctl does. A teardown can fail only if hv breaks its ABI; hvdrv then logs the failure, and keeps whatever hv
+might still use (pinned memory, run pages, deposits) instead of freeing it. The errnos:
 
 | errno | Cause |
 |---|---|

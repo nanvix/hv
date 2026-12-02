@@ -14,7 +14,8 @@
 //! - Every argument is a `repr(C)` struct whose size the ioctl number encodes. Its reserved fields
 //!   must be zero, or the ioctl fails with `EINVAL`, and they're zero on output.
 //! - An ioctl that makes hypercalls writes the HV_STATUS of the one that failed to its `status`
-//!   field, or zero, and the errno says what failed.
+//!   field, or zero, and the errno says what failed. [`DELETE_PARTITION`]'s teardown can finish
+//!   after the ioctl returns, so it has no status.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -36,7 +37,9 @@ pub const GET_INFO: u32 = ioc(READ, 0x00, size_of::<Info>());
 pub const CREATE_PARTITION: u32 = ioc(READ | WRITE, 0x01, size_of::<CreatePartition>());
 /// A partition ID (`u64`): deletes one of the file's partitions, as closing the file does. hvdrv
 /// unmaps its memory, deletes its VPs and the partition, and withdraws the pages that it deposited
-/// for it; the teardown waits for the file's calls that use the partition to return.
+/// for it. The partition is out of the file's reach when the ioctl returns, but its teardown runs
+/// when the last of the file's calls that use it returns, so it has no status: a teardown fails
+/// only if hv breaks its ABI, and hvdrv then logs the failure and keeps whatever hv might still use.
 pub const DELETE_PARTITION: u32 = ioc(WRITE, 0x02, size_of::<u64>());
 /// [`Partition`]: ends a partition's setup, so that its VPs can run.
 pub const FINALIZE_PARTITION: u32 = ioc(READ | WRITE, 0x03, size_of::<Partition>());
@@ -129,7 +132,7 @@ pub struct Partition {
 /// file can't be pinned for the long term. The memory stays pinned until it's unmapped. A guest
 /// range of 2 MiB, at a 2 MiB-aligned address, that physically contiguous and 2 MiB-aligned memory
 /// backs, gets one large page; aligning the memory and the guest range to 2 MiB, and backing them
-/// with huge pages, makes that so.
+/// with huge pages, makes that so. A call that fails leaves nothing of its range mapped or pinned.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MapGpa {
