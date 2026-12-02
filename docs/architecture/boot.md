@@ -113,7 +113,8 @@ ABI crate, and carries:
   is at least 39 bits on real hardware;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
-  32-bit mode, so it must lie below 4 GiB;
+  32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
+  which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
