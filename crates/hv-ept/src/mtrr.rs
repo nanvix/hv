@@ -267,9 +267,73 @@ fn fixed_end(pa: u64) -> (e: u64)
     }
 }
 
+/// The end of the addresses from `pa` that variable range `n`, valid and with a mask that selects
+/// some bit of `field`, maps exactly when it maps `pa`. With a contiguous mask, as every range of a
+/// power-of-two size has, the range is one aligned block in each period of 2^MAXPHYADDR bytes, into
+/// which addresses fold, so this is where the block next starts or ends: a small range then cuts
+/// runs only at its own edges. Otherwise, it's the end of the aligned block of the size that the
+/// mask's lowest bit selects.
+fn range_end(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (e: u64)
+    requires
+        13 <= m.maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((m.maxphyaddr - 1) as u64, 12),
+        n < m.variable@.len(),
+        m.variable@[n as int].1 & field != 0,
+        pa < PHYS_END,
+    ensures
+        pa < e <= PHYS_END,
+        e % 0x1000 == 0,
+        forall|x: u64|
+            pa <= x < e ==> #[trigger] spec::maps_at(m@, n as int, x) == spec::maps_at(
+                m@,
+                n as int,
+                pa,
+            ),
+{
+    let (base, mask) = m.variable[n];
+    let mm = mask & field;
+    let below = (mm - 1) & !mm;
+    let top = field | 0xfff;
+    if mm | below != top {
+        proof {
+            proofs::lemma_block_end(pa, mask, field, m.maxphyaddr);
+            assert forall|x: u64| pa <= x < (pa | below) + 1 implies #[trigger] spec::maps_at(
+                m@,
+                n as int,
+                x,
+            ) == spec::maps_at(m@, n as int, pa) by {
+                proofs::lemma_block(x, pa, mask, field);
+            }
+        }
+        return (pa | below) + 1;
+    }
+    let start = base & mm;
+    let off = pa & top;
+    proof {
+        proofs::lemma_contiguous(pa, base, mask, field, m.maxphyaddr);
+    }
+    let period = pa - off;
+    let e = if off < start {
+        period + start
+    } else if off <= start + below {
+        period + start + below + 1
+    } else {
+        period + top + 1
+    };
+    proof {
+        proofs::lemma_fold(pa, pa, base, mask, field, m.maxphyaddr);
+        proofs::lemma_in_block(off, start, mm, top);
+        assert forall|x: u64| pa <= x < e implies #[trigger] spec::maps_at(m@, n as int, x)
+            == spec::maps_at(m@, n as int, pa) by {
+            proofs::lemma_fold(x, pa, base, mask, field, m.maxphyaddr);
+            proofs::lemma_in_block((x - period) as u64, start, mm, top);
+        }
+    }
+    e
+}
+
 /// The end of the block of addresses from `pa` to which the MTRRs give the memory type of `pa`:
-/// the end of its fixed range, or the nearest end of an aligned block of the size that the
-/// lowest bit of a valid range's mask selects.
+/// the end of its fixed range, or the nearest end that [`range_end`] finds for a valid range.
 fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
     requires
         13 <= m.maxphyaddr <= 52,
@@ -312,20 +376,10 @@ fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
         decreases m.variable@.len() - n,
     {
         let mask = m.variable[n].1;
-        let mm = mask & field;
-        if mask & (1u64 << 11) != 0 && mm != 0 {
-            proof {
-                proofs::lemma_block_end(pa, mask, field, m.maxphyaddr);
-            }
-            let end = (pa | ((mm - 1) & !mm)) + 1;
+        if mask & (1u64 << 11) != 0 && mask & field != 0 {
+            let end = range_end(m, field, n, pa);
             if end < b {
                 b = end;
-            }
-            proof {
-                assert forall|x: u64| pa <= x < b implies #[trigger] spec::maps_at(m@, n as int, x)
-                    == spec::maps_at(m@, n as int, pa) by {
-                    proofs::lemma_block(x, pa, mask, field);
-                }
             }
         } else {
             proof {
