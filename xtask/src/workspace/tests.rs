@@ -1,13 +1,20 @@
+use std::path::Path;
+
 use super::parse_packages;
 
 #[test]
-fn only_packages_with_an_hv_target_are_bare_metal() {
+fn packages_take_their_kind_from_package_metadata() {
     let json = br#"{"packages": [
-        {"name": "xtask", "metadata": null},
-        {"name": "lib", "metadata": {"verus": {"verify": true}}},
-        {"name": "hv", "metadata": {"hv": {"target": "x86_64-unknown-none"}}}
+        {"name": "xtask", "manifest_path": "/ws/xtask/Cargo.toml", "metadata": null},
+        {"name": "lib", "manifest_path": "/ws/lib/Cargo.toml",
+         "metadata": {"verus": {"verify": true}}},
+        {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml",
+         "metadata": {"hv": {"target": "x86_64-unknown-none"}}}
     ]}"#;
     let packages = parse_packages(json).unwrap();
+    assert_eq!(packages[1].dir, Path::new("/ws/lib"));
     let targets: Vec<_> = packages.iter().map(|p| p.target.as_deref()).collect();
     assert_eq!(targets, [None, None, Some("x86_64-unknown-none")]);
+    let verified: Vec<_> = packages.iter().map(|p| p.verified).collect();
+    assert_eq!(verified, [false, true, false]);
 }
