@@ -322,7 +322,7 @@ fn placed(base: u64, len: u64, limit: u64, which: Range) -> (result: Result<Fram
 }
 
 /// The frames that hold any of the `len` bytes at `base`, which needn't start on a page but must
-/// end at or below the frame `limit`.
+/// end at or below the frame `limit`: none if `len` is 0.
 fn covering(base: u64, len: u64, limit: u64, which: Range) -> (result: Result<Frames, Error>)
     requires
         limit <= MAX_FRAMES,
@@ -342,7 +342,17 @@ fn covering(base: u64, len: u64, limit: u64, which: Range) -> (result: Result<Fr
     if last > limit {
         return Err(Error::Range(which));
     }
-    Ok(Frames { start: base / PAGE_SIZE, end: last })
+    let start = base / PAGE_SIZE;
+    Ok(
+        Frames {
+            start,
+            end: if len == 0 {
+                start
+            } else {
+                last
+            },
+        },
+    )
 }
 
 /// Whether `a` and `b` share no frame.

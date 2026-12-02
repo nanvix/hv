@@ -10,7 +10,7 @@ use hv_abi_verus::boot::{
     HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat, RootPayloads,
 };
 
-use super::{BOOT_INFO_SIZE, Error, Frames, Range, validate};
+use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
 use crate::testing::{DESCRIPTOR_SIZE, memory_map};
 
 const LIMIT: u64 = 1 << 24;
@@ -164,6 +164,12 @@ fn covers_the_memory_that_the_loader_hands_over() {
         check(&boot, &map, &cmdline),
         Err(Error::Range(Range::MemoryMap))
     );
+    // No bytes take no frame, even at an address that isn't on a page.
+    let none = Frames {
+        start: 0x1500,
+        end: 0x1500,
+    };
+    assert_eq!(covering(0x150_0f80, 0, LIMIT, Range::MemoryMap), Ok(none));
 }
 
 #[test]
