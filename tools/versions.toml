@@ -45,9 +45,12 @@ build-image-digest = "sha256:54e137d45452d6fd9a2380832bdd27443fe8aca4a91f00ddd5c
 # rustup in the build container; the sha256 is of its x86_64-unknown-linux-gnu rustup-init.
 rustup = "1.29.3"
 rustup-init-sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
-# Image Customizer input (OCI artifact).
+# Image Customizer input: an OCI artifact holding image.vhdx.xz; the digest is its linux/amd64
+# manifest's.
 base-image = "mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001"
+base-image-digest = "sha256:87dfeb8f84337768db0bd0707a70e90581bae9d468020772441cb3eba4f3c53d"
 image-customizer = "mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3"
+image-customizer-digest = "sha256:3e7535e520cfed39561c1040f3ca2ee1ba96dd16bfd89aa643c74fde87c9e614"
 # kernel-hv rebuilds this Azure Linux 4 kernel source RPM (packaging/rpm/kernel-hv); it matches
 # the kernel in base-image.
 kernel-series = "6.18"
