@@ -62,7 +62,7 @@ A command runs as `bash /src/docker/scripts/<command>.sh [arguments]` in a throw
 | Mount | Contents |
 |---|---|
 | `/src` | The repository, read-only. Scripts read their pins from `/src/tools/versions.toml` |
-| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds, because the container is named after the checkout too and Docker refuses a second one with its name. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts |
+| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds, because the container is named after the checkout too and Docker refuses a second one with its name. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts. With `HV_CACHE_DIR` set, xtask mounts that host directory instead: CI does, so that it can save the built RPMs between runs |
 | `/out` | `<repo>/target/images`. Scripts copy only finished artifacts here |
 
 `HV_JOBS` sets the build parallelism, and xtask always passes it: the caller's `HV_JOBS`, or else every CPU in CI
