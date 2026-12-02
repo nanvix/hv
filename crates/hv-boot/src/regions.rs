@@ -121,7 +121,11 @@ pub fn sort(map: &[u8], descriptor_size: u32, n: usize, out: &mut [Region]) -> (
             return None;
         }
         let d = map::descriptor(map, descriptor_size, best);
-        out[k] = Region { start: best_first, pages: d.pages, kind: map::kind(d.memory_type) };
+        out[k] = Region {
+            start: best_first,
+            pages: d.pages,
+            kind: map::kind(d.memory_type, d.attribute),
+        };
         proof {
             proofs::lemma_written(map@, size, source, next as int, best as int);
             source = source.push(best as int);

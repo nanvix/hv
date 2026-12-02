@@ -4,9 +4,11 @@
 //! The firmware's UEFI memory map, as BootInfo carries it: checking its descriptors, and the kind
 //! of memory that each one describes.
 
+use core::mem::offset_of;
+
 use vstd::prelude::*;
 
-use hv_abi_verus::boot::{memory_descriptor, memory_type};
+use hv_abi_verus::boot::{MemoryDescriptor, memory_descriptor, memory_type};
 
 use crate::bytes;
 #[cfg(verus_only)]
@@ -25,6 +27,19 @@ verus! {
 /// firmware's descriptors may be longer.
 pub const DESCRIPTOR_FIELDS: usize = 40;
 
+/// The offset of a descriptor's `physical_start`.
+pub const PHYSICAL_START: usize = 8;
+
+/// The offset of a descriptor's `number_of_pages`.
+pub const NUMBER_OF_PAGES: usize = 24;
+
+/// The offset of a descriptor's `attribute`.
+pub const ATTRIBUTE: usize = 32;
+
+/// `EFI_MEMORY_SP`: the memory is for specific uses, such as high-bandwidth memory, and the
+/// operating system shouldn't treat it as general-purpose RAM.
+pub const MEMORY_SP: u64 = 0x4_0000;
+
 /// Memory that the firmware keeps, in the classes that Linux's e820 map tells apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmwareKind {
@@ -33,6 +48,9 @@ pub enum FirmwareKind {
     AcpiNvs,
     Unusable,
     Persistent,
+    /// Special-purpose memory (`EFI_MEMORY_SP`), which Linux keeps out of its RAM for the drivers
+    /// that claim it (e820's soft-reserved type).
+    SoftReserved,
 }
 
 /// What a range of frames holds.
@@ -55,6 +73,8 @@ pub struct Descriptor {
     pub physical_start: u64,
     /// The size, in pages.
     pub pages: u64,
+    /// The `EFI_MEMORY_*` capability and attribute bits.
+    pub attribute: u64,
 }
 
 /// Why a memory map is unusable.
@@ -166,18 +186,23 @@ pub fn descriptor(map: &[u8], descriptor_size: u32, index: usize) -> (d: Descrip
     let offset = index * descriptor_size as usize;
     Descriptor {
         memory_type: bytes::read_u32(map, offset),
-        physical_start: bytes::read_u64(map, offset + 8),
-        pages: bytes::read_u64(map, offset + 24),
+        physical_start: bytes::read_u64(map, offset + PHYSICAL_START),
+        pages: bytes::read_u64(map, offset + NUMBER_OF_PAGES),
+        attribute: bytes::read_u64(map, offset + ATTRIBUTE),
     }
 }
 
-/// The kind of memory that a descriptor of `memory_type` describes, as Linux's EFI stub
-/// classifies it for its e820 map, except that memory types it doesn't know are reserved.
-pub fn kind(memory_type: u32) -> (k: Kind)
+/// The kind of memory that a descriptor of `memory_type` with the `attribute` bits describes,
+/// as Linux's EFI stub classifies it for its e820 map (`setup_e820`, with soft reservation on),
+/// except that memory types it doesn't know are reserved, and so is unaccepted memory: the stub
+/// accepts it and makes it RAM, but hv can't accept memory, and UEFI requires that before use.
+pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
     ensures
-        k == spec::kind(memory_type),
+        k == spec::kind(memory_type, attribute),
 {
-    if memory_type == memory_type::LOADER_CODE.0 || memory_type == memory_type::LOADER_DATA.0
+    if memory_type == memory_type::CONVENTIONAL.0 && attribute & MEMORY_SP != 0 {
+        Kind::Firmware(FirmwareKind::SoftReserved)
+    } else if memory_type == memory_type::LOADER_CODE.0 || memory_type == memory_type::LOADER_DATA.0
         || memory_type == memory_type::BOOT_SERVICES_CODE.0 || memory_type
         == memory_type::BOOT_SERVICES_DATA.0 || memory_type == memory_type::CONVENTIONAL.0 {
         Kind::Ram
@@ -195,3 +220,11 @@ pub fn kind(memory_type: u32) -> (k: Kind)
 }
 
 } // verus!
+
+const _: () = {
+    assert!(size_of::<MemoryDescriptor>() == DESCRIPTOR_FIELDS);
+    assert!(offset_of!(MemoryDescriptor, memory_type) == 0);
+    assert!(offset_of!(MemoryDescriptor, physical_start) == PHYSICAL_START);
+    assert!(offset_of!(MemoryDescriptor, number_of_pages) == NUMBER_OF_PAGES);
+    assert!(offset_of!(MemoryDescriptor, attribute) == ATTRIBUTE);
+};

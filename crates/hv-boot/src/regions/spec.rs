@@ -7,7 +7,7 @@ use vstd::prelude::*;
 
 use super::Region;
 use crate::map::Descriptor;
-use crate::map::spec::{count, descriptor, kind, shaped};
+use crate::map::spec::{count, descriptor, shaped};
 
 verus! {
 
@@ -20,7 +20,7 @@ impl Region {
 
 /// The region that `d` describes.
 pub open spec fn region(d: Descriptor) -> Region {
-    Region { start: d.first() as u64, pages: d.pages, kind: kind(d.memory_type) }
+    Region { start: d.first() as u64, pages: d.pages, kind: d.kind() }
 }
 
 /// `map` is a whole number of descriptors, which are nonempty and pairwise disjoint, as in a
