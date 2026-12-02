@@ -114,22 +114,16 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         Exit::Vmcall => {
             if v.partition == ROOT {
                 let policy = pre.partitions[v.partition].policy;
-                lemma_vp_update(
-                    pre,
-                    v,
-                    Vp { regs: handled_effect(e, info, pre.vp(v).regs, policy), ..pre.vp(v) },
-                );
+                let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+                lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
             } else {
                 lemma_to_root(pre, cpu, e, info);
             }
         },
         _ => {
             let policy = pre.partitions[v.partition].policy;
-            lemma_vp_update(
-                pre,
-                v,
-                Vp { regs: handled_effect(e, info, pre.vp(v).regs, policy), ..pre.vp(v) },
-            );
+            let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+            lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
         },
     }
 }
