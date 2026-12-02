@@ -22,6 +22,9 @@ console) and `root.log` (COM2, the root's console).
 | `[kernel] package` | A bare-metal package that QEMU boots directly with `-kernel`, through its Xen PVH note, under QEMU's own firmware (SeaBIOS) instead of OVMF and an ESP. Such a scenario can't have an `[esp]` |
 | `[kernel] cmdline` | The command line that QEMU passes to that package (`-append`) |
 | `[kernel] initrd` | A bare-metal package whose flat image (as in `[esp.kernels]`) QEMU passes as the initrd (`-initrd`): the PVH start info's first module |
+| `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
+| `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line |
+| `[root] cmdline` | Arguments that hv.toml adds after the disk's command line |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
 
 A failed run prints the last lines of both serial logs.
