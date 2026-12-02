@@ -1,27 +1,40 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
-use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
+use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
-use hv_hypercall::call::spec::simple_ran;
+use hv_abi_verus::vp::call_code::{
+    CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
+    SET_VP_STATE,
+};
+use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
+use hv_spec::abi::code;
+use hv_spec::abi::decode::event::decode as decode_event;
+use hv_spec::abi::decode::policy::decode as decode_policy;
 use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
+use hv_spec::abi::decode::vp::decode as decode_vp;
 use hv_spec::abi::decode::vp::{assocs, dirty_wf, names as decode_names};
+use hv_spec::abi::decode::{Inputs, decode as abi_decode, form, generic_failure, value};
 use hv_spec::abi::decode::{le_u16, le_u32};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::register_values;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::explain::in_use;
 use hv_spec::abi::reg_value;
+use hv_spec::abi::value_valid as abi_value_valid;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::prim::Regs;
-use hv_spec::prim::{Frame, VpRef};
-use hv_spec::state::{CpuidKey, State};
+use hv_spec::prim::{CpuId, Frame, VpRef};
+use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::arithmetic::div_mod::lemma_div_denominator;
 use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
@@ -30,8 +43,9 @@ use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::{names_of, regs_of};
+use crate::partition::vp::spec::{names_of, regs_of, valid_all};
 use crate::partition::{Error, Reason};
+use crate::ports::Vps;
 use crate::ports::spec::{cpuid_of, msr_set};
 use crate::ports::vps::{CpuidEntry, MAX_VPS};
 
@@ -396,6 +410,109 @@ pub(super) proof fn lemma_register_values_step(
 {
     lemma_le_bytes_len(v as nat, 16);
     assert(after.take(16 * (k + 1)) =~= before.take(16 * k) + le_bytes(v as nat, 16));
+}
+
+/// The port's value checks, which are hv-abi's register by register, are hv-spec's for a set of
+/// registers.
+pub(super) proof fn lemma_values_valid<V: Vps>()
+    requires
+        forall|v: Vp, n: nat, value: int| #[trigger]
+            V::value_valid(v.cpuid, n, value) == abi_value_valid(v, n, value),
+    ensures
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+{
+    reveal(values_valid);
+    assert forall|vp: Vp, regs: Regs| #[trigger]
+        values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs) by {
+        assert forall|n: nat| #[trigger] regs.contains_key(n) implies V::value_valid(
+            vp.cpuid,
+            n,
+            regs[n],
+        ) == abi_value_valid(vp, n, regs[n]) by {}
+    }
+}
+
+/// The call codes of the VMCALLs that the dispatcher hands to `VpCalls`: those of classes 2 to 4
+/// but DispatchVp's, among which the generic checks found the call's.
+pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
+    requires
+        2 <= code(i.rcx) / 0x100 <= 4,
+        code(i.rcx) != value(DISPATCH_VP),
+        generic_failure(s, i) is None,
+    ensures
+        ({
+            let c = code(i.rcx);
+            ||| c == value(CREATE_VP) || c == value(DELETE_VP)
+            ||| c == value(GET_VP_REGISTERS) || c == value(SET_VP_REGISTERS)
+            ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
+            ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
+            ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
+            ||| c == value(SET_MSR_POLICY)
+        }),
+{
+    assert(form(code(i.rcx)) is Some);
+}
+
+/// A VP call of the class of `w`'s call code, which its class's decoding `hc` says ran from `s`
+/// to `post`, with status `st`, output `out`, and output page `page` of `len` bytes, ran as the
+/// whole decoding says: the generic checks, which passed in `pre`, read only the frames, which
+/// `s` has as `pre` once dispatches settle.
+pub(super) proof fn lemma_vp_ran(
+    pre: State,
+    s: State,
+    post: State,
+    cpu: CpuId,
+    w: Inputs,
+    hc: Hypercall,
+    st: Status,
+    out: Output,
+    page: Seq<u8>,
+    len: nat,
+)
+    requires
+        generic_failure(pre, w) is None,
+        runs_settle(pre, s, cpu),
+        ({
+            let class = code(w.rcx) / 0x100;
+            ||| class == 2 && hc == decode_vp(s, w)
+            ||| class == 3 && hc == decode_event(w)
+            ||| class == 4 && hc == decode_policy(w)
+        }),
+        simple_ran(s, post, hc, st, out),
+        simple_wrote(s, w, hc, st, out, page, len),
+    ensures
+        exists|i: Inputs|
+            {
+                &&& i.rcx == w.rcx && i.rdx == w.rdx && i.r8 == w.r8
+                &&& i.page == w.page
+                &&& simple_ran(s, post, #[trigger] abi_decode(s, i), st, out)
+                &&& simple_wrote(s, i, abi_decode(s, i), st, out, page, len)
+            },
+{
+    assert(s.frames == pre.frames);
+    assert forall|f: Frame|
+        hv_spec::abi::decode::root_ram(s, f) == hv_spec::abi::decode::root_ram(pre, f) by {}
+    assert(generic_failure(s, w) == generic_failure(pre, w));
+    assert(abi_decode(s, w) == hc);
+}
+
+/// The VP calls without an output page, or whose decoding fails, write no output bytes, whatever
+/// their class's decoding gives.
+pub(super) proof fn lemma_no_output(s: State, i: Inputs, st: Status, out: Output, page: Seq<u8>)
+    requires
+        ({
+            let c = code(i.rcx);
+            ||| c == value(CREATE_VP) || c == value(DELETE_VP)
+            ||| c == value(SET_VP_REGISTERS) || c == value(SET_VP_STATE)
+            ||| c == value(ASSERT_INTERRUPT) || c == value(SET_VP_CPUID)
+            ||| c == value(SET_MSR_POLICY)
+        }),
+    ensures
+        simple_wrote(s, i, decode_vp(s, i), st, out, page, 0),
+        simple_wrote(s, i, decode_event(i), st, out, page, 0),
+        simple_wrote(s, i, decode_policy(i), st, out, page, 0),
+{
 }
 
 } // verus!

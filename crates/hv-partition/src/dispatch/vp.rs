@@ -5,7 +5,7 @@
 //! hv's dispatcher hands them over (hv-hypercall's `VpCalls`). Each decodes its input page as
 //! hv-spec's decoding does, and refuses an invalid field with `INVALID_PARAMETER` before the table
 //! sees the call; the table's failures take the statuses of their reasons, as the other classes'
-//! do.
+//! do. `vp_call` picks the call by its code.
 
 #[cfg(verus_only)]
 use hv_abi_verus::event::translate_result;
@@ -13,16 +13,22 @@ use hv_abi_verus::event::{interrupt_type, translate_flags};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
-use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
 #[cfg(verus_only)]
+use hv_abi_verus::policy::call_code::SET_MSR_POLICY;
+use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
 use hv_abi_verus::{
     event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA},
-    policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
-    vp::call_code::{CREATE_VP, DELETE_VP},
+    policy::call_code::{GET_SUPPORTED_CPUID, SET_VP_CPUID},
+    vp::call_code::{
+        CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS, SET_VP_STATE,
+    },
 };
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::control;
+use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
+use hv_hypercall::vmcall::VmcallRegs;
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
@@ -609,6 +615,238 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 };
                 (status(e), 0, post, Ghost(Output::None), lin, Ghost(after))
             },
+        }
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
+    fn vp_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>)) {
+        hide(decode::decode);
+        hide(decode::vp::decode);
+        hide(decode::event::decode);
+        hide(decode::policy::decode);
+        hide(decode::generic_failure);
+        hide(simple_ran);
+        hide(simple_wrote);
+        hide(runs_settle);
+        proof {
+            V::lemma_abi();
+            proofs::lemma_values_valid::<V>();
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        if code == CREATE_VP.0 {
+            let (st, post) = self.create_vp_call(pre, input);
+            proof {
+                let hc = decode::vp::decode(pre@, w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    pre@,
+                    post@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    Output::None,
+                    output@,
+                    0,
+                );
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
+        } else if code == DELETE_VP.0 {
+            let (st, post, lin, after) = self.delete_vp_call(pre, cpu, regs.rdx, regs.r8);
+            proof {
+                let hc = decode::vp::decode(lin@, w);
+                proofs::lemma_no_output(lin@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    lin@,
+                    after@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    Output::None,
+                    output@,
+                    0,
+                );
+            }
+            (st, 0, post, Ghost(Output::None), lin, after)
+        } else if code == GET_VP_REGISTERS.0 {
+            let r = self.get_vp_registers_call(pre, cpu, input, output);
+            proof {
+                let w = Inputs { registers: r.6@, ..w };
+                let hc = decode::vp::decode(r.4@, w);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    r.4@,
+                    r.5@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    r.0,
+                    r.3@,
+                    output@,
+                    r.1 as nat,
+                );
+            }
+            (r.0, r.1, r.2, r.3, r.4, r.5)
+        } else if code == SET_VP_REGISTERS.0 {
+            let r = self.set_vp_registers_call(pre, cpu, input);
+            proof {
+                let w = Inputs { registers: r.6@, ..w };
+                let hc = decode::vp::decode(r.4@, w);
+                proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
+                proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
+            }
+            (r.0, r.1, r.2, r.3, r.4, r.5)
+        } else if code == GET_VP_STATE.0 {
+            let r = self.get_vp_state_call(pre, cpu, input, output);
+            proof {
+                let w = Inputs { registers: r.6@, state: r.7@, ..w };
+                let hc = decode::vp::decode(r.4@, w);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    r.4@,
+                    r.5@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    r.0,
+                    r.3@,
+                    output@,
+                    r.1 as nat,
+                );
+            }
+            (r.0, r.1, r.2, r.3, r.4, r.5)
+        } else if code == SET_VP_STATE.0 {
+            let r = self.set_vp_state_call(pre, cpu, input);
+            proof {
+                let w = Inputs { registers: r.6@, state: r.7@, ..w };
+                let hc = decode::vp::decode(r.4@, w);
+                proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
+                proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
+            }
+            (r.0, r.1, r.2, r.3, r.4, r.5)
+        } else if code == TRANSLATE_GVA.0 {
+            let r = self.translate_gva_call(pre, cpu, input, output);
+            proof {
+                let hc = decode::event::decode(w);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    r.4@,
+                    r.5@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    r.0,
+                    r.3@,
+                    output@,
+                    r.1 as nat,
+                );
+            }
+            r
+        } else if code == ASSERT_INTERRUPT.0 {
+            let (st, post) = self.assert_interrupt_call(pre, input);
+            proof {
+                let hc = decode::event::decode(w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    pre@,
+                    post@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    Output::None,
+                    output@,
+                    0,
+                );
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
+        } else if code == GET_SUPPORTED_CPUID.0 {
+            let (st, len, out) = self.supported_cpuid_call(pre, input, output);
+            proof {
+                let hc = decode::policy::decode(w);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    pre@,
+                    pre@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    out@,
+                    output@,
+                    len as nat,
+                );
+            }
+            (st, len, pre, out, pre, pre)
+        } else if code == SET_VP_CPUID.0 {
+            let (st, post) = self.cpuid_call(pre, input);
+            proof {
+                let hc = decode::policy::decode(w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    pre@,
+                    post@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    Output::None,
+                    output@,
+                    0,
+                );
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
+        } else {
+            let (st, post) = self.msr_policy_call(pre, input);
+            proof {
+                let hc = decode::policy::decode(w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(
+                    pre@,
+                    pre@,
+                    post@,
+                    cpu as nat,
+                    w,
+                    hc,
+                    st,
+                    Output::None,
+                    output@,
+                    0,
+                );
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
         }
     }
 }

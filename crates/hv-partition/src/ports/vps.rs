@@ -22,6 +22,16 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::supported_cpuid;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::cpuid_allowed;
+#[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
@@ -123,6 +133,21 @@ pub trait Vps: Sized {
     spec fn value_valid(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, name: nat, value: int) -> bool;
 
     spec fn wf(&self) -> bool;
+
+    /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
+    /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
+    /// that hv accepts and can virtualize are hv-abi's.
+    proof fn lemma_abi()
+        ensures
+            forall|n: nat| known_register(n) ==> #[trigger] Self::known(n),
+            forall|n: nat| #[trigger] Self::reset_value(n) == abi::reset_value(n),
+            forall|v: Vp, n: nat, value: int| #[trigger]
+                Self::value_valid(v.cpuid, n, value) == abi::value_valid(v, n, value),
+            Self::handleable() == handleable_msrs(),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                Self::cpuid_allowed(key, result) == cpuid_allowed(key, result),
+            forall|q: (nat, nat)| #[trigger] Self::supported(q) == supported_cpuid(q),
+    ;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
     fn open(&mut self, p: u16)

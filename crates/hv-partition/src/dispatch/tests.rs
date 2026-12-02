@@ -1,12 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX};
 use hv_abi_verus::register::register_name;
+use hv_abi_verus::vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, SET_VP_REGISTERS};
+use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::Page;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
@@ -507,6 +512,73 @@ fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first()
         t.set_vp_registers_call(pre(), ME, &page).0,
         code::INVALID_VP_STATE
     );
+}
+
+/// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
+fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
+    let fast = if fast { 1 << 16 } else { 0 };
+    VmcallRegs {
+        rcx: u64::from(code) | fast,
+        rdx,
+        r8,
+        ss_attributes: 0,
+    }
+}
+
+#[test]
+fn vp_calls_reach_their_adapters_by_call_code() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let mut out = [0xff; PAGE_SIZE];
+    let mut call = |t: &mut Table, regs: VmcallRegs, input: &Page| {
+        let (st, length, ..) = t.vp_call(pre(), ME, regs, input, &mut out);
+        (st, length)
+    };
+    let none = [0; PAGE_SIZE];
+    let ok = (code::SUCCESS, 0);
+    let page = msr_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_MSR_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    let page = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(call(&mut t, vmcall(CREATE_VP.0, false, 0, 0), &page), ok);
+    let page = vp_cpuid(1, 0, 1, &[(HIDDEN_LEAF, 0, 0, 0, 0)]);
+    let refused = (code::CPUID_FEATURE_VALIDATION_ERROR, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_CPUID.0, false, 0, 0), &page),
+        refused
+    );
+    let page = interrupt(1, 0, NMI.0, 0, 0);
+    assert_eq!(
+        call(&mut t, vmcall(ASSERT_INTERRUPT.0, false, 0, 0), &page),
+        ok
+    );
+    let rip = register_name::RIP.0;
+    let page = set_registers(1, 0, 1, &[(rip, 0x1000, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_REGISTERS.0, false, 0, 0), &page),
+        ok
+    );
+    let page = get_registers(1, 0, 1, &[rip]);
+    let read = (code::SUCCESS, 16);
+    assert_eq!(
+        call(&mut t, vmcall(GET_VP_REGISTERS.0, false, 0, 0), &page),
+        read
+    );
+    let page = translate(1, 0, 0, 0, 5);
+    assert_eq!(
+        call(&mut t, vmcall(TRANSLATE_GVA.0, false, 0, 0), &page),
+        read
+    );
+    let page = supported(1, 0, &[(7, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(GET_SUPPORTED_CPUID.0, false, 0, 0), &page),
+        read
+    );
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), ok);
+    let gone = (code::INVALID_VP_INDEX, 0);
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), gone);
 }
 
 #[test]
