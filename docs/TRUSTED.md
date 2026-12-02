@@ -14,7 +14,25 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
-  change under "Trusted base" in its description, and the owner approves it explicitly.
+  change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
+  approvals on 2026-12-02:
+  - **Routine additions** are approved explicitly by the orchestrator:
+    - assembly entry and exit paths, and trampolines;
+    - thin hardware-access wrappers: MSRs, port I/O, control registers, VMX and SVM instructions, atomic
+      physical-memory loads and stores, and MMIO;
+    - hv's unverified wiring that only connects verified components;
+    - boot glue and the linker layout;
+    - external type specifications that make plain-data types usable in verified code, such as `hv-abi-verus`'s
+      `Ex*` types;
+    - test-only items.
+  - **Novel additions** go to the owner:
+    - new axioms, or `assume_specification` on library functions;
+    - new or changed hardware models (`hv-hwspec`);
+    - widening an existing entry's trust;
+    - trusted code that itself makes a security decision.
+  - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
+    orchestrator (2026-12-02)".
+  - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
 
 ## Entry format
@@ -57,7 +75,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
 | hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP moves onto hv's page tables, loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
-| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation and region sort the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
+| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation and region sort the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, if they lie within it, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
 | hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; frames taken from the pool; and the addresses through which hv reaches physical memory: the entry page tables' identity map, then hv's direct map | Review; hv-boot's proofs and tests of the bump allocator; every scenario boots through it |
 | hv's page-table glue | `hv/src/paging.rs` | Describes hv's address space to hv-paging's verified builder: the image's parts from the linker script, the boot pool and the framebuffer at their identity addresses, and RAM and the ACPI tables, without the image, in the direct map, with frames from the boot pool; then moves the processor onto the tables with the protections that their entries assume (IA32_PAT, EFER.NXE, CR0.WP, CR4.SMEP, SMAP, and PGE) | hv-paging's proofs that the tables map exactly the layout, with W^X, NX, and supervisor-only mappings; every scenario runs on them, and the page-fault scenario shows the protections in CR0 and CR4 |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |

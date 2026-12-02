@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::spec::{kept, tail};
+use super::spec::{kept, oldest, tail};
 use super::{CAPACITY, LogRing};
 
 verus! {
@@ -72,6 +72,35 @@ pub(super) proof fn lemma_write_byte(
     lemma_append(before, after, data[i]);
     lemma_tail_push(prefix + data.take(i), data[i]);
     assert(prefix + data.take(i + 1) =~= (prefix + data.take(i)).push(data[i]));
+}
+
+/// One step of `read`: copying the byte at the next stream position to `out[at + i]` turns the
+/// first `i` bytes read into the first `i + 1`.
+pub(super) proof fn lemma_read_byte(
+    ring: LogRing,
+    before: Seq<u8>,
+    after: Seq<u8>,
+    out: Seq<u8>,
+    at: int,
+    skip: int,
+    i: int,
+)
+    requires
+        0 <= at,
+        0 <= skip,
+        0 <= i,
+        at + i < out.len(),
+        skip + i < ring@.len(),
+        before == out.take(at) + ring@.subrange(skip, skip + i) + out.skip(at + i),
+        after == before.update(
+            at + i,
+            ring.bytes@[(oldest(ring.written) + skip + i) % (CAPACITY as int)],
+        ),
+    ensures
+        after == out.take(at) + ring@.subrange(skip, skip + i + 1) + out.skip(at + i + 1),
+{
+    let expected = out.take(at) + ring@.subrange(skip, skip + i + 1) + out.skip(at + i + 1);
+    assert(after =~= expected);
 }
 
 } // verus!
