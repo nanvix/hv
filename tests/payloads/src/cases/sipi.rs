@@ -56,10 +56,6 @@ pub fn run(h: &mut Harness) {
     let bsp = apic::id();
     let cpus = Cpus::new(madt);
     let aps = cpus.ids().iter().filter(|&&id| id != bsp).take(smp::APS);
-    if aps.clone().next().is_none() {
-        h.skip("INIT and SIPI", "the MADT lists no AP");
-        return;
-    }
     // An AP that didn't finish the smp case may still enter its trampoline, which the pages below
     // take over.
     let count = aps.clone().count();
@@ -76,6 +72,11 @@ pub fn run(h: &mut Harness) {
         );
         return;
     };
+    // Without an AP, the IDs that the MADT doesn't list still get INIT-SIPI-SIPI: under hv, on a
+    // single core of two threads, one is the sibling that hv parks.
+    if count == 0 {
+        h.skip("INIT and SIPI on the APs", "the MADT lists no AP");
+    }
     for (index, &id) in aps.enumerate() {
         if !probe(h, index, id, &first, &second) {
             h.skip(

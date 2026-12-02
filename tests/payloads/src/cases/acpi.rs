@@ -8,6 +8,7 @@
 //! CPUs, without the SMT siblings that hv parks, and CPUID's topology leaves count the same CPUs.
 
 use crate::acpi::{self, Acpi, Cpus};
+use crate::cmdline::Env;
 use crate::harness::Harness;
 use crate::{time, x86};
 
@@ -17,7 +18,6 @@ use crate::{time, x86};
 /// domains. CPUID.1FH, where it's valid, lists the same way levels that may include more types.
 const LEAF_TOPOLOGY: u32 = 0xb;
 const LEAF_TOPOLOGY_V2: u32 = 0x1f;
-const TOPOLOGY: &str = "CPUID's topology leaves count the CPUs that the MADT lists, at each level";
 
 pub fn run(h: &mut Harness) {
     let given = h.boot().rsdp;
@@ -43,7 +43,7 @@ pub fn run(h: &mut Harness) {
     match cpus.filter(Cpus::complete) {
         Some(cpus) => check_topology(h, cpus.ids(), id),
         None => h.skip(
-            TOPOLOGY,
+            topology(h.env()),
             "there's no MADT, or the payload keeps only part of it",
         ),
     }
@@ -54,16 +54,16 @@ pub fn run(h: &mut Harness) {
 
 /// Checks that each level of leaf 0BH, and of leaf 1FH where it's valid, counts the CPUs in `ids`
 /// that share this CPU's domain at that level: those whose x2APIC IDs agree with this CPU's, `id`,
-/// above the level's shift. Under hv, the SMT siblings that it parks are in neither (the CPUID
-/// section of docs/architecture/root-partition.md).
+/// above the level's shift. Under hv, the counts are exact, and the SMT siblings that it parks are
+/// in neither (the CPUID section of docs/architecture/root-partition.md).
 fn check_topology(h: &mut Harness, ids: &[u32], id: u32) {
-    let max = x86::cpuid(0, 0).eax;
+    let (env, max) = (h.env(), x86::cpuid(0, 0).eax);
     let mut leaves = [LEAF_TOPOLOGY, LEAF_TOPOLOGY_V2]
         .into_iter()
         .filter(|&leaf| max >= leaf && x86::cpuid(leaf, 0).ebx & 0xffff != 0)
         .peekable();
     if leaves.peek().is_none() {
-        h.skip(TOPOLOGY, "CPUID enumerates no topology leaf");
+        h.skip(topology(env), "CPUID enumerates no topology leaf");
         return;
     }
     let counted = leaves
@@ -75,9 +75,24 @@ fn check_topology(h: &mut Harness, ids: &[u32], id: u32) {
         .all(|level| {
             let shift = level.eax & 0x1f;
             let peers = ids.iter().filter(|&&other| other >> shift == id >> shift);
-            level.ebx & 0xffff == peers.count() as u32
+            let (count, peers) = (level.ebx & 0xffff, peers.count() as u32);
+            match env {
+                Env::Hv => count == peers,
+                Env::Native => count >= peers,
+            }
         });
-    h.check(TOPOLOGY, counted);
+    h.check(topology(env), counted);
+}
+
+/// The topology check in `env`. Natively, the counts only have to cover the MADT's CPUs: a count
+/// may include processors that the firmware doesn't enable (SDM Vol. 2A, CPUID, leaf 0BH).
+fn topology(env: Env) -> &'static str {
+    match env {
+        Env::Hv => "CPUID's topology leaves count the CPUs that the MADT lists, at each level",
+        Env::Native => {
+            "CPUID's topology leaves count at least the CPUs that the MADT lists, at each level"
+        }
+    }
 }
 
 /// This CPU's initial x2APIC ID: CPUID.0BH:EDX if leaf 0BH enumerates the topology, and else its
