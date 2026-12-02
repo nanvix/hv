@@ -69,7 +69,8 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
 - **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
   backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
   Children never get the user-wait instructions: hv doesn't switch the register whose time limit ends their waits
-  and shows in their result (IA32_UMWAIT_CONTROL).
+  and shows in their result (IA32_UMWAIT_CONTROL). A child's XSAVES and XRSTORS reach only its own state
+  components: hv switches IA32_XSS, which VM transitions don't, at every world switch.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
