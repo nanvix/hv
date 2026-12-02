@@ -27,6 +27,19 @@ const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1 << 0;
 /// The most processors that the payload keeps.
 const CPUS_MAX: usize = 64;
+/// The FADT's DSDT and, from ACPI 2.0, X_DSDT fields.
+const FADT_DSDT: usize = 40;
+const FADT_X_DSDT: usize = 140;
+/// The AML that a sleep state's package uses (ACPI 6.5, section 20.2): NameOp, the root prefix,
+/// PackageOp, and the constants ZeroOp, OneOp, and BytePrefix.
+const NAME_OP: u8 = 0x08;
+const ROOT_PREFIX: u8 = b'\\';
+const PACKAGE_OP: u8 = 0x12;
+const ZERO_OP: u8 = 0x00;
+const ONE_OP: u8 = 0x01;
+const BYTE_PREFIX: u8 = 0x0a;
+/// The largest sleep type, which the 3-bit SLP_TYP field holds.
+const SLEEP_TYPE_MAX: u8 = 7;
 
 /// The RSDP: `given`, the loader's, or else the one in the BIOS areas where the ACPI specification
 /// puts it on PC-compatible systems: the EBDA's first KiB, and 0xE0000 to 0xFFFFF. QEMU's PVH
@@ -113,20 +126,89 @@ impl Acpi {
             .flatten()
             .find(|table| &table[..4] == signature)
     }
+
+    /// The DSDT that the FADT points at: X_DSDT, or DSDT where X_DSDT is 0 or absent.
+    pub fn dsdt(&self) -> Option<&'static [u8]> {
+        let fadt = self.find(b"FACP")?;
+        let extended = fadt.get(FADT_X_DSDT..FADT_X_DSDT + 8).map_or(0, le);
+        let address = match extended {
+            0 => le(fadt.get(FADT_DSDT..FADT_DSDT + 4)?),
+            address => address,
+        };
+        // SAFETY: the FADT points at the DSDT, in RAM.
+        unsafe { table(address) }.filter(|dsdt| &dsdt[..4] == b"DSDT")
+    }
 }
 
-/// The x2APIC IDs of the processors that the MADT lists as enabled, in its order.
+/// The PM1a sleep type of the sleep state `state`, `_S3_` for one, in `dsdt`'s AML: the first
+/// element of the package in its first `Name (state, Package (n) { a, b, ... })`, if that element
+/// is a constant that fits SLP_TYP. Firmware defines sleep states in this form, so the payload
+/// scans for it, as hv-acpi does for \_S5_, where an AML interpreter would evaluate the name.
+pub fn sleep_type(dsdt: &[u8], state: &[u8; 4]) -> Option<u8> {
+    let aml = dsdt.get(HEADER_SIZE..)?;
+    let named =
+        |at: usize| aml[..at].ends_with(&[NAME_OP]) || aml[..at].ends_with(&[NAME_OP, ROOT_PREFIX]);
+    let at = (1..aml.len()).find(|&at| aml[at..].starts_with(state) && named(at))?;
+    if aml.get(at + 4) != Some(&PACKAGE_OP) {
+        return None;
+    }
+    // NumElements, then the elements, all inside the package.
+    let (&count, elements) = package(aml, at + 5)?.split_first()?;
+    let value = match elements {
+        _ if count == 0 => return None,
+        [ZERO_OP, ..] => 0,
+        [ONE_OP, ..] => 1,
+        [BYTE_PREFIX, value, ..] => *value,
+        _ => return None,
+    };
+    (value <= SLEEP_TYPE_MAX).then_some(value)
+}
+
+/// The rest of the package whose PkgLength starts at `aml[start]`, past the PkgLength, which counts
+/// itself too (ACPI 6.5, section 20.2.4). Bits 7:6 of its lead byte count the bytes that follow
+/// it. Without any, bits 5:0 are the length; else bits 3:0 are its low nibble, and the bytes that
+/// follow, least significant first, the rest.
+fn package(aml: &[u8], start: usize) -> Option<&[u8]> {
+    let lead = *aml.get(start)?;
+    let follow = usize::from(lead >> 6);
+    let rest = aml.get(start + 1..start + 1 + follow)?;
+    let length = match follow {
+        0 => usize::from(lead & 0x3f),
+        _ => {
+            let high = rest
+                .iter()
+                .rev()
+                .fold(0, |high, &byte| high << 8 | usize::from(byte));
+            high << 4 | usize::from(lead & 0xf)
+        }
+    };
+    aml.get(start + 1 + follow..start.checked_add(length)?)
+}
+
+/// The x2APIC IDs of the processors that the MADT lists, in its order.
 pub struct Cpus {
     ids: [u32; CPUS_MAX],
     len: usize,
+    complete: bool,
 }
 
 impl Cpus {
-    /// The processors in `madt`, up to [`CPUS_MAX`].
+    /// The processors that `madt` lists as enabled, up to [`CPUS_MAX`].
     pub fn new(madt: &[u8]) -> Self {
+        Self::with_flags(madt, ENABLED)
+    }
+
+    /// Every processor that `madt` lists, enabled or not, up to [`CPUS_MAX`].
+    pub fn listed(madt: &[u8]) -> Self {
+        Self::with_flags(madt, 0)
+    }
+
+    /// The processors in `madt` whose entries have every flag in `flags`.
+    fn with_flags(madt: &[u8], flags: u32) -> Self {
         let mut cpus = Self {
             ids: [0; CPUS_MAX],
             len: 0,
+            complete: true,
         };
         let mut rest = madt.get(MADT_ENTRIES..).unwrap_or_default();
         while let [kind, length, ..] = *rest {
@@ -135,16 +217,21 @@ impl Cpus {
             };
             let id = match (kind, entry.len()) {
                 (LOCAL_APIC, 8) => {
-                    (le(&entry[4..8]) as u32 & ENABLED != 0).then(|| entry[3].into())
+                    (le(&entry[4..8]) as u32 & flags == flags).then(|| entry[3].into())
                 }
                 (LOCAL_X2APIC, 16) => {
-                    (le(&entry[8..12]) as u32 & ENABLED != 0).then(|| le(&entry[4..8]) as u32)
+                    (le(&entry[8..12]) as u32 & flags == flags).then(|| le(&entry[4..8]) as u32)
                 }
                 _ => None,
             };
-            if let (Some(id), Some(slot)) = (id, cpus.ids.get_mut(cpus.len)) {
-                *slot = id;
-                cpus.len += 1;
+            if let Some(id) = id {
+                match cpus.ids.get_mut(cpus.len) {
+                    Some(slot) => {
+                        *slot = id;
+                        cpus.len += 1;
+                    }
+                    None => cpus.complete = false,
+                }
             }
             rest = &rest[entry.len()..];
         }
@@ -153,6 +240,11 @@ impl Cpus {
 
     pub fn ids(&self) -> &[u32] {
         &self.ids[..self.len]
+    }
+
+    /// Whether these are all the processors, none past [`CPUS_MAX`] left out.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 }
 
