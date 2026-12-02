@@ -237,3 +237,16 @@ fn rejects_an_identity_map_that_doesnt_cover_ram() {
     boot.entry.identity_end = 0x1_4000_0000;
     assert!(check(&boot, &map, &cmdline).is_ok());
 }
+
+#[test]
+fn rejects_an_identity_map_past_the_lower_half() {
+    let (mut boot, map, cmdline) = platform();
+    // A framebuffer at a noncanonical address, which an identity map past the lower half claims.
+    boot.framebuffer.memory.base = 0x8000_0000_0000;
+    boot.entry.identity_end = 0x8000_0040_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.entry.identity_end = 0x8000_0000_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.framebuffer.memory.base = 0x7fff_ffc0_0000;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}

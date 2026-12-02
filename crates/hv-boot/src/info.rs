@@ -31,6 +31,10 @@ pub const LOW_MEMORY_END: u64 = 0x10_0000;
 /// The least that the entry identity map covers: 4 GiB.
 pub const IDENTITY_MIN: u64 = 0x1_0000_0000;
 
+/// The end of the lower half of 4-level paging's address space, the most that the entry identity
+/// map can cover: higher addresses aren't canonical.
+pub const LOWER_HALF_END: u64 = 1 << 47;
+
 /// The page size of the entry identity map.
 pub const LARGE_PAGE: u64 = 0x20_0000;
 
@@ -468,8 +472,8 @@ fn contiguous(mask: u32) -> (r: bool)
     mask != 0 && (mask | mask.wrapping_sub(1)).wrapping_add(1) & mask == 0
 }
 
-/// Whether the entry identity map is 2 MiB-aligned and covers 4 GiB, every RAM descriptor of the
-/// map's `n`, and the framebuffer.
+/// Whether the entry identity map is 2 MiB-aligned, stays in the lower half, and covers 4 GiB,
+/// every RAM descriptor of the map's `n`, and the framebuffer.
 fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
     requires
         shaped(map@, size as nat),
@@ -479,6 +483,9 @@ fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
 {
     let end = boot.entry.identity_end;
     if !end.is_multiple_of(LARGE_PAGE) || end < IDENTITY_MIN {
+        return false;
+    }
+    if end > LOWER_HALF_END {
         return false;
     }
     let fb = boot.framebuffer.memory;
