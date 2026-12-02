@@ -45,6 +45,8 @@ pub enum Unusable {
     Blocked(Blocked),
     /// VMXON failed.
     Vmxon(VmFail),
+    /// INVEPT failed right after VMXON, so the processor left VMX operation again.
+    Invept(VmFail),
 }
 
 /// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
@@ -191,6 +193,116 @@ pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
         Ok(()) => Ok(()),
         Err(failed) => Err(Unusable::Vmxon(failed)),
     }
+}
+
+/// A 4-KByte region in hv's memory that starts with the VMCS revision identifier: a VMXON region
+/// or a VMCS region (§26.2, §26.11.5).
+#[repr(C, align(4096))]
+pub struct Region(pub [u32; 1024]);
+
+/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to.
+pub struct Cpu {
+    caps: Caps,
+    vmxon: u64,
+    index: u32,
+    host: VmcsHost,
+    host_sysenter_cs: u32,
+}
+
+impl Cpu {
+    /// The processor's VMX capabilities.
+    pub fn caps(&self) -> &Caps {
+        &self.caps
+    }
+
+    /// The physical address of the processor's VMXON region.
+    pub fn vmxon(&self) -> u64 {
+        self.vmxon
+    }
+
+    /// hv's index of the processor.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// The host state that the processor's VMCSs return to, and its IA32_SYSENTER_CS.
+    pub fn host(&self) -> (VmcsHost, u32) {
+        (copy_host(&self.host), self.host_sysenter_cs)
+    }
+
+    /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
+    /// it changes CR3 or its descriptor tables.
+    pub fn rehost(&mut self, tables: &HostTables) {
+        self.host = host_state(tables);
+        self.host_sysenter_cs = host_sysenter_cs();
+    }
+}
+
+/// A copy of host state `h`.
+pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
+    ensures
+        r == *h,
+{
+    VmcsHost {
+        cr0: h.cr0,
+        cr3: h.cr3,
+        cr4: h.cr4,
+        rip: h.rip,
+        cs: h.cs,
+        ss: h.ss,
+        ds: h.ds,
+        es: h.es,
+        fs: h.fs,
+        gs: h.gs,
+        tr: h.tr,
+        fs_base: h.fs_base,
+        gs_base: h.gs_base,
+        tr_base: h.tr_base,
+        gdtr_base: h.gdtr_base,
+        idtr_base: h.idtr_base,
+        sysenter_esp: h.sysenter_esp,
+        sysenter_eip: h.sysenter_eip,
+        pat: h.pat,
+        efer: h.efer,
+    }
+}
+
+/// Enters VMX root operation on this processor, hv's CPU `index`: readies it (`prepare`), stamps
+/// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
+/// with it, and then drops every translation that the processor caches from EPT. It takes the
+/// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
+/// VMX operation, and the error says why.
+///
+/// # Safety
+///
+/// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
+/// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
+/// of `region`, which nothing else uses while the processor is in VMX operation.
+pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> Result<
+    Cpu,
+    Unusable,
+> {
+    let caps = prepare()?;
+    region.0[0] = caps.revision();
+    // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
+    // guarantees that it's hv's.
+    unsafe { enable(pa)? };
+    // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
+    // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
+    if let Err(failed) = vmx::invept(vmx::InveptType::AllContext, 0) {
+        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+        let _ = unsafe { vmx::vmxoff() };
+        return Err(Unusable::Invept(failed));
+    }
+    Ok(
+        Cpu {
+            caps,
+            vmxon: pa,
+            index,
+            host: host_state(tables),
+            host_sysenter_cs: host_sysenter_cs(),
+        },
+    )
 }
 
 /// This processor's host state for a VMCS: its control registers, the tables in `tables`, the MSRs
