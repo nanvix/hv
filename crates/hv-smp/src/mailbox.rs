@@ -26,9 +26,10 @@
 //! same CPU can't take or ack a round under it: `begin` refuses, and records the refusal. The
 //! running service serves the NMI's request instead, provided that it takes rounds until one comes
 //! back empty, and serves again while `has_pending` says so after `end`. A refusal counts as
-//! pending until a round starts, because a request waits for a round that starts after it noted
-//! the latest number, and a round of the running service may have taken its kinds before that: its
-//! sender's kick, which comes after the note, then gets a round that starts after the refusal.
+//! pending until the next round begins, because a request waits for a round that starts after it
+//! noted the latest number, and a round of the running service may have taken its kinds before
+//! that: its sender's kick, which comes after the note, then gets a round that begins after the
+//! refusal.
 //!
 //! Round numbers are 64-bit, and only the service advances them, so they never wrap: once
 //! 2^64 - 1 rounds have started, which takes centuries even at a billion rounds a second, rounds
@@ -63,7 +64,7 @@ struct_with_invariants! {
         started: AtomicU64<_, MailboxProtocol::started, _>,
         acked: AtomicU64<_, (MailboxProtocol::acked, MailboxProtocol::done_ids), _>,
         busy: AtomicBool<_, Option<Serving>, _>,
-        /// Whether `begin` refused a service since the latest round started.
+        /// Whether `begin` refused a service since the latest round began.
         refused: AtomicBool<_, (), _>,
         // Only ghost code reads it, and plain builds erase ghost code.
         #[allow(dead_code)]
@@ -199,7 +200,7 @@ impl Mailbox {
     }
 
     /// Whether a request may wait for a round: some kinds are pending, or `begin` refused a
-    /// service since the latest round started.
+    /// service since the latest round began.
     pub fn has_pending(&self) -> bool {
         proof {
             use_type_invariant(self);
@@ -303,7 +304,8 @@ impl<'a> Service<'a> {
         let mailbox = self.mailbox;
         let tracked (mut serving, mut round, mut round_ids) = self.tokens.get();
         let mut number = self.started;
-        // The round starts after this, so it serves what a refusal before it stood for.
+        // The round begins after this, so it serves what an earlier refusal stood for. A refusal
+        // that comes after it stays, and costs one more round.
         atomic_with_ghost!(&mailbox.refused => store(false); ghost g => {});
         // The round starts before it takes the pending kinds, so it takes the kinds of every
         // request that noted an earlier number.

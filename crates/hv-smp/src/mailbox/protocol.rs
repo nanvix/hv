@@ -156,22 +156,22 @@ tokenized_state_machine! {
             &&& self.round is None ==> self.round_ids.is_empty()
         }
 
-        /// Every identity is older than `next_id`.
+        /// Every request's identity is older than `next_id`.
         #[invariant]
         pub fn identities(&self) -> bool {
-            &&& forall|id: nat| #[trigger] self.requests.dom().contains(id) ==> id < self.next_id
-            &&& forall|id: nat| #[trigger] self.pending_ids.contains(id) ==> id < self.next_id
-            &&& forall|id: nat| #[trigger] self.round_ids.contains(id) ==> id < self.next_id
-            &&& forall|id: nat| #[trigger] self.done_ids.contains(id) ==> id < self.next_id
+            forall|id: nat| #[trigger] self.requests.dom().contains(id) ==> id < self.next_id
         }
 
         /// Each request's kinds are in one place: pending, in the round in progress, or taken by a
-        /// finished round.
+        /// finished round. Only requests are in these places.
         #[invariant]
         pub fn placed(&self) -> bool {
             &&& forall|id: nat| #[trigger]
                 self.requests.dom().contains(id) ==> self.pending_ids.contains(id)
                     || self.round_ids.contains(id) || self.done_ids.contains(id)
+            &&& self.pending_ids.subset_of(self.requests.dom())
+            &&& self.round_ids.subset_of(self.requests.dom())
+            &&& self.done_ids.subset_of(self.requests.dom())
             &&& self.pending_ids.disjoint(self.round_ids)
             &&& self.pending_ids.disjoint(self.done_ids)
             &&& self.round_ids.disjoint(self.done_ids)
