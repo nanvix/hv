@@ -43,6 +43,7 @@ drivers.
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
 | hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios |
 | hv's NMI entry, `hv_nmi_entry` | `hv/src/nmi.rs` | Assembly: saves the registers that a call may clobber, calls the NMI handler, restores them, and returns with `iretq` | Review against SDM Vol. 3A §7.14.2 and the System V ABI; boot-smoke's kick round trip |
+| hv's AP trampoline, `hv_ap_trampoline` | `hv/src/trampoline.rs` | Assembly that the bootstrap processor copies below 1 MiB with its parameters: takes an AP from real mode through protected mode into 64-bit mode, with a temporary GDT and the bootstrap processor's CR0, CR3, CR4, and IA32_EFER, then calls the AP's entry on the AP's stack | Review against SDM Vol. 3A §9.4.4 and §10.8.5; smp-smoke starts seven APs through it |
 
 ### hv wiring
 
@@ -53,6 +54,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 |---|---|---|---|
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
+| hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
@@ -62,7 +64,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's per-CPU data | `hv/src/percpu.rs` | Lists the CPUs: the bootstrap processor, then the MADT's other enabled processors, with the first thread of each core (by CPUID leaf 0x0B's SMT shift) as a root vCPU and the other threads as SMT siblings. Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it; QEMU with `-smp 8,cores=4,threads=2` lists 8 CPUs, 4 of them SMT siblings |
 | hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request, kicks the target with NMIs until it acks, and serves the CPU's own mailbox, one service at a time, until a round comes back empty | boot-smoke's kick round trip |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
-| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name; `hv_smp::tsc` does the arithmetic | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
+| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
 
 ### Instruction wrappers
 

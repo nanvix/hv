@@ -4,6 +4,7 @@
 #![no_main]
 
 mod acpi;
+mod ap;
 mod apic;
 mod entry;
 mod exception;
@@ -14,6 +15,7 @@ mod nmi;
 mod percpu;
 mod smp;
 mod stop;
+mod trampoline;
 mod tsc;
 
 use core::panic::PanicInfo;
@@ -26,13 +28,14 @@ use hv_intrinsics::cr;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
+use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, lists
-/// the CPUs, checks that NMI kicks reach the online ones, and then stops.
+/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, starts
+/// the other CPUs, checks that NMI kicks reach every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
@@ -44,7 +47,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-    // SAFETY: hv's IDT handles #MC.
+    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
     unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
@@ -109,6 +112,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
     cpu.online.store(true, Ordering::Release);
+    start_aps(&boot);
     for cpu in cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)) {
         smp::send(cpu, smp::kind::PING);
         info!(
@@ -117,6 +121,31 @@ extern "C" fn main(boot_info: u64) -> ! {
         );
     }
     stop::done()
+}
+
+/// Starts the APs through the trampoline, and logs which ones came online.
+fn start_aps(boot: &BootInfo) {
+    let page = boot.hv.ap_trampoline;
+    // SAFETY: only this code uses the trampoline's page, and the entry page tables stay in place.
+    let trampoline = match unsafe { Trampoline::install(page, boot.entry.identity_end) } {
+        Ok(trampoline) => trampoline,
+        Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+    };
+    // SAFETY: the CPUs are listed, and this processor is set up.
+    unsafe { ap::start(&trampoline) };
+    let cpus = percpu::cpus();
+    let mut online = 0;
+    for cpu in cpus {
+        if cpu.online.load(Ordering::Acquire) {
+            online += 1;
+        } else {
+            error!(
+                "CPU {} (x2APIC ID {}) didn't come online",
+                cpu.index, cpu.apic_id
+            );
+        }
+    }
+    info!("{online} of {} CPUs online", cpus.len());
 }
 
 /// Logs what `boot` describes.

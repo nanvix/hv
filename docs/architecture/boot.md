@@ -123,6 +123,29 @@ live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
+## Starting hv's CPUs
+
+The bootstrap processor lists the CPUs from the MADT: itself first, then the other enabled processors that run root
+vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
+0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
+sibling. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. For now, hv runs on at most 64
+CPUs.
+
+hv then starts each AP in turn, following the SDM's MP initialization sequence: INIT, 10 ms, a start-up IPI,
+200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that hvloader reserved for the
+trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR3, CR4, and EFER, and the AP's
+stack and entry point. The trampoline goes from real mode through protected mode into 64-bit mode, on the bootstrap
+processor's page tables, which identity-map the page. It loads CR3 in 32-bit mode, so those tables must lie below
+4 GiB.
+
+The AP then:
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- switches its local APIC to x2APIC mode;
+- marks itself online.
+
+An AP that isn't online within a second gets INIT again, which stops it before the next AP reuses the page. hv
+logs it and goes on. Every AP, siblings included, then parks in hv, where NMI kicks reach it.
+
 ## Root construction
 
 Before the first root VM entry, hv builds:
