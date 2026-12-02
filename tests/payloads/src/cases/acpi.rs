@@ -10,7 +10,8 @@ use crate::acpi::{self, Acpi, Cpus};
 use crate::harness::Harness;
 use crate::{time, x86};
 
-/// CPUID.0BH:EDX: this CPU's x2APIC ID.
+/// CPUID.0BH: the topology, with this CPU's x2APIC ID in EDX, and a level's logical processors in
+/// EBX[15:0], which a valid subleaf 0 has.
 const LEAF_TOPOLOGY: u32 = 0xb;
 
 pub fn run(h: &mut Harness) {
@@ -30,7 +31,7 @@ pub fn run(h: &mut Harness) {
         tables,
     );
     h.check("the FADT's PM timer counts", time::init(&acpi).is_ok());
-    let id = x86::cpuid(LEAF_TOPOLOGY, 0).edx;
+    let id = initial_id();
     let listed = acpi
         .find(b"APIC")
         .is_some_and(|madt| Cpus::new(madt).ids().contains(&id));
@@ -38,4 +39,15 @@ pub fn run(h: &mut Harness) {
     h.check_under_hv("the root's tables have no DMAR", || {
         acpi.find(b"DMAR").is_none()
     });
+}
+
+/// This CPU's initial x2APIC ID: CPUID.0BH:EDX if leaf 0BH enumerates the topology, and else its
+/// initial APIC ID, CPUID.1:EBX[31:24].
+fn initial_id() -> u32 {
+    let topology = x86::cpuid(LEAF_TOPOLOGY, 0);
+    if x86::cpuid(0, 0).eax >= LEAF_TOPOLOGY && topology.ebx & 0xffff != 0 {
+        topology.edx
+    } else {
+        x86::cpuid(1, 0).ebx >> 24
+    }
 }

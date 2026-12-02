@@ -22,7 +22,8 @@ pub fn run(h: &mut Harness) {
             // SAFETY: under hv, COM1's ports reach no device.
             let all = (0..REGISTERS).all(|port| unsafe { x86::inb(COM1 + port) } == 0xff);
             h.check("COM1's ports read 0xFF", all);
-            h.check("COM1's scratch register drops writes", !keeps(COM1));
+            // Whether a write reaches the UART shows only in hv's log, which this can't read.
+            h.check("COM1's scratch register doesn't keep a value", !keeps(COM1));
         }
     }
 }
