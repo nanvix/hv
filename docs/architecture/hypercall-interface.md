@@ -85,8 +85,8 @@ sequenceDiagram
 | Policy | Set each VP's CPUID policy, and the partition's MSR policy |
 | Diagnostics | `LogRead`, `Stats` |
 
-All of them are root-only. With the large-page flag, a map, unmap, or protect rep covers a 2 MiB page instead of a
-4 KiB one ([memory](memory.md#child-ram-pinning-and-mapping)).
+All of them are root-only. `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag, with which
+each rep covers a 2 MiB page instead of a 4 KiB one ([memory](memory.md#child-ram-pinning-and-mapping)).
 
 ## Privilege model
 
@@ -225,9 +225,10 @@ specification that matches exactly what hv implements. Within it, hv follows the
 - **TLFS exit messages and register names,** rather than a native layout: `virt_hv` reuses the exit decoding of
   OpenVMM's MSHV backend and OpenVMM's register conversions unchanged. The cost is that the run page follows
   Hyper-V's formats, so hv's specification states which of their fields hv fills.
-- **The TLFS's large-page flag for mapping** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses): a map call
-  holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the flag a child's RAM would
-  never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no split and no memory.
+- **The TLFS's large-page flag** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses), on the map, unmap, and
+  protect calls: a map call holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the
+  flag a child's RAM would never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no
+  split and no memory.
 
 ## Open points
 

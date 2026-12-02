@@ -103,13 +103,14 @@ sequenceDiagram
     D-->>V: done
 ```
 
-- With the large-page flag, each rep of `MapGpaPages` maps one 2 MiB-aligned, physically contiguous range of root
-  frames at a 2 MiB-aligned GPA, as one 2 MiB page of the child's EPT. `hvdrv` sets the flag where its pinned
-  memory is 2 MiB contiguous, and maps the rest with 4 KiB reps
-  ([hypercall interface](hypercall-interface.md#design-rationale)).
+- `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
+  [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
+  contiguous range of root frames at a 2 MiB-aligned GPA, as one 2 MiB page of the child's EPT. `hvdrv` sets the
+  flag where its pinned memory is 2 MiB contiguous, and maps the rest with 4 KiB reps.
 - hv maps, protects, and unmaps a large page whole, so it never splits one, and unmapping never needs memory. With
-  the flag, each unmap or protect rep covers a whole 2 MiB page, and an unmap clears it however it was mapped; a rep
-  without the flag on a page inside a large mapping fails with `INVALID_PARAMETER`, since it would split it.
+  the flag, each unmap or protect rep covers a whole 2 MiB page, and an unmap clears it however it was mapped. An
+  unmap or protect rep without the flag on a page inside a large mapping fails with `INVALID_PARAMETER`, since it
+  would split it.
 
 ## Unmap and TLB shootdown
 
