@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The RSDP layout (ACPI 6.5 Table 5.3).
 use super::{Rsdp, SIGNATURE, V1_LEN, V2_LEN};
 use crate::bytes::spec::*;
