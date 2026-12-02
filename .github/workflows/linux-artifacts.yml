@@ -52,7 +52,11 @@ jobs:
       # xtask maps tools/versions.toml to the build arguments (docker/README.md), and prints the tag.
       - name: Build the build image
         id: image
-        run: echo "tag=$(cargo xtask build-image)" >> "$GITHUB_OUTPUT"
+        run: |
+          tag=$(cargo xtask build-image)
+          # stdout holds only the tag; anything else means that changed, so stop here.
+          [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # The package list makes nightly drift in the Azure Linux repositories visible.
       - name: Record the image's packages and toolchains
@@ -71,7 +75,7 @@ jobs:
         id: key
         run: |
           srpm=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["azurelinux"]["kernel-srpm"])')
-          packages=$(docker run --rm "$TAG" rpm -qa | sort | sha256sum | cut -c1-16)
+          packages=$(docker run --rm "$TAG" rpm -qa | sort | sha256sum | cut -d' ' -f1)
           echo "key=kernel-hv-$srpm-$packages-$FILES" >> "$GITHUB_OUTPUT"
         env:
           TAG: ${{ steps.image.outputs.tag }}
