@@ -1,8 +1,10 @@
 # Hypercall ABI v0 (draft)
 
 > **Draft: nothing here is frozen.** `hv-abi-v0` finalizes this document, using the requirements that
-> `openvmm-backend-spike` records in `docs/openvmm-integration.md`. The owner reviews it, and the ABI is then tagged
-> v0. Items marked *proposed* go beyond PLAN.md §4.8, and items marked *TBD* are open.
+> `openvmm-backend-spike` records in [docs/openvmm-integration.md](openvmm-integration.md). The owner reviews it,
+> and the ABI is then tagged v0. Two choices are still open with the owner, the calling convention and the
+> exit-message layout, so this draft presents both options for each without picking. Items marked *proposed* go
+> beyond PLAN.md §4.8, and items marked *TBD* are open.
 
 The architecture of the interface is on the [hypercall interface](architecture/hypercall-interface.md) page. Once it
 exists, the `hv-abi` crate is the normative definition of the encodings, and `hv-spec`'s ABI module specifies the
@@ -30,34 +32,49 @@ sees them, even though its hypervisor bit (CPUID.1:ECX bit 31) stays hidden.
 
 ## Calling convention
 
-The root kernel issues VMCALL with:
+*Open with the owner.* Both options share these rules:
+- Only the root kernel calls hv, through `hvdrv`: a VMCALL from root user mode (CPL 3) gets #UD (decided).
+- hv copies the input page in once before it validates it, and copies the output page out once after the call, so
+  the caller can't change an argument after hv has checked it.
+- Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long.
+
+**Option A: the TLFS control word, with rep continuation.**
 
 | Register | Input | Output |
 |---|---|---|
-| RCX | The control word | Preserved (*proposed*) |
-| RDX | The input page's GPA, or fast-call input | Fast-call output (*proposed*) |
-| R8 | The output page's GPA, or fast-call input | Fast-call output (*proposed*) |
-| RAX | — | The result value (*proposed*) |
+| RCX | The control word | Preserved |
+| RDX | The input page's GPA, or fast-call input | Fast-call output |
+| R8 | The output page's GPA, or fast-call input | Fast-call output |
+| RAX | — | The result value |
 
-**Control word** (*proposed*, the TLFS layout without its variable-size header):
+The control word uses the TLFS layout without its variable-size header: bits 15:0 hold the call code, bit 16 marks
+a fast call (inputs in registers), bits 43:32 hold the rep count, bits 59:48 the rep start index, and all other bits
+are zero. The result value holds the status in bits 15:0 and the number of reps completed in bits 43:32. A rep call
+processes elements from the rep start index on. To bound its time in hv, it may stop early: hv then updates the rep
+start index in RCX and returns without advancing RIP, so any pending interrupt reaches the root, which re-executes
+the VMCALL and continues where it stopped.
 
-| Bits | Field |
-|---|---|
-| 15:0 | Call code |
-| 16 | Fast: the inputs are in registers, not in an input page |
-| 43:32 | Rep count, for rep calls |
-| 59:48 | Rep start index, for rep calls |
-| All others | Reserved, zero |
+**Option B: one bounded operation per call.** Each VMCALL performs one operation whose size hv bounds, for
+example mapping at most a fixed number of pages. There's no rep count and no continuation: a caller with more work
+makes more calls. The register assignment is *TBD*.
 
-**Result value** (*proposed*): bits 15:0 hold the status, bits 43:32 the number of reps completed, and the rest
-are zero.
+| | Option A | Option B |
+|---|---|---|
+| Large batches, such as mapping guest RAM | One VMCALL per batch, continued as needed | One VMCALL per bounded chunk, so more exits |
+| Specification and proofs (T7) | Partial progress and re-execution are part of each call's semantics | Each call is one atomic transition |
+| Familiarity | Follows the TLFS and the Microsoft Hypervisor's root interface | hv-specific |
 
-**Rep calls** (*proposed*, TLFS-style continuation): a rep call processes elements from the rep start index on. To
-bound its time in hv, it may stop early: hv then updates the rep start index in RCX and returns without advancing
-RIP. Any pending interrupt reaches the root, which then re-executes the VMCALL and continues where it stopped.
+## Exit messages
 
-**Input and output pages:** hv copies the input page in once before it validates it, and copies the output page
-out once after the call, so the caller can't change an argument after hv has checked it.
+*Open with the owner.* hv writes the exit message into the VP's run page (below), in one of two layouts:
+- **TLFS layout:** Hyper-V's intercept messages (`HV_MESSAGE`), as the Microsoft Hypervisor's root interface
+  returns them. `openvmm-backend-spike` found that `virt_hv` could then reuse the exit decoding of OpenVMM's MSHV
+  backend.
+- **Native layout:** one versioned structure per exit reason, carrying exactly what hv provides. For MMIO, for
+  example: the GPA, the access, up to 15 instruction bytes, and a register snapshot.
+
+The TLFS layout saves `virt_hv` a decoder, but carries fields that hv may not fill and ties the run page to
+Hyper-V's formats. The native layout is specified exactly as hv fills it, but needs its own decoder.
 
 ## Status codes
 
@@ -80,9 +97,9 @@ out once after the call, so the caller can't change an argument after hv has che
 ## Calls
 
 All calls are root-only. Names other than `DispatchVp`, `MapGpaPages`, `TranslateGva`, `LogRead`, and `Stats` are
-working names.
+working names. The kind column applies to option A; under option B, every call is a single operation.
 
-| Call | Kind (*proposed*) | Summary |
+| Call | Kind | Summary |
 |---|---|---|
 | `CreatePartition` | Simple | Create a child partition, and return its ID |
 | `DeletePartition` | Simple | All VPs must be idle; the memory leaves through the unmap protocol |
@@ -108,9 +125,8 @@ working names.
 
 *TBD*, from `openvmm-backend-spike`. One page per VP, shared by hv, `hvdrv`, and the VMM:
 - the `immediate_exit` flag, which the VMM sets to cancel a run;
-- the exit reason and exit message, which hv writes: port I/O (port, size, direction, data); MMIO (GPA, access,
-  up to 15 instruction bytes, a register snapshot); MSR (index, direction, value); VMCALL (registers); HLT;
-  triple fault; cancellation;
+- the exit reason and exit message, which hv writes in one of the two layouts above, for port I/O, MMIO, MSR
+  accesses, VMCALL, HLT, triple faults, and cancellation;
 - what the VMM hands back for the next dispatch: instruction completions and events to inject.
 
 The run page is root memory, never an hv frame (T2), and hv reads each of its inputs once per dispatch
@@ -126,8 +142,8 @@ The run page is root memory, never an hv frame (T2), and hv reads each of its in
 
 ## Privileges
 
-- The root may make every call above, from CPL 0 only. A VMCALL from root user mode gets #UD (*proposed*, as in
-  the TLFS).
+- The root may make every call above, from CPL 0 only: a VMCALL from root user mode gets #UD (owner decision,
+  2026-12-01).
 - A child's VMCALL is forwarded to its VMM, where OpenVMM's `hv1` emulator handles Hyper-V hypercalls. Children
   have no native hv calls in v0.
 
@@ -138,6 +154,7 @@ announce them through feature bits (*proposed*).
 
 ## Open questions for `hv-abi-v0`
 
+- The calling convention and the exit-message layout, which the owner decides.
 - Every *TBD* and *proposed* item above.
 - The partition properties, and which calls are valid in which lifecycle state.
 - How the VMM hands back instruction completions and events, and whether it sees interrupt-window exits.
