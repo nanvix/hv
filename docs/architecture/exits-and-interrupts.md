@@ -15,6 +15,8 @@ flowchart TD
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
+    K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
+    NM --> RN["return to the root"]
     K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
@@ -185,9 +187,10 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers need another path there.
 - **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT exits anyway, so forcing HLT exiting changes
-  nothing for children. hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a
-  child executes them anyway, as for VMX instructions. The root's side is on the
-  [root partition](root-partition.md#intercepts) page.
+  nothing for children. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
+  in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
+  hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them
+  anyway, as for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
 - **No APICv or posted interrupts,** so stage B relies on its verified fallback.
 - **INITs sent to a CPU that runs a partition are dropped.** hv doesn't need them: INIT and SIPI for the root's
   CPUs are hv's own signals on every platform ([boot](boot.md#ap-start-the-initsipi-state-machine)), and a child's
