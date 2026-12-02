@@ -49,7 +49,9 @@ hv builds the table at boot, before it allocates anything. It starts from the fi
 validated: RAM is the root's, hv's own memory is `Hv`, and everything else is `Reserved`. Then it marks the
 RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 bytes per frame of its span:
 the first 4 GiB, or up to the end of the memory map if that's higher, holes included. Every frame above the
-span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB.
+span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB. If MMIO that hv must keep,
+such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
+root would reach them as `Reserved`.
 
 ```mermaid
 stateDiagram-v2
@@ -164,7 +166,9 @@ sequenceDiagram
   partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain.
-- Deleting a partition returns its metadata pages to the pool, not to the root.
+- Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
+  metadata pages into the pool, not to the root, which withdraws them afterwards
+  ([teardown](hypercall-interface.md#tearing-down-a-child)).
 
 ## Design rationale
 
