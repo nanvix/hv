@@ -171,4 +171,82 @@ pub open spec fn guest_rip_rflags_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGues
     &&& c.injects(0) ==> bit(g.rflags, 9)
 }
 
+/// Whether a segment register holds what virtual-8086 mode requires of CS, SS, DS, ES, FS,
+/// and GS: base = selector * 16, limit FFFFH, and access rights 000000F3H (§29.3.1.2).
+pub open spec fn v86_segment_ok(s: Segment) -> bool {
+    s.base == (s.selector as u64) << 4 && s.limit == 0xffff && s.access_rights == 0xf3
+}
+
+/// Whether CS passes the access-rights checks outside virtual-8086 mode (§29.3.1.2). Type 3,
+/// a read/write accessed data segment, needs "unrestricted guest".
+pub open spec fn cs_ok(c: VmcsControls, g: VmcsGuest) -> bool {
+    let t = g.cs.kind();
+    &&& t == 9 || t == 11 || t == 13 || t == 15 || (t == 3 && c.unrestricted_guest())
+    &&& g.cs.s() && g.cs.present() && g.cs.reserved_clear() && g.cs.granularity_ok()
+    &&& t == 3 ==> g.cs.dpl() == 0
+    &&& (t == 9 || t == 11) ==> g.cs.dpl() == g.ss.dpl()
+    &&& (t == 13 || t == 15) ==> g.cs.dpl() <= g.ss.dpl()
+    &&& c.ia32e_guest() && g.cs.l() ==> !g.cs.db()
+}
+
+/// Whether SS passes the access-rights checks outside virtual-8086 mode (§29.3.1.2).
+pub open spec fn ss_ok(c: VmcsControls, g: VmcsGuest) -> bool {
+    &&& !c.unrestricted_guest() ==> g.ss.dpl() == g.ss.rpl()
+    &&& (g.cs.kind() == 3 || !bit(g.cr0, 0)) ==> g.ss.dpl() == 0
+    &&& g.ss.usable() ==> {
+        &&& g.ss.kind() == 3 || g.ss.kind() == 7
+        &&& g.ss.s() && g.ss.present() && g.ss.reserved_clear() && g.ss.granularity_ok()
+    }
+}
+
+/// Whether DS, ES, FS, or GS passes the access-rights checks outside virtual-8086 mode, which
+/// apply if it's usable (§29.3.1.2).
+pub open spec fn data_segment_ok(c: VmcsControls, s: Segment) -> bool {
+    s.usable() ==> {
+        &&& bit(s.kind(), 0) && (bit(s.kind(), 3) ==> bit(s.kind(), 1))
+        &&& s.s() && s.present() && s.reserved_clear() && s.granularity_ok()
+        &&& !c.unrestricted_guest() && s.kind() <= 11 ==> s.dpl() >= s.rpl()
+    }
+}
+
+/// Whether TR passes the access-rights checks: a busy TSS, 64-bit in IA-32e mode (§29.3.1.2).
+pub open spec fn tr_ok(c: VmcsControls, tr: Segment) -> bool {
+    &&& if c.ia32e_guest() {
+        tr.kind() == 11
+    } else {
+        tr.kind() == 3 || tr.kind() == 11
+    }
+    &&& !tr.s() && tr.present() && tr.usable() && tr.reserved_clear() && tr.granularity_ok()
+}
+
+/// Whether LDTR passes the access-rights checks, which apply if it's usable (§29.3.1.2).
+pub open spec fn ldtr_ok(ldtr: Segment) -> bool {
+    ldtr.usable() ==> {
+        &&& ldtr.kind() == 2 && !ldtr.s() && ldtr.present()
+        &&& ldtr.reserved_clear() && ldtr.granularity_ok()
+    }
+}
+
+/// Whether the guest segment and descriptor-table registers pass the checks of §29.3.1.2 and
+/// §29.3.1.3. The guest is in virtual-8086 mode if RFLAGS.VM (bit 17) is 1.
+pub open spec fn guest_segments_ok(caps: VmxCaps, c: VmcsControls, g: VmcsGuest) -> bool {
+    let v86 = bit(g.rflags, 17);
+    &&& !g.tr.ti() && (g.ldtr.usable() ==> !g.ldtr.ti())
+    &&& !v86 && !c.unrestricted_guest() ==> g.ss.rpl() == g.cs.rpl()
+    &&& canonical(caps, g.tr.base) && canonical(caps, g.fs.base) && canonical(caps, g.gs.base)
+    &&& g.ldtr.usable() ==> canonical(caps, g.ldtr.base)
+    &&& g.cs.base >> 32 == 0 && (g.ss.usable() ==> g.ss.base >> 32 == 0)
+    &&& (g.ds.usable() ==> g.ds.base >> 32 == 0) && (g.es.usable() ==> g.es.base >> 32 == 0)
+    &&& if v86 {
+        &&& v86_segment_ok(g.cs) && v86_segment_ok(g.ss) && v86_segment_ok(g.ds)
+        &&& v86_segment_ok(g.es) && v86_segment_ok(g.fs) && v86_segment_ok(g.gs)
+    } else {
+        &&& cs_ok(c, g) && ss_ok(c, g) && data_segment_ok(c, g.ds)
+        &&& data_segment_ok(c, g.es) && data_segment_ok(c, g.fs) && data_segment_ok(c, g.gs)
+    }
+    &&& tr_ok(c, g.tr) && ldtr_ok(g.ldtr)
+    &&& canonical(caps, g.gdtr_base) && canonical(caps, g.idtr_base)
+    &&& g.gdtr_limit >> 16 == 0 && g.idtr_limit >> 16 == 0
+}
+
 } // verus!
