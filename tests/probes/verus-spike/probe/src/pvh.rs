@@ -20,6 +20,7 @@ global_asm!(
     .code32
     .global pvh_start
 pvh_start:
+    mov esp, offset stack_top       /* PVH leaves ESP undefined: set it before the pushes */
     mov eax, offset pml4
     mov cr3, eax
     mov eax, cr4
