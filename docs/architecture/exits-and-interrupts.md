@@ -11,13 +11,15 @@ device goes to the child's VMM through the per-VP **run page**.
 flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
     K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the VMM's policies"]
-    K -- "VMX instruction" --> UD["hv injects an invalid-opcode fault"]
+    K -- "VMX instruction, or MONITOR or MWAIT<br/>under nested VMX" --> UD["hv injects an invalid-opcode fault"]
+    K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child"]
     UD --> RES
+    RF --> RES
     W --> RES
     FW --> VMM["return to the root; the VMM handles it, then dispatches again"]
     TF --> VMM
@@ -29,13 +31,19 @@ flowchart TD
 - external interrupts, the VMX preemption timer where the CPU offers it, and the interrupt and NMI windows that hv
   opens for its own injections;
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
+- MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
+  hides them there;
+- #AC and #DB, which hv always intercepts and reflects back into the child. A child can make delivering one of them
+  raise it again, and without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307,
+  CVE-2015-8104). With it, every delivery exits to hv, so the CPU stays responsive; KVM intercepts both for the same
+  reason;
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
 ([world switch](partitions-and-world-switch.md#state-switch-obligations)).
 
 **Forwarded to the VMM**, as an exit message in the run page. Exit messages use the TLFS layout, Hyper-V's
-intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI draft](../abi.md#exit-messages)):
+intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI](../abi.md#exit-messages)):
 - port I/O;
 - MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
   unmapped, so APIC accesses arrive this way;
