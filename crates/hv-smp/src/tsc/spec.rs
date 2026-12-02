@@ -59,8 +59,8 @@ pub open spec fn hpet_frequency(period_fs: u32) -> Option<u64> {
     }
 }
 
-/// The ticks that a counter of `modulus` values advanced from `start` to `end`, wrapping at most
-/// once.
+/// The ticks that a counter of `modulus` values advanced from `start` to `end`, provided that it
+/// advanced by strictly less than `modulus`.
 pub open spec fn counter_ticks(start: int, end: int, modulus: int) -> int {
     (end % modulus - start % modulus) % modulus
 }

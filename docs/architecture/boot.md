@@ -32,7 +32,7 @@ sequenceDiagram
     participant A as hv on each AP
     participant R as Root Linux
     FW->>L: start from the ESP
-    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with an AP trampoline page below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
+    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
@@ -60,12 +60,16 @@ down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 checks that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and it
-refuses to start if a lock bit is open. It also refuses to start unless VT-d supports draining and needs no
-write-buffer flushing (RWBF clear), as its hardware model assumes. It then enables VT-d on every DRHD with the root
-identity domain, which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes
-it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that
-drain reads and writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends
-on: page tables, VMCSs.
+refuses to start if a lock bit is open. It also refuses to start unless every unit drains and needs no write-buffer
+flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or later always drains, and an older one
+must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
+reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
+cache non-present entries, units without queued invalidation or 4-level second-stage tables, and units whose maximum
+guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It then
+enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
+for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
+interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
+DMA-protected and build the structures it depends on: page tables, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -78,6 +82,24 @@ Why this order:
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
   they translated themselves.
 
+Each unit goes through the same steps:
+
+1. Mask its fault events, and drop the faults it recorded before. hv polls the fault-recording registers instead of
+   taking the fault interrupt, which firmware may have aimed anywhere. QEMU's unit records no new fault while one
+   is pending.
+2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
+3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off.
+4. Start hv's own queue.
+5. Point the unit at hv's root table. Translation stays as firmware left it, so a unit that translates switches
+   from firmware's tables to hv's without a window.
+6. Invalidate the context-cache and the IOTLB globally, with both drain hints, and wait for completion.
+7. Turn translation on, if it's off.
+
+Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
+send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
+blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
+changed table line back from the CPU caches.
+
 ## The BootInfo hand-off
 
 BootInfo is the only interface between the trusted loader and hv. It's defined by the boot protocol in the shared
@@ -86,7 +108,9 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, including the AP trampoline page;
+- hv's reserved memory, including two pages below 1 MiB for starting the APs: the startup trampoline, which the
+  SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
+  32-bit mode, so it must lie below 4 GiB;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
@@ -151,52 +175,156 @@ logs it and goes on. Every AP, siblings included, then parks in hv, where NMI ki
 Before the first root VM entry, hv builds:
 - an **identity EPT** (guest-physical = host-physical) over all RAM except hv-owned frames, with MMIO passed
   through except the IOMMU registers;
-- a **root ACPI view**: root-owned copies of the RSDP, RSDT, and XSDT without DMAR, with fixed checksums and every
-  referenced pointer validated;
+- a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
+  DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
-  the ACPI RSDP address, and the framebuffer description for efifb;
+  the root RSDP's address, the framebuffer description for efifb, and hv's EFI system table, which leads the root
+  to SMBIOS ([below](#the-linux-boot-protocol-contract));
 - **x2APIC mode** on every LAPIC, so the root starts in x2APIC mode and hv needs to intercept only the x2APIC ICR.
 
 The root's runtime contracts (LAPIC, NMIs, memory types, CPUID, intercepts) are on the [root partition](root-partition.md) page.
 
+### The root's ACPI view
+
+The root reads ACPI through copies that hv builds in a block of the root's memory below 4 GiB, where the RSDT's
+32-bit entries reach them too. The root's boot parameters point at the root's RSDP, and the root follows the
+addresses from there, as it would on bare metal:
+
+```mermaid
+flowchart LR
+    subgraph view["Root memory, reserved in its e820 map"]
+        RSDP["Root RSDP"]
+        XSDT["Root XSDT"]
+        RSDT["Root RSDT"]
+        MADT["Root MADT:<br/>root vCPUs only"]
+    end
+    subgraph firmware["The firmware's ACPI regions"]
+        FADT["FADT"]
+        TABLES["Every other table"]
+        DSDT["DSDT and FACS"]
+        HIDDEN["DMAR and MADT:<br/>never listed"]
+    end
+    RSDP --> XSDT
+    RSDP --> RSDT
+    XSDT --> MADT
+    RSDT --> MADT
+    XSDT --> FADT
+    RSDT --> FADT
+    XSDT --> TABLES
+    RSDT --> TABLES
+    FADT --> DSDT
+```
+
+- **No DMAR.** hv owns the IOMMU, so the root's RSDT and XSDT list the firmware's tables in their order, without
+  the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
+  too.
+- **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
+  processor that isn't a root vCPU: by default, the SMT siblings that hv starts once and then parks. Its list of
+  root vCPUs, by x2APIC ID, is the one that the ICR intercept uses. Every other structure stays as it is, so the
+  root sees the physical APIC IDs.
+- **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
+  the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
+  valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
+  into RAM. Other addresses, such as device registers and AML's operation regions, stay as the firmware wrote them,
+  and the root's EPT keeps hv's memory out of their reach.
+- **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
+  with the pages of the view and the firmware's ACPI regions.
+
+The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
+from QEMU's tables and parse it back with hv's ACPI parsers.
+
 ## AP start: the INIT/SIPI state machine
 
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
-That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. hv acts on
-INIT and SIPI aimed at a root vCPU, drops them for threads that aren't root vCPUs (the parked SMT siblings, by
-default), and sends every other IPI as the root wrote it. So the root can never start a CPU outside hv's control.
+That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. INIT and SIPI
+become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU (the parked
+SMT siblings, by default). hv re-sends every other IPI to the root vCPUs it addresses
+([root partition](root-partition.md#the-lapic-contract)). So the root can never start a CPU outside hv's control.
 
 On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the
-wait-for-SIPI activity state. Each AP waits parked inside hv until its root vCPU gets a SIPI, and hv delivers each
-intercepted INIT and SIPI to its target CPU itself. Nested VMX has no wait-for-SIPI state, and it drops an INIT sent
-to a CPU that runs a partition, so one verified state machine serves bare metal and nesting alike:
+wait-for-SIPI activity state. Nested VMX has no such state, and it drops an INIT sent to a CPU that runs a
+partition, so one verified state machine per root vCPU serves bare metal and nesting alike. A root vCPU that waits
+for a SIPI is never entered: its CPU stays parked in hv. The APs start that way, as if firmware had sent them INIT.
 
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Parked: hv parks root vCPU i (an AP)
-    [*] --> Active: hv enters root vCPU 0 (the BSP) at the Linux entry point
-    Parked --> Active: SIPI for this CPU, real-mode start at the vector
-    Active --> Parked: INIT for this CPU, leave the root vCPU, reset it to the INIT state
-    Parked --> Parked: INIT again
+    [*] --> WaitForSipi: root vCPU i, an AP, its CPU parked in hv
+    [*] --> Active: root vCPU 0, the BSP, at the Linux entry point
+    WaitForSipi --> Active: SIPI with vector v, real mode at CS = v << 8, IP 0
+    Active --> WaitForSipi: INIT, reset to the architectural INIT state
+    WaitForSipi --> WaitForSipi: INIT again, reset again
 ```
 
-A SIPI for a CPU that isn't parked is ignored, as on hardware. The same path handles CPU hotplug: Linux brings an
-offlined CPU back with another INIT-SIPI-SIPI. A native INIT, such as one that a device sends without interrupt
-remapping, causes an INIT exit on bare metal, and hv drops it: the root's INITs reach hv only through the ICR.
+A SIPI to an active root vCPU is ignored, as on hardware (Linux sends two), and so is the de-assert form of INIT.
+An INIT aimed at the root's BSP, for example by an INIT to all CPUs but the sender, would restart it at the
+firmware's reset vector, which hv can't run for the root, so hv resets the platform, as for a root triple fault.
+CPU hotplug takes the same path: Linux brings an offlined CPU back with another INIT-SIPI-SIPI. A native INIT, such
+as one that a device sends without interrupt remapping, causes an INIT exit on bare metal, and hv drops it: the
+root's INITs reach hv only through the ICR.
+
+```mermaid
+sequenceDiagram
+    participant S as hv on the sender's CPU
+    participant T as hv on the target's CPU
+    Note over S: the root's ICR write exits:<br/>INIT or SIPI for root vCPU t
+    S->>T: latch the signal in t's INIT/SIPI latch, in order
+    S->>T: post a root-signal mailbox request, NMI kick
+    Note over S: resume the sender: the ack only means receipt
+    Note over T: at the next safe point (after the NMI exit,<br/>before any root VM entry, or in the parked loop):<br/>apply the latched signals in order
+    Note over T: INIT: leave the root vCPU, reset it, and park<br/>SIPI: enter the root vCPU at the vector
+```
+
+hv delivers the signals through the target CPU's mailbox ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)):
+the sender latches each signal in the target's per-CPU INIT/SIPI latch, which keeps their order, posts a mailbox
+request, and kicks the target with an NMI. The target applies the latch at its next safe point, so applying it
+equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
+acknowledgment means that the target received the request.
 
 ## The Linux boot-protocol contract
 
 hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a checklist pins every detail of it.
 The setup is verified, and tests cover non-default load addresses, a large initrd, a fragmented e820 map, and SMP.
 
+hv takes a relocatable bzImage with boot protocol 2.12 or later and a 64-bit entry point, and starts it as a 64-bit
+boot loader would. Besides the kernel and the initrd, everything that the kernel reads at its entry lies in two
+blocks of the root's memory below 4 GiB:
+
+```mermaid
+flowchart LR
+    subgraph boot["Boot block: RAM in the e820 map"]
+        BP["Boot parameters"]
+        PT["Identity page tables"]
+        GDT["GDT"]
+        CL["Command line"]
+        EXT["e820 entries past 128,<br/>in a setup_data node"]
+    end
+    subgraph fw["Firmware block: reserved in the e820 map"]
+        ACPI["The root's ACPI view"]
+        ST["EFI system table,<br/>without runtime services"]
+        CT["EFI configuration table"]
+        MM["EFI memory map,<br/>the e820 map's mirror"]
+    end
+    SM["The firmware's<br/>SMBIOS entry points"]
+    BP --> CL
+    BP --> EXT
+    BP --> ACPI
+    BP --> ST
+    BP --> MM
+    ST --> CT
+    CT --> ACPI
+    CT --> SM
+```
+
 | Area | Contract |
 |---|---|
-| Placement | The kernel is relocatable; hv honors its alignment and its `init_size`, and keeps the command line and the initrd within the kernel's address limits |
-| Boot parameters | e820 from the ownership table (hv's frames are never usable RAM; RMRR and ACPI regions are reserved), with `setup_data` for large maps; command line; initrd; ACPI RSDP address; framebuffer description |
-| Entry state | The 64-bit entry point, with identity paging, a flat GDT, long-mode CR0/CR4/EFER, the LAPIC in x2APIC mode, interrupts disabled, and RSI pointing at the boot parameters |
-| Not provided | UEFI runtime services: the root has no efivars, and SMBIOS needs its own strategy |
+| Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
+| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
+| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate`, which override earlier values: the root has no runtime services, hv's kicks are NMIs, and hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off. hv refuses a command line with a NUL byte or a `--` token, after which Linux would hand hv's parameters to init. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
+| SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
+| Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
+| Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
 
 ## Design rationale
 
@@ -206,13 +334,19 @@ no running firmware to virtualize. The root starts from a small, verified hand-o
 GRUB leave behind. The cost is the loss of UEFI runtime services in the root. hvloader replaces Azure Linux's shim
 and GRUB path, and the root disk keeps its own ESP for recovery boots without hv.
 
+The root gets SMBIOS through an EFI system table of hv's rather than a copy of the SMBIOS entry point in the legacy
+BIOS area at 0xF0000. On EFI boots, Linux reads SMBIOS only from the configuration table. UEFI firmware needn't
+keep that area as writable RAM, since the chipset's shadowing decides what it is. The configuration table also
+carries the root's RSDP, for tools such as kexec that look for it there. The cost is a second memory map, which hv
+keeps identical to the e820 map, and `efi=noruntime` on the command line, because the table has no runtime
+services.
+
 ## Open points
 
-- The SMBIOS strategy: pass the EFI configuration tables with runtime services disabled, or copy the SMBIOS entry
-  point (`linux-direct-boot`).
-- Which lock bits hv checks, the explicit dev-only override that QEMU needs if q35 leaves them open, and how the
-  draining check treats QEMU's VT-d, which reports version 1.0 and drains only on request (`vtd-iommu`).
-- How the root's view of the MADT hides the SMT siblings that hv parks (`acpi-root-view`, `smp-bringup`).
+- Which lock bits hv checks, and the explicit dev-only override that QEMU needs if q35 leaves them open
+  (`vtd-iommu`).
+- Turning firmware's protected memory regions (PMEN_REG) off once translation is on; QEMU's unit has none
+  (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
 
