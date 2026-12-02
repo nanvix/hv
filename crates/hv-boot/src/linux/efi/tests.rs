@@ -126,6 +126,7 @@ fn mirrors_the_e820_map() {
         (Kind::Nvs, 10, 0),
         (Kind::Unusable, 8, 0),
         (Kind::Pmem, 14, 0),
+        (Kind::SoftReserved, 7, 0x4_0008),
     ];
     let map: Vec<Region> = (1u64..)
         .zip(kinds)
@@ -142,14 +143,14 @@ fn mirrors_the_e820_map() {
     };
     let mut b = vec![0; size(map.len())];
     let info = write(&mut b, BASE, t, &map);
-    assert_eq!(b.len(), MEMMAP + 6 * DESC_SIZE);
+    assert_eq!(b.len(), MEMMAP + kinds.len() * DESC_SIZE);
     assert_eq!(config(&b), [(text(ACPI_20_TABLE_GUID), t.acpi_rsdp)]);
     assert_eq!(
         info,
         Info {
             systab: BASE,
             memmap: BASE + 0xc8,
-            memmap_size: 6 * 40,
+            memmap_size: kinds.len() as u32 * 40,
         }
     );
     for (j, (r, (_, efi_type, attribute))) in map.iter().zip(kinds).enumerate() {
