@@ -231,7 +231,8 @@ specification that matches exactly what hv implements. Within it, hv follows the
 - **The TLFS's large-page flag** (`HV_MAP_GPA_LARGE_PAGE`, which Linux's `mshv_root` uses), on the map, unmap, and
   protect calls: a map call holds at most 509 entries, fewer than the 512 pages of a 2 MiB range, so without the
   flag a child's RAM would never get 2 MiB pages. A large page is one whole mapping, so unmapping still needs no
-  split and no memory.
+  split and no memory. On CPUs affected by iTLB multihit, hv backs a large page with 4 KiB entries
+  ([memory](memory.md#child-ram-pinning-and-mapping)): there, the flag saves reps, but not TLB reach.
 
 ## Open points
 
