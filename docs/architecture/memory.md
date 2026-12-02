@@ -109,7 +109,7 @@ sequenceDiagram
   ([hypercall interface](hypercall-interface.md#design-rationale)).
 - hv maps, protects, and unmaps a large page whole, so it never splits one, and unmapping never needs memory. With
   the flag, each unmap or protect rep covers a whole 2 MiB page, and an unmap clears it however it was mapped; a rep
-  without the flag on a page inside a large mapping fails as invalid, since it would split it.
+  without the flag on a page inside a large mapping fails with an invalid-parameter status, since it would split it.
 
 ## Unmap and TLB shootdown
 
@@ -206,12 +206,12 @@ sequenceDiagram
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
-  the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB, and its
-  free list takes 2 MiB. The capacity bounds every pool page, free or in use: a deposit beyond it fails with an
-  insufficient-memory status. A call that needs metadata when no page is free fails the same way, without effect;
-  a rep call keeps the reps it completed. The root deposits more and retries, a rep call from the rep that failed,
-  which works while the pool is below its capacity. A pool at capacity with every page in use needs metadata freed
-  first, for example by deleting a partition.
+  the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The
+  capacity bounds every pool page, free or in use: a deposit beyond it fails with an insufficient-memory status. A
+  call that needs metadata when no page is free fails the same way, without effect; a rep call keeps the reps it
+  completed. The root deposits more and retries, a rep call from the rep that failed, which works while the pool is
+  below its capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting
+  a partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
