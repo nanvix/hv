@@ -52,6 +52,11 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
   view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
   Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
+- The root's device interrupts use x2APIC physical destination mode: hv appends `x2apic_phys` to the root's
+  command line ([boot](boot.md#the-linux-boot-protocol-contract)). Without interrupt remapping, an MSI or an I/O
+  APIC entry carries only 8 destination bits, so in cluster mode it can't reach x2APIC IDs 8 and above, and in
+  physical mode it reaches IDs up to 254. Every root CPU's x2APIC ID must therefore be below 255, a platform
+  requirement.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
@@ -200,11 +205,6 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 ## Open points
 
 - What hv does when the root touches the hidden IOMMU registers (`root-vmx`).
-- Without interrupt remapping, device interrupts must use x2APIC physical destination mode, which Linux picks by
-  itself only under a hypervisor it recognizes: whether the root gets it from its command line (`x2apic_phys`) or
-  from its FADT (`root-vmx`, `acpi-root-view`). The FADT route adds an FADT copy to the
-  [root's ACPI view](boot.md#the-roots-acpi-view), with the flag that forces physical destination mode (bit 19)
-  set.
 - The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
 - Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
   registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
