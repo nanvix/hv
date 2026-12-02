@@ -209,3 +209,25 @@ fn plans_and_intercepts_set_their_controls() {
     block.set_reg(Reg::Rflags, 0x202);
     assert!(block.vmcs.check(&caps));
 }
+
+#[test]
+fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
+    // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
+    // delivering #DB or #AC forever.
+    let (caps, mut block) = translated();
+    let asked = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        exceptions: 0,
+    };
+    let x = asked.for_child();
+    assert!(caps.offer().allows(x));
+    block.set_intercepts(x);
+    assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
+    assert!(block.vmcs.check(&caps));
+}
