@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "hv", "hvloader", "tests/payloads", "tests/probes/verus-spike/bitmap", "xtask"]
+members = ["crates/*", "hv", "hvloader", "root/hvctl", "tests/payloads", "tests/probes/verus-spike/bitmap", "xtask"]
 # hv, hvloader, and the test payloads only build for their bare-metal targets: `cargo xtask build`.
 default-members = ["xtask"]
 
