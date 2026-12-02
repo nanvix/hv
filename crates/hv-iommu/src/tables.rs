@@ -142,6 +142,16 @@ impl<M: TableMem> Tables<M> {
         self.root
     }
 
+    /// The root table is a 4-KByte-aligned frame below `limit`.
+    pub proof fn lemma_root(&self, limit: u64)
+        requires
+            self.wf(limit),
+        ensures
+            self.spec_root() & 0xfff == 0,
+            self.spec_root() < limit,
+    {
+    }
+
     /// When physical memory `pm` holds the tables, a unit with capabilities `caps` that
     /// translates with them sends requester `source_id` to hv's context entry.
     pub proof fn lemma_requesters(&self, pm: PhysMem, caps: VtdCaps, limit: u64, source_id: u16)

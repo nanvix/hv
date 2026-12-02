@@ -1,13 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::*;
-use crate::mem::VtdMem;
-use crate::regs::sim::HostFrames;
+use std::cell::Cell;
+use std::vec::Vec;
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+use super::*;
+use crate::caps::Unsupported;
+use crate::mem::VtdMem;
+use crate::regs::TE;
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+
+/// Memory for tables and queues in host pages, which it reaches at their addresses.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables use.
+    // SAFETY: the tests' frames are host pages that only their tables and queues use.
     unsafe { VtdMem::new(0, true) }
 }
 
@@ -16,15 +21,19 @@ fn domain() -> Domain<VtdMem, HostFrames> {
     Domain::new(host_mem(), HostFrames::new(1024), 3, 1 << 48).unwrap()
 }
 
+/// The 8 bytes at host address `addr`, in a table.
+fn read(addr: u64) -> u64 {
+    // SAFETY: the tables are host pages, which the domain or the VT-d under test holds.
+    unsafe { (addr as *const u64).read_volatile() }
+}
+
 /// The level of the page that maps `addr` to itself in the 4-level tables at `table`, read from
 /// memory as a unit reads them (§3.7), or `None` if no page maps `addr`.
 fn walk(mut table: u64, addr: u64) -> Option<u64> {
     let address = 0x000f_ffff_ffff_f000;
     for level in (1..=4).rev() {
         let shift = 12 + 9 * (level - 1);
-        let slot = (table + ((addr >> shift) & 0x1ff) * 8) as *const u64;
-        // SAFETY: the tables are host pages, which the domain under test holds.
-        let entry = unsafe { slot.read_volatile() };
+        let entry = read(table + ((addr >> shift) & 0x1ff) * 8);
         if entry & 3 == 0 {
             return None;
         }
@@ -41,6 +50,51 @@ fn walk(mut table: u64, addr: u64) -> Option<u64> {
         table = entry & address;
     }
     unreachable!()
+}
+
+/// What a unit that translates with the root table at `root` does with a request from
+/// requester 0 to `addr`, as `walk` says, through the root and context entries in memory
+/// (§3.4).
+fn translate(root: u64, addr: u64) -> Option<u64> {
+    let address = 0x000f_ffff_ffff_f000;
+    let context = read(root) & address;
+    walk(read(context) & address, addr)
+}
+
+/// Brings VT-d up on the simulated units `sims`, whose waits write `words`, with queue frames
+/// from `queues` and root and context tables from `frames`. The domain, below 2^48, maps every
+/// frame below `bound` that no range of `keep` holds.
+fn boot<'a>(
+    sims: &'a [Sim],
+    words: &[Word],
+    queues: &mut HostFrames,
+    frames: &mut HostFrames,
+    keep: &[Frames],
+    bound: u64,
+) -> Result<Iommu<&'a Sim, VtdMem, HostFrames>, Error> {
+    let mut units = Vec::new();
+    for (sim, word) in sims.iter().zip(words) {
+        units.push(Resources {
+            bus: sim,
+            mem: host_mem(),
+            frame: queues.alloc().unwrap(),
+            status: word.status(),
+        });
+    }
+    let max_leaf = largest_pages(&units, QEMU_HAW_FIELD);
+    let domain = Domain::new(host_mem(), HostFrames::new(1024), max_leaf, 1 << 48).unwrap();
+    // SAFETY: the tests build no waits of their own.
+    unsafe {
+        start(
+            units,
+            QEMU_HAW_FIELD,
+            domain,
+            host_mem(),
+            frames,
+            keep,
+            bound,
+        )
+    }
 }
 
 #[test]
@@ -98,4 +152,71 @@ fn refuses_ranges_that_it_cannot_map() {
             "{keep:x?} below {bound:#x}"
         );
     }
+}
+
+#[test]
+fn starts_every_unit_with_the_identity_domain() {
+    let sims = [Sim::default(), Sim::default()];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    let keep = [Frames {
+        start: 0x100,
+        end: 0x180,
+    }];
+    let iommu = boot(&sims, &words, &mut queues, &mut frames, &keep, 1 << 36).unwrap();
+    assert_eq!(iommu.count(), 2);
+    let root = iommu.root();
+    for sim in &sims {
+        assert_eq!(sim.rta.get(), root);
+        assert_eq!(sim.gsts.get() & TE, TE);
+    }
+    assert_eq!(translate(root, 0xf_f000), Some(1));
+    assert_eq!(translate(root, 0x10_0000), None);
+    assert_eq!(translate(root, 0x8000_0000), Some(3));
+}
+
+#[test]
+fn takes_the_largest_pages_that_every_unit_supports() {
+    let sims = [
+        Sim::default(),
+        Sim {
+            missing_cap: Cell::new(1 << 35),
+            ..Sim::default()
+        },
+    ];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    // The domain maps only the first 2 GiB.
+    let keep = [Frames {
+        start: 0x8_0000,
+        end: 1 << 36,
+    }];
+    let iommu = boot(&sims, &words, &mut queues, &mut frames, &keep, 1 << 36).unwrap();
+    let root = iommu.root();
+    assert_eq!(translate(root, 0x4000_0000), Some(2));
+    assert_eq!(translate(root, 0x7fe0_0000), Some(2));
+    assert_eq!(translate(root, 0x8000_0000), None);
+}
+
+#[test]
+fn refuses_units_that_it_cannot_start() {
+    let words = [Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    assert_eq!(
+        boot(&[], &[], &mut queues, &mut frames, &[], 1 << 36).err(),
+        Some(Error::NoUnit)
+    );
+    let rwbf = [Sim {
+        extra_cap: Cell::new(1 << 4),
+        ..Sim::default()
+    }];
+    assert_eq!(
+        boot(&rwbf, &words, &mut queues, &mut frames, &[], 1 << 36).err(),
+        Some(Error::Unit(unit::Error::Unsupported(
+            Unsupported::WriteBufferFlush
+        )))
+    );
 }
