@@ -1,0 +1,191 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use super::*;
+
+verus! {
+
+impl FrameState {
+    /// hv owns the frame: its own memory, or a deposited frame (T2).
+    pub open spec fn is_hv(self) -> bool {
+        self is Hv || self is HvPool
+    }
+
+    /// The root may access the frame (T3): root-owned, shared, or reserved and MMIO.
+    pub open spec fn root_accessible(self) -> bool {
+        self is Root || self is Shared || self is Reserved
+    }
+}
+
+impl Cpu {
+    /// The EPT generation this CPU last flushed for partition `p`.
+    pub open spec fn flushed_gen(self, p: PartitionId) -> nat {
+        if self.flushed.contains_key(p) {
+            self.flushed[p]
+        } else {
+            0
+        }
+    }
+
+    /// This CPU after it invalidates partition `p`'s translations (INVEPT, and INVVPID for its
+    /// VPIDs) and records `generation`.
+    #[verifier::inline]
+    pub open spec fn flush(self, p: PartitionId, generation: nat) -> Cpu {
+        Cpu {
+            flushed: self.flushed.insert(p, generation),
+            tlb: self.tlb.filter(|e: TlbEntry| e.partition != p),
+            ..self
+        }
+    }
+
+    /// This CPU as it enters partition `p`, whose generation is `generation`: it flushes first if
+    /// its flushed generation is behind (§4.5).
+    #[verifier::inline]
+    pub open spec fn catch_up(self, p: PartitionId, generation: nat) -> Cpu {
+        if self.flushed_gen(p) < generation {
+            self.flush(p, generation)
+        } else {
+            self
+        }
+    }
+}
+
+/// The identity map, with rights `perms`, over the frames the root may access (§4.2).
+pub open spec fn root_identity(frames: Map<Frame, FrameState>, perms: Perms) -> Map<Gfn, Mapping> {
+    Map::new(
+        frames.dom().filter(|f: Frame| frames[f].root_accessible()),
+        |f: Frame| Mapping { frame: f, perms },
+    )
+}
+
+impl State {
+    #[verifier::inline]
+    pub open spec fn is_child(self, p: PartitionId) -> bool {
+        p != ROOT && self.partitions.contains_key(p)
+    }
+
+    #[verifier::inline]
+    pub open spec fn aspace(self, p: PartitionId) -> Map<Gfn, Mapping> {
+        self.partitions[p].aspace
+    }
+
+    #[verifier::inline]
+    pub open spec fn has_vp(self, v: VpRef) -> bool {
+        self.partitions.contains_key(v.partition) && self.partitions[v.partition].vps.contains_key(
+            v.index,
+        )
+    }
+
+    #[verifier::inline]
+    pub open spec fn vp(self, v: VpRef) -> Vp {
+        self.partitions[v.partition].vps[v.index]
+    }
+
+    /// The VP that CPU `c` runs.
+    #[verifier::inline]
+    pub open spec fn running(self, c: CpuId) -> VpRef {
+        match self.cpus[c].mode {
+            CpuMode::Root => VpRef { partition: ROOT, index: c },
+            CpuMode::Child { vp } => vp,
+        }
+    }
+
+    #[verifier::inline]
+    pub open spec fn hv_owned(self, f: Frame) -> bool {
+        self.frames.contains_key(f) && self.frames[f].is_hv()
+    }
+
+    /// Frame `f` belongs to a VP's run page.
+    pub open spec fn in_run_page(self, f: Frame) -> bool {
+        exists|v: VpRef|
+            #![trigger self.vp(v).run_page.contains(f)]
+            self.has_vp(v) && self.vp(v).run_page.contains(f)
+    }
+
+    /// Partition `p`'s VPs can access frame `f` through its address space.
+    #[verifier::inline]
+    pub open spec fn cpu_reaches(self, p: PartitionId, f: Frame) -> bool {
+        exists|g: Gfn| #[trigger] self.aspace(p).contains_key(g) && self.aspace(p)[g].frame == f
+    }
+
+    /// A device of partition `p` can access frame `f` by DMA.
+    #[verifier::inline]
+    pub open spec fn dma_reaches(self, p: PartitionId, f: Frame) -> bool {
+        exists|d: DomainId, g: Gfn|
+            #![trigger self.domains[d].map.contains_key(g)]
+            {
+                &&& self.domains.contains_key(d)
+                &&& self.domains[d].owner == p
+                &&& self.domains[d].map.contains_key(g)
+                &&& self.domains[d].map[g].frame == f
+            }
+    }
+
+    /// Partition `p` can reach frame `f`, from a CPU or by DMA.
+    pub open spec fn reaches(self, p: PartitionId, f: Frame) -> bool {
+        self.cpu_reaches(p, f) || self.dma_reaches(p, f)
+    }
+
+    /// The partition whose domain translates device `d`'s DMA.
+    #[verifier::inline]
+    pub open spec fn device_owner(self, d: DeviceId) -> PartitionId {
+        self.domains[self.devices[d]].owner
+    }
+
+    /// An interrupt from `source` may be pending for VP `v` (T5): it comes from `v`'s own
+    /// partition, from its VMM, from a device assigned to its partition, or, for the root only,
+    /// from the platform.
+    #[verifier::inline]
+    pub open spec fn permitted_source(self, v: VpRef, source: IrqSource) -> bool {
+        match source {
+            IrqSource::Vp { from } => from.partition == v.partition,
+            IrqSource::Vmm => v.partition != ROOT,
+            IrqSource::Device { device } => {
+                self.devices.contains_key(device) && self.device_owner(device) == v.partition
+            },
+            IrqSource::Platform => v.partition == ROOT,
+        }
+    }
+
+    /// A cached CPU translation is current: the partition's address space maps the same frame,
+    /// with at least the same rights.
+    #[verifier::inline]
+    pub open spec fn tlb_current(self, e: TlbEntry) -> bool {
+        &&& self.partitions.contains_key(e.partition)
+        &&& self.aspace(e.partition).contains_key(e.gfn)
+        &&& self.aspace(e.partition)[e.gfn].frame == e.mapping.frame
+        &&& e.mapping.perms.within(self.aspace(e.partition)[e.gfn].perms)
+    }
+
+    /// A cached DMA translation is current: the domain maps the same frame, with at least the
+    /// same rights.
+    #[verifier::inline]
+    pub open spec fn iotlb_current(self, e: IotlbEntry) -> bool {
+        &&& self.domains.contains_key(e.domain)
+        &&& self.domains[e.domain].map.contains_key(e.gfn)
+        &&& self.domains[e.domain].map[e.gfn].frame == e.mapping.frame
+        &&& e.mapping.perms.within(self.domains[e.domain].map[e.gfn].perms)
+    }
+
+    /// This state with partition `p` replaced.
+    #[verifier::inline]
+    pub open spec fn with_partition(self, p: PartitionId, part: Partition) -> State {
+        State { partitions: self.partitions.insert(p, part), ..self }
+    }
+
+    /// This state with VP `v` replaced.
+    #[verifier::inline]
+    pub open spec fn with_vp(self, v: VpRef, vp: Vp) -> State {
+        self.with_partition(
+            v.partition,
+            Partition {
+                vps: self.partitions[v.partition].vps.insert(v.index, vp),
+                ..self.partitions[v.partition]
+            },
+        )
+    }
+}
+
+} // verus!
