@@ -6,25 +6,9 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{Descriptor, Error, FirmwareKind, Kind, check, descriptor, kind};
+use crate::testing::{DESCRIPTOR_SIZE as SIZE, memory_map as map};
 
-/// OVMF's descriptor size: the 40-byte layout plus 8 bytes of padding.
-const SIZE: u32 = 48;
 const LIMIT: u64 = 1 << 40;
-
-/// A memory map of `SIZE`-byte descriptors, each `(memory type, physical start, pages)`.
-fn map(descriptors: &[(u32, u64, u64)]) -> Vec<u8> {
-    let mut map = Vec::new();
-    for &(memory_type, physical_start, pages) in descriptors {
-        let mut bytes = [0xa5; SIZE as usize];
-        bytes[0..4].copy_from_slice(&memory_type.to_le_bytes());
-        bytes[8..16].copy_from_slice(&physical_start.to_le_bytes());
-        bytes[16..24].copy_from_slice(&0u64.to_le_bytes());
-        bytes[24..32].copy_from_slice(&pages.to_le_bytes());
-        bytes[32..40].copy_from_slice(&0xfu64.to_le_bytes());
-        map.extend_from_slice(&bytes);
-    }
-    map
-}
 
 #[test]
 fn reads_the_descriptors_of_a_sorted_disjoint_map() {
