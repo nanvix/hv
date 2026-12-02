@@ -49,7 +49,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, smp, stop, vmx};
+use crate::{apic, sipi, stop, vmx};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -196,6 +196,21 @@ pub fn nmi(cpu: &PerCpu) {
     recall(cpu);
 }
 
+/// Handles an NMI that made the CPU's guest exit as hv's NMI handler handles the NMIs that it
+/// takes, by raising vector 2 in software. The VM exit left NMIs blocked (SDM Vol. 3C §27.1), and
+/// only the handler's `iretq` unblocks them, so a CPU that stays in hv afterwards, parked or
+/// waiting, still takes its kicks.
+///
+/// # Safety
+///
+/// The CPU's last VM exit was an NMI's, and nothing has unblocked NMIs since, so no NMI can
+/// interrupt the handler on its stack.
+pub unsafe fn reflect_nmi() {
+    // SAFETY: vector 2's gate leads to hv's NMI entry, which saves every register that it changes
+    // and returns with `iretq`; as the caller guarantees, NMIs stay blocked until then.
+    unsafe { core::arch::asm!("int 2") };
+}
+
 /// What INIT resets of a root vCPU besides its control block: the CPU's local APIC, and the NMI
 /// that hv owes the vCPU.
 struct Local {
@@ -319,8 +334,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 stop::fatal(|| error!("root vCPU {index}: exit {:?}: resetting", info.exit))
             }
             Next::Other => {
-                if info.exit == Exit::Nmi && !smp::nmi() {
-                    local.nmi = true;
+                if info.exit == Exit::Nmi {
+                    // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
+                    unsafe { reflect_nmi() };
                 }
             }
         }
