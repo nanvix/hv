@@ -129,8 +129,9 @@ flowchart LR
     SC -. "results reported<br/>in the PR body" .-> PR
 ```
 
-- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Its jobs are
-  independent, and each runs one `cargo xtask` command, so CI and the development host share their entry points.
+- The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Draft pull
+  requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each runs one
+  `cargo xtask` command, so CI and the development host share their entry points.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
 - `main` is protected: it requires resolved review conversations and the `lint`, `build`, and `test` checks, and
   `verify`, `boot-smoke`, and `trust-report` become required once their jobs are on `main`.

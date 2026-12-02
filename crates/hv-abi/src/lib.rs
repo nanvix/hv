@@ -1,5 +1,6 @@
 //! hv's ABI: the boot protocol between hvloader and hv ([`boot`]), and the hypercall interface
-//! between the root kernel and hv ([`hypercall`]).
+//! between the root kernel and hv: its calling convention ([`hypercall`]) and its calls, by class
+//! ([`partition`]).
 //!
 //! This crate is plain Rust with no dependencies, because hv, hvloader, `libhv`, and `hvdrv` all
 //! share it. `hvdrv` includes its modules with `#[path]` and builds them with the kernel's rustc and
@@ -12,3 +13,4 @@
 
 pub mod boot;
 pub mod hypercall;
+pub mod partition;

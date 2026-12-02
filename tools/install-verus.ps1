@@ -30,9 +30,12 @@ function Get-VersionProblem([string] $Exe, [string] $Pattern, [string] $Expected
     if (-not (Test-Path -LiteralPath $Exe)) {
         return "missing $Exe"
     }
-    $output = & $Exe --version 2>&1 | Out-String
-    if ($output -notmatch $Pattern) {
-        return "$(Split-Path -Leaf $Exe) --version doesn't report $Expected`: $($output.Trim())"
+    $probe = Invoke-HvProbe $Exe '--version'
+    if ($null -ne $probe.Problem) {
+        return $probe.Problem
+    }
+    if ($probe.Output -notmatch $Pattern) {
+        return "$(Split-Path -Leaf $Exe) --version doesn't report $Expected`: $($probe.Output.Trim())"
     }
     $null
 }
