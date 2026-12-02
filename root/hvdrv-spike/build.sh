@@ -17,6 +17,7 @@ source /src/docker/scripts/lib.sh
 src=/src/root/hvdrv-spike
 jobs=${HV_JOBS:-8}
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 # Kernel-side builds use the kernel's rustc (rustup's default in the image),
 # whatever toolchain the repository pins.
 export RUSTUP_TOOLCHAIN=system
