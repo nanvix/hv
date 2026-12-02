@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Builders for the tables that unit tests parse.
 use crate::root_view::AcpiMemory;
 

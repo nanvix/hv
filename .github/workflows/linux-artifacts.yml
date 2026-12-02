@@ -1,0 +1,86 @@
+# Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
+# and 7.3): when their inputs change, and nightly. Draft pull requests skip the job until they're
+# marked ready for review.
+name: Linux artifacts
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - docker/**
+      - packaging/**
+      - images/**
+      - tools/versions.toml
+      - .github/workflows/linux-artifacts.yml
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux-artifacts:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      # The runner image's preinstalled SDKs leave too little space for the Linux builds.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          docker system prune --all --force
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # docker/README.md maps tools/versions.toml to the build arguments.
+      - name: Build the build image
+        run: |
+          python3 - > "$RUNNER_TEMP/build-args" <<'EOF'
+          import tomllib
+          with open("tools/versions.toml", "rb") as f:
+              pins = tomllib.load(f)
+          azl, kernel = pins["azurelinux"], pins["rust-kernel"]
+          args = {
+              "BUILD_IMAGE": f"{azl['build-image']}@{azl['build-image-digest']}",
+              "KERNEL_RUST": kernel["toolchain"],
+              "KERNEL_LLVM": kernel["llvm"],
+              "BINDGEN_CLI": kernel["bindgen-cli"],
+              "RUSTUP": azl["rustup"],
+              "RUSTUP_INIT_SHA256": azl["rustup-init-sha256"],
+              "RUST_TOOLCHAIN": pins["rust"]["toolchain"],
+              "OPENVMM_RUST_TOOLCHAIN": pins["openvmm"]["rust-toolchain"],
+          }
+          for key, value in args.items():
+              print(f"--build-arg={key}={value}")
+          EOF
+          mapfile -t args < "$RUNNER_TEMP/build-args"
+          docker build --tag hv-build:ci "${args[@]}" docker
+
+      # The package list makes nightly drift in the Azure Linux repositories visible.
+      - name: Record the image's packages and toolchains
+        run: |
+          mkdir -p target/images
+          docker run --rm hv-build:ci bash -c \
+            'rpm -qa | sort && rustc --version && bindgen --version && rustup toolchain list' \
+            > target/images/build-image-packages.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-artifacts
+          path: target/images/
+          if-no-files-found: error
+          retention-days: 7

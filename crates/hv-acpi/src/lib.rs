@@ -1,10 +1,14 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Verified parsers for the ACPI tables that hv reads at boot.
 //!
 //! Every parser is a pure function over a byte slice that the caller maps from physical memory. Verus
-//! proves that the parsers never read outside the slice or past a table's `Length`, that they check
-//! checksums, and that they can't panic or overflow. The `spec` submodule of each table describes the
-//! table's layout (ACPI 6.5, and the VT-d specification for the DMAR), and every parser returns
-//! exactly the values that layout places in the bytes.
+//! proves that the parsers never read outside the slice and can't panic or overflow, and the `spec`
+//! submodule of each table describes the table's layout (ACPI 6.5, and the VT-d specification for the
+//! DMAR): every parser returns exactly the values that layout places in the bytes. Decoding isn't
+//! validation, though, and each parser's documentation says what it checks: `SdtHeader::parse`, for
+//! one, decodes the header of any slice that holds one, whatever its `Length` and checksum say.
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
