@@ -10,6 +10,7 @@ use vstd::prelude::*;
 use super::*;
 use crate::ports::MAX_GFN;
 use crate::ports::spec::pool_of;
+use crate::ports::vps::MAX_VPS;
 
 verus! {
 
@@ -181,9 +182,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
     /// children are the partitions with generations, and only the pending invalidation is pending
     /// in the protocol. The VP directory holds the children's phases and TSC offsets, and only
-    /// children have VPs, whose records hold metadata. Every VP is idle in the lock holder's view:
-    /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the
-    /// lock holder holds no VP.
+    /// children have VPs, whose indices are below `MAX_VPS` and whose records hold metadata. Every
+    /// VP is idle in the lock holder's view: dispatches, which don't take the lock, are invisible
+    /// from inside it. Between calls, the lock holder holds no VP.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -211,7 +212,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
         &&& forall|p: PartitionId, i: nat|
             #![trigger self.vps.vps(p)[i]]
-            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
+            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle && i < MAX_VPS
         &&& self.vps.held() is None
         &&& forall|p: PartitionId|
             #![trigger self.vps.tsc_offset(p)]
