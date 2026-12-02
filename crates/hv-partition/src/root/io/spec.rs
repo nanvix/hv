@@ -1,0 +1,108 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use super::*;
+
+verus! {
+
+/// Whether an access of `size` bytes at `port` touches one of the `len` ports from `first`.
+pub open spec fn overlaps(port: int, size: int, first: int, len: int) -> bool {
+    port < first + len && first < port + size
+}
+
+/// Whether an access of `size` bytes at `port` touches PM1 control register `pm1`.
+pub open spec fn in_pm1(pm1: Option<Pm1>, port: int, size: int) -> bool {
+    pm1 matches Some(b) && overlaps(port, size, b.port as int, b.len as int)
+}
+
+/// The root's accesses to `port` that exit: COM1 while hv owns it, and the PM1 control registers.
+pub open spec fn exits(port: u16, c: Config) -> bool {
+    ||| c.com1 && overlaps(port as int, 1, COM1 as int, COM1_LEN as int)
+    ||| in_pm1(c.pm1a, port as int, 1)
+    ||| in_pm1(c.pm1b, port as int, 1)
+}
+
+/// Byte `i` of `value`.
+pub open spec fn byte(value: u32, i: int) -> u32 {
+    (value >> ((i * 8) as u32)) & 0xff
+}
+
+/// Whether the write of `value`, `size` bytes at `port`, to PM1 control register `pm1` requests a
+/// sleep state other than `allowed`: it writes the register's second byte, with SLP_EN set and
+/// another SLP_TYP (ACPI 6.5 §4.8.3.2.1).
+pub open spec fn refused(
+    pm1: Option<Pm1>,
+    allowed: Option<u8>,
+    port: int,
+    size: int,
+    value: u32,
+) -> bool {
+    pm1 matches Some(b) && {
+        let control = b.port as int + 1;
+        &&& b.len >= 2 && port <= control < port + size
+        &&& byte(value, control - port) & SLP_EN != 0
+        &&& !(allowed matches Some(t) && (byte(value, control - port) >> SLP_TYP_SHIFT) & 0x7
+            == t as u32)
+    }
+}
+
+/// All ones in an access of `size` bytes.
+pub open spec fn ones(size: u32) -> u32
+    recommends
+        size == 1 || size == 2 || size == 4,
+{
+    if size == 1 {
+        0xff
+    } else if size == 2 {
+        0xffff
+    } else {
+        0xffff_ffff
+    }
+}
+
+/// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
+/// an OUT of `write` otherwise, which exits: an access that touches COM1 while hv owns it reads
+/// all ones or is dropped; a write to a PM1 control register that requests a sleep state other
+/// than S5 is dropped; hv performs any other access as the root issued it. String I/O to COM1 or a
+/// PM1 control register, or that wraps past port FFFFh, raises #GP, since hv doesn't emulate INS
+/// and OUTS, and every filter intercepts an access that wraps.
+pub open spec fn handle(
+    port: u16,
+    size: u32,
+    write: Option<u32>,
+    string: bool,
+    c: Config,
+) -> Outcome
+    recommends
+        size == 1 || size == 2 || size == 4,
+{
+    let (typa, typb) = match c.s5 {
+        Some(s5) => (Some(s5.0), Some(s5.1)),
+        None => (None, None),
+    };
+    if c.com1 && overlaps(port as int, size as int, COM1 as int, COM1_LEN as int) {
+        if string {
+            Outcome::Gp
+        } else if write is None {
+            Outcome::Value(ones(size))
+        } else {
+            Outcome::Dropped
+        }
+    } else if string {
+        if port as int + size as int > PORTS as int || in_pm1(c.pm1a, port as int, size as int)
+            || in_pm1(c.pm1b, port as int, size as int) {
+            Outcome::Gp
+        } else {
+            Outcome::Forward
+        }
+    } else if write matches Some(v) && (refused(c.pm1a, typa, port as int, size as int, v)
+        || refused(c.pm1b, typb, port as int, size as int, v)) {
+        Outcome::Dropped
+    } else {
+        Outcome::Forward
+    }
+}
+
+} // verus!
