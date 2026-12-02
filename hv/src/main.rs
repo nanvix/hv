@@ -3,17 +3,21 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod acpi;
 mod apic;
 mod entry;
 mod exception;
 mod gdt;
+mod heap;
 mod idt;
 mod log;
 mod nmi;
 mod percpu;
 mod smp;
 mod stop;
+mod vtd;
 
 use core::panic::PanicInfo;
 use core::{slice, str};
@@ -77,6 +81,20 @@ extern "C" fn main(boot_info: u64) -> ! {
         "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
          DMAR of {dmar} bytes"
     );
+    let iommu = match tables.dmar {
+        Some(dmar) => match vtd::start(&boot, dmar) {
+            Ok(iommu) => iommu,
+            Err(error) => stop::fatal(|| error!("VT-d: {error:?}")),
+        },
+        None => stop::fatal(|| error!("no DMAR")),
+    };
+    info!(
+        "VT-d: {} units translate with the identity domain, root table at {:#x}",
+        iommu.count(),
+        iommu.root()
+    );
+    let mut iommu = iommu;
+    vtd::probe_dma(&mut iommu, boot.hv.pool.base);
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }

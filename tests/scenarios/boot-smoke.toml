@@ -3,6 +3,7 @@
 # Until the root images exist, the kernel and the initramfs are placeholders: hvloader only loads them.
 timeout-secs = 120
 debug-exit = 0x10
+qemu-args = ["-device", "edu,dma_mask=0xffffffffffffffff"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
