@@ -1,6 +1,6 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
-# and 7.3): when their inputs change, and nightly. Draft pull requests skip the job until they're
-# marked ready for review.
+# and 7.3): when their inputs change, and nightly. The same image tests hv-abi with the kernel's
+# Rust. Draft pull requests skip the job until they're marked ready for review.
 name: Linux artifacts
 
 on:
@@ -10,6 +10,7 @@ on:
       - docker/**
       - packaging/**
       - images/**
+      - crates/hv-abi/**
       - tools/versions.toml
       - .github/workflows/linux-artifacts.yml
   schedule:
@@ -31,9 +32,13 @@ jobs:
   linux-artifacts:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # A cold kernel-hv build takes 1 to 1.5 hours on a hosted runner's 4 CPUs: 59, 94, and 92 minutes
+    # in its first three runs, plus about 5 for the rest of the job. The timeout leaves about twice
+    # the slowest.
+    timeout-minutes: 180
     steps:
-      # The runner image's preinstalled SDKs leave too little space for the Linux builds.
+      # The runner image's preinstalled SDKs leave too little space for the Linux builds: the kernel's
+      # rpmbuild tree alone peaks at 15 to 20 GB.
       - name: Free disk space
         run: |
           df -h /
@@ -45,38 +50,100 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its first parent, the base branch, for the diff below.
+          fetch-depth: 2
+      - uses: $/.github/actions/setup-rust
 
-      # docker/README.md maps tools/versions.toml to the build arguments.
+      # xtask maps tools/versions.toml to the build arguments (docker/README.md), and prints the tag.
       - name: Build the build image
+        id: image
         run: |
-          python3 - > "$RUNNER_TEMP/build-args" <<'EOF'
-          import tomllib
-          with open("tools/versions.toml", "rb") as f:
-              pins = tomllib.load(f)
-          azl, kernel = pins["azurelinux"], pins["rust-kernel"]
-          args = {
-              "BUILD_IMAGE": f"{azl['build-image']}@{azl['build-image-digest']}",
-              "KERNEL_RUST": kernel["toolchain"],
-              "KERNEL_LLVM": kernel["llvm"],
-              "BINDGEN_CLI": kernel["bindgen-cli"],
-              "RUSTUP": azl["rustup"],
-              "RUSTUP_INIT_SHA256": azl["rustup-init-sha256"],
-              "RUST_TOOLCHAIN": pins["rust"]["toolchain"],
-              "OPENVMM_RUST_TOOLCHAIN": pins["openvmm"]["rust-toolchain"],
-          }
-          for key, value in args.items():
-              print(f"--build-arg={key}={value}")
-          EOF
-          mapfile -t args < "$RUNNER_TEMP/build-args"
-          docker build --tag hv-build:ci "${args[@]}" docker
+          tag=$(cargo xtask build-image)
+          # stdout holds only the tag; anything else means that changed, so stop here.
+          [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      # The package list makes nightly drift in the Azure Linux repositories visible.
+      # The package list makes nightly drift in the Azure Linux repositories visible. The cargo cache
+      # restores target/, with an earlier run's RPMs, so the artifact's directory starts empty: a run
+      # that skips the RPMs mustn't upload those as its own.
       - name: Record the image's packages and toolchains
         run: |
+          rm -rf target/images
           mkdir -p target/images
-          docker run --rm hv-build:ci bash -c \
+          docker run --rm "$TAG" bash -c \
             'rpm -qa | sort && rustc --version && bindgen --version && rustup toolchain list' \
             > target/images/build-image-packages.txt
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
+      # hvdrv builds hv-abi's modules into the kernel with the kernel's rustc, in edition 2021 and with
+      # warnings as errors (docs/r4l-notes.md), so hv-abi's tests build that way too. In the
+      # repository, rustup would select rust-toolchain.toml's toolchain; RUSTUP_TOOLCHAIN=system
+      # selects the kernel's.
+      - name: Test hv-abi with the kernel's Rust
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src -e RUSTUP_TOOLCHAIN=system "$TAG" bash -c \
+            'rustc --version &&
+              rustc --edition 2021 --crate-name hv_abi --test -Dwarnings crates/hv-abi/src/lib.rs \
+                -o /tmp/hv-abi-tests &&
+              /tmp/hv-abi-tests'
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
+      # rpms.sh rebuilds kernel-hv only when its inputs change: its arguments (the source RPM), the
+      # image's packages, and packaging/rpm/kernel-hv. The cache key covers the same inputs, so a
+      # restored build is current and rpms.sh keeps it.
+      - name: Key the kernel-hv cache
+        id: key
+        run: |
+          srpm=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["azurelinux"]["kernel-srpm"])')
+          # Listed and sorted in the image, as rpms.sh does, and in the C locale, so the runner's locale
+          # can't change the key.
+          packages=$(docker run --rm "$TAG" bash -c 'rpm -qa | LC_ALL=C sort' | sha256sum | cut -d' ' -f1)
+          echo "key=kernel-hv-$srpm-$packages-$FILES" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          FILES: ${{ hashFiles('packaging/rpm/kernel-hv/**') }}
+
+      - name: Restore kernel-hv
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
+          key: ${{ steps.key.outputs.key }}
+
+      # An hv-abi change runs this job for the test above. If the cache has no kernel-hv, a pull request
+      # that changes no other path that this workflow watches skips the RPMs, rather than spend an hour
+      # rebuilding kernel-hv, which hv-abi doesn't change.
+      - name: Decide whether to build the RPMs
+        id: scope
+        run: |
+          rpms=true
+          # on.pull_request.paths without crates/hv-abi/**. git diff --quiet exits with 0 only when none
+          # of them changed; when it can't diff, it fails, and the RPMs get built.
+          others=(docker packaging images tools/versions.toml .github/workflows/linux-artifacts.yml)
+          if [[ $EVENT == pull_request && $HIT != true ]] &&
+            git diff --quiet HEAD^1 HEAD -- "${others[@]}"; then
+            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi here, so it skips the RPMs."
+            rpms=false
+          fi
+          echo "rpms=$rpms" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+
+      - name: Build the RPMs
+        if: steps.scope.outputs.rpms == 'true'
+        run: cargo xtask rpms
+        env:
+          HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
+
+      - name: Save kernel-hv
+        if: steps.scope.outputs.rpms == 'true' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
+          key: ${{ steps.key.outputs.key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

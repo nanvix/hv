@@ -25,6 +25,8 @@ image = '\EFI\hv\hv.elf'
 log = "debug"
 serial = "com2"          # "none" without a serial port
 reserve_mib = 1_024
+deposit_mib = 2048
+partitions = 1024
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -37,6 +39,8 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             log_level: LogLevel::DEBUG,
             serial_port: 0x2f8,
             reserve_mib: 1024,
+            deposit_mib: Some(2048),
+            partitions: 1024,
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -55,6 +59,8 @@ fn applies_defaults() {
     assert_eq!(config.hv.log_level, LogLevel::INFO);
     assert_eq!(config.hv.serial_port, 0x3f8);
     assert_eq!(config.hv.reserve_mib, 256);
+    assert_eq!(config.hv.deposit_mib, None);
+    assert_eq!(config.hv.partitions, 256);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
 }
@@ -103,7 +109,48 @@ fn rejects_invalid_values() {
         "`hv.reserve_mib` must be",
     );
     rejects("[hv]\nreserve_mib = '256'", 2, "`hv.reserve_mib` must be");
+    rejects("[hv]\ndeposit_mib = 0", 2, "`hv.deposit_mib` must be");
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
+}
+
+#[test]
+fn caps_deposits_by_the_reserve() {
+    assert_eq!(with_hv("deposit_mib = 65536").deposit_mib, Some(65536));
+    let config = with_hv("reserve_mib = 64\ndeposit_mib = 16384");
+    assert_eq!(config.deposit_mib, Some(16384));
+    let too_large = MINIMAL.replacen("[root]", "deposit_mib = 65537\n[root]", 1);
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 65536 MiB, 256 times",
+    );
+    let too_large = MINIMAL.replacen("[root]", "reserve_mib = 64\ndeposit_mib = 16385\n[root]", 1);
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 16384 MiB, 256 times",
+    );
+}
+
+#[test]
+fn bounds_the_partitions_and_reserves_for_them() {
+    assert_eq!(with_hv("partitions = 1").partitions, 1);
+    assert_eq!(with_hv("partitions = 16384").partitions, 16384);
+    for value in ["0", "16385", "'256'"] {
+        let text = MINIMAL.replacen("[root]", &format!("partitions = {value}\n[root]"), 1);
+        rejects(
+            &text,
+            3,
+            "`hv.partitions` must be an integer from 1 to 16384",
+        );
+    }
+    // 256 partitions take 5376 KiB, and 3 take 63 KiB, which rounds up to 16 pages.
+    assert_eq!(
+        parse(MINIMAL).unwrap().hv.reserve(),
+        (256 << 20) + (5376 << 10)
+    );
+    let config = with_hv("reserve_mib = 64\npartitions = 3");
+    assert_eq!(config.reserve(), (64 << 20) + 16 * 4096);
 }
 
 #[test]

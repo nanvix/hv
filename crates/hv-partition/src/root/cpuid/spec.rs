@@ -102,7 +102,10 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
-///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`).
+///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
+///   CPU's: EBX counts the states that XCR0 and IA32_XSS enable, which never include hidden ones,
+///   and subleaf 0's maximum (ECX) may count hidden states' room, which only enlarges the root's
+///   buffers.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
 ///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS, and WAITPKG. MONITOR and MWAIT,
 ///   with their leaf 05H, where their exits are forced. And instructions whose MSR exits hv
