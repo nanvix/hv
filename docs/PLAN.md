@@ -123,9 +123,9 @@ What the requirements mean here:
 | Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
 | Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
-| SMT | **Off by default:** hv brings up one hardware thread per core. Enabling SMT is an explicit opt-in |
+| SMT | **Off by default:** only one hardware thread per core runs the root and children. hv starts each sibling once, to enable machine checks on it, then parks it in hv for good, as Linux does with `nosmt`. Enabling SMT is an explicit opt-in |
 | Root access to hv | `/dev/hv` is root-only, and each open file manages only the partitions it created. VMCALL from root user mode (CPL 3) gets #UD: only `hvdrv`, in the root kernel, calls hv |
-| Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping |
+| Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, presents it as locked so the root stays in x2APIC mode, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping |
 | Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
 | QEMU | **11.2.0-rc0** (installer `20261201`, plus the files it lacks, copied from 11.1.0) until the first complete 11.2 installer ships, then that one. 11.1.0 works only with `-cpu host,-vmx` (§7.2, §7.4) |
 | Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8) |
@@ -166,9 +166,9 @@ What the requirements mean here:
 | Isolation theorems (2026-12-01) | T1 without child-to-child sharing; the new T10; T3 with the root-accessible firmware regions; T4 on the *use* of stale translations, plus a tag-reuse rule | T1's "unless both explicitly share it" (the approved plan) | Child-to-child sharing has no planned future support |
 | Root-device DMA (2026-12-01) | Allowed into child RAM in v0 | Child RAM outside the root's VT-d domain | Children trust the root; zero-copy I/O stays possible |
 | Platform lock bits (2026-12-01) | hv refuses to start while one is open | Trusting firmware to set them | A dev-only override may be needed under QEMU |
-| SMT (2026-12-01) | Off by default, with an explicit opt-in | Linux core scheduling of VP threads by default (the approved plan) | Stronger isolation than core scheduling |
+| SMT (2026-12-01) | Off by default, with an explicit opt-in | Linux core scheduling of VP threads by default (the approved plan) | Stronger isolation than core scheduling. hv still starts each sibling once and parks it (#134): a broadcast machine check that finds CR4.MCE clear on any thread shuts the machine down |
 | Root access to hv (2026-12-01) | `/dev/hv` root-only and scoped per open file; #UD for VMCALL from root CPL 3 | A `/dev/hv` handle that reaches every partition; hypercalls from root user mode | |
-| Root APIC (2026-12-01) | x2APIC before the root; only the x2APIC ICR intercepted | Also trapping and decoding xAPIC MMIO (the approved plan's fallback) | Nested VMX offers no APIC virtualization, so trapping xAPIC MMIO would mean decoding every APIC-page access |
+| Root APIC (2026-12-01) | x2APIC before the root, presented as locked; only the x2APIC ICR intercepted | Also trapping and decoding xAPIC MMIO (the approved plan's fallback) | Nested VMX offers no APIC virtualization, so trapping xAPIC MMIO would mean decoding every APIC-page access. The lock (#134) keeps Linux from switching back to xAPIC mode, which it would do without DMAR and with the hypervisor bit hidden |
 | Nested-VMX gate (2026-12-01) | GO for M2, with mandatory fallbacks (§7.5) | A bare-metal Linux KVM runner (the planned fallback) | `docs/nested-probe.md` |
 | QEMU pin (2026-12-01) | 11.2.0-rc0 with files from 11.1.0, until a complete 11.2 installer ships | Waiting for a complete 11.2 installer, with 11.1.0 and `-cpu host,-vmx` meanwhile; an MSYS2 build of master | 11.1.0 can't boot OVMF while CPUID shows VMX (§7.4) |
 | Hypercall convention (2026-12-01) | TLFS style, with the TLFS exit-message and register layouts | An hv-specific convention and layouts | Still no Microsoft hypervisor ABI compatibility: call codes and semantics are hv's own |
@@ -288,8 +288,9 @@ flowchart TB
    - ATS, PRI, and PASID stay disabled. Invalidations use the queued interface, with wait descriptors that drain
      reads and writes.
    - hv only treats its own memory as DMA-protected after this step. It then builds its page tables and IDT,
-     starts the consoles, brings up one hardware thread per core with INIT-SIPI-SIPI (SMT is off by default,
-     §4.4), switches every LAPIC to x2APIC mode, and enables VMX on every CPU.
+     starts the consoles, starts every AP with INIT-SIPI-SIPI and enables machine checks on it, then parks the SMT
+     siblings in hv for good (SMT is off by default, §4.4). It switches the other CPUs' LAPICs to x2APIC mode and
+     enables VMX on them.
 4. **hv builds the root partition:**
    - an identity EPT (guest-physical address = host-physical address) over all RAM except hv-owned frames;
    - MMIO passed through, except the IOMMU registers;
@@ -303,7 +304,7 @@ flowchart TB
 
    The root starts its APs by writing INIT and SIPI to its ICR (the interrupt command register): the x2APIC ICR
    MSR (0x830), the only APIC register hv intercepts. hv acts on INIT and SIPI aimed at a root vCPU, drops them
-   for threads that aren't root vCPUs (the SMT siblings, by default), and sends every other IPI as written.
+   for threads that aren't root vCPUs (the parked SMT siblings, by default), and sends every other IPI as written.
    - Where the CPU offers the wait-for-SIPI activity state (`IA32_VMX_MISC` bit 8), APs follow a **verified
      INIT/SIPI state machine**. An INIT VM exit resets the vCPU to the architectural INIT state and sets the
      wait-for-SIPI activity state; a SIPI VM exit sets real-mode CS:IP from the SIPI vector and makes the vCPU
@@ -340,9 +341,11 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **Interrupts:** the root uses the physical LAPIC directly, in x2APIC mode. With external-interrupt exiting off,
   interrupts reach its IDT natively.
 - **LAPIC contract:**
-  - hv switches every LAPIC to x2APIC mode before it starts the root, and the root stays there:
-    `IA32_APIC_BASE` writes that would leave x2APIC mode, or relocate the APIC, are refused. Physical APIC IDs are
-    exposed as-is.
+  - hv switches every LAPIC to x2APIC mode before it starts the root, and presents each one as locked
+    (`IA32_ARCH_CAPABILITIES` bit 21, `IA32_XAPIC_DISABLE_STATUS` bit 0), as firmware may on recent Intel CPUs.
+    Linux then keeps x2APIC mode, although its ACPI view has no DMAR and so no interrupt remapping; without the
+    lock, it would switch back to xAPIC mode during boot. An `IA32_APIC_BASE` write that would leave x2APIC mode
+    gets the architectural #GP, and relocation is refused. Physical APIC IDs are exposed as-is.
   - hv intercepts only the x2APIC ICR (MSR 0x830), for INIT and SIPI (§4.2); other IPIs go out as written. There's
     no xAPIC MMIO trapping.
   - The root owns the physical LAPIC timer, LVTs, and TPR.
@@ -369,7 +372,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **Intercepts are minimal:**
   - VMX and feature-control MSRs;
   - MTRR reads and writes (virtualized and folded into EPT memory types);
-  - `IA32_APIC_BASE` writes and the x2APIC ICR (the LAPIC contract);
+  - `IA32_APIC_BASE` writes, reads of `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS`, and the x2APIC
+    ICR (the LAPIC contract);
   - microcode loads (blocked; hv-managed early microcode comes later);
   - ACPI sleep requests for S3/S4 (refused);
   - VMCALL: hypercalls from the root kernel, and #UD from root user mode (CPL 3);
@@ -407,9 +411,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     sized from EBX, which depends on the current XCR0 (and QEMU 11.1 under WHPX reports it wrongly, §7.4).
 - **Speculation mitigations on partition change:** IBPB, VERW where needed (RFDS affects the Alder Lake E-cores),
   RSB fill, and BHI.
-- **SMT is off by default:** hv brings up one hardware thread per core, so no sibling thread runs another
-  partition. Enabling SMT is an explicit opt-in, and isolation between siblings then comes from Linux core
-  scheduling of the VP threads.
+- **SMT is off by default:** only one hardware thread per core runs partitions, and hv parks the siblings for good
+  (§4.2), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and isolation between
+  siblings then comes from Linux core scheduling of the VP threads.
 - **VMCS migration:**
   - Start with VMCLEAR on every return to the root.
   - Track launch state (VMLAUNCH vs. VMRESUME) per VMCS. A VMCS may only be loaded on a new CPU after the old CPU
@@ -444,7 +448,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
 ### 4.6 Exits and I/O
 - **Handled inside hv:**
-  - CPUID (per-partition policy table pushed by the VMM);
+  - CPUID (a per-VP policy table pushed by the VMM, because some leaves carry the VP's APIC ID);
   - XSETBV, CR accesses, and policy-bound MSRs;
   - external interrupts, the preemption timer, and interrupt/NMI windows. Nested VMX has no preemption timer, so
     hv needs another way to bound guest time there (§7.5);
@@ -464,7 +468,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - Device threads assert interrupts into the user-mode APIC and then kick the target VP.
   - HLT exits go to the VMM, which waits on its APIC timers and events.
   - Guest-memory access uses OpenVMM's `GuestMemory` over the pinned mappings, and the VMM walks guest page
-    tables for emulation in user mode, as `virt_kvm` and `virt_mshv` do.
+    tables for emulation in user mode, as `virt_mshv` and `virt_whp` do. (KVM emulates MMIO in the kernel, so
+    `virt_kvm` gets decoded MMIO exits and doesn't walk.)
   - *2026-12-01:* `openvmm-backend-spike` pinned these contracts down for ABI v0 (`docs/openvmm-integration.md`,
     §4.8).
 - **Child interrupts, stage B:** a **verified vLAPIC inside hv** (`vlapic-hv`):
@@ -493,8 +498,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     and the rep start index in bits 48–59.
   - `RDX` and `R8` hold the input and output page GPAs, or carry fast-call register data.
   - `RAX` returns the status plus the number of reps completed.
-  - Rep calls are time-bounded: hv returns to the root without advancing RIP, with the start index updated, so
-    the same VMCALL resumes the call.
+  - Rep calls are time-bounded: when the time is up, hv returns to the root without advancing RIP, with the start
+    index updated, so the same VMCALL resumes the call. When the call completes, hv advances RIP past the VMCALL.
   - Only `hvdrv`, in the root kernel, calls hv: a VMCALL from root user mode (CPL 3) gets #UD.
 - **Layouts:** the exit messages in the run page and the register names use the TLFS layouts, so `virt_hv` reuses
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
@@ -503,13 +508,13 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - partitions: create, delete, get/set properties, finalize;
   - memory: deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls);
   - vCPUs: create and delete VPs; `DispatchVp`; get/set registers and state (XSAVE, APIC);
-  - `TranslateGva`, assert interrupt / inject event, set the CPUID/MSR policy;
+  - `TranslateGva`, assert interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
   - `LogRead`, `Stats`.
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
-  - Unmapping whole earlier mappings never fails, so hv needs no memory to unmap: it may use a large page only
-    within one map call.
+  - Unmapping never fails, even over pages that were never mapped, so hv needs no memory to unmap: it may use a
+    large page only within one map call.
   - Only `hvdrv` reads the run page's `immediate_exit`, and it returns `-EINTR`; hv needs no kick call.
   - Stage A forwards APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT.
   - OpenVMM's user-mode APIC has no TSC-deadline mode, so `virt_hv` hides it in CPUID.
@@ -1270,8 +1275,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - An x2APIC/xAPIC driver.
   - TSC calibration from CPUID 0x15/0x16, falling back to the HPET or PM timer.
-  - AP startup via INIT-SIPI-SIPI with a real-mode trampoline, one hardware thread per core unless SMT is enabled
-    (§4.4), and per-CPU initialization.
+  - AP startup via INIT-SIPI-SIPI with a real-mode trampoline, and per-CPU initialization with machine checks
+    enabled; SMT siblings then park in hv for good, unless SMT is enabled (§4.2).
   - A verified ticket spinlock and generation-numbered per-CPU mailboxes with acks and retries (VerusSync).
   - The NMI kick mechanism.
 - **Done when:**
@@ -1319,7 +1324,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 
 #### `root-vmx` — Virtualizing the root context
 - **Depends on:** `vmx-enable`, `ept-manager`
-- **Work:** one root VMCS per physical CPU (§4.3), with:
+- **Work:** one root VMCS per physical CPU that runs the root (§4.3), with:
   - an identity EPT: RAM minus hv frames; MMIO UC unless the MTRRs say otherwise; IOMMU MMIO hidden; IPAT=0;
   - the LAPIC contract;
   - the NMI policy;
@@ -1327,8 +1332,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - the CPUID policy: VMX and the hypervisor bit hidden (MONITOR/MWAIT too under nested VMX); the discovery leaves
     present;
   - MSR and I/O bitmaps: microcode loads blocked, S3/S4 refused, COM1 hidden (§4.7);
-  - the x2APIC switch and ICR intercept, and the verified INIT/SIPI state machine with parked APs where needed,
-    re-INIT included (§4.2);
+  - the x2APIC switch, its lock, and the ICR intercept, and the verified INIT/SIPI state machine with parked APs
+    where needed, re-INIT included (§4.2);
   - exit handlers for CPUID, MSR, CR, XSETBV, INVD/WBINVD, GETSEC, VMX instructions (#UD), VMCALL from root user
     mode (#UD), HLT under nested VMX (§4.3), and triple faults (an explicit platform reset).
 - **Done when:**
