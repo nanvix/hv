@@ -27,6 +27,7 @@ use hv_vmx::run::{self, Exit, NotRun};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
 
 use crate::log::{error, info};
+use crate::nmi;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::stop;
 use crate::vmx::{self, physical};
@@ -135,6 +136,11 @@ pub unsafe fn run(cpu: &PerCpu) {
     // SAFETY: `supported` turns on only what CPUID enumerates, with the CPU's own IA32_SPEC_CTRL,
     // and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(mitigations) };
+    // The bootstrap processor runs this before any AP starts, and every CPU holds the same value,
+    // so hv's NMI handler runs with it until the mitigations are shared.
+    if let (0, Some(value)) = (cpu.index, mitigations.spec_ctrl) {
+        nmi::protect_spec_ctrl(value);
+    }
     info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);
     run_virt(cpu.index, vmx);
