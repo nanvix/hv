@@ -1726,10 +1726,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 6. The design questions that the M0 todos raised (the isolation theorems, root-device DMA, lock bits, SMT,
    `/dev/hv`, the root's APIC mode, the QEMU pin, the hypercall convention, and the PR workflow): decided on
    2026-12-01 (§2.1, §2.2).
-7. Still open, in `design-docs` PRs whose merge accepts the recommendation:
-   - a child's MONITOR and MWAIT under nested VMX (#142; recommended: hide them from CPUID and inject #UD);
-   - `libhv`'s toolchains (#145; recommended: it also builds with OpenVMM's 1.97.1, because `virt_hv` links it,
-     while §7.3 says 1.100.0 only).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
