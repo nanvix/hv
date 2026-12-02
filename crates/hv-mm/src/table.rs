@@ -7,6 +7,9 @@
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
+pub mod build;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
