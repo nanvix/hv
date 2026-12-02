@@ -67,6 +67,14 @@ pub fn cr0() -> u64 {
     value
 }
 
+/// CR4.
+pub fn cr4() -> u64 {
+    let value;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
 /// Writes `value` to CR0.
 ///
 /// # Safety

@@ -6,6 +6,7 @@
 
 mod acpi;
 mod boot;
+mod control;
 mod cpuid;
 mod exceptions;
 mod msr;
@@ -20,6 +21,7 @@ pub const ALL: &[Case] = &[
     ("boot", boot::run),
     ("acpi", acpi::run),
     ("cpuid", cpuid::run),
+    ("control", control::run),
     ("exceptions", exceptions::run),
     ("msr", msr::run),
     ("pio", pio::run),
