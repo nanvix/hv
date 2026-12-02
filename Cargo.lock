@@ -168,6 +168,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-spec"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
 
