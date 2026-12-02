@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Generic Address Structure (ACPI 6.5 §5.2.3.2).
 #[cfg(verus_keep_ghost)]
 pub mod spec;
