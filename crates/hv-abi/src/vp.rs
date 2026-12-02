@@ -9,6 +9,10 @@
 //! authoritative one: every call on a VP's registers or state, and `DISPATCH_VP`, first applies the
 //! register page's dirty fields as `SET_VP_REGISTERS` would, and hv rewrites the register page
 //! whenever a call changes the VP's state.
+//!
+//! The calls that set registers or state check each value on its own: its reserved bits, and the
+//! features of the VP's CPUID table. The checks that tie registers together, as VM entry's do,
+//! wait for `DISPATCH_VP`, so the VMM can restore a VP's state in any order.
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
@@ -31,7 +35,8 @@ impl CallCode {
     /// inputs, until an exit needs the VMM or a physical interrupt arrives. Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `INVALID_PARAMETER` (an
-    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register).
+    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, or
+    /// registers that fail VM entry's checks together), without entering the VP.
     pub const DISPATCH_VP: Self = Self(0x0203);
     /// [`VpRegistersHeader`], then `count` register names (4 bytes each); the output holds their
     /// values (16 bytes each), in order. Fails with `INVALID_PARAMETER` (reserved bits, or
@@ -41,7 +46,7 @@ impl CallCode {
     pub const GET_VP_REGISTERS: Self = Self(0x0204);
     /// [`VpRegistersHeader`], then `count` [`RegisterAssoc`]s. Sets all of them, in order, or
     /// none. Fails as `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
-    /// `INVALID_REGISTER_VALUE` (a value that the VP's state or its CPUID table doesn't allow).
+    /// `INVALID_REGISTER_VALUE` (a value that is invalid on its own).
     pub const SET_VP_REGISTERS: Self = Self(0x0205);
     /// [`VpStateHeader`], then `count` root page numbers, which get the state; the output is a
     /// [`VpStateOutput`]. Fails with `INVALID_PARAMETER` (reserved bits, an unknown state, or

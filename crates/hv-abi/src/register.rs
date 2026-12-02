@@ -14,6 +14,11 @@
 pub struct RegisterName(pub u32);
 
 impl RegisterName {
+    /// TLFS `HV_X64_INTERNAL_ACTIVITY_REGISTER`: bit 0, waiting for a SIPI; bit 1, halted; bit
+    /// 2, idle. In v0 the VMM keeps these states itself (it doesn't dispatch such a VP), so the
+    /// register reads as zero and takes only zero. Writing it makes a VP that a triple fault shut
+    /// down active again, as a reset does.
+    pub const INTERNAL_ACTIVITY_STATE: Self = Self(0x0000_0004);
     /// The [`PendingInterruption`] that hv delivers at the VP's next entry, such as one whose
     /// delivery an exit interrupted.
     pub const PENDING_INTERRUPTION: Self = Self(0x0001_0002);
@@ -91,6 +96,9 @@ impl RegisterName {
     pub const S_CET: Self = Self(0x0008_008d);
     pub const SSP: Self = Self(0x0008_008e);
     pub const INTERRUPT_SSP_TABLE_ADDR: Self = Self(0x0008_0093);
+    /// `IA32_TSC_DEADLINE`. The VMM's APIC (stage A) has no TSC-deadline mode, which the VP's
+    /// CPUID then hides, so in v0 the register reads as zero and takes only zero.
+    pub const TSC_DEADLINE: Self = Self(0x0008_0095);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.
