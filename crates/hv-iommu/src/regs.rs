@@ -1,0 +1,210 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The registers of a remapping hardware unit (§11.4), and the trusted model of how the unit
+//! responds to hv's accesses.
+//!
+//! Every access is a trusted wrapper (`external_body`), whose specification says how it changes
+//! [`Hw`], the state of the unit that hv's proofs track. The wrappers reach the registers through
+//! a [`Bus`]: [`Mmio`] on hardware, and a simulated unit in host tests.
+
+use vstd::prelude::*;
+
+#[cfg(test)]
+pub mod sim;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+verus! {
+
+/// The offsets of the registers that hv accesses (§11.4).
+pub const VER: usize = 0x00;
+
+pub const CAP: usize = 0x08;
+
+pub const ECAP: usize = 0x10;
+
+pub const GCMD: usize = 0x18;
+
+pub const GSTS: usize = 0x1c;
+
+pub const RTADDR: usize = 0x20;
+
+/// GCMD_REG.TE and GSTS_REG.TES: translation enable.
+pub const TE: u32 = 1 << 31;
+
+/// GCMD_REG.SRTP and GSTS_REG.RTPS: set root table pointer.
+pub const SRTP: u32 = 1 << 30;
+
+/// The GSTS_REG bits that report enables, which every GCMD_REG write repeats; the others report
+/// one-shot commands, which a write must leave 0 unless it issues them (§11.4.4).
+pub const ENABLES: u32 = 0x96ff_ffff;
+
+/// Access to the 32- and 64-bit registers of a remapping unit, by byte offset.
+pub trait Bus {
+    fn read32(&self, offset: usize) -> u32;
+
+    fn read64(&self, offset: usize) -> u64;
+
+    fn write32(&self, offset: usize, value: u32);
+
+    fn write64(&self, offset: usize, value: u64);
+}
+
+/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.6).
+pub struct Hw {
+    /// VER_REG, CAP_REG, and ECAP_REG, which never change.
+    pub ver: u32,
+    pub cap: u64,
+    pub ecap: u64,
+    /// RTADDR_REG.
+    pub rtaddr: u64,
+    /// The root table that the unit translates with: the RTADDR_REG value that the last
+    /// completed "set root table pointer" latched.
+    pub rta: u64,
+    /// GSTS_REG.RTPS.
+    pub rtps: bool,
+    /// A "set root table pointer" is in progress.
+    pub srtp: bool,
+    /// GCMD_REG.TE as last written, and GSTS_REG.TES, which follows it.
+    pub te: bool,
+    pub tes: bool,
+}
+
+/// The registers of a unit, and the unit's state.
+pub struct Regs<B: Bus> {
+    bus: B,
+    /// The enables that hv's GCMD_REG writes repeat: GSTS_REG's when hv took the unit over, and
+    /// hv's changes since.
+    enables: u32,
+    // Only ghost code reads the model, and plain builds erase it.
+    #[allow(dead_code)]
+    hw: Ghost<Hw>,
+}
+
+impl<B: Bus> Regs<B> {
+    pub closed spec fn hw(&self) -> Hw {
+        self.hw@
+    }
+
+    /// Takes over the unit whose registers `bus` reaches. Firmware hands units over with no
+    /// command in progress.
+    #[verifier::external_body]
+    pub fn new(bus: B) -> (regs: Self)
+        ensures
+            spec::idle(regs.hw()),
+    {
+        let enables = bus.read32(GSTS) & ENABLES;
+        Regs { bus, enables, hw: Ghost::assume_new() }
+    }
+
+    #[verifier::external_body]
+    pub fn ver(&self) -> (ver: u32)
+        ensures
+            ver == self.hw().ver,
+    {
+        self.bus.read32(VER)
+    }
+
+    #[verifier::external_body]
+    pub fn cap(&self) -> (cap: u64)
+        ensures
+            cap == self.hw().cap,
+    {
+        self.bus.read64(CAP)
+    }
+
+    #[verifier::external_body]
+    pub fn ecap(&self) -> (ecap: u64)
+        ensures
+            ecap == self.hw().ecap,
+    {
+        self.bus.read64(ECAP)
+    }
+
+    /// Reads GSTS_REG, while the commands in progress may complete.
+    #[verifier::external_body]
+    pub fn status(&mut self) -> (gsts: u32)
+        ensures
+            spec::progress(old(self).hw(), final(self).hw()),
+            (gsts & TE != 0) == final(self).hw().tes,
+            (gsts & SRTP != 0) == final(self).hw().rtps,
+    {
+        self.bus.read32(GSTS)
+    }
+
+    /// Writes RTADDR_REG: the root table at `rta`, in legacy mode (TTM = 00b).
+    #[verifier::external_body]
+    pub fn set_rtaddr(&mut self, rta: u64)
+        requires
+            rta & 0xfff == 0,
+            !old(self).hw().srtp,
+        ensures
+            final(self).hw() == (Hw { rtaddr: rta, ..old(self).hw() }),
+    {
+        self.bus.write64(RTADDR, rta)
+    }
+
+    /// Issues "set root table pointer": RTPS clears, and reads 1 again once the unit has
+    /// latched RTADDR_REG as its root table.
+    #[verifier::external_body]
+    pub fn set_root_table_pointer(&mut self)
+        requires
+            spec::idle(old(self).hw()),
+        ensures
+            final(self).hw() == (Hw { srtp: true, rtps: false, ..old(self).hw() }),
+    {
+        self.bus.write32(GCMD, self.enables | SRTP)
+    }
+
+    /// Sets GCMD_REG.TE; GSTS_REG.TES follows it.
+    #[verifier::external_body]
+    pub fn set_te(&mut self)
+        requires
+            spec::idle(old(self).hw()),
+        ensures
+            final(self).hw() == (Hw { te: true, ..old(self).hw() }),
+    {
+        self.enables |= TE;
+        self.bus.write32(GCMD, self.enables)
+    }
+}
+
+} // verus!
+/// The registers of a unit through memory-mapped I/O.
+pub struct Mmio {
+    base: usize,
+}
+
+impl Mmio {
+    /// # Safety
+    ///
+    /// `base` is the virtual address of a unit's register set, mapped uncached, and nothing else
+    /// accesses the unit's registers.
+    pub const unsafe fn new(base: usize) -> Self {
+        Mmio { base }
+    }
+}
+
+impl Bus for Mmio {
+    fn read32(&self, offset: usize) -> u32 {
+        // SAFETY: the unit's registers are mapped at `base` (see `new`), and hv's offsets name
+        // registers of that size.
+        unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
+    }
+
+    fn read64(&self, offset: usize) -> u64 {
+        // SAFETY: as for `read32`.
+        unsafe { core::ptr::read_volatile((self.base + offset) as *const u64) }
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        // SAFETY: as for `read32`; register writes change only the unit's state.
+        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u32, value) }
+    }
+
+    fn write64(&self, offset: usize, value: u64) {
+        // SAFETY: as for `write32`.
+        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u64, value) }
+    }
+}

@@ -14,3 +14,5 @@
 use hv_hwspec as _;
 
 pub mod caps;
+pub mod command;
+pub mod regs;
