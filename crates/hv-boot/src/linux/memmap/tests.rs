@@ -5,7 +5,8 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{MAX_FRAMES, from_regions, kind};
+use super::{from_regions, kind};
+use crate::info::MAX_FRAMES;
 use crate::linux::e820::{self, Kind, Region};
 use crate::map::{FirmwareKind, Kind as MapKind};
 use crate::regions;
