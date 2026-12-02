@@ -11,7 +11,7 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Component | Role in boot | Assurance |
 |---|---|---|
 | hvloader | UEFI application: loads hv, the root kernel, its initramfs, and its command line; allocates hv's memory; collects platform data; exits boot services; jumps to hv | Trusted |
-| hv early boot | Validates BootInfo, parses ACPI, enables VT-d, builds its own page tables and IDT, starts the consoles and the APs, enables VMX | Verified, apart from the trusted base: entry assembly, the AP trampoline, instruction wrappers, console output |
+| hv early boot | Validates BootInfo, parses ACPI, enables VT-d, builds its own page tables and IDT, starts the consoles and the APs, enables VMX | Verified, apart from the trusted base: entry assembly, the AP trampoline, instruction wrappers, console output, and hv's wiring (descriptor tables, the IDT, the boot sequence) |
 | Root construction | Builds the root partition: identity EPT, ACPI view, Linux boot parameters | Verified |
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
