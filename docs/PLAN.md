@@ -200,6 +200,7 @@ What the requirements mean here:
 | ABI v0 (2026-12-02, owner) | Tagged `abi-v0`, with the remaining ABI choices accepted as implemented. Later changes are additive (calls, fields, and message types that feature bits announce) or go into a later version, and `docs/abi.md` says which (§4.8) | | |
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
+| iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 executable entries instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take one pool frame for the table, so it can fail with `INSUFFICIENT_MEMORY`. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -473,7 +474,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   to a 2 MiB-aligned GPA; `hvdrv` uses it where its pinned memory is 2 MiB contiguous, and 4 KiB entries elsewhere.
   Unmap and protect take the flag too, a large page per rep, and hv maps, protects, and unmaps a large mapping
   whole: a 4 KiB rep on a page inside one fails with `INVALID_PARAMETER` (#471). So hv never splits a large
-  mapping, and unmapping never needs memory.
+  mapping, and unmapping never needs memory. On a CPU affected by iTLB multihit (without `PSCHANGE_MC_NO`), hv
+  backs a large mapping with one table of 512 executable 4 KiB entries instead of a 2 MiB leaf, so a large map
+  there may take one pool frame; the ABI and the mapping's view stay the same (owner, 2026-12-02).
 - **No child-to-child sharing:** a `Shared` frame names exactly one child, so no frame is reachable by two children
   (T1), and a child reaches only frames it owns or `Shared(Root, itself)` (T10). Sharing between children is
   excluded, with no future support planned. In v0, all child RAM is `Shared(Root, P)`.
@@ -1387,6 +1390,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Depends on:** `smp-bringup`, `virt-arch-abstraction`
 - **Work:**
   - VMX capability discovery and required-feature checks, with the fallbacks found by `nested-vmx-probe`.
+  - `PSCHANGE_MC_NO` for `ept-manager`: `IA32_ARCH_CAPABILITIES` bit 6, read only if CPUID.(7,0):EDX[29] is set; a
+    CPU without the MSR counts as affected by iTLB multihit.
   - `IA32_FEATURE_CONTROL` handling, including the lock bit and the SMX/TXT cases (§3.3), and the CR0/CR4 fixed
     bits.
   - VMXON on every CPU; VMCS allocation, VMCLEAR, and VMPTRLD.
@@ -1401,6 +1406,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - Verified EPT map, unmap, protect, and split with 4K, 2M, and 1G pages. Memory types come from the normalized
     host physical-type map (fixed, variable, and default MTRRs plus firmware resources).
+  - A child large mapping as a 2 MiB leaf, or, on a CPU affected by iTLB multihit, as one table of 512 executable
+    4 KiB entries. Unmap clears the whole range and frees that table, protect changes all 512 entries, and both
+    backings give the same view (§2.2).
   - Refinement to the abstract maps.
   - Verified invalidation: per-partition EPT generations, a lazy per-CPU flush at dispatch, and acked NMI kicks
     (ghost TLB, T4).
@@ -1411,7 +1419,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `root-vmx` — Virtualizing the root context
 - **Depends on:** `vmx-enable`, `ept-manager`
 - **Work:** one root VMCS per physical CPU that runs the root (§4.3), with:
-  - an identity EPT: RAM minus hv frames; MMIO UC unless the MTRRs say otherwise; IOMMU MMIO hidden; IPAT=0;
+  - an identity EPT: RAM minus hv frames; MMIO UC unless the MTRRs say otherwise; IOMMU MMIO hidden; IPAT=0; large
+    pages even on CPUs affected by iTLB multihit, an accepted risk because the root is trusted for availability;
   - the LAPIC contract;
   - the NMI policy;
   - virtualized MTRR reads and writes, with a rendezvous plus INVEPT;
@@ -1815,8 +1824,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 8. Settled on 2026-12-02 (§2.2): partition deletion takes only an empty child, `MapGpaPages` gets a large-page
    flag, writing a VP's TSC sets the partition's offset, CI verifies each crate on its own, one lock serializes the
    partition and memory calls in v0, the root may only enter S5, `TranslateGva` only reads, the Azure Linux
-   images are accepted as built, a child can't pin a CPU in hv with an exception-delivery loop, and ABI v0 is
-   tagged (owner); children always intercept #AC and #DB, and the root uses x2APIC physical destination mode.
+   images are accepted as built, a child can't pin a CPU in hv with an exception-delivery loop, ABI v0 is tagged,
+   and CPUs affected by iTLB multihit back child large mappings with 4 KiB EPT entries (owner); children always
+   intercept #AC and #DB, and the root uses x2APIC physical destination mode.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
