@@ -37,8 +37,9 @@ there, such as the HV#1 leaves of OpenVMM's `hv1` emulator, and never its own di
 *Decided:* the TLFS calling convention, with rep calls and their continuation. The call codes and the semantics of
 the calls stay hv's own (PLAN.md §2.2).
 - Only the root kernel calls hv, through `hvdrv`: a VMCALL from root user mode (CPL 3) gets #UD.
-- hv copies the input page in once before it validates it, and copies the output page out once after the call, so
-  the caller can't change an argument after hv has checked it.
+- hv copies the input page in once per VMCALL, before it validates it, and copies the output page out once, after
+  the work, so the caller can't change an argument after hv has checked it. A continued rep call is copied in and
+  checked again when the root executes it again.
 - Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long.
 
 | Register | Input | Output |
