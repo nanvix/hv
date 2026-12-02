@@ -32,17 +32,11 @@ pub open spec fn le_bytes(v: nat, n: nat) -> Seq<u8>
     }
 }
 
-/// The 16-byte value of register `id` in `regs`: zero for a register that `regs` doesn't hold,
-/// such as the internal activity state, which reads as zero in v0.
+/// The 16-byte value of register `id` in `regs`: its reset value if `regs` doesn't hold it, as for a
+/// register that a VP hasn't set since `CreateVp` (`reg_value`). The internal activity state reads
+/// as zero in v0, its reset value.
 pub open spec fn reg_bytes(regs: Regs, id: RegId) -> Seq<u8> {
-    le_bytes(
-        if regs.contains_key(id) {
-            regs[id] as nat
-        } else {
-            0
-        },
-        16,
-    )
+    le_bytes(reg_value(regs, id) as nat, 16)
 }
 
 /// The values of the first `n` register names in `GET_VP_REGISTERS`'s input page `p`, in order.
