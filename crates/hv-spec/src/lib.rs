@@ -20,5 +20,7 @@
 //! `--no-cheating` rejects it, as it does `external_body`.)
 #![no_std]
 
+#[cfg(verus_keep_ghost)]
+pub mod invariant;
 pub mod prim;
 pub mod state;
