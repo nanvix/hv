@@ -52,7 +52,8 @@ pub enum Call {
     /// Sets registers `regs` and the activity of VP `vp`. A TSC in `regs` sets its partition's
     /// TSC offset instead (`vp::set_state`).
     SetVpState { vp: VpRef, regs: Regs, activity: Activity },
-    /// Merges `entries` into VP `vp`'s CPUID table.
+    /// Merges `entries` into VP `vp`'s CPUID table, and resets the registers whose layout that
+    /// changes (`vp::set_cpuid`).
     SetVpCpuid { vp: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)> },
     /// Reads what hv can virtualize for each CPUID leaf and subleaf in `queries`.
     GetSupportedCpuid { queries: Seq<(nat, nat)> },
