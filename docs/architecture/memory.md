@@ -35,12 +35,14 @@ flowchart LR
 
 ## The frame ownership table
 
-The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
+The table has a 2-byte entry for every frame up to the end of the memory map, or up to 4 GiB if the map ends below
+that, and every frame above is `Reserved`. Every frame is in exactly one state, and the table is the core verified
+invariant.
 
 | State | Meaning | Reachable by |
 |---|---|---|
 | `Hv` | hv's image and the memory reserved for it at boot | hv only |
-| `HvPool` | Pages the root deposited, which hold hv metadata | hv only |
+| `HvPool` | Pages the root deposited, each free or holding one partition's metadata | hv only |
 | `Root` | The root's RAM | The root (identity EPT) and its devices (VT-d) |
 | `Shared(Root, P)` | Root RAM mapped into child P | The root, its devices, and child P |
 | `Reserved` / MMIO | Firmware regions (RMRRs, ACPI) and MMIO | The root through its identity mappings, except the IOMMU registers |
@@ -70,6 +72,8 @@ The invariants:
   `Shared` state always names exactly one child.
 - A child reaches only frames it owns or `Shared(Root, itself)` (T10). v0 has no child-owned frames: all child RAM
   is `Shared(Root, P)`.
+- A frame maps into a child at most once: a map call takes only `Root` frames, so a `Shared` frame can't be mapped
+  again, at another GPA or into another child.
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
@@ -122,7 +126,10 @@ Process teardown follows the same path.
 
 ## Deposits and withdrawals
 
-hv's metadata (EPT tables, VMCSs, VP state) comes from a boot-time pool plus pages the root deposits.
+hv's metadata (EPT tables, VMCSs, VP state) comes from two places. What hv needs for itself and for the root comes
+from a boot-time pool. Every child's metadata comes only from pages that the root deposits, so creating children
+never uses up the memory that hv reserved at boot. When the deposited pages run out, a call fails with an
+insufficient-memory status and no effect, and the root deposits more pages and retries.
 
 ```mermaid
 sequenceDiagram
@@ -144,8 +151,10 @@ sequenceDiagram
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
   until they're withdrawn. That keeps the root's own drivers correct; the IOTLB drain is what keeps hv safe from
   any DMA still in flight.
-- A withdrawal returns unused `HvPool` pages: hv maps them back into the identity EPT and the root domain.
-- Deleting a partition returns its metadata pages to the pool, not to the root.
+- A withdrawal returns unused `HvPool` pages, which hv chooses: hv maps them back into the identity EPT and the root
+  domain.
+- Deleting a partition frees exactly the pool pages that held its metadata. They stay in the pool, not with the
+  root.
 
 ## Design rationale
 
@@ -157,11 +166,9 @@ sequenceDiagram
 
 ## Open points
 
-- Whether a frame may be mapped at several GPAs of the same child (`spec-model`, `hv-abi-v0`).
 - How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
   (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
-- How an exhausted pool is reported, so the root can deposit and retry (`hv-abi-v0`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),

@@ -15,6 +15,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root construction | Builds the root partition: identity EPT, ACPI view, Linux boot parameters | Verified |
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
+hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
+line, and hv's settings, which are the serial port, the log level, and the size of hv's reserved memory (by default
+COM1, `info`, and 256 MiB). Unknown keys are errors, like malformed values, so a typo stops the boot instead of being
+ignored.
+
 ## End-to-end sequence
 
 ```mermaid
@@ -38,7 +43,7 @@ sequenceDiagram
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
     B->>A: root partition ready
-    Note over A: wait as root vCPU i: in the wait-for-SIPI state,<br/>or parked in hv
+    Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
     R->>A: INIT-SIPI-SIPI through the x2APIC ICR, which hv intercepts
     A->>R: root vCPU i starts at the SIPI vector
@@ -54,16 +59,19 @@ down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 checks that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and it
-refuses to start if a lock bit is open. It then enables VT-d on every DRHD with the root identity domain, which
-leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI, and
-PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
-writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: page
-tables, IDT, VMCSs.
+refuses to start if a lock bit is open. It also refuses to start unless VT-d supports draining and needs no
+write-buffer flushing (RWBF clear), as its hardware model assumes. It then enables VT-d on every DRHD with the root
+identity domain, which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes
+it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that
+drain reads and writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends
+on: page tables, IDT, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
   memory, so the exposed window ends before hv builds anything it relies on.
 - An open lock bit would let the root reprogram the chipset around hv's protections, so hv doesn't start at all.
+- Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
+  hv doesn't start on such VT-d hardware either.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
@@ -123,33 +131,24 @@ That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no
 INIT and SIPI aimed at a root vCPU, drops them for threads that aren't root vCPUs (the parked SMT siblings, by
 default), and sends every other IPI as the root wrote it. So the root can never start a CPU outside hv's control.
 
-Where the CPU offers the wait-for-SIPI activity state, hv brings each AP's root vCPU up in that state and follows a
-verified state machine. INIT exits are unconditional in VMX non-root mode, and SIPI exits happen in the
-wait-for-SIPI state:
+On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the
+wait-for-SIPI activity state. Each AP waits parked inside hv until its root vCPU gets a SIPI, and hv delivers each
+intercepted INIT and SIPI to its target CPU itself. Nested VMX has no wait-for-SIPI state, and it drops an INIT sent
+to a CPU that runs a partition, so one verified state machine serves bare metal and nesting alike:
 
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> WaitForSipi: hv enters root vCPU i (an AP)
+    [*] --> Parked: hv parks root vCPU i (an AP)
     [*] --> Active: hv enters root vCPU 0 (the BSP) at the Linux entry point
-    WaitForSipi --> Active: SIPI exit, real-mode start at the SIPI vector
-    Active --> WaitForSipi: INIT exit, reset to the architectural INIT state
-    WaitForSipi --> WaitForSipi: INIT exit, reset again
+    Parked --> Active: SIPI for this CPU, real-mode start at the vector
+    Active --> Parked: INIT for this CPU, leave the root vCPU, reset it to the INIT state
+    Parked --> Parked: INIT again
 ```
 
-The same path handles CPU hotplug: Linux brings an offlined CPU back with another INIT-SIPI-SIPI.
-
-**Parked APs.** Where the CPU lacks the wait-for-SIPI activity state (`IA32_VMX_MISC` bit 8), and always under
-nested VMX, which also drops an INIT sent to a CPU that runs a partition, hv parks APs inside hv instead. It then
-emulates INIT and SIPI for them itself, re-INIT for CPU hotplug included.
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Parked: the AP waits inside hv
-    Parked --> Active: intercepted SIPI for this CPU, enter the root vCPU at the vector
-    Active --> Parked: intercepted INIT for this CPU, leave the root vCPU
-```
+A SIPI for a CPU that isn't parked is ignored, as on hardware. The same path handles CPU hotplug: Linux brings an
+offlined CPU back with another INIT-SIPI-SIPI. A native INIT, such as one that a device sends without interrupt
+remapping, causes an INIT exit on bare metal, and hv drops it: the root's INITs reach hv only through the ICR.
 
 ## The Linux boot-protocol contract
 
@@ -173,13 +172,12 @@ and GRUB path, and the root disk keeps its own ESP for recovery boots without hv
 
 ## Open points
 
-- The boot configuration format (`uefi-loader`).
 - The SMBIOS strategy: pass the EFI configuration tables with runtime services disabled, or copy the SMBIOS entry
   point (`linux-direct-boot`).
-- Which lock bits hv checks, and the explicit dev-only override that QEMU needs if q35 leaves them open
-  (`vtd-iommu`).
+- Which lock bits hv checks, the explicit dev-only override that QEMU needs if q35 leaves them open, and how the
+  draining check treats QEMU's VT-d, which reports version 1.0 and drains only on request (`vtd-iommu`).
 - How the root's view of the MADT hides the SMT siblings that hv parks (`acpi-root-view`, `smp-bringup`).
-- Whether bare metal keeps the wait-for-SIPI path at all, since nested VMX needs parked APs anyway (`root-vmx`).
+- The register state that INIT and SIPI give a root vCPU (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
 
 Related: [root partition](root-partition.md), [memory](memory.md), [consoles and logging](consoles-and-logging.md).
