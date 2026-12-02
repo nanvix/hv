@@ -115,15 +115,26 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
     }
 }
 
+/// The exits that hv forwards to the VMM, each with its TLFS message in the run page: MMIO
+/// (`UNMAPPED_GPA`, `GPA_INTERCEPT`), an MSR outside the policy (`MSR_INTERCEPT`), a triple fault
+/// (`UNRECOVERABLE_EXCEPTION`), port I/O (`IO_PORT_INTERCEPT`), a child's VMCALL
+/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), and an open window (`X64_INTERRUPTION_DELIVERABLE`).
+pub open spec fn for_vmm(exit: Exit) -> bool {
+    exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo || exit is Vmcall
+        || exit is Hlt || exit is Deliverable
+}
+
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
-/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, with its outcome in RDX. A
-/// physical interrupt or an NMI concerns hvdrv only (interrupted); every other exit is for the
-/// VMM (exit), whose message is in the run page, root memory, which the model leaves out.
+/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, with its outcome in RDX. An exit
+/// for the VMM gives `EXIT`, and its message is in the run page, root memory, which the model
+/// leaves out. Any other return carries nothing for the VMM and gives `INTERRUPTED`, on which
+/// hvdrv dispatches again: a physical interrupt or an NMI, or one of hv's bounds on a dispatch
+/// (`Exit::Yield`), after which the child resumes where it stopped (docs/abi.md).
 pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
-    let outcome = if exit is ExternalInterrupt || exit is Nmi {
-        dispatch_outcome::INTERRUPTED.0
-    } else {
+    let outcome = if for_vmm(exit) {
         dispatch_outcome::EXIT.0
+    } else {
+        dispatch_outcome::INTERRUPTED.0
     };
     past_vmcall(root).insert(
         reg(register_name::RAX),
