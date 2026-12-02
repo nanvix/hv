@@ -42,8 +42,11 @@ pub fn enable() -> bool {
     true
 }
 
-/// Sends the IPI that `icr` describes. What it does to its targets is the caller's concern.
+/// Sends the IPI that `icr` describes. What it does to its targets is the caller's concern. Every
+/// store before the call reaches memory before the IPI is sent, so the target sees what the IPI
+/// announces.
 pub fn send(icr: Icr) {
+    msr::fence();
     // SAFETY: in x2APIC mode, writing the ICR only sends the IPI, which `enable` let this APIC do.
     unsafe { msr::write(ICR_MSR, icr.0) };
 }
