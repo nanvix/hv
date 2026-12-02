@@ -143,11 +143,14 @@ flowchart LR
     C -- "no" --> R["don't enter"]
     C -- "yes" --> E["enter, run until an exit"]
     E --> X{"route the exit"}
-    X -- "handle" --> H["serve it from the VP's state and policy"] --> P
-    X -- "deliver" --> P
+    X -- "handle" --> H["serve it from the VP's state and policy"]
+    X -- "deliver, drop" --> L{"a child's 64th exit in a row<br/>that hv handled?"}
+    H -- "otherwise" --> L
+    H -- "a child's exception that<br/>cut a delivery short" --> Y["return to the root, which<br/>dispatches the VP again"]
+    L -- "no" --> P
+    L -- "yes" --> Y
     X -- "to the root" --> T["return to the root VP with the exit message"]
     X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]
-    H -. "a child: 64 handled in a row, or an exception<br/>that cut a delivery short" .-> Y["return to the root, which<br/>dispatches the VP again"]
 ```
 
 ## Events and windows
