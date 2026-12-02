@@ -148,8 +148,8 @@ with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the hos
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
-one child, at one guest page, write-back with the child's PAT in effect. Rights are read, write, and execute: valid
-when readable or executable, and writable only if readable. Unmap skips guest pages that aren't mapped, and unmap
+one child, at one guest page, write-back with the child's PAT in effect. Rights are read, write, and execute, and
+must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and unmap
 and protect never need memory and return only after no CPU and no IOMMU can still use what they removed or
 narrowed (T4), so a well-formed unmap of a child's pages always succeeds. A query result is zero for an unmapped
 page, else the root frame's address and the rights.
