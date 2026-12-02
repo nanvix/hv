@@ -16,8 +16,8 @@ impl<'a> Request<'a> {
     }
 
     /// The request's kinds.
-    pub open(super) spec fn kinds(self) -> u64 {
-        self.token@.value()
+    pub open(super) spec fn kinds(self) -> u16 {
+        self.token@.value().0
     }
 }
 
@@ -35,7 +35,7 @@ impl<'a> Round<'a> {
     }
 
     /// The kinds that the round took.
-    pub open(super) spec fn kinds(self) -> u64 {
+    pub open(super) spec fn kinds(self) -> u16 {
         self.tokens@.1.value()->0
     }
 }
