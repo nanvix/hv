@@ -134,7 +134,11 @@ stateDiagram-v2
   it, or the CPU that runs it. So a VP never runs on two CPUs at once, nor while a call reads or writes its state.
 - A dispatch holds the VP while it checks it, and runs it only if the checks pass, so no call sees a VP running
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
-  it held waits for the call; both are bounded. A call or a dispatch that finds the VP running fails.
+  it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
+  running.
+- `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
+  events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
+  injects it at a later entry, once the VP can take it.
 - An idle VP's state is parked: its VMCS is clear, so any CPU may load it ([below](#vmcs-migration)).
 - The directory's words outlive the VPs, whose state lives in pool frames that `DeleteVp` releases, so a racing
   dispatch never touches a freed frame.
@@ -182,11 +186,16 @@ stateDiagram-v2
 - Launch state (VMLAUNCH versus VMRESUME) is tracked per VMCS. A VMCS may only be loaded on a new CPU after the
   old CPU acknowledges its VMCLEAR: the old CPU parks the VP, making it idle again, only after its VMCLEAR, and the
   next owner takes it from there.
-- All children's VPs share one VPID, apart from the root's. A dispatch invalidates that VPID's translations on its
-  CPU (INVVPID) unless the same VP was the last child to run on this CPU and last ran here, so neither another VP
-  nor a migrated VP's stale guest translations survive into the run (T4's reuse rule for VPIDs).
+- All children's VPs share one VPID, apart from the root's. It never passes to another owner, so T4's rule for
+  reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the translations that
+  it cached itself, so hv keeps each CPU's translations under that VPID to one VP instead: a dispatch invalidates
+  the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and hasn't run elsewhere since.
+  So no VP runs with another VP's translations, nor, after it migrated, with stale ones of its own. A VP that is
+  deleted and created again counts as a new one. The proofs keep, for each CPU, the VP that its translations under
+  the children's VPID belong to, and show that a dispatch to any other VP invalidates them first.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
-  the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs.
+  the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
+  reuse rule then covers.
 
 The root's VMCS on each CPU never moves.
 
