@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The DMAR layout (VT-d 4.1 §8.1 to §8.3).
 use super::*;
 use crate::bytes::spec::*;
