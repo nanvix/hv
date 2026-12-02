@@ -52,19 +52,22 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
     }
 }
 
-/// What the backend offers on a processor with capabilities `c`:
+/// What the backend offers on a processor with capabilities `c`, which runs under another
+/// hypervisor if `hypervisor`:
 /// - the exits that it forces on and allows;
 /// - no guest timer;
-/// - the HLT activity state where IA32_VMX_MISC[6] reports it;
+/// - the HLT activity state where IA32_VMX_MISC[6] reports it, and no other hypervisor runs hv.
+///   Nested VMX under WHPX rejects every entry in the HLT state (invalid guest state, exit reason
+///   80000021h), MISC[6] notwithstanding, so hv doesn't trust the bit under a hypervisor;
 /// - RDTSCP, INVPCID, XSAVES and XRSTORS, and the user-wait instructions where their secondary
 ///   controls (bits 3, 12, 20, and 26) can be 1, since hv's VMCSs then set them;
 /// - none of the optional features.
-pub open spec fn offer(c: VmxCaps) -> Caps {
+pub open spec fn offer(c: VmxCaps, hypervisor: bool) -> Caps {
     Caps {
         forced: forced(c),
         available: available(c),
         time_bound: TimeBound::ExternalInterrupt,
-        halt_state: bit(c.misc, 6),
+        halt_state: bit(c.misc, 6) && !hypervisor,
         native: Native {
             rdtscp: bit(c.procbased2, 35),
             invpcid: bit(c.procbased2, 44),
