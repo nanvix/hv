@@ -143,7 +143,9 @@ fn attrs(memtype: u8) -> (a: Attrs)
 /// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
 /// writable, and executable, with the run's memory type and IPAT clear, and nothing else
 /// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
-/// frames come from `alloc`, which held none of them before.
+/// frames come from `alloc`, which held none of them before. If `alloc` runs out of frames, the
+/// tables built so far stay allocated: hv builds the root's EPT once, at boot, where that failure
+/// stops hv.
 pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
     Result<PageTable<Ept, M>, Error>)
     requires
