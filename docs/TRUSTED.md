@@ -59,8 +59,8 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 ### Hardware models
 
-The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a model's module (for example
-`hv_hwspec::paging`), not its individual items.
+The models in `hv-hwspec`, and the register layouts that hv's drivers decode, reviewed against the Intel manuals.
+Entries name a model's module (for example `hv_hwspec::paging`), not its individual items.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -80,6 +80,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 | `hv_hwspec::vmx::entry` | `crates/hv-hwspec/src/vmx/entry.rs` | `vm_entry_checks_pass`, the VM-entry checks as a whole, which T8 is stated with, for VM entries in 64-bit mode at CPL 0 outside SMM and SEAM, without blocking by MOV SS, and with a current VMCS that isn't a shadow VMCS. Assumed sound in one direction: such a VMCS that passes the modeled checks passes the hardware's | Review against SDM Vol. 3C §29.1 to §29.3 |
 | `hv_hwspec::apic` | `crates/hv-hwspec/src/apic.rs` | x2APIC IPIs: the ICR fields and reserved bits, the delivery modes, which local APICs an IPI addresses, and what an accepted IPI does in VMX root and non-root operation, including blocking by NMI and virtual NMIs. xAPIC mode, lowest-priority delivery, and SMIs are left out. The model keeps the architectural INIT VM exit; under the nested VT-x setup that docs/nested-probe.md tested (QEMU with WHPX), INIT IPIs to a CPU that runs a guest were dropped instead, so hv doesn't rely on INIT exits there, a limitation of that deployment | Review against SDM Vol. 3A §13.6, §13.12.1.3, §13.12.9, and §13.12.10, and Vol. 3C §26.8, §28.2, and Tables 27-3 and 27-5 |
 | `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
+| `hv_iommu::caps::spec` | `crates/hv-iommu/src/caps/spec.rs` | Where CAP_REG and ECAP_REG hold RWBF, CM, and QI, the capabilities that hv checks besides those of the model's `vtd_caps`; `Caps::new` proves that its view is `hv_hwspec::vtd::vtd_caps`. `supported`, hv's requirements, is a definition, not an assumption | Review against VT-d §11.4.2 and §11.4.3; host tests decode the registers of QEMU's intel-iommu |
 
 ### Linker layout
 
