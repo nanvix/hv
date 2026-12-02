@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Lemmas for the checksum loop and for table extraction.
 use super::spec::*;
 use crate::bytes::spec::*;
