@@ -31,7 +31,8 @@ pub const RESET_REG_SUP: u32 = 1 << 10;
 pub const HW_REDUCED_ACPI: u32 = 1 << 20;
 
 /// The FADT fields that hv uses. The fields past `flags` are `None` when the table is too short
-/// to hold them.
+/// to hold them, and `reset_reg` and `reset_value` come only as a pair: a table that ends between
+/// them has neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fadt {
     pub header: SdtHeader,
@@ -97,7 +98,11 @@ impl Fadt {
                 pm1_cnt_len: t[89],
                 pm_tmr_len: t[91],
                 flags: read_u32(t, 112),
-                reset_reg: gas_at(t, 116),
+                reset_reg: if t.len() > 128 {
+                    Some(read_gas(t, 116))
+                } else {
+                    None
+                },
                 reset_value: if t.len() > 128 {
                     Some(t[128])
                 } else {

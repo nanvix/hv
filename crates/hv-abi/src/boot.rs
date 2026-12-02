@@ -216,7 +216,10 @@ pub struct HvMemory {
     pub image: PhysRange,
     /// The boot-time memory pool (`reserve_mib` in `hv.toml`).
     pub pool: PhysRange,
-    /// A page below 1 MiB for the AP startup trampoline; its SIPI vector is `base >> 12`.
+    /// Two pages below 1 MiB for starting the APs. The first holds the startup trampoline, whose
+    /// SIPI vector is `base >> 12`. The second is for the PML4 that hv fills in and that the APs
+    /// start on: the trampoline loads CR3 in 32-bit mode, so the PML4 must be below 4 GiB, and it
+    /// maps the trampoline and hv's image. Its lower-level tables can be anywhere.
     pub ap_trampoline: PhysRange,
 }
 
