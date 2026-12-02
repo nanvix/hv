@@ -4,21 +4,23 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 
 | Term | Meaning |
 |---|---|
-| ABI v0 | The first frozen version of hv's hypercall interface; drafted in [abi.md](../abi.md) |
+| ABI v0 | The first frozen version of hv's hypercall interface, specified in [abi.md](../abi.md) |
 | AP, BSP | Application processor; bootstrap processor (the CPU that runs firmware and the loader) |
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
 | Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back |
-| DispatchVp | The hypercall that runs a child VP on the calling CPU until an exit needs the root |
+| DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
+| EP4TA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
-| EPT generation | A per-partition counter, bumped when mappings are removed; CPUs compare it to flush lazily |
+| EPT generation | A partition's generation number, renewed when its mappings or rights are removed; each CPU compares it with the generation it last flushed, to flush lazily |
 | Exit message | What hv writes into the run page when an exit needs the VMM, in the TLFS intercept-message layout |
 | Frame ownership table | hv's record of the owner of every physical frame; the core verified invariant |
 | GPA, HPA, GVA | Guest-physical, host-physical, and guest-virtual addresses |
 | Ghost TLB | The verification model of the translations that CPUs and IOMMUs may have cached |
 | hv-ctl device | A virtual PCI device that hv presents to the root, to notify it with MSI-X (stage B) |
-| HvPool | Deposited pages that hv uses for its metadata |
+| hv wiring | The hv binary's unverified Rust glue, such as its descriptor tables, IDT, and boot sequence; part of the trusted base |
+| HvPool | Pages the root deposited for hv's metadata, each free or holding one partition's metadata |
 | Identity EPT, identity domain | The root's EPT and VT-d domain: GPA = HPA, leaving out hv's frames |
 | Intercept, VM exit | A configured event that transfers control from a partition to hv |
 | IOTLB | The IOMMU's translation cache |
@@ -35,7 +37,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | VMM | The virtual machine monitor in the root: OpenVMM with the `virt_hv` backend, one process per child |
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |
 | VP | Virtual processor |
-| VPID | A tag that VMX attaches to a partition's linear translations |
+| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
 | VT-d | Intel's IOMMU (DMA remapping) |
 | World switch | Switching a CPU from one partition's context to another's |
 | xAPIC, x2APIC | LAPIC access modes: memory-mapped registers; MSRs |

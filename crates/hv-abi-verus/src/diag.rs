@@ -1,0 +1,20 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! [`hv_abi::diag`] for verified crates: its types, and its constants as verified constants.
+use vstd::prelude::*;
+
+pub use hv_abi::diag::*;
+
+pub mod call_code;
+#[cfg(verus_keep_ghost)]
+mod spec;
+pub mod stats_scope;
+
+verus! {
+
+pub const LOG_READ_MAX: u32 = 4072;
+
+} // verus!
+
+const _: () = assert!(LOG_READ_MAX == hv_abi::diag::LOG_READ_MAX);
