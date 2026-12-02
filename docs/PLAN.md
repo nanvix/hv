@@ -29,7 +29,7 @@ Open the repository root as the new session's workspace; this file is already th
    `NestedVirtSupport=1`, even though `Win32_OptionalFeature` reports `HypervisorPlatform` as disabled
    (InstallState 2). Probe the API rather than the feature state.
 2. Keep Docker Desktop on the Linux engine and allow privileged containers (the Azure Linux Image Customizer
-   needs them).
+   needs them). *Status 2026-12-01: works;* a privileged container can attach a loop device.
 3. ~~Choose the GitHub owner, repository name, and visibility.~~ Done: public `nanvix/hv`.
 4. Bare metal: no hv boots on the development laptop (decision 2026-12-01). Bare-metal work targets a dedicated
    test machine, which still needs to be provided. Before any bare-metal step there, confirm that booting a
@@ -114,11 +114,22 @@ What the requirements mean here:
 | Linux-side builds | `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build in a **pinned Docker image based on Azure Linux 4** (`mcr.microsoft.com/azurelinux/core:4-<date>`), driven by `cargo xtask`. CI uses the same image |
 | Bare metal | A **dedicated Intel test machine**, not the development laptop (decided 2026-12-01); later an Intel server with serial / IPMI SOL. Diagnostics still cover machines without a serial port: GOP framebuffer, memory log ring, persistent logs |
 | CI | GitHub Actions hosted runners. Every PR: build, lint, Verus, unit tests, and the trust-report gate. Linux artifacts are built when `docker/`, `packaging/`, or `images/` change, and nightly. No self-hosted runner: QEMU/WHPX scenarios run locally through `cargo xtask qemu` |
-| Repo / license | GitHub `nanvix/hv` (public); **MIT**. `hvdrv` (the Linux kernel module) is "Dual MIT/GPL" so it can use GPL-only kernel symbols |
-| Workflow | Small PRs (about 200 changed lines) that the owner reviews and merges with merge commits; stacked PRs for dependent work. Conventions are in `CONTRIBUTING.md` |
+| Repo / license | GitHub `nanvix/hv` (public); **MIT**, held by "The Maintainers of Nanvix". Every source file with comment syntax starts with the Nanvix two-line copyright header (`CONTRIBUTING.md`). `hvdrv` (the Linux kernel module) is "Dual MIT/GPL" so it can use GPL-only kernel symbols |
+| Workflow | Small PRs (about 200 changed lines; the cap is enforced) that the owner reviews and merges with merge commits. Stacked PRs for dependent work stay drafts until the PR below them merges, and every ready PR gets an automated pre-review comment before the owner reviews it. Conventions are in `CONTRIBUTING.md` |
+| Branch protection | `main` requires the `lint`, `build`, and `test` checks; `verify`, `boot-smoke`, and `trust-report` join once their jobs are on `main`. No required reviews (the owner merges his own PRs); force pushes and deletion are blocked. Actions get a read-only default token, can't approve PRs, and must be pinned by SHA |
 | Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
 | Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
-| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
+| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
+| Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
+| Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
+| Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
+| SMT | **Off by default:** hv brings up one hardware thread per core. Enabling SMT is an explicit opt-in |
+| Root access to hv | `/dev/hv` is root-only, and each open file manages only the partitions it created. VMCALL from root user mode (CPL 3) gets #UD: only `hvdrv`, in the root kernel, calls hv |
+| Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping |
+| Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
+| QEMU | **11.2.0-rc0** (installer `20261201`, plus the files it lacks, copied from 11.1.0) until the first complete 11.2 installer ships, then that one. 11.1.0 works only with `-cpu host,-vmx` (§7.2, §7.4) |
+| Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8) |
+| Verus pipeline | Plain cargo builds and tests, with the ghost code erased; `cargo verus verify` is the CI gate. vstd comes from crates.io, and each crate states its rlimit budget (§6.5). Recommended by `verus-toolchain-spike` and implemented; reversible |
 
 ### 2.2 Decision log: alternatives considered
 
@@ -146,6 +157,23 @@ What the requirements mean here:
 | OpenVMM fork (2026-12-01) | The existing `nanvix/openvmm`, with `hv/...` branches | A private mirror; a separate public mirror | |
 | Proof/test layout (2026-12-01) | Per module (`foo/spec.rs`, `foo/proofs.rs`, `foo/tests.rs`) | Crate-level mirror trees | Child modules can see their parent's private items |
 | Architecture docs (2026-12-01) | The `docs/architecture/` directory | A single `docs/architecture.md` | Owner request |
+| Stacked PRs (2026-12-01) | Drafts until the PR below them merges; the orchestrator's watcher then marks them ready | Stacked PRs opened ready for review | Only ready PRs are in the owner's queue |
+| Pre-review (2026-12-01) | An automated pre-review comment on every ready PR | Owner review only | Authors fix the findings and reply to the comment |
+| PR size cap (2026-12-01) | Enforced from now on | Exceptions case by case | 9 earlier PRs over the cap were accepted as they were |
+| Branch protection (2026-12-01) | Required checks, no required reviews, no force pushes or deletion; branches needn't be up to date | Required reviews; up-to-date branches before merging | The owner merges his own PRs, and stacked PRs merge in sequence |
+| Actions hardening (2026-12-01) | Read-only default token; Actions can't approve PRs; SHA-pinned actions | Write tokens by default; tag-pinned actions | |
+| Copyright (2026-12-01) | "The Maintainers of Nanvix" in `LICENSE`, and the Nanvix two-line header on every source file with comment syntax | A personal copyright holder; no per-file headers | A sweep PR adds the headers to existing files and turns on a lint check. New `.rs` files in `nanvix/openvmm` get the same header |
+| Isolation theorems (2026-12-01) | T1 without child-to-child sharing; the new T10; T3 with the root-accessible firmware regions; T4 on the *use* of stale translations, plus a tag-reuse rule | T1's "unless both explicitly share it" (the approved plan) | Child-to-child sharing has no planned future support |
+| Root-device DMA (2026-12-01) | Allowed into child RAM in v0 | Child RAM outside the root's VT-d domain | Children trust the root; zero-copy I/O stays possible |
+| Platform lock bits (2026-12-01) | hv refuses to start while one is open | Trusting firmware to set them | A dev-only override may be needed under QEMU |
+| SMT (2026-12-01) | Off by default, with an explicit opt-in | Linux core scheduling of VP threads by default (the approved plan) | Stronger isolation than core scheduling |
+| Root access to hv (2026-12-01) | `/dev/hv` root-only and scoped per open file; #UD for VMCALL from root CPL 3 | A `/dev/hv` handle that reaches every partition; hypercalls from root user mode | |
+| Root APIC (2026-12-01) | x2APIC before the root; only the x2APIC ICR intercepted | Also trapping and decoding xAPIC MMIO (the approved plan's fallback) | Nested VMX offers no APIC virtualization, so trapping xAPIC MMIO would mean decoding every APIC-page access |
+| Nested-VMX gate (2026-12-01) | GO for M2, with mandatory fallbacks (§7.5) | A bare-metal Linux KVM runner (the planned fallback) | `docs/nested-probe.md` |
+| QEMU pin (2026-12-01) | 11.2.0-rc0 with files from 11.1.0, until a complete 11.2 installer ships | Waiting for a complete 11.2 installer, with 11.1.0 and `-cpu host,-vmx` meanwhile; an MSYS2 build of master | 11.1.0 can't boot OVMF while CPUID shows VMX (§7.4) |
+| Hypercall convention (2026-12-01) | TLFS style, with the TLFS exit-message and register layouts | An hv-specific convention and layouts | Still no Microsoft hypervisor ABI compatibility: call codes and semantics are hv's own |
+| `virt_hv` skeleton (2026-12-01) | Stays on `hv/virt-hv-spike` as a reference; `openvmm-virt-hv` lands it through reviewed PRs | Merging the spike into `hv/main` | |
+| Verus pipeline (2026-12-01) | Plain cargo, with `cargo verus verify` as the gate; per-crate rlimit metadata (default 10) | `cargo verus build` for every build; one global `--rlimit 60` | Recommended by `verus-toolchain-spike`; reversible |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -187,7 +215,7 @@ What the requirements mean here:
 | Verus, Z3, verusfmt | *2026-12-01:* Verus `0.2026.11.29.f823b28` with Z3 4.16.0, and verusfmt 0.7.4, under `%LOCALAPPDATA%\hv\tools\` (`docs/dev-setup.md`) |
 | QEMU | *2026-12-01:* 11.1.0 under `%LOCALAPPDATA%\hv\tools\qemu\`; an 11.2 build is preferred once its installer is published |
 | Windows Hypervisor Platform | *2026-12-01: functional.* `WHvGetCapability` reports the hypervisor present and `NestedVirtSupport=1`; `Win32_OptionalFeature` misreports the feature as disabled |
-| Docker Desktop | 29.7.2, Linux engine on WSL2 (kernel 6.18.58.1-microsoft-standard-WSL2), 20 CPUs, about 31 GiB (`.wslconfig`: memory 32 GiB, default VHD 256 GiB). Privileged containers not yet tested |
+| Docker Desktop | 29.7.2, Linux engine on WSL2 (kernel 6.18.58.1-microsoft-standard-WSL2), 20 CPUs, about 31 GiB (`.wslconfig`: memory 32 GiB, default VHD 256 GiB). *2026-12-01:* privileged containers can use loop devices |
 | git, gh, Python | git, an authenticated `gh` CLI, Python 3.14 |
 | WSL2 | An Ubuntu distro exists but isn't used by this plan |
 
@@ -1569,21 +1597,30 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 4. Upstreaming `virt_hv` to OpenVMM and proposing `CONFIG_RUST=y` to Azure Linux: decide later. The OpenVMM
    fork is the existing `nanvix/openvmm`.
 5. Still open, needed before M7: the user supplies the Windows Server 2025 evaluation ISO.
+6. The design questions that the M0 todos raised (the isolation theorems, root-device DMA, lock bits, SMT,
+   `/dev/hv`, the root's APIC mode, the QEMU pin, the hypercall convention, and the PR workflow): decided on
+   2026-12-01 (§2.1, §2.2).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
-  (`dev-env-setup`).
+  (`dev-env-setup`). *Resolved 2026-12-01:* the `20261201` installer (11.2.0-rc0) runs with four files copied
+  from 11.1.0, and it's pinned that way (§7.2). Pin the first complete 11.2 installer once it ships.
 - The WHP feature is enabled, and QEMU can enable WHPX nested virtualization on this host
-  (`dev-env-setup`, `nested-vmx-probe`).
+  (`dev-env-setup`, `nested-vmx-probe`). *Resolved:* yes, with QEMU's in-kernel APIC (`docs/nested-probe.md`).
 - `-cpu host` under WHPX, and `intel-iommu` DMA remapping under WHPX, both work (`nested-vmx-probe`).
-- Docker privileged containers can use loop devices (`dev-env-setup`).
+  *Resolved:* both work. `host` behaves like `max`, and 11.1.0 boots only with `host,-vmx`. A blocked DMA
+  faults as it should. Interrupt remapping isn't available under WHPX (no split irqchip).
+- Docker privileged containers can use loop devices (`dev-env-setup`). *Resolved:* yes; a privileged
+  container of the build image attaches and detaches one (`setup-windows.ps1 -Check`).
 - Image Customizer 1.7.0-3 accepts Azure Linux 4 base images, and the `minimal-os` OCI artifact can be fetched
   (`azurelinux-images`).
 - Azure Linux 4 repos provide rustc 1.94.1, `rust-src`, and `bindgen-cli`, or rustup fallbacks work
-  (`azurelinux-images`).
+  (`azurelinux-images`). *Resolved:* the repositories provide all three, plus clang/LLVM 21.1.8, and the build
+  image installs and version-locks them (`docker/Dockerfile`).
 - `kernel-hv-devel` can carry the Rust artifacts that out-of-tree modules need (`r4l-module-spike`).
 - The Verus Windows release verifies and builds for `x86_64-unknown-none` and `x86_64-unknown-uefi`
-  (`verus-toolchain-spike`).
+  (`verus-toolchain-spike`). *Resolved:* yes, and the probe binaries for both targets run in QEMU
+  (`docs/verification.md`).
 - On the laptop: the `IA32_FEATURE_CONTROL` bits, the TXT state, the DMAR/RMRR contents, and whether firmware
   allows turning Secure Boot off (`baremetal-laptop`, with user approval).
 
