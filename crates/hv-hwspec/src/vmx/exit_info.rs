@@ -5,10 +5,13 @@
 //! basic exit reason (Appendix C), the exit qualification of the exits that hv handles, and the
 //! event that caused the VM exit or that it interrupted.
 //!
-//! A VM exit that an instruction causes, unconditionally or through the VM-execution controls,
-//! saves the address of that instruction as the guest RIP: the instruction hasn't executed
-//! (§30.3.3). The VM-exit instruction length field then holds its length in bytes, 1 to 15
-//! (§27.9.4, §30.2.5), so that software that emulates the instruction resumes the guest after it.
+//! A VM exit that an instruction causes, unconditionally or through the VM-execution controls
+//! (§28.1), saves the address of that instruction as the guest RIP: the instruction hasn't
+//! executed (§30.3.3). The VM-exit instruction length field then holds its length in bytes, 1 to
+//! 15 (§27.9.4, §30.2.5), so that software that emulates the instruction resumes the guest after
+//! it. A VM exit for a bus lock (`EXIT_BUS_LOCK`, with "VMM bus-lock detection") is trap-like
+//! instead: it comes after the instruction that asserted the bus lock has completed, so the
+//! guest RIP already addresses the next instruction (§28.2).
 //!
 //! The decoders name only the bits that the SDM defines for the exits in question, within the
 //! VMCS configurations of `vmx::controls::controls_modeled`; the SDM leaves the other bits
@@ -145,6 +148,8 @@ pub const EXIT_UMWAIT: u16 = 67;
 
 pub const EXIT_TPAUSE: u16 = 68;
 
+/// A bus lock with "VMM bus-lock detection": a trap-like VM exit after the instruction that
+/// asserted it (§28.2).
 pub const EXIT_BUS_LOCK: u16 = 74;
 
 /// The basic exit reason: bits 15:0 of the exit-reason field (§27.9.1).
