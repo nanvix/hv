@@ -403,7 +403,7 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
     assert!(!frame.is_null());
-    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    let mut rec = Record::new(block());
     vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };
