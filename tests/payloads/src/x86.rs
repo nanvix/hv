@@ -33,6 +33,18 @@ pub unsafe fn inb(port: u16) -> u8 {
     value
 }
 
+/// Reads the 32-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
 /// Halts the processor until the next interrupt.
 pub fn hlt() {
     // SAFETY: `hlt` only pauses the processor; it touches no memory.
