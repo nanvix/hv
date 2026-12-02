@@ -29,10 +29,10 @@ static LEVEL: AtomicU32 = AtomicU32::new(LogLevel::INFO.0);
 /// The lock that a record holds while it writes its line.
 static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 
-/// The log ring and the GOP console, which only the holder of `BUSY` touches. Records take turns
-/// through `RECORD`, so two want `BUSY` at once only when a fatal error's report, which doesn't
-/// take turns, interrupts a record or runs beside one. The one that finds it taken skips the ring
-/// and the console rather than wait.
+/// The log ring and the GOP console, which only the record that holds `BUSY` touches, for its
+/// whole line. Records take turns through `RECORD`, so two want `BUSY` at once only when a fatal
+/// error's report, which doesn't take turns, interrupts a record or runs beside one. The one that
+/// finds it taken skips the ring and the console rather than wait.
 static mut RING: LogRing = LogRing::empty();
 static mut GOP: Option<Gop> = None;
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -96,11 +96,19 @@ pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
 
 /// Writes the record's line to the consoles.
 fn line(level: LogLevel, args: fmt::Arguments<'_>) {
+    // The record holds the ring and the GOP console until its line ends, so that a record that
+    // interrupts it can't land in the middle of its line there.
+    let mut consoles = Consoles {
+        exclusive: !BUSY.swap(true, Ordering::Acquire),
+    };
     // The consoles never fail, so neither does the record.
     let _ = match level {
-        LogLevel::INFO => writeln!(Consoles, "hv: {args}"),
-        _ => writeln!(Consoles, "hv: {}: {args}", name(level)),
+        LogLevel::INFO => writeln!(consoles, "hv: {args}"),
+        _ => writeln!(consoles, "hv: {}: {args}", name(level)),
     };
+    if consoles.exclusive {
+        BUSY.store(false, Ordering::Release);
+    }
 }
 
 fn name(level: LogLevel) -> &'static str {
@@ -112,8 +120,11 @@ fn name(level: LogLevel) -> &'static str {
     }
 }
 
-/// All the consoles, as one writer.
-struct Consoles;
+/// All the consoles, as one writer of a record; the ring and the GOP console only if the record
+/// holds `BUSY`.
+struct Consoles {
+    exclusive: bool,
+}
 
 impl Write for Consoles {
     fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -122,17 +133,16 @@ impl Write for Consoles {
             // SAFETY: `init` set up the UART at `port`.
             unsafe { serial::write(port, text.as_bytes()) };
         }
-        if !BUSY.swap(true, Ordering::Acquire) {
+        if self.exclusive {
             let (ring, gop) = (&raw mut RING, &raw mut GOP);
-            // SAFETY: holding `BUSY` makes these the only references to the ring and the GOP
-            // console.
+            // SAFETY: the record holds `BUSY`, which makes these the only references to the ring
+            // and the GOP console.
             unsafe {
                 (*ring).write(text.as_bytes());
                 if let Some(gop) = &mut *gop {
                     gop.write(text.as_bytes());
                 }
             }
-            BUSY.store(false, Ordering::Release);
         }
         Ok(())
     }
