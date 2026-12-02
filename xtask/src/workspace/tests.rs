@@ -10,10 +10,13 @@ fn packages_take_their_kind_from_package_metadata() {
          "metadata": {"verus": {"verify": true}, "hv": {"rlimit": 10}},
          "dependencies": [{"name": "vstd"}, {"name": "verus_state_machines_macros"}]},
         {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml",
-         "metadata": {"hv": {"target": "x86_64-unknown-none"}}, "dependencies": [{"name": "vstd"}]}
+         "metadata": {"hv": {"target": "x86_64-unknown-none"}},
+         "dependencies": [{"name": "vstd"}, {"name": "lib", "path": "/ws/lib"}]}
     ]}"#;
     let packages = parse_packages(json).unwrap();
     assert_eq!(packages[1].dir, Path::new("/ws/lib"));
+    // Only path dependencies are the workspace's.
+    assert_eq!(packages[2].dependencies, ["lib"]);
     let targets: Vec<_> = packages.iter().map(|p| p.target.as_deref()).collect();
     assert_eq!(targets, [None, None, Some("x86_64-unknown-none")]);
     let verified: Vec<_> = packages.iter().map(|p| p.verified).collect();

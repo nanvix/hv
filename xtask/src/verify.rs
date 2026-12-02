@@ -7,7 +7,7 @@ use std::iter;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::workspace::{VERIFIED_TARGET, Workspace};
+use crate::workspace::{Package, VERIFIED_TARGET, Workspace};
 use crate::{process, tools, trust};
 
 /// The environment variable behind `--threads`'s default, so that runs on a shared machine can
@@ -38,17 +38,20 @@ pub struct Args {
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
-    let selected = |name: &String| args.krate.as_ref().is_none_or(|krate| krate == name);
+    let selected = |package: &Package| {
+        (args.krate.as_ref()).is_none_or(|krate| *krate == package.name)
+            && workspace.in_scope(package)
+    };
     let crates: Vec<_> = workspace
         .packages
         .iter()
-        .filter(|package| package.verified && selected(&package.name))
+        .filter(|package| package.verified && selected(package))
         .collect();
     if crates.is_empty() {
         if let Some(krate) = &args.krate {
             bail!("{krate} isn't a verified crate ([package.metadata.verus] verify = true)");
         }
-        println!("no verified crates");
+        println!("no verified crates to verify");
         return Ok(());
     }
     let verus = tools::dir(workspace, "verus", Some("verus-x86-win"))?;

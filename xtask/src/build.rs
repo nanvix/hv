@@ -17,7 +17,11 @@ pub struct Args {
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
-    for image in build(workspace, args.release)?.values() {
+    let images = build(workspace, args.release)?;
+    if images.is_empty() {
+        println!("no bare-metal package to build");
+    }
+    for image in images.values() {
         println!("{}", image.display());
     }
     Ok(())

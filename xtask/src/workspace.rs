@@ -1,5 +1,6 @@
 //! The cargo workspace: its root and its member packages.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub const VERIFIED_TARGET: &str = "x86_64-unknown-none";
 pub struct Workspace {
     pub root: PathBuf,
     pub packages: Vec<Package>,
+    /// The packages that the commands work on: every one, unless `--affected` narrowed them.
+    scope: Option<BTreeSet<String>>,
 }
 
 /// A workspace member.
@@ -32,6 +35,8 @@ pub struct Package {
     /// Whether the package uses VerusSync (`verus_state_machines_macros`), whose state machines
     /// expand to the `assume`s and `external_body` items that Verus's `--no-cheating` rejects.
     pub verus_sync: bool,
+    /// The workspace packages that it depends on, of any kind (path dependencies).
+    pub dependencies: Vec<String>,
 }
 
 impl Workspace {
@@ -41,10 +46,21 @@ impl Workspace {
         let mut workspace = Self {
             root: root.to_path_buf(),
             packages: Vec::new(),
+            scope: None,
         };
         let metadata = ["metadata", "--format-version=1", "--no-deps"];
         workspace.packages = parse_packages(&process::stdout(workspace.cargo().args(metadata))?)?;
         Ok(workspace)
+    }
+
+    /// Limits `build`, `test`, `lint`, and `verify` to `packages`, or lifts the limit with `None`.
+    pub fn limit(&mut self, packages: Option<BTreeSet<String>>) {
+        self.scope = packages;
+    }
+
+    /// Whether the commands work on `package`: always, unless [`Workspace::limit`] excluded it.
+    pub fn in_scope(&self, package: &Package) -> bool {
+        (self.scope.as_ref()).is_none_or(|scope| scope.contains(&package.name))
     }
 
     /// A `cargo` command that runs in the workspace root.
@@ -55,20 +71,37 @@ impl Workspace {
         command
     }
 
-    /// `cargo <subcommand>` for every package except the bare-metal ones.
-    pub fn cargo_host(&self, subcommand: &str) -> Command {
+    /// `cargo <subcommand>` for every package in scope except the bare-metal ones, or `None` if
+    /// there's no such package.
+    pub fn cargo_host(&self, subcommand: &str) -> Option<Command> {
         let mut command = self.cargo();
-        command.args([subcommand, "--workspace"]);
-        for (package, _) in self.bare_metal() {
-            command.args(["--exclude", &package.name]);
+        command.arg(subcommand);
+        if self.scope.is_none() {
+            command.arg("--workspace");
+            for package in self
+                .packages
+                .iter()
+                .filter(|package| package.target.is_some())
+            {
+                command.args(["--exclude", &package.name]);
+            }
+            return Some(command);
         }
-        command
+        let host = (self.packages.iter())
+            .filter(|package| package.target.is_none() && self.in_scope(package));
+        let mut any = false;
+        for package in host {
+            command.args(["--package", &package.name]);
+            any = true;
+        }
+        any.then_some(command)
     }
 
-    /// The bare-metal packages, each with its target.
+    /// The bare-metal packages in scope, each with its target.
     pub fn bare_metal(&self) -> impl Iterator<Item = (&Package, &str)> {
         self.packages
             .iter()
+            .filter(|package| self.in_scope(package))
             .filter_map(|package| Some((package, package.target.as_deref()?)))
     }
 }
@@ -92,6 +125,10 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
             .any(|dependency| dependency["name"] == "verus_state_machines_macros"),
+        dependencies: (package["dependencies"].as_array().into_iter().flatten())
+            .filter(|dependency| dependency["path"].is_string())
+            .filter_map(|dependency| dependency["name"].as_str().map(str::to_owned))
+            .collect(),
     };
     Ok(packages.iter().map(package).collect())
 }
