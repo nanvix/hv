@@ -17,7 +17,15 @@
 //! What later todos define, such as the register effects of exits, is a placeholder: an opaque
 //! function whose body, an arbitrary value, is never revealed. Nothing is known about it, so the
 //! proofs hold whatever it turns out to be. (Verus's `uninterp` says the same, but
-//! `--no-cheating` rejects it, as it does `external_body`.)
+//! `--no-cheating` rejects it, as it does `external_body`.) Placeholders of the same type read
+//! one arbitrary function at different tags, `arbitrary::<spec_fn(nat) -> T>()(tag)`, since a
+//! shared `arbitrary::<T>()` would make them equal once revealed.
 #![no_std]
 
+pub mod hypercall;
+#[cfg(verus_keep_ghost)]
+pub mod invariant;
 pub mod prim;
+pub mod state;
+#[cfg(verus_keep_ghost)]
+pub mod theorems;
