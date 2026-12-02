@@ -7,10 +7,10 @@
 //! - **CPUID** is per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. hv answers a
 //!   child VP's CPUID from the VP's CPUID table: the entry for the leaf and subleaf, else the
 //!   leaf's entry for every subleaf, else zeros. hv then sets the bits that follow the VP's
-//!   registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, and leaf 0Dh's XSAVE
-//!   sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The
-//!   hypervisor range, leaves 4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V
-//!   leaves of OpenVMM's emulator.
+//!   registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE,
+//!   CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
+//!   (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The hypervisor range, leaves
+//!   4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V leaves of OpenVMM's emulator.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, and the others exit to the VMM. hv can handle the MSRs whose state it switches, and
 //!   a new child's policy holds all of them.
