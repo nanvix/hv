@@ -69,9 +69,9 @@ docker run --rm --name hv-build-<command> -e HV_JOBS=8 `
 
 `rpms.sh` builds each package in `packaging/rpm/` with its `build.sh`, then publishes all the RPMs
 as a local repository in `/out/rpms` (`<repo>\target\images\rpms`). A package is rebuilt only when
-its directory, its pinned source, or the toolchain changes; delete `/cache/rpms/<package>` to force
-a rebuild. The rpmbuild trees stay in `/cache/rpmbuild`, including the debuginfo packages, which
-aren't published.
+its directory, its pinned source, or any package installed in the image changes; delete
+`/cache/rpms/<package>` to force a rebuild. The rpmbuild trees stay in `/cache/rpmbuild`, including
+the debuginfo packages, which aren't published.
 
 | Package | Source | Outputs |
 |---|---|---|

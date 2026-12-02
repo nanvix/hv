@@ -34,7 +34,8 @@ mkdir -p "$top/SOURCES" "$top/SPECS"
 if ! sha512hmac /dev/null >/dev/null 2>&1; then
     mkdir -p "$top/bin"
     cat > "$top/bin/sha512hmac" <<'EOF'
-#!/bin/sh
+#!/bin/bash
+set -o pipefail
 openssl dgst -sha512 -hmac FIPS-FTW-RHT2009 -r "$1" | sed 's/ \*/  /'
 EOF
     chmod +x "$top/bin/sha512hmac"

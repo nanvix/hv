@@ -8,14 +8,15 @@ set -euo pipefail
 source /src/docker/scripts/lib.sh
 
 # build <package> <arguments...>: runs packaging/rpm/<package>/build.sh into
-# /cache/rpms/<package>, unless its inputs and toolchain are unchanged.
+# /cache/rpms/<package>, unless its inputs and the image's packages are
+# unchanged.
 build() {
     local package=$1
     shift
     local dir=/cache/rpms/$package inputs
     inputs=$({
         echo "$@"
-        rpm -q gcc rust bindgen-cli clang
+        rpm -qa | sort
         cd /src/packaging/rpm && find "$package" -type f -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum)
     if [[ -f $dir/inputs.sha256 && $(<"$dir/inputs.sha256") == "$inputs" ]]; then
