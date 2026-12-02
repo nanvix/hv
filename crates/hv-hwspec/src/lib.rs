@@ -16,7 +16,9 @@
 pub mod addr;
 pub mod bits;
 pub mod ept;
+pub mod iotlb;
 pub mod memtype;
 pub mod paging;
 pub mod table;
+pub mod tlb;
 pub mod vtd;
