@@ -3,22 +3,88 @@
 #![no_std]
 #![no_main]
 
-use core::panic::PanicInfo;
+mod entry;
+mod exception;
+mod gdt;
+mod idt;
+mod log;
+mod stop;
 
-/// Entry point. A stub until `hv-early` brings up the real entry path.
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
-    halt()
+use core::panic::PanicInfo;
+use core::{slice, str};
+
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+
+use crate::gdt::CpuTables;
+use crate::log::{error, info};
+
+/// The bootstrap processor's descriptor tables and IST stacks.
+static mut BSP_TABLES: CpuTables = CpuTables::new();
+
+/// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
+/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, and then
+/// stops.
+extern "C" fn main(boot_info: u64) -> ! {
+    // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
+    let boot = unsafe { (boot_info as *const BootInfo).read() };
+    // SAFETY: only the bootstrap processor uses its tables, and only through this call.
+    unsafe { gdt::load(&raw mut BSP_TABLES) };
+    // SAFETY: no other processor runs yet, and only this call uses the IDT.
+    unsafe { idt::init() };
+    // Without the right magic and version, even the console settings are unknown.
+    if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
+        stop::fatal(|| {});
+    }
+    log::init(&boot.console);
+    info!("version {}", env!("CARGO_PKG_VERSION"));
+    summarize(&boot);
+    stop::done()
+}
+
+/// Logs what `boot` describes.
+fn summarize(boot: &BootInfo) {
+    let map = &boot.memory_map;
+    let entries = map.size / u64::from(map.descriptor_size.max(1));
+    info!("BootInfo v{}: {entries} memory map entries", boot.version);
+    let tables = &boot.firmware;
+    info!(
+        "RSDP {:#x}, SMBIOS {:#x}, SMBIOS3 {:#x}",
+        tables.acpi_rsdp, tables.smbios, tables.smbios3
+    );
+    let fb = &boot.framebuffer;
+    info!(
+        "GOP {}x{}, stride {}, format {}",
+        fb.width, fb.height, fb.stride, fb.format.0
+    );
+    let ranges = [
+        ("framebuffer", fb.memory),
+        ("image", boot.hv.image),
+        ("pool", boot.hv.pool),
+        ("AP trampoline", boot.hv.ap_trampoline),
+        ("kernel", boot.root.kernel),
+        ("initrd", boot.root.initrd),
+    ];
+    for (name, range) in ranges {
+        info!("{name} at {:#x}, {} bytes", range.base, range.size);
+    }
+    let cmdline = boot.root.cmdline;
+    // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
+    let bytes: &[u8] = if cmdline.size == 0 {
+        &[]
+    } else {
+        // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
+        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+    };
+    info!(
+        "cmdline {:?}",
+        str::from_utf8(bytes).unwrap_or("<not UTF-8>")
+    );
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    halt()
-}
-
-fn halt() -> ! {
-    loop {
-        // SAFETY: `hlt` only pauses the CPU until the next interrupt; it touches no memory.
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
-    }
+fn panic(info: &PanicInfo) -> ! {
+    stop::fatal(|| match info.location() {
+        Some(location) => error!("panic at {location}: {}", info.message()),
+        None => error!("panic: {}", info.message()),
+    })
 }
