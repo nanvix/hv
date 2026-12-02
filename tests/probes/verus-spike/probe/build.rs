@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Links the `x86_64-unknown-none` build as a static executable at 1 MiB (`pvh.ld`).
 
 use std::env;

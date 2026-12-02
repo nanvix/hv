@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Verus toolchain spike: runs the verified bitmap allocator on bare metal under QEMU (throwaway).
 //!
 //! The same code builds as a UEFI application (`x86_64-unknown-uefi`) and as an ELF that QEMU boots

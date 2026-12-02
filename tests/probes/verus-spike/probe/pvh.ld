@@ -1,3 +1,6 @@
+/* Copyright(c) The Maintainers of Nanvix. */
+/* Licensed under the MIT License. */
+
 /* The x86_64-unknown-none probe: a static ELF that QEMU loads at 1 MiB. */
 ENTRY(pvh_start)
 

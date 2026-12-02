@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The global allocator: a bump allocator over a static arena. The probe allocates a few words and
 //! never needs memory back.
 

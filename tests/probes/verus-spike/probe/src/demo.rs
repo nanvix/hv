@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Exercises the verified allocator and reports what it did.
 
 use core::fmt::Write;
