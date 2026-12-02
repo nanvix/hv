@@ -4,18 +4,22 @@
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX and
-//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. Then it starts
-//! every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI to all but itself through
-//! the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the program's page, notes its x2APIC
-//! ID, and switches to long mode as Linux's trampoline does: protected mode, then CR4.PAE,
-//! IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside the program. hv emulates the
-//! CR0 writes that switch modes. The vCPU then counts itself in and halts in 64-bit mode with
-//! interrupts off, as Linux leaves a CPU that it took offline. Once all have, the bootstrap
-//! processor's vCPU brings each AP back as Linux's CPU hotplug does, with INIT, INIT de-assert,
-//! SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart page, the page below
-//! the program's. Each AP's vCPU restarts there in real mode, checks that INIT reset its registers,
-//! and counts itself in again. Once all have, the bootstrap processor's vCPU ends the run through
-//! QEMU's isa-debug-exit with 0x20, or with 0x21 if a check failed.
+//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. It runs what
+//! else hv does on the CPU for it: INVD, which hv runs as WBINVD, and WBINVD; a write of
+//! IA32_MISC_ENABLE's own value, which hv's MSR policy passes on; and, where the FADT lists PM1a's
+//! control register, a word read of it and word and doubleword writes of what it read, with SLP_EN
+//! clear, which hv's port policy forwards. Then it starts every root AP as Linux does, with INIT,
+//! INIT de-assert, SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each
+//! AP's vCPU starts at the program's page, notes its x2APIC ID, and switches to long mode as
+//! Linux's trampoline does: protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page
+//! tables that hv writes beside the program. hv emulates the CR0 writes that switch modes. The vCPU
+//! then counts itself in and halts in 64-bit mode with interrupts off, as Linux leaves a CPU that
+//! it took offline. Once all have, the bootstrap processor's vCPU brings each AP back as Linux's
+//! CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the
+//! vector of the restart page, the page below the program's. Each AP's vCPU restarts there in real
+//! mode, checks that INIT reset its registers, and counts itself in again. Once all have, the
+//! bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if
+//! a check failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -34,13 +38,15 @@ use crate::{memory, stop};
 
 /// Where the program keeps its data in its page: the GDTR of its GDT; the far pointers to its
 /// 32-bit and 64-bit code; the CR3 of its page tables; the x2APIC IDs of the APs that started, as
-/// a bitmap; the APs' count at the start and at the restart (words); the count to wait for (a
-/// word); and the SIPI vectors of the program's page and of the restart page (doublewords).
+/// a bitmap; the port of PM1a's control register (a word, 0 if the FADT lists none); the APs'
+/// count at the start and at the restart (words); the count to wait for (a word); and the SIPI
+/// vectors of the program's page and of the restart page (doublewords).
 const GDTR: u64 = 0x7a0;
 const FAR32: u64 = 0x7a8;
 const FAR64: u64 = 0x7b0;
 const CR3: u64 = 0x7b8;
 const IDS: u64 = 0x7c0;
+const PM1: u64 = 0x7e0;
 const COUNT: u64 = 0x7f0;
 const RESTARTED: u64 = 0x7f2;
 const EXPECTED: u64 = 0x7f4;
@@ -123,6 +129,22 @@ global_asm!(
     "cpuid",
     "cmp ebx, {signature}",
     "jne 4f",
+    // INVD and WBINVD; IA32_MISC_ENABLE written back; PM1a's control register read, then written
+    // back as a word and as a doubleword, with SLP_EN clear.
+    "invd",
+    "wbinvd",
+    "mov ecx, {misc_enable}",
+    "rdmsr",
+    "wrmsr",
+    "mov dx, word ptr [{pm1}]",
+    "test dx, dx",
+    "jz 10f",
+    "in ax, dx",
+    "and ax, {awake}",
+    "out dx, ax",
+    "movzx eax, ax",
+    "out dx, eax",
+    "10:",
     "mov ecx, {icr}",
     "xor edx, edx",
     "mov eax, {init}",
@@ -266,6 +288,10 @@ global_asm!(
     osxsave = const 1u32 << 18,
     vendor = const hv_abi::discovery::LEAF_VENDOR,
     signature = const SIGNATURE[0],
+    misc_enable = const 0x1a0,
+    pm1 = const PM1,
+    // PM1 control's bits but SLP_EN (bit 13).
+    awake = const !(1u16 << 13),
     x2apic_id = const 0x802,
     icr = const 0x830,
     // Linux's INIT, INIT de-assert, and STARTUP, to all but the sender (ICR bits 19:18).
@@ -312,9 +338,10 @@ pub fn reserve(table: &FrameTable) {
     }
 }
 
-/// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, and the
-/// number of root APs to wait for, and the restart code into the restart page. Then starts the
-/// bootstrap processor's vCPU in the program's page, in real mode.
+/// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
+/// of PM1a's control register, and the number of root APs to wait for, and the restart code into
+/// the restart page. Then starts the bootstrap processor's vCPU in the program's page, in real
+/// mode.
 pub fn start(block: &mut Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
@@ -329,6 +356,9 @@ pub fn start(block: &mut Block) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
+    let pm1 = super::shared()
+        .and_then(|record| record.facts.io.pm1a)
+        .map_or(0, |pm1| pm1.port);
     // SAFETY: the pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
     // and the program ends below its data.
     unsafe {
@@ -355,6 +385,7 @@ pub fn start(block: &mut Block) {
         write(page, FAR64 + 4, CODE64.into(), 2);
         write(page, CR3, pml4, 4);
         ptr::write_bytes(page.add(IDS as usize), 0, IDS_BITS as usize / 8);
+        write(page, PM1, pm1.into(), 2);
         write(page, COUNT, 0, 2);
         write(page, RESTARTED, 0, 2);
         write(page, EXPECTED, aps as u64, 2);

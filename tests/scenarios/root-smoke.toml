@@ -5,7 +5,9 @@
 # every CPU with the root role runs its root vCPU in a VMCS of its own, with the root's identity
 # EPT and the root's CPUID, MSR, I/O, and CR policies. The bootstrap processor's vCPU checks that
 # CPUID hides the hypervisor and VMX and shows hv's discovery leaves, loads XCR0 through XSETBV,
-# which hv runs for it, then starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
+# which hv runs for it, and runs what else hv does on the CPU for it: INVD and WBINVD, a write of
+# IA32_MISC_ENABLE's own value, and word and doubleword accesses to PM1a's control register, with
+# SLP_EN clear. Then it starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
 # which hv emulates. Each AP's vCPU switches from real mode to long mode as Linux's trampoline does,
 # with the CR0 writes that hv emulates, then counts itself in and halts with interrupts off, as
 # Linux leaves a CPU that it took offline. Then the bootstrap processor's vCPU brings each AP back as
