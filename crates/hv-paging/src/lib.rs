@@ -7,7 +7,9 @@
 //! The engine keeps a tree of 4 KiB tables of 512 entries in memory that a [`mem::TableMem`]
 //! provides, and a [`format::Format`] says what each entry means. Its view is the walk that
 //! hardware does, entry by entry; each format proves that this walk is the one that hv-hwspec
-//! models, so the hardware translates exactly what the view says.
+//! models, so the hardware translates exactly what the view says. On hardware, the tables are in
+//! a [`mem::DirectMem`], the crate's only trusted code, and hv's own tables take their frames from
+//! a [`mem::Bump`].
 
 #![no_std]
 
@@ -17,3 +19,4 @@ use hv_hwspec as _;
 pub mod format;
 pub mod mem;
 pub mod table;
+pub mod x64;

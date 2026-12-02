@@ -10,12 +10,13 @@ use crate::format::{Entry, Format};
 use crate::mem::{FrameAlloc, TableMem};
 
 #[cfg(verus_only)]
-use crate::format::MAX_PHYS;
+use crate::format::{MAX_PHYS, encodable, page_size};
 #[cfg(verus_only)]
 use hv_hwspec::table::table_index;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
+mod range;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -28,6 +29,8 @@ verus! {
 pub enum Error {
     /// The allocator has no frame left for a table.
     OutOfMemory,
+    /// A page or a table is already where the new page would go.
+    Occupied,
 }
 
 /// A page that a walk finds: its physical address, the level of the entry that maps it, and its
@@ -117,6 +120,71 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
     {
         mem.write(frame, i, absent);
         i += 1;
+    }
+}
+
+/// Sets entry `j` of the table at `frame`, a table at `level`, to map the page at `addr` plus `j`
+/// pages of the size that entries at `level` map, with `attrs`: the pages that cover the page at
+/// `addr` one level up.
+fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, attrs: F::Attrs)
+    requires
+        old(mem).inv(),
+        old(mem).contents().contains_key(frame),
+        old(mem).contents()[frame].len() == 512,
+        1 <= level <= 2,
+        addr as nat % page_size(level as nat + 1) == 0,
+        addr + page_size(level as nat + 1) <= MAX_PHYS,
+        F::attrs_wf(attrs),
+    ensures
+        final(mem).inv(),
+        final(mem).contents().dom() == old(mem).contents().dom(),
+        final(mem).contents()[frame].len() == 512,
+        forall|f: u64|
+            f != frame && #[trigger] old(mem).contents().contains_key(f)
+                ==> final(mem).contents()[f] == old(mem).contents()[f],
+        forall|j: int|
+            0 <= j < 512 ==> F::wf(#[trigger] final(mem).contents()[frame][j], level as nat)
+                && F::interp(final(mem).contents()[frame][j], level as nat) == (Entry::Page {
+                addr: (addr + j * page_size(level as nat)) as u64,
+                attrs,
+            }),
+{
+    let ghost before = mem.contents();
+    let size: u64 = if level == 1 {
+        0x1000
+    } else {
+        0x20_0000
+    };
+    let mut j: u64 = 0;
+    while j < 512
+        invariant
+            mem.inv(),
+            j <= 512,
+            1 <= level <= 2,
+            size == page_size(level as nat),
+            addr as nat % page_size(level as nat + 1) == 0,
+            addr + page_size(level as nat + 1) <= MAX_PHYS,
+            F::attrs_wf(attrs),
+            before == old(mem).contents(),
+            before.contains_key(frame),
+            mem.contents().dom() == before.dom(),
+            mem.contents()[frame].len() == 512,
+            forall|f: u64|
+                f != frame && #[trigger] before.contains_key(f) ==> mem.contents()[f] == before[f],
+            forall|k: int|
+                0 <= k < j ==> F::wf(#[trigger] mem.contents()[frame][k], level as nat)
+                    && F::interp(mem.contents()[frame][k], level as nat) == (Entry::Page {
+                    addr: (addr + k * size) as u64,
+                    attrs,
+                }),
+        decreases 512 - j,
+    {
+        proof {
+            proofs::lemma_sub_page(addr as nat, level as nat + 1, j as int);
+        }
+        let page = F::encode(Entry::Page { addr: addr + j * size, attrs }, level);
+        mem.write(frame, j, page);
+        j += 1;
     }
 }
 
@@ -236,6 +304,586 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 },
             }
         }
+    }
+
+    /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
+    /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
+    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a
+    /// table, with `OutOfMemory`; the view is unchanged then.
+    pub fn map<A: FrameAlloc>(
+        &mut self,
+        alloc: &mut A,
+        va: u64,
+        level: u64,
+        addr: u64,
+        attrs: F::Attrs,
+    ) -> (r: Result<(), Error>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            1 <= level <= old(self).spec_max_leaf(),
+            encodable::<F>(Entry::Page { addr, attrs }, level as nat),
+            addr + page_size(level as nat) <= old(self).spec_max_phys(),
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            r is Ok ==> forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(Leaf { addr, level, attrs })
+                } else {
+                    old(self)@(v)
+                },
+            r is Ok ==> forall|v: u64|
+                spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
+                    ==> #[trigger] old(self)@(v) is None,
+            r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
+            forall|v: u64, l: nat| #[trigger]
+                old(self).slot(v, l) && !(level <= l && spec::same_page(
+                    v,
+                    va,
+                    l,
+                    old(self).spec_levels() as nat,
+                )) ==> final(self).slot(v, l),
+    {
+        let mut table = self.root;
+        let mut l = self.levels;
+        while l > level
+            invariant
+                self.wf(),
+                self.same_shape(old(self)),
+                alloc.inv(),
+                self.frames() <= alloc.used(),
+                alloc.used().difference(self.frames()) == old(alloc).used().difference(
+                    old(self).frames(),
+                ),
+                1 <= level <= l <= self.levels,
+                level <= self.max_leaf,
+                encodable::<F>(Entry::Page { addr, attrs }, level as nat),
+                addr + page_size(level as nat) <= self.max_phys,
+                self.has_node(table, l as nat),
+                spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+                forall|v: u64| #[trigger] self@(v) == old(self)@(v),
+                forall|v: u64, k: nat| #[trigger]
+                    old(self).slot(v, k) && !(level <= k && spec::same_page(
+                        v,
+                        va,
+                        k,
+                        self.levels as nat,
+                    )) ==> self.slot(v, k),
+            decreases l,
+        {
+            let i = index(va, l);
+            let entry = self.mem.read(table, i);
+            proof {
+                self.lemma_entry(table, i as int);
+            }
+            match F::decode(entry, l) {
+                Entry::Page { .. } => {
+                    proof {
+                        self.lemma_walk_visits(self.root, self.levels as nat, va, table);
+                        assert(self@(va) is Some);
+                    }
+                    return Err(Error::Occupied);
+                },
+                Entry::Table { addr: next } => {
+                    proof {
+                        self.lemma_visits_next(self.root, self.levels as nat, va, table, next);
+                    }
+                    table = next;
+                },
+                Entry::Absent => {
+                    let ghost pre = *self;
+                    let ghost pre_used = alloc.used();
+                    let child = match alloc.alloc() {
+                        Some(f) => f,
+                        None => return Err(Error::OutOfMemory),
+                    };
+                    if child >= self.max_phys {
+                        alloc.release(child);
+                        proof {
+                            assert(alloc.used() =~= pre_used);
+                        }
+                        return Err(Error::OutOfMemory);
+                    }
+                    self.mem.adopt(child);
+                    let ghost allocated = self.mem.contents();
+                    clear::<F, M>(&mut self.mem, child, l - 1);
+                    let link = F::encode(Entry::Table { addr: child }, l);
+                    self.mem.write(table, i, link);
+                    self.nodes = Ghost(
+                        self.nodes@.insert(
+                            child,
+                            Node { level: (l - 1) as nat, parent: table, index: i as nat },
+                        ),
+                    );
+                    proof {
+                        assert forall|x: u64| #[trigger]
+                            pre.nodes@.contains_key(x) && x != table implies self.contents()[x]
+                            == pre.contents()[x] by {
+                            assert(pre.node_ok(x));
+                            assert(allocated.contains_key(x));
+                        }
+                        assert(pre.node_ok(table));
+                        assert(allocated.contains_key(table));
+                        assert(self.contents().dom() =~= pre.contents().dom().insert(child));
+                        pre.lemma_write_link(*self, table, i as int, link, child);
+                        pre.lemma_write_slots(*self, table, i as int, link);
+                        assert forall|v: u64, k: nat| #[trigger]
+                            old(self).slot(v, k) && !(level <= k && spec::same_page(
+                                v,
+                                va,
+                                k,
+                                self.levels as nat,
+                            )) implies self.slot(v, k) by {
+                            pre.lemma_uses(va, table, v);
+                        }
+                        assert(self.frames() =~= pre.frames().insert(child));
+                        assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
+                            pre.frames(),
+                        ));
+                        assert forall|v: u64| #[trigger] self@(v) == old(self)@(v) by {
+                            if pre.uses(v, table, i as int) {
+                                proofs::lemma_index(v, (l - 1) as nat);
+                                assert(spec::absent::<F>(
+                                    self.contents()[child][table_index(v, (l - 1) as nat) as int],
+                                    (l - 1) as nat,
+                                ));
+                            }
+                            assert(pre@(v) == old(self)@(v));
+                        }
+                        pre.lemma_visits_frame(
+                            self.contents(),
+                            self.root,
+                            self.levels as nat,
+                            va,
+                            table,
+                        );
+                        self.lemma_visits_next(self.root, self.levels as nat, va, table, child);
+                    }
+                    table = child;
+                },
+            }
+            l -= 1;
+        }
+        let i = index(va, level);
+        let entry = self.mem.read(table, i);
+        proof {
+            self.lemma_entry(table, i as int);
+            self.lemma_walk_visits(self.root, self.levels as nat, va, table);
+        }
+        match F::decode(entry, level) {
+            Entry::Absent => {
+                let ghost pre = *self;
+                let page = F::encode(Entry::Page { addr, attrs }, level);
+                self.mem.write(table, i, page);
+                proof {
+                    pre.lemma_write_leaf(*self, table, i as int, page);
+                    pre.lemma_write_slots(*self, table, i as int, page);
+                    assert forall|v: u64, k: nat| #[trigger]
+                        old(self).slot(v, k) && !(level <= k && spec::same_page(
+                            v,
+                            va,
+                            k,
+                            self.levels as nat,
+                        )) implies self.slot(v, k) by {
+                        pre.lemma_uses(va, table, v);
+                    }
+                    assert forall|v: u64| #[trigger]
+                        self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                            Some(Leaf { addr, level, attrs })
+                        } else {
+                            old(self)@(v)
+                        } by {
+                        pre.lemma_uses(va, table, v);
+                        assert(pre@(v) == old(self)@(v));
+                    }
+                    assert forall|v: u64|
+                        spec::same_page(
+                            v,
+                            va,
+                            level as nat,
+                            self.levels as nat,
+                        ) implies #[trigger] old(self)@(v) is None by {
+                        pre.lemma_uses(va, table, v);
+                        assert(pre@(v) == old(self)@(v));
+                    }
+                }
+                Ok(())
+            },
+            _ => {
+                proof {
+                    if F::interp(entry, level as nat) is Page {
+                        assert(self@(va) is Some);
+                    }
+                }
+                Err(Error::Occupied)
+            },
+        }
+    }
+
+    /// Maps the page at `addr` at `level`, with `attrs`, into the slot of `va` at `level`, which
+    /// the tables already reach, so that it needs no new table and can't fail: this is how a
+    /// page that `unmap` removed comes back.
+    pub fn remap(&mut self, va: u64, level: u64, addr: u64, attrs: F::Attrs)
+        requires
+            old(self).wf(),
+            old(self).slot(va, level as nat),
+            1 <= level <= old(self).spec_max_leaf(),
+            encodable::<F>(Entry::Page { addr, attrs }, level as nat),
+            addr + page_size(level as nat) <= old(self).spec_max_phys(),
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(self).frames() == old(self).frames(),
+            forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(Leaf { addr, level, attrs })
+                } else {
+                    old(self)@(v)
+                },
+            forall|v: u64, l: nat| #[trigger]
+                old(self).slot(v, l) && !(l == level && spec::same_page(
+                    v,
+                    va,
+                    l,
+                    old(self).spec_levels() as nat,
+                )) ==> final(self).slot(v, l),
+    {
+        let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
+        let mut table = self.root;
+        let mut l = self.levels;
+        while l > level
+            invariant
+                self.wf(),
+                *self == *old(self),
+                1 <= level <= l <= self.levels,
+                self.slot_at(va, level as nat, s),
+                self.has_node(table, l as nat),
+                spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+                spec::visits::<F>(self.contents(), table, l as nat, va, s),
+            decreases l,
+        {
+            let i = index(va, l);
+            let entry = self.mem.read(table, i);
+            proof {
+                self.lemma_entry(table, i as int);
+                assert(table != s);
+                assert(F::interp(entry, l as nat) is Table);
+            }
+            if let Entry::Table { addr: next } = F::decode(entry, l) {
+                proof {
+                    self.lemma_visits_next(self.root, self.levels as nat, va, table, next);
+                }
+                table = next;
+            }
+            l -= 1;
+        }
+        let i = index(va, level);
+        proof {
+            self.lemma_visits_level(table, level as nat, va, s);
+            self.lemma_entry(table, i as int);
+        }
+        let ghost pre = *self;
+        let page = F::encode(Entry::Page { addr, attrs }, level);
+        self.mem.write(table, i, page);
+        proof {
+            pre.lemma_write_leaf(*self, table, i as int, page);
+            pre.lemma_write_slots(*self, table, i as int, page);
+            assert forall|v: u64, k: nat| #[trigger]
+                old(self).slot(v, k) && !(k == level && spec::same_page(
+                    v,
+                    va,
+                    k,
+                    self.levels as nat,
+                )) implies self.slot(v, k) by {
+                pre.lemma_uses(va, table, v);
+            }
+            assert forall|v: u64| #[trigger]
+                self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                    Some(Leaf { addr, level, attrs })
+                } else {
+                    old(self)@(v)
+                } by {
+                pre.lemma_uses(va, table, v);
+            }
+        }
+    }
+
+    /// The table at `level` whose entry maps `va`, when an entry at `level` maps it.
+    fn table_of(&self, va: u64, level: u64) -> (table: u64)
+        requires
+            self.wf(),
+            self@(va) matches Some(leaf) && leaf.level == level,
+        ensures
+            self.has_node(table, level as nat),
+            spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+            F::interp(self.contents()[table][table_index(va, level as nat) as int], level as nat)
+                == (Entry::Page { addr: self@(va)->0.addr, attrs: self@(va)->0.attrs }),
+    {
+        proof {
+            proofs::lemma_walk_level::<F>(self.contents(), self.root, self.levels as nat, va);
+        }
+        let mut table = self.root;
+        let mut l = self.levels;
+        while l > level
+            invariant
+                self.wf(),
+                self@(va) matches Some(leaf) && leaf.level == level,
+                1 <= level <= l <= self.levels,
+                self.has_node(table, l as nat),
+                spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+                spec::walk::<F>(self.contents(), table, l as nat, va) == self@(va),
+            decreases l,
+        {
+            let i = index(va, l);
+            let entry = self.mem.read(table, i);
+            proof {
+                self.lemma_entry(table, i as int);
+            }
+            if let Entry::Table { addr } = F::decode(entry, l) {
+                proof {
+                    self.lemma_visits_next(self.root, self.levels as nat, va, table, addr);
+                }
+                table = addr;
+            }
+            l -= 1;
+        }
+        proof {
+            let i = table_index(va, level as nat) as int;
+            proofs::lemma_index(va, level as nat);
+            self.lemma_entry(table, i);
+            if let Entry::Table { addr } = F::interp(self.contents()[table][i], level as nat) {
+                proofs::lemma_walk_level::<F>(self.contents(), addr, (level - 1) as nat, va);
+            }
+        }
+        table
+    }
+
+    /// Unmaps the page that maps `va`, which an entry at `level` maps. The absent entry is the slot
+    /// of `va` at `level`, and of every address in its page (`lemma_same_page_slot`).
+    pub fn unmap(&mut self, va: u64, level: u64)
+        requires
+            old(self).wf(),
+            old(self)@(va) matches Some(leaf) && leaf.level == level,
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(self).frames() == old(self).frames(),
+            forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    None
+                } else {
+                    old(self)@(v)
+                },
+            final(self).slot(va, level as nat),
+            forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+    {
+        let table = self.table_of(va, level);
+        let i = index(va, level);
+        let ghost pre = *self;
+        let absent = F::encode(Entry::Absent, level);
+        self.mem.write(table, i, absent);
+        proof {
+            pre.lemma_entry(table, i as int);
+            pre.lemma_write_leaf(*self, table, i as int, absent);
+            pre.lemma_write_slots(*self, table, i as int, absent);
+            assert forall|v: u64| #[trigger]
+                self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                    None
+                } else {
+                    old(self)@(v)
+                } by {
+                pre.lemma_uses(va, table, v);
+            }
+        }
+    }
+
+    /// Gives the page that maps `va`, which an entry at `level` maps, the attributes `attrs`.
+    pub fn protect(&mut self, va: u64, level: u64, attrs: F::Attrs)
+        requires
+            old(self).wf(),
+            old(self)@(va) matches Some(leaf) && leaf.level == level,
+            F::attrs_wf(attrs),
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(self).frames() == old(self).frames(),
+            forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(Leaf { addr: old(self)@(va)->0.addr, level, attrs })
+                } else {
+                    old(self)@(v)
+                },
+            forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+    {
+        let table = self.table_of(va, level);
+        let i = index(va, level);
+        // The entry maps the page that maps `va`, by `table_of`.
+        if let Entry::Page { addr, .. } = F::decode(self.mem.read(table, i), level) {
+            let ghost pre = *self;
+            proof {
+                pre.lemma_entry(table, i as int);
+            }
+            let page = F::encode(Entry::Page { addr, attrs }, level);
+            self.mem.write(table, i, page);
+            proof {
+                pre.lemma_write_leaf(*self, table, i as int, page);
+                pre.lemma_write_slots(*self, table, i as int, page);
+                assert forall|v: u64| #[trigger]
+                    self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                        Some(Leaf { addr, level, attrs })
+                    } else {
+                        old(self)@(v)
+                    } by {
+                    pre.lemma_uses(va, table, v);
+                }
+            }
+        }
+    }
+
+    /// Replaces the page that maps `va`, which an entry at `level` above 1 maps, by a table of the
+    /// 512 pages one level down that cover it, with its attributes: every address keeps its
+    /// translation. The table's frame comes from `alloc`; if it has none, it fails with
+    /// `OutOfMemory`, and the view is unchanged.
+    pub fn split<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64, level: u64) -> (r: Result<
+        (),
+        Error,
+    >)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            old(self)@(va) matches Some(leaf) && leaf.level == level,
+            2 <= level,
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            r is Ok ==> forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(
+                        Leaf {
+                            addr: (old(self)@(va)->0.addr + table_index(v, (level - 1) as nat)
+                                * page_size((level - 1) as nat)) as u64,
+                            level: (level - 1) as u64,
+                            attrs: old(self)@(va)->0.attrs,
+                        },
+                    )
+                } else {
+                    old(self)@(v)
+                },
+            r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+    {
+        let table = self.table_of(va, level);
+        let i = index(va, level);
+        // The entry maps the page that maps `va`, by `table_of`.
+        if let Entry::Page { addr, attrs } = F::decode(self.mem.read(table, i), level) {
+            let ghost pre = *self;
+            let ghost pre_used = alloc.used();
+            proof {
+                pre.lemma_entry(table, i as int);
+            }
+            let child = match alloc.alloc() {
+                Some(f) => f,
+                None => return Err(Error::OutOfMemory),
+            };
+            if child >= self.max_phys {
+                alloc.release(child);
+                proof {
+                    assert(alloc.used() =~= pre_used);
+                }
+                return Err(Error::OutOfMemory);
+            }
+            self.mem.adopt(child);
+            let ghost allocated = self.mem.contents();
+            fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
+            let link = F::encode(Entry::Table { addr: child }, level);
+            self.mem.write(table, i, link);
+            self.nodes = Ghost(
+                self.nodes@.insert(
+                    child,
+                    Node { level: (level - 1) as nat, parent: table, index: i as nat },
+                ),
+            );
+            proof {
+                assert forall|x: u64| #[trigger]
+                    pre.nodes@.contains_key(x) && x != table implies self.contents()[x]
+                    == pre.contents()[x] by {
+                    assert(pre.node_ok(x));
+                    assert(allocated.contains_key(x));
+                }
+                assert(pre.node_ok(table));
+                assert(allocated.contains_key(table));
+                assert(self.contents().dom() =~= pre.contents().dom().insert(child));
+                assert forall|j: int| 0 <= j < 512 implies pre.leaf_ok(
+                    #[trigger] self.contents()[child][j],
+                    (level - 1) as nat,
+                ) by {
+                    proofs::lemma_sub_page(addr as nat, level as nat, j);
+                }
+                pre.lemma_write_link(*self, table, i as int, link, child);
+                pre.lemma_write_slots(*self, table, i as int, link);
+                assert(self.frames() =~= pre.frames().insert(child));
+                assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
+                    pre.frames(),
+                ));
+                assert forall|v: u64| #[trigger]
+                    self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                        Some(
+                            Leaf {
+                                addr: (addr + table_index(v, (level - 1) as nat) * page_size(
+                                    (level - 1) as nat,
+                                )) as u64,
+                                level: (level - 1) as u64,
+                                attrs,
+                            },
+                        )
+                    } else {
+                        old(self)@(v)
+                    } by {
+                    pre.lemma_uses(va, table, v);
+                    proofs::lemma_index(v, (level - 1) as nat);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
