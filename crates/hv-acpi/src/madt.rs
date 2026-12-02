@@ -1,0 +1,173 @@
+//! The Multiple APIC Description Table (ACPI 6.5 §5.2.12): the processors' local APICs and the I/O
+//! APICs.
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+use crate::Error;
+use crate::bytes::{read_u32, read_u64};
+use crate::entries::{self, Entries, EntryKind};
+use crate::sdt::{self, SdtHeader};
+use vstd::prelude::*;
+
+verus! {
+
+pub const SIGNATURE: [u8; 4] = *b"APIC";
+
+/// The size of the fixed part of the table, before the interrupt controller structures.
+pub const FIXED_LEN: usize = 44;
+
+/// `Flags`: the platform also has dual 8259 PICs.
+pub const PCAT_COMPAT: u32 = 1 << 0;
+
+/// `Flags` of a local APIC or x2APIC: the processor is usable.
+pub const ENABLED: u32 = 1 << 0;
+
+/// `Flags` of a local APIC or x2APIC: the processor isn't usable yet, but can be brought online.
+pub const ONLINE_CAPABLE: u32 = 1 << 1;
+
+/// A validated MADT: its interrupt controller structures are well formed.
+#[derive(Clone, Copy, Debug)]
+pub struct Madt<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Madt<'a> {
+    #[verifier::type_invariant]
+    spec fn inv(self) -> bool {
+        spec::valid_madt(self.bytes@)
+    }
+
+    pub closed spec fn spec_table(self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub fn parse(bytes: &'a [u8]) -> (r: Result<Self, Error>)
+        ensures
+            r is Ok <==> (sdt::spec::table_at(bytes@) matches Some(t) && spec::valid_madt(t)),
+            r matches Ok(m) ==> sdt::spec::table_at(bytes@) == Some(m.spec_table()@),
+    {
+        let bytes = sdt::validate(bytes, SIGNATURE, FIXED_LEN)?;
+        if !entries::validate::<MadtKind>(bytes, FIXED_LEN, bytes.len()) {
+            return Err(Error::Entry);
+        }
+        Ok(Madt { bytes })
+    }
+
+    pub fn header(&self) -> (r: SdtHeader)
+        ensures
+            r == sdt::spec::spec_header(self.spec_table()@),
+    {
+        proof { use_type_invariant(self) }
+        sdt::header(self.bytes)
+    }
+
+    /// `Local Interrupt Controller Address`: where every processor's local APIC is mapped.
+    pub fn local_apic_address(&self) -> (r: u32)
+        ensures
+            r == crate::bytes::spec::spec_u32(self.spec_table()@, 36),
+    {
+        proof { use_type_invariant(self) }
+        read_u32(self.bytes, 36)
+    }
+
+    pub fn flags(&self) -> (r: u32)
+        ensures
+            r == crate::bytes::spec::spec_u32(self.spec_table()@, 40),
+    {
+        proof { use_type_invariant(self) }
+        read_u32(self.bytes, 40)
+    }
+
+    /// The interrupt controller structures, in table order.
+    pub fn entries(&self) -> (r: Entries<'a, MadtKind>)
+        ensures
+            r.spec_items() == spec::madt_entries(self.spec_table()),
+    {
+        proof { use_type_invariant(self) }
+        Entries::new(self.bytes, FIXED_LEN, self.bytes.len())
+    }
+}
+
+/// An interrupt controller structure (ACPI 6.5 §5.2.12.2 to §5.2.12.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MadtEntry {
+    /// Type 0.
+    LocalApic { processor_uid: u32, apic_id: u8, flags: u32 },
+    /// Type 1.
+    IoApic { id: u8, address: u32, gsi_base: u32 },
+    /// Type 5: the 64-bit local APIC address that replaces the table's 32-bit one.
+    LocalApicAddressOverride { local_apic_address: u64 },
+    /// Type 9.
+    LocalX2Apic { x2apic_id: u32, flags: u32, processor_uid: u32 },
+    /// A structure that hv doesn't interpret.
+    Other { kind: u8 },
+}
+
+/// The interrupt controller structures of a MADT.
+#[derive(Debug)]
+pub struct MadtKind;
+
+/// The size of the structures of type `kind`; just the header for the types hv doesn't interpret.
+fn min_len(kind: u8) -> (r: usize)
+    ensures
+        r == spec::min_len(kind),
+{
+    match kind {
+        0 => 8,
+        1 => 12,
+        5 => 12,
+        9 => 16,
+        _ => 2,
+    }
+}
+
+impl<'a> EntryKind<'a> for MadtKind {
+    type Item = MadtEntry;
+
+    open spec fn spec_wide() -> bool {
+        false
+    }
+
+    fn wide() -> (r: bool) {
+        false
+    }
+
+    open spec fn spec_valid(t: Seq<u8>, start: int, end: int) -> bool {
+        end - start >= spec::min_len(t[start])
+    }
+
+    fn valid(t: &[u8], start: usize, end: usize) -> (r: bool) {
+        end - start >= min_len(t[start])
+    }
+
+    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> MadtEntry {
+        spec::entry(t@, start)
+    }
+
+    fn decode(t: &'a [u8], start: usize, _end: usize) -> (r: MadtEntry) {
+        let s = start;
+        match t[s] {
+            0 => MadtEntry::LocalApic {
+                processor_uid: t[s + 2] as u32,
+                apic_id: t[s + 3],
+                flags: read_u32(t, s + 4),
+            },
+            1 => MadtEntry::IoApic {
+                id: t[s + 2],
+                address: read_u32(t, s + 4),
+                gsi_base: read_u32(t, s + 8),
+            },
+            5 => MadtEntry::LocalApicAddressOverride { local_apic_address: read_u64(t, s + 4) },
+            9 => MadtEntry::LocalX2Apic {
+                x2apic_id: read_u32(t, s + 4),
+                flags: read_u32(t, s + 8),
+                processor_uid: read_u32(t, s + 12),
+            },
+            kind => MadtEntry::Other { kind },
+        }
+    }
+}
+
+} // verus!
