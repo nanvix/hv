@@ -87,7 +87,7 @@ pub fn mask_lint0() -> Result<(), Exception> {
 pub unsafe fn send(destination: u32, command: u32) -> Result<(), Exception> {
     let icr = u64::from(destination) << 32 | u64::from(command);
     // A WRMSR to an x2APIC register doesn't wait for the stores before it, so the IPI could
-    // arrive before them without the fences (SDM Vol. 3A, section 12.12.3).
+    // arrive before them without the fences (SDM Vol. 3A, section 11.12.3).
     // SAFETY: the fences only order memory accesses.
     unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
     // SAFETY: the caller guarantees the IPI is harmless.
