@@ -122,6 +122,9 @@ proof fn lemma_gap(t: Seq<(u32, u32, Kind, Kind)>, lo: u32, hi: u32, msr: u32, w
     decreases t.len(),
 {
     if t.len() > 0 {
+        // `avoids` puts the first range outside `lo..=hi`, which holds `msr`, so `lookup` goes on.
+        assert(t[0].1 < msr || msr < t[0].0);
+        assert(lookup(t, msr, write) == lookup(t.drop_first(), msr, write));
         lemma_gap(t.drop_first(), lo, hi, msr, write);
     }
 }
