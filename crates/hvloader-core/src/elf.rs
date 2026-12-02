@@ -93,7 +93,12 @@ impl<'a> Image<'a> {
         }
         let entry = u64_at(header, 24);
         let virt = first.virt.start..last.virt.end;
-        let in_code = |segment: &Segment| segment.executable && segment.virt.contains(&entry);
+        // The entry point must be in an executable segment's bytes from the file, not in the zeros
+        // that pad the segment to its memory size and its last page.
+        let in_code = |segment: &Segment| {
+            let code = segment.virt.start..segment.virt.start + segment.file.len() as u64;
+            segment.executable && code.contains(&entry)
+        };
         if !segments.iter().any(in_code) {
             return Err(Error(
                 "the entry point lies outside the executable segments",
@@ -147,11 +152,12 @@ impl Segment {
         if file_bytes > memory_bytes {
             return Err(Error("a segment has more bytes in the file than in memory"));
         }
-        if !virt.is_multiple_of(PAGE_SIZE) {
-            return Err(Error("a segment starts off a page boundary"));
-        }
+        // An empty segment occupies no pages, so its address doesn't matter.
         if memory_bytes == 0 {
             return Ok(None);
+        }
+        if !virt.is_multiple_of(PAGE_SIZE) {
+            return Err(Error("a segment starts off a page boundary"));
         }
         let file_end = offset
             .checked_add(file_bytes)
