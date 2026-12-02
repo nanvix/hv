@@ -128,28 +128,50 @@ The root's runtime contracts (LAPIC, NMIs, memory types, CPUID, intercepts) are 
 ## AP start: the INIT/SIPI state machine
 
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
-That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. hv acts on
-INIT and SIPI aimed at a root vCPU, drops them for threads that aren't root vCPUs (the parked SMT siblings, by
-default), and sends every other IPI as the root wrote it. So the root can never start a CPU outside hv's control.
+That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. INIT and SIPI
+become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU (the parked
+SMT siblings, by default). hv re-sends every other IPI to the root vCPUs it addresses
+([root partition](root-partition.md#the-lapic-contract)). So the root can never start a CPU outside hv's control.
 
 On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the
-wait-for-SIPI activity state. Each AP waits parked inside hv until its root vCPU gets a SIPI, and hv delivers each
-intercepted INIT and SIPI to its target CPU itself. Nested VMX has no wait-for-SIPI state, and it drops an INIT sent
-to a CPU that runs a partition, so one verified state machine serves bare metal and nesting alike:
+wait-for-SIPI activity state. Nested VMX has no such state, and it drops an INIT sent to a CPU that runs a
+partition, so one verified state machine per root vCPU serves bare metal and nesting alike. A root vCPU that waits
+for a SIPI is never entered: its CPU stays parked in hv. The APs start that way, as if firmware had sent them INIT.
 
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Parked: hv parks root vCPU i (an AP)
-    [*] --> Active: hv enters root vCPU 0 (the BSP) at the Linux entry point
-    Parked --> Active: SIPI for this CPU, real-mode start at the vector
-    Active --> Parked: INIT for this CPU, leave the root vCPU, reset it to the INIT state
-    Parked --> Parked: INIT again
+    [*] --> WaitForSipi: root vCPU i, an AP, its CPU parked in hv
+    [*] --> Active: root vCPU 0, the BSP, at the Linux entry point
+    WaitForSipi --> Active: SIPI with vector v, real mode at CS = v << 8, IP 0
+    Active --> WaitForSipi: INIT, reset to the architectural INIT state
+    WaitForSipi --> WaitForSipi: INIT again, reset again
 ```
 
-A SIPI for a CPU that isn't parked is ignored, as on hardware. The same path handles CPU hotplug: Linux brings an
-offlined CPU back with another INIT-SIPI-SIPI. A native INIT, such as one that a device sends without interrupt
-remapping, causes an INIT exit on bare metal, and hv drops it: the root's INITs reach hv only through the ICR.
+A SIPI to an active root vCPU is ignored, as on hardware (Linux sends two), and so is the de-assert form of INIT.
+An INIT aimed at the root's BSP, for example by an INIT to all CPUs but the sender, would restart it at the
+firmware's reset vector, which hv can't run for the root, so hv resets the platform, as for a root triple fault.
+CPU hotplug takes the same path: Linux brings an offlined CPU back with another INIT-SIPI-SIPI. A native INIT, such
+as one that a device sends without interrupt remapping, causes an INIT exit on bare metal, and hv drops it: the
+root's INITs reach hv only through the ICR.
+
+```mermaid
+sequenceDiagram
+    participant S as hv on the sender's CPU
+    participant T as hv on the target's CPU
+    Note over S: the root's ICR write exits:<br/>INIT or SIPI for root vCPU t
+    S->>T: latch the signal in t's INIT/SIPI latch, in order
+    S->>T: post a root-signal mailbox request, NMI kick
+    Note over S: resume the sender: the ack only means receipt
+    Note over T: at the next safe point (after the NMI exit,<br/>before any root VM entry, or in the parked loop):<br/>apply the latched signals in order
+    Note over T: INIT: leave the root vCPU, reset it, and park<br/>SIPI: enter the root vCPU at the vector
+```
+
+hv delivers the signals through the target CPU's mailbox ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)):
+the sender latches each signal in the target's per-CPU INIT/SIPI latch, which keeps their order, posts a mailbox
+request, and kicks the target with an NMI. The target applies the latch at its next safe point, so applying it
+equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
+acknowledgment means that the target received the request.
 
 ## The Linux boot-protocol contract
 

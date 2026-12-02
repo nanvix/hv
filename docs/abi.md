@@ -119,7 +119,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | Code | Call | Form | Input → output |
 |---|---|---|---|
 | `0001h` | `CreatePartition` | Simple | Flags (zero) → the new child's ID |
-| `0002h` | `DeletePartition` | Fast | RDX: a child |
+| `0002h` | `DeletePartition` | Fast | RDX: an empty child (no mapped guest pages, no VPs) |
 | `0003h` | `GetPartitionProperty` | Simple | Partition, property → value |
 | `0004h` | `SetPartitionProperty` | Simple | Child, property, value |
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
@@ -148,10 +148,13 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
-`DeletePartition` needs every VP idle; it deletes the VPs, unmaps the child's memory as `UnmapGpaPages` does, and
-returns the child's metadata to the pool. A child's ID isn't reused while a CPU may still hold translations tagged
-with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the host's plus the offset; it defaults to
-0, and the root's is always 0.
+`DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
+`UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
+and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
+may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
+host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
@@ -160,7 +163,8 @@ must include read: hv maps no execute-only or write-only pages. Unmap skips gues
 and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the child's
 that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps its
 own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result is
-zero for an unmapped page, else the root frame's address and the rights.
+zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
+2^52, the pages of 64-bit addresses: a call whose range reaches past them fails with `INVALID_PARAMETER`.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
@@ -202,6 +206,7 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Group | Names |
 |---|---|
 | General | RAX to R15, RIP, RFLAGS |
+| Vector | XMM0 to XMM15 |
 | Control | CR0, CR2, CR3, CR4, CR8, XCR0 (`XFEM`) |
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
@@ -210,8 +215,8 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero. Writing the activity state makes a VP
-that a triple fault shut down active again. XMM and x87 state travel in the XSAVE state, and the APIC registers stay
-the VMM's until stage B.
+that a triple fault shut down active again. x87 and the other XSAVE features travel in the XSAVE state, which holds
+the XMM registers too, and the APIC registers stay the VMM's until stage B.
 
 ## The run page
 

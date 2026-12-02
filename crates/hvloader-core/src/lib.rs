@@ -5,4 +5,5 @@
 extern crate alloc;
 
 pub mod config;
+pub mod elf;
 pub mod toml;
