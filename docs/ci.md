@@ -71,7 +71,7 @@ publish updates. The images join the artifact later.
 as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
 to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pull request skips the RPMs unless it
 also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
-take an hour.
+take an hour. Its artifact then holds only the package list.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that

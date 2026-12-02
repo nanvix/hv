@@ -62,9 +62,12 @@ jobs:
           [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      # The package list makes nightly drift in the Azure Linux repositories visible.
+      # The package list makes nightly drift in the Azure Linux repositories visible. The cargo cache
+      # restores target/, with an earlier run's RPMs, so the artifact's directory starts empty: a run
+      # that skips the RPMs mustn't upload those as its own.
       - name: Record the image's packages and toolchains
         run: |
+          rm -rf target/images
           mkdir -p target/images
           docker run --rm "$TAG" bash -c \
             'rpm -qa | sort && rustc --version && bindgen --version && rustup toolchain list' \
