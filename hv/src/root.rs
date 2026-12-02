@@ -347,9 +347,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                     exits::complete(&mut block, info.insn_len);
                 }
             }
-            Next::Reset => {
-                stop::fatal(|| error!("root vCPU {index}: exit {:?}: resetting", info.exit))
-            }
+            // Of the root's CR0 accesses that exit, the dispatcher resets only on a switch to PAE
+            // paging, which hv doesn't run the root in.
+            Next::Reset => match info.exit {
+                Exit::CrAccess { cr: 0, .. } => {
+                    reset(index, "its CR0 write would switch to PAE paging")
+                }
+                exit => stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting")),
+            },
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
