@@ -220,6 +220,7 @@ dependencies = [
  "hv-mm",
  "hv-paging",
  "hv-partition",
+ "hv-shootdown",
  "hv-smp",
  "hv-virt",
  "hv-vmx",

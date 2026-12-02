@@ -18,6 +18,8 @@ use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
 use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
+#[cfg(feature = "test-shootdown")]
+use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
@@ -108,6 +110,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             vmx_smoke::run(cpu)
         };
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-shootdown")]
+        shootdown_smoke::ap(cpu);
         if cpu.role == Role::Root {
             root::run(cpu, None);
         }
