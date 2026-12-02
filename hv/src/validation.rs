@@ -11,7 +11,7 @@ use hv_boot::info::{self, Layout};
 use hv_intrinsics::cpu;
 
 use crate::log::error;
-use crate::stop;
+use crate::{memory, stop};
 
 /// The longest memory map or command line that hv reads: anything longer is a bogus size.
 const MAX_BYTES: u64 = 1 << 32;
@@ -62,5 +62,5 @@ unsafe fn bytes<'a>(base: u64, len: u64) -> &'a [u8] {
         return &[];
     }
     // SAFETY: the caller guarantees that the bytes are mapped and stay unchanged.
-    unsafe { slice::from_raw_parts(base as *const u8, len as usize) }
+    unsafe { slice::from_raw_parts(memory::virt(base), len as usize) }
 }

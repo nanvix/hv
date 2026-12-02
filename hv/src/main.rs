@@ -10,6 +10,7 @@ mod gdt;
 mod hooks;
 mod idt;
 mod log;
+mod memory;
 mod stop;
 mod validation;
 
@@ -30,7 +31,7 @@ static mut BSP_TABLES: CpuTables = CpuTables::new();
 /// of it, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
-    let boot = unsafe { (boot_info as *const BootInfo).read() };
+    let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
     // SAFETY: only the bootstrap processor uses its tables, and only through this call.
     unsafe { gdt::load(&raw mut BSP_TABLES) };
     // SAFETY: no other processor runs yet, and only this call uses the IDT.
@@ -42,6 +43,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
     let layout = validation::validate(&boot, boot_info);
+    memory::init(layout.pool);
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
@@ -90,7 +92,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         &[]
     } else {
         // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+        unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
     info!(
         "cmdline {:?}",
