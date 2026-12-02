@@ -109,6 +109,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.child(id).tsc_offset is None,
         after.child(id).space.wf(),
         after.child(id).space.view().is_empty(),
+        after.child(id).space.large().is_empty(),
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),

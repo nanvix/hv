@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::pool_moves;
 use super::*;
-use crate::ports::spec::{pool_of, retabled};
+use crate::ports::spec::{large_base, pool_of, retabled};
 
 verus! {
 
@@ -45,6 +45,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
+        mid.child(p).space.large() == before.child(p).space.large(),
         mid.child(p).space.view() == before.child(p).space.view().insert(
             g,
             Mapping { frame: f, perms },
@@ -168,6 +169,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         before.refines_reps(pre),
         before.live(p),
         !before.child(p).space.view().contains_key(g),
+        !before.child(p).space.large().contains(large_base(g)),
         after.frames.wf(),
         after.root == before.root,
         after.cpus == before.cpus,
@@ -177,6 +179,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
+        after.child(p).space.large() == before.child(p).space.large(),
         after.child(p).space.view() == before.child(p).space.view().remove(g),
         retabled(
             before.frames@,
@@ -218,6 +221,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
+        after.child(p).space.large() == before.child(p).space.large(),
         after.child(p).space.view() == before.child(p).space.view(),
         retabled(
             before.frames@,
@@ -333,6 +337,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         inv(pre),
         before.live(p),
         before.child(p).space.view().contains_key(g),
+        !before.child(p).space.large().contains(large_base(g)),
         mid.frames.wf(),
         mid.root == before.root,
         mid.cpus == before.cpus,
@@ -342,6 +347,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
+        mid.child(p).space.large() == before.child(p).space.large(),
         mid.child(p).space.view() == before.child(p).space.view().remove(g),
         retabled(
             before.frames@,
@@ -430,6 +436,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         inv(pre),
         before.live(p),
         before.child(p).space.view().contains_key(g),
+        !before.child(p).space.large().contains(large_base(g)),
         perms.read,
         mid.frames == before.frames,
         mid.root == before.root,
@@ -441,6 +448,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.tables() == before.child(p).space.tables(),
+        mid.child(p).space.large() == before.child(p).space.large(),
         mid.child(p).space.view() == before.child(p).space.view().insert(
             g,
             Mapping { perms, ..before.child(p).space.view()[g] },

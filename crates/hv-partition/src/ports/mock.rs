@@ -19,6 +19,18 @@ pub struct Space {
     pub translations: BTreeMap<u64, (u64, Rights)>,
     /// The table frame of each run of 512 guest frames that has translations.
     pub tables: BTreeMap<u64, u64>,
+    /// The first guest frames of the large mappings.
+    pub large: BTreeSet<u64>,
+}
+
+impl Space {
+    fn run(gfn: u64) -> core::ops::Range<u64> {
+        gfn..gfn + LARGE_PAGE
+    }
+
+    fn assert_small(&self, gfn: u64) {
+        assert!(!self.large.contains(&(gfn - gfn % LARGE_PAGE)));
+    }
 }
 
 impl AddressSpace for Space {
@@ -28,6 +40,7 @@ impl AddressSpace for Space {
             root,
             translations: BTreeMap::new(),
             tables: BTreeMap::new(),
+            large: BTreeSet::new(),
         })
     }
 
@@ -60,6 +73,7 @@ impl AddressSpace for Space {
     }
 
     fn unmap(&mut self, frames: &mut Frames, p: u16, gfn: u64) -> Option<u64> {
+        self.assert_small(gfn);
         let (frame, _) = self.translations.remove(&gfn)?;
         if !self.translations.keys().any(|g| g >> 9 == gfn >> 9) {
             let table = self.tables.remove(&(gfn >> 9)).unwrap();
@@ -70,7 +84,53 @@ impl AddressSpace for Space {
 
     fn protect(&mut self, gfn: u64, rights: Rights) {
         assert!(rights.read);
+        self.assert_small(gfn);
         self.translations.get_mut(&gfn).unwrap().1 = rights;
+    }
+
+    fn large_base(&self, gfn: u64) -> Option<u64> {
+        let base = gfn - gfn % LARGE_PAGE;
+        self.large.contains(&base).then_some(base)
+    }
+
+    fn map_large(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+    ) -> Result<(), NoMemory> {
+        assert!(gfn.is_multiple_of(LARGE_PAGE) && frame.is_multiple_of(LARGE_PAGE));
+        assert!(gfn + LARGE_PAGE <= MAX_GFN);
+        assert!(rights.read && Self::run(gfn).all(|g| !self.translations.contains_key(&g)));
+        let table = frames.take(p).map_err(|_| NoMemory)?;
+        assert!(self.tables.insert(gfn >> 9, table).is_none());
+        for (i, g) in Self::run(gfn).enumerate() {
+            self.translations.insert(g, (frame + i as u64, rights));
+        }
+        self.large.insert(gfn);
+        Ok(())
+    }
+
+    fn unmap_large(&mut self, frames: &mut Frames, p: u16, gfn: u64) -> Option<u64> {
+        if !self.large.remove(&gfn) {
+            return None;
+        }
+        let (frame, _) = self.translations[&gfn];
+        for g in Self::run(gfn) {
+            self.translations.remove(&g);
+        }
+        let table = self.tables.remove(&(gfn >> 9)).unwrap();
+        frames.release(table, p).unwrap();
+        Some(frame)
+    }
+
+    fn protect_large(&mut self, gfn: u64, rights: Rights) {
+        assert!(rights.read && self.large.contains(&gfn));
+        for g in Self::run(gfn) {
+            self.translations.get_mut(&g).unwrap().1 = rights;
+        }
     }
 
     fn destroy(self, frames: &mut Frames, p: u16) {

@@ -22,6 +22,22 @@ pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
 }
 
+/// The first guest frame of the large page that holds guest frame `g`.
+pub open spec fn large_base(g: Gfn) -> Gfn {
+    (g - g % (LARGE_PAGE as nat)) as nat
+}
+
+/// The guest frames of the large page that starts at guest frame `base`.
+pub open spec fn large_range(base: Gfn) -> Set<Gfn> {
+    Set::range(base, base + LARGE_PAGE as nat)
+}
+
+/// The translations of a large page that maps guest frames from `base` on to frames from `frame`
+/// on, with rights `perms`.
+pub open spec fn large_pages(base: Gfn, frame: Frame, perms: Perms) -> Map<Gfn, Mapping> {
+    Map::new(large_range(base), |g: Gfn| Mapping { frame: (frame + g - base) as nat, perms })
+}
+
 /// `after` is `before` once partition `p`'s tables change from `from` to `to`: the frames that
 /// join them come from the free pool, the frames that leave them return to it, and no other frame
 /// changes.

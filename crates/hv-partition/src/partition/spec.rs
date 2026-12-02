@@ -131,7 +131,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             props: props(c.tsc_offset),
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
-            large: Set::empty(),
+            large: c.space.large(),
             vps: Map::empty(),
             ept_gen: self.cpus.generation(p)->0,
         }
