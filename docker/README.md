@@ -40,7 +40,9 @@ Every build argument is required and comes from `tools/versions.toml`:
 
 The build context is `docker/` (the Dockerfile copies nothing). Tag the image
 `hv-build:<hash>`, where `<hash>` is derived from the Dockerfile and the build-argument values, so a
-pin change produces a new image:
+pin change produces a new image. `<hash>` is the first 12 hex digits of the SHA-256 of the Dockerfile
+followed by one `NAME=value` line per build argument, in the table's order. `cargo xtask build-image`
+builds the image when that tag is missing, and prints the tag:
 
 ```powershell
 docker build -t hv-build:<hash> `
@@ -60,14 +62,17 @@ A command runs as `bash /src/docker/scripts/<command>.sh [arguments]` in a throw
 | Mount | Contents |
 |---|---|
 | `/src` | The repository, read-only. Scripts read their pins from `/src/tools/versions.toml` |
-| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts |
+| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds, because the container is named after the checkout too and Docker refuses a second one with its name. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts. With `HV_CACHE_DIR` set, xtask mounts that host directory instead: CI does, so that it can save the built RPMs between runs |
 | `/out` | `<repo>/target/images`. Scripts copy only finished artifacts here |
 
-`HV_JOBS` sets the build parallelism (default 8, because the build machine is shared). A command
-exits non-zero on failure.
+`HV_JOBS` sets the build parallelism, and xtask always passes it: the caller's `HV_JOBS`, or else every CPU in CI
+(where `CI` is set, as GitHub does) and 5 elsewhere, because the development host is shared. `<checkout>` is the
+checkout directory's name and 8 hex digits of its path's SHA-256. xtask also holds the checkout's
+`target/docker.lock` for the whole command, because `images` runs several containers in a row. A command exits
+non-zero on failure.
 
 ```powershell
-docker run --rm --name hv-build-<command> -e HV_JOBS=8 `
+docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
   -v <repo>:/src:ro -v hv-cache-<checkout>:/cache -v <repo>\target\images:/out `
   hv-build:<hash> bash /src/docker/scripts/<command>.sh
 ```
