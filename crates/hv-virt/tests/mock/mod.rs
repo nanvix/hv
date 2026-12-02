@@ -10,12 +10,62 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Owned, Reg};
 use hv_virt::processor::Processor;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
+
+/// A filter can let accesses to `msr` through, as VMX's MSR bitmap can.
+fn covered(msr: u32) -> bool {
+    msr <= 0x1fff || (0xc000_0000..=0xc000_1fff).contains(&msr)
+}
+
+/// An intercept filter: the accesses to covered MSRs and the ports that a policy intercepts, or
+/// every access, as in a new block.
+#[derive(Clone)]
+pub struct Filter {
+    msrs: Vec<(u32, bool)>,
+    ports: Vec<u16>,
+    all: bool,
+}
+
+impl Filter {
+    pub fn build(policy: &impl FilterPolicy) -> Self {
+        let msrs = (0..=0x1fff)
+            .chain(0xc000_0000..=0xc000_1fff)
+            .flat_map(|msr| [(msr, false), (msr, true)])
+            .filter(|&(msr, write)| policy.msr_exits(msr, write))
+            .collect();
+        let ports = (0..=u16::MAX).filter(|&p| policy.port_exits(p)).collect();
+        Self {
+            msrs,
+            ports,
+            all: false,
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            msrs: Vec::new(),
+            ports: Vec::new(),
+            all: true,
+        }
+    }
+
+    /// An access to `msr`, a write if `write`, exits.
+    pub fn msr(&self, msr: u32, write: bool) -> bool {
+        self.all || !covered(msr) || self.msrs.contains(&(msr, write))
+    }
+
+    /// Port I/O of `size` bytes at `port` exits.
+    pub fn port_io(&self, port: u16, size: u8) -> bool {
+        let wraps = u32::from(port) + u32::from(size) > 0x1_0000;
+        self.all || wraps || (0..size).any(|i| self.ports.contains(&(port + u16::from(i))))
+    }
+}
 
 /// A control block.
 pub struct Block {
@@ -31,6 +81,9 @@ pub struct Block {
     interrupt_window: bool,
     nmi_window: bool,
     intercepts: Intercepts,
+    filter: Filter,
+    cr0_owned: Owned,
+    cr4_owned: Owned,
     timer: Option<u64>,
     nested_root: u64,
     vp_tag: u64,
@@ -42,7 +95,9 @@ pub struct Block {
 
 impl Block {
     /// A block at `id` for a VP with tag 1, active and with IF set, which runs with `intercepts`.
+    /// Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
     pub fn new(id: u64, intercepts: Intercepts) -> Self {
+        let unowned = Owned { mask: 0, shadow: 0 };
         Self {
             id,
             cpu: None,
@@ -55,6 +110,9 @@ impl Block {
             interrupt_window: false,
             nmi_window: false,
             intercepts,
+            filter: Filter::all(),
+            cr0_owned: unowned,
+            cr4_owned: unowned,
             timer: None,
             nested_root: 0,
             vp_tag: 1,
@@ -87,12 +145,20 @@ impl Block {
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
+            Exit::Msr { msr, write } => self.filter.msr(msr, write),
+            Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
+            Exit::CrAccess { cr, .. } => {
+                cr == 8
+                    || (cr == 0 && self.cr0_owned.mask != 0)
+                    || (cr == 4 && self.cr4_owned.mask != 0)
+            }
             _ => true,
         }
     }
 }
 
 impl ControlBlock for Block {
+    type Filter = Filter;
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs
@@ -134,6 +200,14 @@ impl ControlBlock for Block {
 
     fn set_intercepts(&mut self, x: Intercepts) {
         self.intercepts = x;
+    }
+
+    fn set_filter(&mut self, filter: &Filter) {
+        self.filter = filter.clone();
+    }
+
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+        (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
 
     fn set_timer(&mut self, deadline: Option<u64>) {

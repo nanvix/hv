@@ -6,15 +6,16 @@
 mod mock;
 
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::{Caps, Intercepts, TimeBound};
+use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::{Injection, plan};
-use hv_virt::exit::{Disposition, Exit, ExitInfo, route};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, route};
+use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 
-use mock::{Block, Cpu, IF, Run};
+use mock::{Block, Cpu, Filter, IF, Run};
 
 /// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md), with or without a halted
 /// state.
@@ -44,6 +45,12 @@ fn caps(halt_state: bool) -> Caps {
         },
         time_bound: TimeBound::ExternalInterrupt,
         halt_state,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+        },
         apic_virtualization: false,
         posted_interrupts: false,
         shadowing: false,
@@ -136,6 +143,61 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
 
 fn stop(exit: Exit, insn_len: u8) -> Stop {
     Stop::Exit(Run::exit(exit, insn_len).exit)
+}
+
+/// A root policy: writes to IA32_APIC_BASE (1Bh) and COM1's ports exit.
+struct RootPolicy;
+
+impl FilterPolicy for RootPolicy {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        msr == 0x1b && write
+    }
+
+    fn port_exits(&self, port: u16) -> bool {
+        (0x3f8..0x400).contains(&port)
+    }
+}
+
+#[test]
+fn the_filter_and_cr_ownership_decide_which_accesses_exit() {
+    let filter = Filter::build(&RootPolicy);
+    assert!(filter.msr(0x1b, true) && !filter.msr(0x1b, false));
+    assert!(
+        filter.msr(0x4000_0000, false),
+        "an uncovered MSR always exits"
+    );
+    assert!(filter.port_io(0x3f6, 4) && !filter.port_io(0x3f0, 4));
+    assert!(filter.port_io(0xffff, 2), "port I/O that wraps exits");
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = Block::new(0x1000, caps(true).forced);
+    root.set_filter(&filter);
+    let vmxe = Owned {
+        mask: 1 << 13,
+        shadow: 0,
+    };
+    root.set_cr_ownership(Owned { mask: 0, shadow: 0 }, vmxe);
+    cpu.load(&mut root);
+    let apic_base = Exit::Msr {
+        msr: 0x1b,
+        write: true,
+    };
+    let com1 = Exit::PortIo {
+        port: 0x3fe,
+        size: 4,
+        write: false,
+        string: false,
+        rep: false,
+    };
+    let cr4 = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 0 },
+    };
+    cpu.script([apic_base, com1, cr4, Exit::Hypercall].map(|e| Run::exit(e, 2)));
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        stop(Exit::Hypercall, 2)
+    );
+    assert_eq!(root.reg(Reg::Rip), 6);
 }
 
 #[test]

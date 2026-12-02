@@ -10,8 +10,10 @@ use vstd::prelude::*;
 use crate::caps::Intercepts;
 use crate::event::{Interruptibility, Plan};
 #[cfg(verus_only)]
+use crate::filter::spec::Filter;
+#[cfg(verus_only)]
 use crate::guest::spec::Guest;
-use crate::guest::{Activity, Reg};
+use crate::guest::{Activity, Owned, Reg};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -24,10 +26,22 @@ verus! {
 /// A VP's control block. The setters don't keep the block valid for an entry: hv checks a block
 /// that it changed before it enters it (`Processor::check`).
 pub trait ControlBlock {
+    /// An intercept filter that the backend built from a `filter::FilterPolicy` (VMX: the MSR and
+    /// I/O bitmaps' frames). Blocks share filters, which don't change once built.
+    type Filter;
+
     /// The guest state and controls.
     spec fn guest(&self) -> Guest;
 
     spec fn placement(&self) -> Placement;
+
+    /// What `filter` intercepts. A backend builds a filter from a policy as `filter::spec::built`
+    /// states.
+    spec fn filter_view(filter: &Self::Filter) -> Filter;
+
+    /// A filter can let accesses to `msr` run natively (VMX: MSRs 0 to 1FFFh and C000_0000h to
+    /// C000_1FFFh; SVM adds C001_0000h to C001_1FFFh). Accesses to other MSRs always exit.
+    spec fn msr_covered(msr: u32) -> bool;
 
     fn reg(&self, r: Reg) -> (v: u64)
         requires
@@ -83,6 +97,22 @@ pub trait ControlBlock {
     fn set_intercepts(&mut self, x: Intercepts)
         ensures
             final(self).guest() == (Guest { intercepts: x, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+    ;
+
+    fn set_filter(&mut self, filter: &Self::Filter)
+        ensures
+            final(self).guest() == (Guest {
+                filter: Self::filter_view(filter),
+                ..old(self).guest()
+            }),
+            final(self).placement() == old(self).placement(),
+    ;
+
+    /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
+        ensures
+            final(self).guest() == (Guest { cr0_owned: cr0, cr4_owned: cr4, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
     ;
 

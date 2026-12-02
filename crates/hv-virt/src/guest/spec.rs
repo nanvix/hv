@@ -6,6 +6,7 @@ use vstd::prelude::*;
 use crate::caps::Intercepts;
 use crate::event::{Injection, Interruptibility, Plan};
 use crate::exit::Exit;
+use crate::filter::spec::Filter;
 
 use super::*;
 
@@ -25,6 +26,11 @@ pub struct Guest {
     pub interrupt_window: bool,
     pub nmi_window: bool,
     pub intercepts: Intercepts,
+    /// The MSR accesses and the port I/O that exit.
+    pub filter: Filter,
+    /// The bits of CR0 and CR4 that hv owns. `regs` holds the registers' actual values.
+    pub cr0_owned: Owned,
+    pub cr4_owned: Owned,
     /// The guest timer's deadline, in TSC ticks, if hv armed it.
     pub timer: Option<u64>,
     /// The physical address of the root of the partition's nested tables, which is also the tag
@@ -67,7 +73,9 @@ impl Guest {
     }
 
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
-    /// while on, and the windows and the guest timer only when requested.
+    /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
+    /// only where the filter intercepts them, and control-register accesses only to CR8, or to
+    /// CR0 or CR4 while hv owns some of its bits.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -80,6 +88,13 @@ impl Guest {
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,
+            Exit::Msr { msr, write } => (self.filter.msr)(msr, write),
+            Exit::PortIo { port, size, .. } => self.filter.port_io_exits(port, size),
+            Exit::CrAccess { cr, .. } => {
+                ||| cr == 8
+                ||| cr == 0 && self.cr0_owned.mask != 0
+                ||| cr == 4 && self.cr4_owned.mask != 0
+            },
             _ => true,
         }
     }
@@ -93,6 +108,9 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.interrupt_window == pre.interrupt_window
     &&& post.nmi_window == pre.nmi_window
     &&& post.intercepts == pre.intercepts
+    &&& post.filter == pre.filter
+    &&& post.cr0_owned == pre.cr0_owned
+    &&& post.cr4_owned == pre.cr4_owned
     &&& post.timer == pre.timer
     &&& post.nested_root == pre.nested_root
     &&& post.vp_tag == pre.vp_tag
