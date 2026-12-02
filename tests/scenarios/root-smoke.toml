@@ -4,10 +4,10 @@
 # hv runs a small real-mode test guest as its root partition (docs/PLAN.md section 9.4, root-vmx):
 # every CPU with the root role runs its root vCPU in a VMCS of its own, with the root's identity
 # EPT and the root's CPUID, MSR, I/O, and CR policies. The bootstrap processor's vCPU checks that
-# CPUID hides the hypervisor and VMX and shows hv's discovery leaves, then starts the root APs'
-# vCPUs as Linux does, through the x2APIC ICR, which hv emulates. Each AP's vCPU counts itself in,
-# and once all have, the guest ends the run with 0x20, or with 0x21 if a check failed. It needs
-# VT-x, so it runs only on WHPX.
+# CPUID hides the hypervisor and VMX and shows hv's discovery leaves, loads XCR0 through XSETBV,
+# which hv runs for it, then starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
+# which hv emulates. Each AP's vCPU counts itself in, and once all have, the guest ends the run
+# with 0x20, or with 0x21 if a check failed. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true
