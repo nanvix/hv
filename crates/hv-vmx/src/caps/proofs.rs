@@ -13,6 +13,14 @@ use super::*;
 
 verus! {
 
+/// The revision identifier fits in 31 bits.
+pub(crate) proof fn lemma_revision(basic: u64)
+    ensures
+        basic & 0x7fff_ffff <= 0x7fff_ffff,
+{
+    assert(basic & 0x7fff_ffff <= 0x7fff_ffff) by (bit_vector);
+}
+
 /// A vector of the controls that `msr` forces on plus any of `used` has an allowed setting, if
 /// `msr` meets the requirement on it.
 pub(crate) proof fn lemma_controls_allowed(msr: u64, used: u64, forceable: u64, chosen: u64)
