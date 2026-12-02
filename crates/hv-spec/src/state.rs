@@ -181,16 +181,22 @@ pub struct Platform {
     /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
     /// IOMMUs.
     pub locked: bool,
-    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then brings up one
-    /// hardware thread per core.
+    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
+    /// thread once and parks it, so only one hardware thread per core runs partitions.
     pub smt: bool,
     /// The physical core of each CPU.
     pub cores: Map<CpuId, nat>,
+    /// The TSC's frequency, in Hz, which hv calibrates at boot (from CPUID leaves 15h and 16h, or
+    /// by counting TSC ticks against the PM timer or the HPET) and reports in its discovery leaves.
+    pub tsc_frequency: nat,
 }
 
 /// The abstract state of the system.
 pub struct State {
-    /// The frame ownership table (§4.5).
+    /// The frame ownership table (§4.5). It has a state for every frame below the CPU's
+    /// physical-address limit (MAXPHYADDR), so that MMIO above RAM has one too. hv's table stores
+    /// only the frames below max(4 GiB, the end of the memory map), and the refinement maps every
+    /// frame above that to `Reserved`.
     pub frames: Map<Frame, FrameState>,
     pub partitions: Map<PartitionId, Partition>,
     pub domains: Map<DomainId, Domain>,

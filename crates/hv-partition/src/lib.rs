@@ -7,9 +7,14 @@
 //! the partition and memory hypercalls on them. Each call refines its hv-spec transition: the
 //! table, hv-mm's frame table, and the components behind the `ports` refine hv-spec's state, and
 //! a call takes them from a state to the state after the call's transition.
+//!
+//! The root partition's policies (`root`) say what the root sees and what hv does when the root
+//! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
+//! hv's exit handlers call.
 #![no_std]
 
 extern crate alloc;
 
 pub mod partition;
 pub mod ports;
+pub mod root;
