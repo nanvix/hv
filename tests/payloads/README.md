@@ -13,6 +13,8 @@ The payload is a static PIE for `x86_64-unknown-none`; `cargo xtask build` build
 |---|---|
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
+| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
+| `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 
 The payload ignores every other word.
 
@@ -36,6 +38,10 @@ qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -m 512M `
 ```
 
 `-accel tcg -cpu max` works too.
+
+`cargo xtask qemu payloads-linux` boots the payload natively through the Linux boot protocol
+instead: QEMU passes the payload's flat image as the initrd too, and `chain` has the PVH-booted
+payload boot it.
 
 ## Adding a case
 
