@@ -1,17 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::memory::protect;
-use hv_spec::hypercall::rep::rep_ok;
+use hv_mm::frames::spec::moved;
+use hv_spec::hypercall::memory::{protect, unmap};
+use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{Cpu, State, TlbEntry};
+use hv_spec::state::{Cpu, FrameState, State, TlbEntry};
 use vstd::prelude::*;
 
+use super::super::spec::pool_moves;
 use super::spec::others_flushed;
 use super::*;
-use crate::ports::spec::{invalidated, pool_of, running};
+use crate::ports::spec::{invalidated, pool_of, retabled, running};
 
 verus! {
 
@@ -66,7 +68,7 @@ proof fn lemma_invalidated_twice(m: Map<CpuId, Cpu>, p: PartitionId, g1: nat, g2
 }
 
 /// hv-spec's invalidation of partition `p` in `s` is `invalidated` with the next generation.
-pub(super) proof fn lemma_invalidated_state(s: State, p: PartitionId)
+proof fn lemma_invalidated_state(s: State, p: PartitionId)
     ensures
         s.invalidated(p) == invalidated(s.cpus, p, s.last_gen + 1),
 {
@@ -75,7 +77,7 @@ pub(super) proof fn lemma_invalidated_state(s: State, p: PartitionId)
 
 /// Leaving an invalidation of `p` pending, after carrying out one of another partition, gives
 /// the CPUs, once it's done, that invalidating `p` in the CPUs that were pending gives.
-pub(super) proof fn lemma_pend<A: AddressSpace, S: Shootdown>(
+proof fn lemma_pend<A: AddressSpace, S: Shootdown>(
     mid: Partitions<A, S>,
     after: Partitions<A, S>,
     p: u16,
@@ -91,6 +93,229 @@ pub(super) proof fn lemma_pend<A: AddressSpace, S: Shootdown>(
         if q == p {
             lemma_invalidated_twice(mid.cpus_now(), p as nat, g as nat, generation as nat);
         }
+    }
+}
+
+/// An unmap rep that skips guest frame `g` of child `p`, which isn't mapped, changes only which
+/// pool frames hold `p`'s tables.
+pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        !before.child(p).space.view().contains_key(g),
+        after.frames.wf(),
+        after.cpus == before.cpus,
+        after.pending == before.pending,
+        after.generation == before.generation,
+        after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        after.live(p),
+        after.child(p).phase == before.child(p).phase,
+        after.child(p).generation == before.child(p).generation,
+        after.child(p).space.wf(),
+        after.child(p).space.view() == before.child(p).space.view().remove(g),
+        after.child(p).space.tables() <= before.child(p).space.tables(),
+        retabled(
+            before.frames@,
+            after.frames@,
+            p,
+            before.child(p).space.tables(),
+            after.child(p).space.tables(),
+        ),
+    ensures
+        rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
+        pool_moves(
+            rep_effect(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
+            State { frames: after.frames@, ..pre },
+        ),
+        after.refines_reps(State { frames: after.frames@, ..pre }),
+{
+    let post = State { frames: after.frames@, ..pre };
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(after.child(p).space.view() =~= before.child(p).space.view());
+    lemma_retabled(before, after, pre, p);
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+}
+
+/// When child `p`'s tables change from `before`'s to `after`'s, and no other child's do, the
+/// table stays well formed, and only pool frames of `p` move between the free pool and `p`'s
+/// metadata.
+proof fn lemma_retabled<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        before.refines_reps(pre),
+        before.live(p),
+        after.frames.wf(),
+        after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        after.live(p),
+        after.child(p).space.wf(),
+        retabled(
+            before.frames@,
+            after.frames@,
+            p,
+            before.child(p).space.tables(),
+            after.child(p).space.tables(),
+        ),
+    ensures
+        after.wf(),
+        pool_moves(pre, State { frames: after.frames@, ..pre }),
+{
+    let from = before.child(p).space.tables();
+    let to = after.child(p).space.tables();
+    assert(pool_of(before.frames@, p) == from);
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+        assert forall|f: Frame| #[trigger]
+            pool_of(after.frames@, q).contains(f) == (if q == p {
+                to.contains(f)
+            } else {
+                pool_of(before.frames@, q).contains(f)
+            }) by {
+            if from.contains(f) {
+                assert(pool_of(before.frames@, p).contains(f));
+            }
+        }
+        if q == p {
+            assert(pool_of(after.frames@, q) =~= to);
+        } else {
+            assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
+        }
+    }
+    assert forall|f: Frame| #[trigger]
+        after.frames@.contains_key(f) && after.frames@[f] != pre.frames[f] implies {
+        &&& pre.frames[f] is HvPool
+        &&& after.frames@[f] is HvPool
+        &&& pre.frames[f]->user is Some ==> pre.partitions.contains_key(pre.frames[f]->user->0)
+        &&& after.frames@[f]->user is Some ==> pre.partitions.contains_key(
+            after.frames@[f]->user->0,
+        )
+    } by {
+        if from.contains(f) && !to.contains(f) {
+            assert(pool_of(before.frames@, p).contains(f));
+        }
+    }
+}
+
+/// An unmap rep that unmaps guest frame `g` of child `p` refines hv-spec's unmap: the frame is the
+/// root's alone again, `p` has the next generation, the CPUs that run `p` flush once the pending
+/// invalidation is done, and `p`'s tables changed only by returning to the pool.
+pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    mid: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    unshared: Result<(), hv_mm::table::Error>,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        before.child(p).space.view().contains_key(g),
+        mid.frames.wf(),
+        mid.cpus == before.cpus,
+        mid.pending == before.pending,
+        mid.generation == before.generation + 1,
+        mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        mid.live(p),
+        mid.child(p).phase == before.child(p).phase,
+        mid.child(p).generation == mid.generation,
+        mid.child(p).space.wf(),
+        mid.child(p).space.view() == before.child(p).space.view().remove(g),
+        retabled(
+            before.frames@,
+            mid.frames@,
+            p,
+            before.child(p).space.tables(),
+            mid.child(p).space.tables(),
+        ),
+        after.frames.wf(),
+        after.children == mid.children,
+        after.generation == mid.generation,
+        after.pending == Some((p as u16, mid.generation)),
+        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, p as u16),
+        moved(
+            mid.frames@,
+            after.frames@,
+            before.child(p).space.view()[g].frame,
+            FrameState::Shared { child: p },
+            FrameState::Root,
+            unshared,
+        ),
+    ensures
+        rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
+        pool_moves(unmap(pre, p, g), State { frames: after.frames@, ..unmap(pre, p, g) }),
+        after.refines_reps(State { frames: after.frames@, ..unmap(pre, p, g) }),
+{
+    let f = pre.aspace(p)[g].frame;
+    let shrunk = unmap(pre, p, g);
+    let post = State { frames: after.frames@, ..shrunk };
+    assert(pre.partitions[p] == before.child_view(p));
+    lemma_retabled(before, mid, pre, p);
+    assert(mid.frames@[f] == before.frames@[f]);
+    assert(after.frames@ == mid.frames@.insert(f, FrameState::Root));
+    lemma_pend(mid, after, p as u16, mid.generation);
+    lemma_invalidated_state(pre, p);
+    assert(post.cpus == after.cpus_view());
+    assert(post.partitions[p] == after.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(mid.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(mid.frames@, q) == mid.metadata(q));
+        assert(pool_of(after.frames@, q) =~= pool_of(mid.frames@, q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|d: DomainId| #[trigger] post.domains.contains_key(d) implies post.domains[d].owner
+        == ROOT by {
+        assert(pre.domains.contains_key(d));
+    }
+    assert forall|f2: Frame| #[trigger]
+        post.frames.contains_key(f2) && post.frames[f2] != shrunk.frames[f2] implies {
+        &&& shrunk.frames[f2] is HvPool
+        &&& post.frames[f2] is HvPool
+        &&& shrunk.frames[f2]->user is Some ==> shrunk.partitions.contains_key(
+            shrunk.frames[f2]->user->0,
+        )
+        &&& post.frames[f2]->user is Some ==> shrunk.partitions.contains_key(
+            post.frames[f2]->user->0,
+        )
+    } by {
+        assert(mid.frames@[f2] != pre.frames[f2]);
     }
 }
 
