@@ -1,0 +1,60 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::slot::tests::{Frames, frame};
+use super::slot::{Claim, Observed};
+use super::*;
+
+fn directory() -> Directory<u64, Frames> {
+    Directory::new(4)
+}
+
+fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {
+    d.slot(p, i)
+        .create(frame(), Tracked::assume_new())
+        .ok()
+        .unwrap()
+}
+
+#[test]
+fn a_new_directory_has_no_partitions_and_no_vps() {
+    let d = directory();
+    for p in 0..4 {
+        assert_eq!((d.phase(p), d.tsc_offset(p)), (Phase::None, 0));
+        for i in [0, MAX_VPS - 1] {
+            assert_eq!(d.slot(p, i).hold().err(), Some(Observed::Empty));
+        }
+    }
+}
+
+#[test]
+fn each_vp_index_of_each_partition_has_its_own_slot() {
+    let d = directory();
+    let vps = [(0, 0), (0, 1), (1, 0), (3, MAX_VPS - 1)];
+    for (n, &(p, i)) in vps.iter().enumerate() {
+        let mut vp = create(&d, p, i);
+        *vp.get_mut() = n as u64;
+        d.slot(p, i).park(vp);
+    }
+    for (n, &(p, i)) in vps.iter().enumerate() {
+        let mut held = d.slot(p, i).hold().ok().unwrap();
+        assert_eq!(*held.get_mut(), n as u64);
+        d.slot(p, i).park(held);
+    }
+    assert_eq!(d.slot(2, 0).hold().err(), Some(Observed::Empty));
+}
+
+#[test]
+fn partitions_keep_their_phase_and_tsc_offset() {
+    let d = directory();
+    d.set_phase(1, Phase::Setup);
+    d.set_phase(2, Phase::Finalized);
+    d.set_tsc_offset(2, u64::MAX);
+    assert_eq!(
+        [d.phase(0), d.phase(1), d.phase(2)],
+        [Phase::None, Phase::Setup, Phase::Finalized]
+    );
+    assert_eq!([d.tsc_offset(1), d.tsc_offset(2)], [0, u64::MAX]);
+    d.set_phase(2, Phase::None);
+    assert_eq!(d.phase(2), Phase::None);
+}
