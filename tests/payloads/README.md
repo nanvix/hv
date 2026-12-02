@@ -4,8 +4,13 @@ Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests
 sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
 hv's root, where the `vmx-root-payloads` scenario runs it on every CPU.
 
-The payload is a static PIE for `x86_64-unknown-none`; `cargo xtask build` builds it. QEMU's
-`-kernel` boots it natively through its Xen PVH note.
+The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
+the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
+build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, and hv's root loader
+boots its flat image, a bzImage, through the Linux boot protocol.
+
+The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
+trampoline in the highest free page of RAM below the EBDA.
 
 ## Command line
 
@@ -29,9 +34,12 @@ The run ends through QEMU's isa-debug-exit device: 0x20 when every check passed,
 
 ## Running it natively
 
+`cargo xtask qemu payloads-native [--accel tcg]` runs it with 4 CPUs and checks the outcome. By
+hand:
+
 ```powershell
 cargo xtask build
-qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -m 512M `
+qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -smp 4 -m 512M `
   -kernel target\x86_64-unknown-none\debug\payloads -append "env=native" `
   -serial file:com1.log -serial file:com2.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 `
   -display none -monitor none -no-reboot -nic none

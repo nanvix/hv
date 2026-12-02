@@ -66,6 +66,11 @@ impl Descriptor {
     pub open spec fn disjoint(self, other: Descriptor) -> bool {
         self.end() <= other.first() || other.end() <= self.first()
     }
+
+    /// The kind of memory that the descriptor describes.
+    pub open spec fn kind(self) -> Kind {
+        kind(self.memory_type, self.attribute)
+    }
 }
 
 /// Whether `map` is a valid memory map of `size`-byte descriptors in `version`'s layout: every
@@ -102,6 +107,12 @@ pub open spec fn kind(memory_type: u32, attribute: u64) -> Kind {
     } else {
         Kind::Firmware(FirmwareKind::Reserved)
     }
+}
+
+/// Memory of `kind` may become the root's RAM: it's RAM, or special-purpose memory, which Linux's
+/// drivers can add to its RAM.
+pub open spec fn may_be_ram(kind: Kind) -> bool {
+    kind == Kind::Ram || kind == Kind::Firmware(FirmwareKind::SoftReserved)
 }
 
 } // verus!

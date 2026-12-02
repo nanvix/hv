@@ -13,4 +13,10 @@ package = "payloads"
 cmdline = "env=native"
 
 [serial]
-com2 = ["payloads: booted through PVH", "payloads: passed"]
+com2 = [
+    "payloads: booted through PVH",
+    "PASS: smp: INIT-SIPI-SIPI starts cpu 1",
+    "PASS: smp: INIT-SIPI-SIPI starts cpu 2",
+    "PASS: smp: INIT-SIPI-SIPI starts cpu 3",
+    "payloads: passed",
+]
