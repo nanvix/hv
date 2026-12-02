@@ -75,7 +75,7 @@ Each module `foo` follows [CONTRIBUTING.md](../CONTRIBUTING.md). With Verus:
 
 | File | Contents |
 |---|---|
-| `foo.rs` | `mod proofs;`, `pub mod spec;`, and `#[cfg(test)] mod tests;`, then the code and its contracts inside `verus! { … }` |
+| `foo.rs` | `#[cfg(verus_keep_ghost)] mod proofs;`, `#[cfg(verus_keep_ghost)] pub mod spec;`, and `#[cfg(test)] mod tests;`, then the code and its contracts inside `verus! { … }` |
 | `foo/spec.rs` | Spec functions, `View` impls, and invariants. An invariant over private fields is `pub open(super) spec fn wf(&self)`: anyone can name it, and only `foo` and its children see its body. `spec` is public when public contracts use its items |
 | `foo/proofs.rs` | Lemmas, as `pub(super) proof fn lemma_…`. Bit-level facts are `#[verifier::bit_vector]` lemmas |
 | `foo/tests.rs` | Unit tests: plain Rust outside `verus!`, run with the ghost code erased |
@@ -83,11 +83,13 @@ Each module `foo` follows [CONTRIBUTING.md](../CONTRIBUTING.md). With Verus:
 
 Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a few rules:
 
-- **Ghost-only imports** carry `#[cfg(verus_only)]`, as in `#[cfg(verus_only)] use super::spec::bit_set;`.
-  Contracts can also name spec items by path (`spec::num_free(self@)`) without an import. Ghost-only
-  items that the macro doesn't erase, such as impls of vstd traits that exist only under Verus
-  (`vstd::std_specs`), carry `#[cfg(verus_keep_ghost)]`, the cfg vstd itself uses. Neither cfg ever
-  guards executable code: that would let the binary differ from the verified code.
+- **Ghost-only modules** (`spec`, `proofs`) are declared under `#[cfg(verus_keep_ghost)]`: Verus sets it
+  in its verification and compile passes, and vstd gates its own ghost-only modules with it. Plain builds
+  skip these modules, so their imports, and their impls of vstd traits that exist only under Verus
+  (`vstd::std_specs`), need no cfg of their own. `foo.rs` names their items by path
+  (`spec::num_free(self@)`, `proofs::lemma_new(..)`); a ghost-only import in a module with executable
+  code carries `#[cfg(verus_only)]`. Neither cfg ever guards executable code, and a gated module holds no
+  executable items or impls: either would let the binary differ from the verified code.
 - **A parameter used only in contracts** is unused once they're erased, and clippy rejects it. Pass it
   as `Ghost<T>` instead.
 - **Mutable references** use this release's syntax: `requires` clauses name the entry value (`*x` or
