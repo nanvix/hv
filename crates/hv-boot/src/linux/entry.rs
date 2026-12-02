@@ -7,12 +7,19 @@
 //! The kernel starts in long mode at its 64-bit entry point, 0x200 past its load address, with
 //! interrupts disabled and RSI pointing at the boot parameters. It needs a GDT with flat segments
 //! for `__BOOT_CS` and `__BOOT_DS`, and page tables that map its window, the boot parameters, and
-//! the command line to themselves. The kernel loads its own GDT and page tables early on.
+//! the command line to themselves. hv's tables map the first 4 GiB, which hold the boot and
+//! firmware blocks and the low memory of the kernel's paging trampoline, and every 1 GiB region
+//! that the kernel's window touches, with 2 MiB pages. The kernel loads its own GDT and page
+//! tables early on.
 
 use vstd::prelude::*;
 
+use super::layout::END_4G;
+use super::place::Span;
 use crate::bytes::write_u64;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -56,6 +63,26 @@ pub const EFER: u64 = 0x500;
 
 /// RFLAGS: only the reserved bit 1, so interrupts are disabled.
 pub const RFLAGS: u64 = 0x2;
+
+/// The page tables' size: a PML4, a page of page-directory pointers, and [`MAX_PDS`] page
+/// directories.
+pub const TABLES_SIZE: usize = 0xb000;
+
+/// Where the page-directory pointers are, from the PML4.
+pub const PDPT: usize = 0x1000;
+
+/// Where the page directories are, from the PML4.
+pub const PD: usize = 0x2000;
+
+/// The page directories: four for the first 4 GiB, and up to five for the 1 GiB regions of a
+/// kernel window above 4 GiB, which `init_size`, a 32-bit field, keeps under 4 GiB long.
+pub const MAX_PDS: usize = 9;
+
+/// A present, writable entry that points at a table.
+pub const TABLE: u64 = 0x3;
+
+/// A present, writable entry that maps a 2 MiB page.
+pub const LARGE: u64 = 0x83;
 
 /// A segment register as loading its selector leaves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +151,115 @@ pub fn write_gdt(b: &mut [u8], off: usize)
     write_u64(b, off + 8, 0);
     write_u64(b, off + 16, CODE_DESCRIPTOR);
     write_u64(b, off + 24, DATA_DESCRIPTOR);
+}
+
+/// The first 1 GiB region above 4 GiB that the tables map for the kernel's window `window`, and
+/// how many page directories they use.
+fn regions(window: Span) -> (r: (u64, usize))
+    requires
+        spec::window(window),
+    ensures
+        r.0 == spec::high(window) <= 511,
+        r.1 == spec::pds(window),
+        4 <= r.1 <= MAX_PDS,
+{
+    let first = window.start / 0x4000_0000;
+    let high = if first > 4 {
+        first
+    } else {
+        4
+    };
+    if window.end <= END_4G {
+        return (high, 4);
+    }
+    proof {
+        proofs::lemma_pds(window);
+    }
+    (high, ((window.end - 1) / 0x4000_0000 + 1 - high) as usize + 4)
+}
+
+/// The 1 GiB region that page directory `p` maps, where `high` is the first one above 4 GiB.
+fn region(high: u64, p: usize) -> (r: u64)
+    requires
+        high <= 0x200,
+        p <= MAX_PDS,
+    ensures
+        r == spec::region_from(high as int, p as int),
+{
+    if p < 4 {
+        p as u64
+    } else {
+        high + (p - 4) as u64
+    }
+}
+
+/// Writes the page tables at `off` in `b`, whose [`TABLES_SIZE`] bytes there are zeros and lie
+/// at the physical address `phys`: they map the first 4 GiB and the 1 GiB regions of `window`,
+/// the kernel's window, to themselves.
+pub fn write_tables(b: &mut [u8], off: usize, phys: u64, window: Span)
+    requires
+        off + TABLES_SIZE <= old(b).len(),
+        forall|i: int| off <= i < off + TABLES_SIZE ==> #[trigger] old(b)@[i] == 0,
+        phys + TABLES_SIZE <= END_4G,
+        spec::window(window),
+    ensures
+        spec::tables(final(b)@, off as int, phys as int, window),
+        crate::bytes::spec::unchanged(old(b)@, final(b)@, off as int, TABLES_SIZE as int),
+{
+    let (high, pds) = regions(window);
+    write_u64(b, off, phys + PDPT as u64 + TABLE);
+    let ghost pml4 = b@;
+    let mut p = 0;
+    while p < pds
+        invariant
+            off + TABLES_SIZE <= b.len(),
+            phys + TABLES_SIZE <= END_4G,
+            spec::window(window),
+            high == spec::high(window) <= 511,
+            pds == spec::pds(window),
+            4 <= pds <= MAX_PDS,
+            p <= pds,
+            proofs::pointers(b@, pml4, off as int, phys as int, window, p as int),
+        decreases pds - p,
+    {
+        proof {
+            proofs::lemma_region(window, p as int);
+        }
+        let g = region(high, p);
+        let ghost before = b@;
+        write_u64(b, off + PDPT + 8 * g as usize, phys + (PD + 0x1000 * p) as u64 + TABLE);
+        proof {
+            proofs::lemma_pointer(before, b@, pml4, off as int, phys as int, window, p as int);
+        }
+        p += 1;
+    }
+    let ghost pointed = b@;
+    let mut s = 0;
+    while s < 512 * pds
+        invariant
+            off + TABLES_SIZE <= b.len(),
+            spec::window(window),
+            high == spec::high(window) <= 511,
+            pds == spec::pds(window),
+            4 <= pds <= MAX_PDS,
+            s <= 512 * pds,
+            proofs::pages(b@, pointed, off as int, window, s as int),
+        decreases 512 * pds - s,
+    {
+        proof {
+            proofs::lemma_region(window, s as int / 512);
+        }
+        let g = region(high, s / 512);
+        let ghost before = b@;
+        write_u64(b, off + PD + 8 * s, (g * 512 + (s % 512) as u64) * 0x20_0000 + LARGE);
+        proof {
+            proofs::lemma_page(before, b@, pointed, off as int, window, s as int);
+        }
+        s += 1;
+    }
+    proof {
+        proofs::lemma_tables(b@, pml4, pointed, old(b)@, off as int, phys as int, window);
+    }
 }
 
 } // verus!
