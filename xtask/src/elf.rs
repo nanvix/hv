@@ -28,12 +28,13 @@ pub fn flatten(elf: &[u8]) -> Result<Vec<u8>> {
             .checked_mul(phentsize)
             .and_then(|offset| offset.checked_add(phoff))
             .context("the program headers lie past 2^64")?;
-        if u32_at(elf, header)? != PT_LOAD {
+        let header = bytes(elf, header, phentsize).context("the program headers are truncated")?;
+        if u32_at(header, 0)? != PT_LOAD {
             continue;
         }
-        let offset = u64_at(elf, header + 8)?;
-        let paddr = u64_at(elf, header + 24)?;
-        let size = u64_at(elf, header + 32)?;
+        let offset = u64_at(header, 8)?;
+        let paddr = u64_at(header, 24)?;
+        let size = u64_at(header, 32)?;
         if size == 0 {
             continue;
         }

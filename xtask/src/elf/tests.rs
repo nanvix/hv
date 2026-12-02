@@ -61,6 +61,12 @@ fn malformed_files_are_rejected() {
     let mut truncated = elf(&[(PT_LOAD, 0x1000, b"abcd")]);
     truncated.pop();
     assert!(error(&truncated).contains("past the end of the file"));
+    // Two headers, the second cut short after its type: the PT_LOAD's contents are the file's
+    // first bytes, which survive the cut.
+    let mut header_cut = elf(&[(PT_LOAD, 0x1000, b"abcd"), (PT_NOTE, 0, b"")]);
+    header_cut[64 + 8..64 + 16].copy_from_slice(&0u64.to_le_bytes());
+    header_cut.truncate(64 + 56 + 4);
+    assert!(error(&header_cut).contains("program headers are truncated"));
     let spread = elf(&[(PT_LOAD, 0, b"a"), (PT_LOAD, 1 << 40, b"b")]);
     assert!(error(&spread).contains("span"));
 }
