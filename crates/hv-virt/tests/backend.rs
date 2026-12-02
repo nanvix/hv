@@ -30,6 +30,7 @@ fn caps(halt_state: bool) -> Caps {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     let forced = Intercepts {
@@ -45,6 +46,7 @@ fn caps(halt_state: bool) -> Caps {
             nmi: true,
             pause: true,
             rdpmc: true,
+            cr8: true,
             exceptions: u32::MAX,
             ..forced
         },
@@ -63,8 +65,8 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB, #AC, and RDPMC
-/// exit.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB, #AC, RDPMC, and
+/// CR8 accesses exit.
 fn child(id: u64) -> Block {
     Block::for_child(id, caps(true).forced.for_child())
 }
@@ -302,7 +304,7 @@ fn a_block_moves_to_another_cpu_once_cleared() {
 }
 
 #[test]
-fn hv_handles_cpuid_and_forwards_port_io() {
+fn hv_handles_cpuid_and_cr8_and_forwards_port_io() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
     vp.set_reg(Reg::Rip, 0x1000);
@@ -320,16 +322,21 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         payload: 0,
         software: false,
     };
+    let cr8 = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Write { gpr: 0 },
+    };
     cpu.script([
         Run::exit(Exit::Cpuid, 2),
         Run::exit(ac, 0),
+        Run::exit(cr8, 4),
         Run::exit(io, 1),
     ]);
     assert_eq!(
         run(&mut cpu, &mut vp, &mut Pending::default(), false),
         stop(io, 1)
     );
-    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1006));
 }
 
 #[test]

@@ -164,7 +164,7 @@ impl Block {
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
