@@ -4,7 +4,37 @@
 //! Test hooks, which scenarios build hv with as cargo features: each one raises an exception on
 //! purpose, so that a scenario checks hv's exception path end to end.
 
+#[cfg(any(feature = "test-ud", feature = "test-pf"))]
 use core::arch::asm;
+
+#[cfg(feature = "test-gp")]
+use hv_intrinsics::msr;
+
+#[cfg(feature = "test-gp")]
+use crate::log::info;
+
+/// IA32_X2APIC_APICID, which is read-only in x2APIC mode, so that a WRMSR to it raises #GP (SDM
+/// Vol. 3A §13.12.1.2), also under QEMU, which drops writes to MSRs that it doesn't know.
+#[cfg(feature = "test-gp")]
+const X2APIC_ID: u32 = 0x802;
+
+/// IA32_SYSENTER_CS, which every 64-bit processor has, and which hv doesn't use.
+#[cfg(feature = "test-gp")]
+const IA32_SYSENTER_CS: u32 = 0x174;
+
+/// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
+/// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
+/// the first write was refused and the second taken.
+#[cfg(feature = "test-gp")]
+pub fn recover_general_protection() {
+    // SAFETY: the processor refuses the write, which changes nothing, and hv runs on its IDT.
+    let refused = !unsafe { msr::try_write(X2APIC_ID, 0) };
+    // SAFETY: every 64-bit processor has IA32_SYSENTER_CS, which reads without side effects.
+    let sysenter_cs = unsafe { msr::read(IA32_SYSENTER_CS) };
+    // SAFETY: the write puts back the MSR's own value, which changes nothing.
+    let taken = unsafe { msr::try_write(IA32_SYSENTER_CS, sysenter_cs) };
+    info!("try_write: x2APIC ID refused: {refused}, IA32_SYSENTER_CS taken: {taken}");
+}
 
 /// Raises #UD.
 #[cfg(feature = "test-ud")]

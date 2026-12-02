@@ -23,8 +23,9 @@ test = false
 bench = false
 
 # Test hooks for the exception scenarios (tests/scenarios/): once it has logged its boot summary,
-# hv raises #UD or #PF on purpose.
+# hv raises #UD or #PF on purpose, or, with test-gp, recovers from a WRMSR's #GP.
 [features]
+test-gp = []
 test-ud = []
 test-pf = []
 

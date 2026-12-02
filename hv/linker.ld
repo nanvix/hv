@@ -22,7 +22,15 @@ SECTIONS
        linker drops an output section without inputs, and its ALIGN() with it. */
     . = ALIGN(4K);
     __rodata_start = .;
-    .rodata : { *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :rodata
+    /* The table of hv's fault fixups ends the read-only data: pairs of the address of an
+       instruction that may fault and the address where hv resumes if it does. */
+    .rodata : {
+        *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*)
+        . = ALIGN(8);
+        __hv_fixup_start = .;
+        KEEP(*(.hv_fixup))
+        __hv_fixup_end = .;
+    } :rodata
     .got : { *(.got .got.*) } :rodata
 
     . = ALIGN(4K);

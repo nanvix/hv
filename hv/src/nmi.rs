@@ -8,8 +8,9 @@
 //! explains comes from the platform or the root. hv drops those until it runs the root, which
 //! will get them instead; a parked CPU drops them for good, as a processor in the wait-for-SIPI
 //! state does. The handler must never fault: the fault's `iretq` would unblock NMIs, and a nested
-//! NMI would reuse the same stack. hv's exception handlers stop hv instead of returning, so a fault
-//! in the handler can't get that far.
+//! NMI would reuse the same stack. hv's exception handlers stop hv instead of returning, except
+//! at the instructions of the fixup table, which the handler doesn't run, so a fault in the
+//! handler can't get that far.
 
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
