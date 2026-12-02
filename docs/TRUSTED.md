@@ -14,7 +14,25 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
-  change under "Trusted base" in its description, and the owner approves it explicitly.
+  change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
+  approvals on 2026-12-02:
+  - **Routine additions** are approved explicitly by the orchestrator:
+    - assembly entry and exit paths, and trampolines;
+    - thin hardware-access wrappers: MSRs, port I/O, control registers, VMX and SVM instructions, atomic
+      physical-memory loads and stores, and MMIO;
+    - hv's unverified wiring that only connects verified components;
+    - boot glue and the linker layout;
+    - external type specifications that make plain-data types usable in verified code, such as `hv-abi-verus`'s
+      `Ex*` types;
+    - test-only items.
+  - **Novel additions** go to the owner:
+    - new axioms, or `assume_specification` on library functions;
+    - new or changed hardware models (`hv-hwspec`);
+    - widening an existing entry's trust;
+    - trusted code that itself makes a security decision.
+  - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
+    orchestrator (2026-12-02)".
+  - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
 
 ## Entry format
@@ -65,8 +83,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 ### Instruction wrappers
 
 Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
-control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its page
-tables.
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
