@@ -28,8 +28,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models (`hv-hwspec`);
-    - widening an existing entry's trust;
-    - trusted code that itself makes a security decision.
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
   - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
@@ -75,6 +78,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
 | hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
+| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, if they lie within it, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
+| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; and the addresses through which hv reaches physical memory: the entry page tables' identity map | Review; hv-boot's proofs and tests of the bump allocator; every scenario hands the heap the boot pool and reads BootInfo through these addresses |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
@@ -84,13 +89,14 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's per-CPU data | `hv/src/percpu.rs` | Lists the CPUs: the bootstrap processor, then the MADT's other enabled processors, with roles from `hv_smp::topology`'s verified rule and the SMT shift that this module reads from CPUID leaf 0x0B. Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it; QEMU with `-smp 8,cores=4,threads=2` lists 8 CPUs, 4 of them SMT siblings |
 | hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request, kicks the target with NMIs until it acks, and serves the CPU's own mailbox, one service at a time, until a round comes back empty | boot-smoke's kick round trip |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
-| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
+| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name, reading the TSC in order after each timer read; reads the HPET only where its registers are aligned and on the entry identity map; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
 | hv's VMX bring-up | `hv/src/vmx.rs` | Puts each CPU into VMX root operation as it starts, through the verified `hv_vmx::cpu::enter`, with a VMXON region of its own in hv's image, whose physical address it derives from where BootInfo says the image is, and with the host state of the CPU's descriptor tables: hv's GDT selectors, the CPU's GDT and TSS, and the shared IDT. It records the CPU's VMX state in its per-CPU data, which only that CPU sets, once, before it comes online. Once the APs are online, the bootstrap processor publishes the capabilities that the CPUs in VMX operation share, once: their offers met by the verified `hv_vmx::offer::meet`, which each CPU adopts before it runs a guest, so hv-virt's generic code sees the same capabilities on every CPU | vmx-smoke: VMXON on 4 of 4 CPUs, each of which then runs a trivial guest, and the bootstrap processor runs it again with the shared capabilities; smp-smoke: 8 of 8 online CPUs in VMX operation |
 
 ### Instruction wrappers
 
-Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
-I/O, control-register, segmentation, and XSAVE instructions.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -103,7 +109,8 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
-| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | The AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc_ordered` | `crates/hv-intrinsics/src/cpu.rs` | Executes `lfence`, `rdtsc`, and `lfence` | TSC calibration against the PM timer and the HPET: boot-smoke logs the frequency under WHPX and TCG |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
@@ -132,6 +139,10 @@ check.
 | `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME, the CPU's gate, if it has one, and the mitigations of its `Switch` | The scenario's trivial guest resumes after its first exit |
 | `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
 | `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
+| `hv_paging::mem::direct::DirectMem::new` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that each frame the memory adopts is RAM that hv uses for nothing else meanwhile, mapped read-write at its address plus the offset. Assumes that the memory starts out holding no table | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a memory with an offset reaches each frame that it adopts at the frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: reads return what writes stored, in the first and the last entry of a frame, and an entry that nothing wrote reads as the buffer holds it |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a raw view of the buffer shows each stored entry at its frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 
 ### hvloader (the UEFI phase)
 
@@ -175,7 +186,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned). hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
