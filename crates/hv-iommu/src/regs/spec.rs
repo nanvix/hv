@@ -64,8 +64,14 @@ pub open spec fn fits(hw: Hw, tail: u64) -> bool {
     slots(hw.tail, tail) + (hw.submitted.len() - hw.completed) < SLOTS
 }
 
+/// The unit's version and capability registers, which never change, are as they were.
+pub open spec fn same_unit(pre: Hw, post: Hw) -> bool {
+    post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap
+}
+
 /// The queue and interrupt remapping are as they were, but for descriptors that completed.
 pub open spec fn kept(pre: Hw, post: Hw) -> bool {
+    &&& same_unit(pre, post)
     &&& post.qie == pre.qie && post.ire == pre.ire
     &&& post.iqa == pre.iqa && post.tail == pre.tail && post.submitted == pre.submitted
     &&& post.completed == pre.completed || pre.completed <= post.completed <= post.submitted.len()

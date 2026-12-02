@@ -1,0 +1,310 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A remapping unit that hv has taken over: its registers, capabilities, invalidation queue, and
+//! fault-recording registers. hv drives a unit only through this type, which pairs the queue
+//! with its unit, so the queue's contracts hold by construction.
+//!
+//! Taking a unit over keeps translation as firmware left it, and never turns it off: hv points
+//! the unit at its own root table while it translates, if it does, and turns it on only after
+//! that (docs/architecture/boot.md).
+
+use crate::caps::{Caps, Unsupported};
+use crate::command::{self, POLLS, Timeout};
+use crate::descriptor::{self, Descriptor};
+use crate::fault::{self, Fault, Records};
+use crate::qi::{self, Queue};
+use crate::regs::{Bus, IRE, QIE, Regs, Status};
+use hv_paging::mem::TableMem;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::caps::spec::{spec_caps, supported};
+#[cfg(verus_only)]
+use crate::regs::spec::*;
+#[cfg(verus_only)]
+use crate::regs::{Hw, SLOTS};
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// Why hv couldn't take a unit over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The unit lacks what hv requires.
+    Unsupported(Unsupported),
+    /// The unit's fault-recording registers lie beyond the page of registers that hv maps.
+    FaultRecords,
+    /// The unit didn't finish a command in time.
+    Timeout,
+}
+
+/// A unit that translates with hv's root table and invalidates through hv's queue.
+pub struct Unit<B: Bus, M: TableMem> {
+    regs: Regs<B>,
+    caps: Caps,
+    queue: Queue<M>,
+    records: Records,
+}
+
+impl<B: Bus, M: TableMem> Unit<B, M> {
+    /// The unit is idle and translating, has the capabilities that its registers report, which
+    /// are what hv requires, and its queue is ready.
+    pub closed spec fn wf(&self) -> bool {
+        &&& idle(self.regs.hw())
+        &&& self.regs.hw().te
+        &&& self.caps == spec_caps(
+            (self.caps.haw - 1) as u8,
+            self.regs.hw().ver,
+            self.regs.hw().cap,
+            self.regs.hw().ecap,
+        )
+        &&& supported(self.caps)
+        &&& self.queue.wf(self.regs.hw())
+        &&& self.records.wf()
+    }
+
+    /// The unit's state.
+    pub closed spec fn hw(&self) -> Hw {
+        self.regs.hw()
+    }
+
+    pub closed spec fn spec_caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// Takes over the unit whose registers `bus` reaches, on a platform whose DMAR reports
+    /// `haw_field` (the host address width minus one), and makes it translate with the root table
+    /// at `rta`. It masks the unit's fault events and drops the faults that it recorded, turns
+    /// interrupt remapping off and firmware's queue off, starts hv's queue in `frame` of `mem`
+    /// with waits that write `status`, points the unit at `rta`, invalidates its context-cache
+    /// and IOTLB globally, and turns translation on.
+    ///
+    /// # Safety
+    ///
+    /// No wait names `status`'s word but those of the unit's queue.
+    pub unsafe fn start(bus: B, haw_field: u8, mem: M, frame: u64, status: Status, rta: u64) -> (r:
+        Result<Self, Error>)
+        requires
+            frame & 0xfff == 0,
+            holds_queue(&mem, frame),
+            status.spec_addr() & 3 == 0,
+            rta & 0xfff == 0,
+        ensures
+            r matches Ok(unit) ==> {
+                &&& unit.wf()
+                &&& unit.hw().rta == rta
+                &&& !unit.hw().ire
+            },
+    {
+        let mut regs = Regs::new(bus);
+        let caps = Caps::new(haw_field, regs.ver(), regs.cap(), regs.ecap());
+        if let Err(e) = caps.check() {
+            return Err(Error::Unsupported(e));
+        }
+        let records = match Records::new(&caps) {
+            Some(records) => records,
+            None => return Err(Error::FaultRecords),
+        };
+        regs.mask_fault_events();
+        drop_faults(&mut regs, &records);
+        if regs.status() & IRE != 0 {
+            regs.clear_ire();
+            if !wait_ire_off(&mut regs) {
+                return Err(Error::Timeout);
+            }
+        }
+        if regs.status() & QIE != 0 {
+            if !wait_fetched(&regs) {
+                return Err(Error::Timeout);
+            }
+            regs.clear_qie();
+            if !wait_qie_off(&mut regs) {
+                return Err(Error::Timeout);
+            }
+        }
+        // SAFETY: the caller vouches that no other wait names the word, and the queue goes to
+        // this unit only.
+
+        let mut queue = match unsafe { qi::enable(&mut regs, mem, frame, status) } {
+            Ok(queue) => queue,
+            Err(Timeout) => return Err(Error::Timeout),
+        };
+        let ghost before = regs.hw();
+        if command::set_root_table(&mut regs, rta).is_err() {
+            return Err(Error::Timeout);
+        }
+        proof {
+            queue.lemma_kept(before, regs.hw());
+        }
+        let descs = [descriptor::context_global(), descriptor::iotlb_global()];
+        // SAFETY: `enable` gave the queue to this unit.
+        if unsafe { qi::invalidate(&mut regs, &mut queue, &descs) }.is_err() {
+            return Err(Error::Timeout);
+        }
+        let ghost before = regs.hw();
+        if command::enable_translation(&mut regs).is_err() {
+            return Err(Error::Timeout);
+        }
+        proof {
+            queue.lemma_kept(before, regs.hw());
+        }
+        Ok(Unit { regs, caps, queue, records })
+    }
+
+    pub fn caps(&self) -> (caps: Caps)
+        ensures
+            caps == self.spec_caps(),
+    {
+        self.caps
+    }
+
+    /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed
+    /// them all.
+    pub fn invalidate(&mut self, descs: &[Descriptor]) -> (r: Result<(), Timeout>)
+        requires
+            old(self).wf(),
+            descs.len() < SLOTS - 1,
+            forall|i: int| 0 <= i < descs.len() ==> qi::spec::invalidation(#[trigger] descs[i]),
+        ensures
+            final(self).hw().rta == old(self).hw().rta,
+            final(self).spec_caps() == old(self).spec_caps(),
+            r is Ok ==> {
+                &&& final(self).wf()
+                &&& final(self).hw().submitted.len() == old(self).hw().submitted.len() + descs.len()
+                    + 1
+                &&& final(self).hw().submitted.take(old(self).hw().submitted.len() + descs.len())
+                    == old(self).hw().submitted + descs@
+            },
+    {
+        // SAFETY: `start` gave the queue to this unit.
+        unsafe { qi::invalidate(&mut self.regs, &mut self.queue, descs) }
+    }
+
+    /// Takes a fault that the unit has recorded, if any, and clears its record.
+    pub fn take_fault(&mut self) -> (fault: Option<Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).hw() == old(self).hw(),
+            final(self).spec_caps() == old(self).spec_caps(),
+    {
+        fault::take_fault(&mut self.regs, &self.records)
+    }
+
+    /// Whether the unit dropped faults because its records were full, which it then forgets.
+    pub fn take_overflow(&mut self) -> (lost: bool)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).hw() == old(self).hw(),
+            final(self).spec_caps() == old(self).spec_caps(),
+    {
+        fault::take_overflow(&mut self.regs)
+    }
+}
+
+/// Drops the faults that the unit recorded before hv took it over: QEMU's unit records no new
+/// fault while one is pending.
+fn drop_faults<B: Bus>(regs: &mut Regs<B>, records: &Records)
+    requires
+        records.wf(),
+    ensures
+        final(regs).hw() == old(regs).hw(),
+{
+    let mut more = true;
+    let mut n: u64 = 0;
+    while more && n < 256
+        invariant
+            records.wf(),
+            regs.hw() == old(regs).hw(),
+        decreases 256 - n,
+    {
+        more = fault::take_fault(regs, records).is_some();
+        n += 1;
+    }
+    fault::take_overflow(regs);
+}
+
+/// Waits until GSTS_REG.IRES has followed IRE, which is clear.
+fn wait_ire_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
+    requires
+        !old(regs).hw().srtp,
+        old(regs).hw().te == old(regs).hw().tes,
+        old(regs).hw().qie == old(regs).hw().qies,
+        !old(regs).hw().ire,
+    ensures
+        kept(old(regs).hw(), final(regs).hw()),
+        final(regs).hw().te == old(regs).hw().te,
+        done ==> idle(final(regs).hw()),
+{
+    let mut polls = 0;
+    while polls < POLLS
+        invariant
+            !regs.hw().srtp,
+            regs.hw().te == regs.hw().tes,
+            regs.hw().qie == regs.hw().qies,
+            !regs.hw().ire,
+            regs.hw().te == old(regs).hw().te,
+            kept(old(regs).hw(), regs.hw()),
+        decreases POLLS - polls,
+    {
+        if regs.status() & IRE == 0 {
+            return true;
+        }
+        polls += 1;
+    }
+    false
+}
+
+/// Waits until the unit has fetched every descriptor in firmware's queue.
+fn wait_fetched<B: Bus>(regs: &Regs<B>) -> bool {
+    let mut polls = 0;
+    while polls < POLLS
+        decreases POLLS - polls,
+    {
+        let (head, tail) = regs.queue_ends();
+        if head == tail {
+            return true;
+        }
+        polls += 1;
+    }
+    false
+}
+
+/// Waits until GSTS_REG.QIES has followed QIE, which is clear.
+fn wait_qie_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
+    requires
+        !old(regs).hw().srtp,
+        old(regs).hw().te == old(regs).hw().tes,
+        old(regs).hw().ire == old(regs).hw().ires,
+        !old(regs).hw().qie,
+    ensures
+        kept(old(regs).hw(), final(regs).hw()),
+        final(regs).hw().te == old(regs).hw().te,
+        done ==> idle(final(regs).hw()),
+{
+    let mut polls = 0;
+    while polls < POLLS
+        invariant
+            !regs.hw().srtp,
+            regs.hw().te == regs.hw().tes,
+            regs.hw().ire == regs.hw().ires,
+            !regs.hw().qie,
+            regs.hw().te == old(regs).hw().te,
+            kept(old(regs).hw(), regs.hw()),
+        decreases POLLS - polls,
+    {
+        if regs.status() & QIE == 0 {
+            return true;
+        }
+        polls += 1;
+    }
+    false
+}
+
+} // verus!
