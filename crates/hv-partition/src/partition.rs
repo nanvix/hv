@@ -44,6 +44,7 @@ mod proofs;
 pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod stats;
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +100,10 @@ pub struct Child<A> {
     space: A,
     /// The TSC offset that the VMM set, if any; it's 0 until then.
     tsc_offset: Option<u64>,
+    /// The guest pages that the space maps, and the pool frames that its tables hold: GetStats'
+    /// counts, which nothing else reads.
+    mapped: u64,
+    tables: u64,
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
@@ -272,7 +277,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             },
         };
         self.cpus.create(id as u16);
-        self.children[id] = Some(Child { phase: Phase::Setup, space, tsc_offset: None });
+        self.children[id] = Some(
+            Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_create(before, *self, pre@, id as nat);
