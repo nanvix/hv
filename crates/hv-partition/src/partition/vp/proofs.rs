@@ -11,7 +11,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::refreshed;
+use super::spec::{names_of, refreshed, regs_of};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -294,6 +294,62 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     } by {
         assert(after.frames@[f] != before.frames@[f]);
         assert(pool_of(before.frames@, p).contains(f));
+    }
+}
+
+/// `names_of` holds each name in the list.
+pub(super) proof fn lemma_names_of(names: Seq<u32>, k: int)
+    requires
+        0 <= k < names.len(),
+    ensures
+        names_of(names).contains(names[k] as nat),
+    decreases names.len(),
+{
+    if k < names.len() - 1 {
+        assert(names.drop_last()[k] == names[k]);
+        lemma_names_of(names.drop_last(), k);
+    }
+}
+
+/// `regs_of` gives no register that no pair names.
+pub(super) proof fn lemma_regs_of_absent(pairs: Seq<(u32, u128)>, n: RegId)
+    requires
+        forall|j: int| #![trigger pairs[j]] 0 <= j < pairs.len() ==> pairs[j].0 as nat != n,
+    ensures
+        !regs_of(pairs).contains_key(n),
+    decreases pairs.len(),
+{
+    if pairs.len() > 0 {
+        let rest = pairs.drop_last();
+        assert forall|j: int| #![trigger rest[j]] 0 <= j < rest.len() implies rest[j].0 as nat
+            != n by {
+            assert(rest[j] == pairs[j]);
+        }
+        lemma_regs_of_absent(rest, n);
+        assert(pairs.last() == pairs[pairs.len() - 1]);
+    }
+}
+
+/// `regs_of` gives register `n` the value of the last pair that names it, pair `k`.
+pub(super) proof fn lemma_regs_of_last(pairs: Seq<(u32, u128)>, k: int, n: RegId)
+    requires
+        0 <= k < pairs.len(),
+        pairs[k].0 as nat == n,
+        forall|j: int| #![trigger pairs[j]] k < j < pairs.len() ==> pairs[j].0 as nat != n,
+    ensures
+        regs_of(pairs).contains_key(n),
+        regs_of(pairs)[n] == pairs[k].1 as int,
+    decreases pairs.len(),
+{
+    let rest = pairs.drop_last();
+    assert(pairs.last() == pairs[pairs.len() - 1]);
+    if k < pairs.len() - 1 {
+        assert(rest[k] == pairs[k]);
+        assert forall|j: int| #![trigger rest[j]] k < j < rest.len() implies rest[j].0 as nat
+            != n by {
+            assert(rest[j] == pairs[j]);
+        }
+        lemma_regs_of_last(rest, k, n);
     }
 }
 
