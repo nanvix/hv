@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's x2APIC driver (SDM Vol. 3A §11.12). hv switches each CPU's local APIC to x2APIC mode and
+//! hv's x2APIC driver (SDM Vol. 3A §13.12). hv switches each CPU's local APIC to x2APIC mode and
 //! sends its IPIs through the x2APIC ICR, whose values `hv_smp::x2apic` composes. hv runs with
 //! interrupts disabled, so it takes only NMIs, and the root gets the local APIC's other functions.
 
@@ -26,7 +26,7 @@ pub fn enable() -> bool {
     // side effect.
     let base = unsafe { msr::read(APIC_BASE_MSR) };
     if base & APIC_BASE_EXTD == 0 {
-        // x2APIC mode is entered from xAPIC mode (SDM Vol. 3A §11.12.5), so the APIC is enabled
+        // x2APIC mode is entered from xAPIC mode (SDM Vol. 3A §13.12.5), so the APIC is enabled
         // first.
         let xapic = base | APIC_BASE_ENABLE;
         // SAFETY: the processor supports x2APIC mode, and both writes keep the APIC's base
