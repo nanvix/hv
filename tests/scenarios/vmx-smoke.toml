@@ -5,8 +5,8 @@
 # identity EPT: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL
 # exits (docs/PLAN.md section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and
 # then through hv-virt's ControlBlock and Processor, and once the APs are online, the bootstrap
-# processor runs it through hv-virt again with the capabilities that the CPUs share. It needs VT-x,
-# so it runs only on WHPX.
+# processor runs it through hv-virt again with the capabilities that the CPUs share. Then hv starts
+# its partition table, which needs the root's EPT. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -41,4 +41,5 @@ com1 = [
     "hv: vmx: children's large pages: ",
     "hv: vmx: CPU 0: adopts the capabilities that the CPUs share",
     "hv: vmx: CPU 0: hv-virt exits Cpuid, then Hypercall",
+    "hv: partition table: 256 partition identifiers, the root's included",
 ]

@@ -6,7 +6,8 @@
 //! the VT-d units' registers made hv's.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
-//! with the pool that the root deposits frames into for hv's metadata.
+//! with the pool that the root deposits frames into for hv's metadata, which the partition table
+//! takes over.
 
 use alloc::vec::Vec;
 
@@ -18,17 +19,12 @@ use hv_mm::frames;
 use hv_mm::region::{self, RegionKind};
 use hv_mm::table::build::Range;
 use hv_mm::table::{FrameTable, Owner};
-use hv_smp::lock::{TicketLock, Unconstrained};
 
 use crate::log::{error, info};
 use crate::{memory, stop, validation, vtd};
 
 /// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
 const DEFAULT_SHARE: u64 = 64;
-
-/// Run time's frames: the frame table and the deposit pool, which [`start`] builds. They're handed
-/// over once, to the partition manager, whose lock then serializes every change to them.
-static FRAMES: TicketLock<Option<frames::Frames>, Unconstrained> = TicketLock::new(None);
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
 /// in `layout` and what `dmar` describes, or stops hv with the range at fault.
@@ -88,9 +84,10 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
 }
 
 /// Starts run time's frames with the boot `table`, and a deposit pool that holds at most
-/// `deposit_limit` bytes of the root's RAM, or a 64th of it if that is 0. Stops hv if the pool's
-/// free list doesn't fit in what is left of the boot pool.
-pub fn start(table: FrameTable, deposit_limit: u64) {
+/// `deposit_limit` bytes of the root's RAM, or a 64th of it if that is 0, and returns them for the
+/// partition table, whose lock then serializes every change to them. Stops hv if the pool's free
+/// list doesn't fit in what is left of the boot pool.
+pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
     let root = table.count(Owner::Root, table.frames());
     let capacity = match deposit_limit {
         0 => root / DEFAULT_SHARE,
@@ -111,9 +108,7 @@ pub fn start(table: FrameTable, deposit_limit: u64) {
         });
     }
     info!("deposit pool: up to {capacity:#x} of the root's {root:#x} frames");
-    let mut guard = FRAMES.lock();
-    *guard.get_mut() = Some(frames::Frames::new(table, capacity as usize));
-    guard.unlock();
+    frames::Frames::new(table, capacity as usize)
 }
 
 /// The frames that the `size` bytes at `base` touch. The DMAR's ranges, which this takes, are

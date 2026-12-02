@@ -32,7 +32,6 @@ use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::{smp, stop};
 
 /// The partition table's EPT generations.
-#[allow(dead_code, reason = "the partition table's hookup names it")]
 pub type Generations = Table<'static, Kicks>;
 
 /// A CPU's side of the protocol.
@@ -105,7 +104,6 @@ fn shared() -> Option<&'static Shared> {
 /// Starts the protocol on every listed CPU, with the partition identifiers below `ids`, and
 /// returns the partition table's generations, with the root's live. The bootstrap processor calls
 /// it once the APs are online and before any CPU runs a partition. Only the first call starts it.
-#[allow(dead_code, reason = "the partition table's hookup calls it")]
 pub fn start(ids: u16) -> Option<Generations> {
     if GLOBAL.claimed.swap(true, Ordering::AcqRel) {
         return None;
@@ -228,7 +226,6 @@ unsafe fn dispatcher(local: &Local) -> &mut Dispatcher {
 }
 
 /// The kicks, purges, and stop that the protocol needs from hv.
-#[allow(dead_code, reason = "the partition table's hookup starts the protocol")]
 pub struct Kicks;
 
 impl Kick for Kicks {

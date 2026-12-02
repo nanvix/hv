@@ -50,6 +50,10 @@ fn offset() -> u64 {
 /// Entry loads through hv's direct map, for a walk of a child's EPT that takes no lock, as
 /// world-switch's check of a spurious EPT violation does. Call it once hv runs on its own page
 /// tables.
+#[allow(
+    dead_code,
+    reason = "world-switch's check of a spurious EPT violation, on DispatchVp's way, uses it"
+)]
 pub fn direct_load() -> DirectLoad {
     // SAFETY: a walk of a child's EPT reaches only its tables, or tables that it unlinked
     // meanwhile, which stay in the pool until the walking CPU refreshes its generation; the

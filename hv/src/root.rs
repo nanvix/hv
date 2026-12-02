@@ -7,7 +7,8 @@
 //! filter, and the platform's part of the root's policies (`policy`). Then every CPU with the root
 //! role runs its root vCPU for good (`run`): a VMCS of its own with the root's policies, entered
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
-//! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
+//! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), by hv's NMI policy, or, for
+//! a VMCALL, by the hypercall dispatcher (`hypercall`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them.
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
@@ -48,7 +49,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, shootdown, sipi, stop, vmx};
+use crate::{apic, hypercall, shootdown, sipi, stop, vmx};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -319,7 +320,16 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (next, _) = exits::handle(&mut block, info, &policy, &mut platform::Native);
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
-            Next::Hypercall => interrupted = Some(hypercall()),
+            Next::Hypercall => {
+                interrupted = hypercall::vmcall(
+                    &hypercall::PARTITIONS,
+                    cpu,
+                    vmx,
+                    &mut block,
+                    info.insn_len,
+                )
+                .or(interrupted)
+            }
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
@@ -371,11 +381,6 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     block.set_cr_ownership(cr0, cr4);
     block.set_translation(record.ept, VPID);
     block
-}
-
-/// The root's VMCALL, which no dispatcher serves yet: #UD, as on a processor without hv.
-fn hypercall() -> Injection {
-    UD
 }
 
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR
