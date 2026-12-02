@@ -34,7 +34,9 @@ pub const DONE: u32 = 3;
 const PARK: u32 = 4;
 /// The BSP has an AP halt with interrupts on, and the AP does.
 const LISTEN: u32 = 5;
-pub const LISTENING: u32 = 6;
+const LISTENING: u32 = 6;
+/// How long the BSP waits for an AP to listen before it repeats the NMI, in microseconds.
+const WAKE_US: u64 = 1_000;
 const STACK_SIZE: usize = 16 * 1024;
 /// The ICR's INIT, asserted and de-asserted (both level-triggered), and its SIPI, whose vector is
 /// the page number.
@@ -310,12 +312,21 @@ pub fn park(index: usize) {
 }
 
 /// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off, halt
-/// with them on instead, to take interrupts. An NMI wakes it for that. Returns whether the APIC
-/// took the NMI.
-pub fn listen(index: usize, id: u32) -> bool {
+/// with them on instead, to take interrupts, and returns whether it does within `us`
+/// microseconds. An NMI wakes it for that. One that arrives after the AP checked its mailbox, but
+/// before it halted, is lost, so the BSP repeats the NMI until the AP listens.
+pub fn listen(index: usize, id: u32, us: u64) -> bool {
     STATES[index].store(LISTEN, Ordering::Release);
-    // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt loop.
-    unsafe { apic::send(id, apic::NMI) }.is_ok()
+    for _ in 0..us.div_ceil(WAKE_US) {
+        // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt loop.
+        if unsafe { apic::send(id, apic::NMI) }.is_err() {
+            return false;
+        }
+        if reached(index, LISTENING, WAKE_US) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The outcomes of the AP with mailbox `index`, once it's done.

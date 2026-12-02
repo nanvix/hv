@@ -33,10 +33,17 @@ pub fn run(h: &mut Harness) {
     let mut cpus = [bsp; smp::APS + 1];
     let mut len = 1;
     let madt = Cpus::new(madt);
+    if madt.ids().iter().any(|&id| id >= irq::IDS) {
+        h.skip(
+            "fixed IPIs",
+            "a CPU's x2APIC ID is past the interrupt counters' 256",
+        );
+        return;
+    }
     let aps = madt.ids().iter().filter(|&&id| id != bsp).take(smp::APS);
     for (index, &id) in aps.enumerate() {
         if smp::reached(index, smp::DONE, 0) {
-            let listens = smp::listen(index, id) && smp::reached(index, smp::LISTENING, READY_US);
+            let listens = smp::listen(index, id, READY_US);
             h.check(format_args!("cpu {id} halts with interrupts on"), listens);
             if listens {
                 cpus[len] = id;

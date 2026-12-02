@@ -12,18 +12,24 @@ use crate::apic;
 /// The IPIs' vector, and the APIC's spurious one.
 pub const VECTOR: u64 = 0x50;
 pub const SPURIOUS: u64 = 0xff;
-/// How many x2APIC IDs the counters cover.
-const IDS: usize = 256;
+/// How many x2APIC IDs the counters cover. The ipi case skips machines with greater ones, which hv
+/// doesn't give its root: it requires root x2APIC IDs below 255.
+pub const IDS: u32 = 256;
 
-static TAKEN: [AtomicU32; IDS] = [const { AtomicU32::new(0) }; IDS];
+static TAKEN: [AtomicU32; IDS as usize] = [const { AtomicU32::new(0) }; IDS as usize];
 
 /// Called by the IDT's handler on an interrupt on [`VECTOR`].
 pub fn handle() {
-    TAKEN[apic::id() as usize % IDS].fetch_add(1, Ordering::SeqCst);
+    if let Some(taken) = TAKEN.get(apic::id() as usize) {
+        taken.fetch_add(1, Ordering::SeqCst);
+    }
     apic::eoi();
 }
 
-/// How many interrupts on [`VECTOR`] the CPU with the x2APIC ID `id` has taken.
+/// How many interrupts on [`VECTOR`] the CPU with the x2APIC ID `id` has taken, or 0 if the
+/// counters don't cover it.
 pub fn taken(id: u32) -> u32 {
-    TAKEN[id as usize % IDS].load(Ordering::SeqCst)
+    TAKEN
+        .get(id as usize)
+        .map_or(0, |taken| taken.load(Ordering::SeqCst))
 }
