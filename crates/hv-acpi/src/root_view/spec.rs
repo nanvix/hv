@@ -2,8 +2,11 @@
 // Licensed under the MIT License.
 
 //! The root's view of the ACPI tables.
-use super::AcpiMemory;
+use super::madt::spec::{filtered, is_copy};
+use super::{AcpiMemory, COPIES, RootView};
 use crate::bytes::spec::{spec_u32, spec_u64};
+use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
+use crate::rsdp::{Rsdp, V2_LEN};
 use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::{spec_checksum, table_at};
 use crate::write::spec::{le32, le64};
@@ -188,6 +191,181 @@ pub open spec fn lists<M: AcpiMemory>(
     let entries = listed(c, HEADER_LEN as int, wide);
     &&& entries == root_entries(mem, madt, listed(t, HEADER_LEN as int, wide))
     &&& resolves(mem, madt, entries)
+}
+
+/// The first of the tables at `addresses` that has `signature`, if every table before it is valid.
+pub open spec fn find_in<M: AcpiMemory>(mem: &M, addresses: Seq<u64>, signature: Seq<u8>) -> Option<
+    Seq<u8>,
+>
+    decreases addresses.len(),
+{
+    if addresses.len() == 0 {
+        None
+    } else {
+        match table(mem, addresses[0]) {
+            Some(t) => if t.subrange(0, 4) == signature {
+                Some(t)
+            } else {
+                find_in(mem, addresses.drop_first(), signature)
+            },
+            None => None,
+        }
+    }
+}
+
+/// The XSDT's address if `rsdp` gives one, and 0 otherwise.
+pub open spec fn xsdt_of(rsdp: Rsdp) -> u64 {
+    match rsdp.xsdt_address {
+        Some(address) => address,
+        None => 0,
+    }
+}
+
+/// The root table that hv looks tables up in: the XSDT if the RSDP gives one, as OSPM does, and
+/// the RSDT otherwise.
+pub open spec fn primary(rsdp: Rsdp) -> Option<(u64, bool)> {
+    if xsdt_of(rsdp) != 0 {
+        Some((xsdt_of(rsdp), true))
+    } else if rsdp.rsdt_address != 0 {
+        Some((rsdp.rsdt_address as u64, false))
+    } else {
+        None
+    }
+}
+
+/// The first table with `signature` that the RSDP's primary root table lists.
+pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -> Option<Seq<u8>> {
+    match primary(rsdp) {
+        Some((root, wide)) => match root_table(mem, root, wide) {
+            Some(t) => find_in(mem, listed(t, HEADER_LEN as int, wide), signature),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// The size of the table `t`, or 0 for none.
+pub open spec fn size(t: Option<Seq<u8>>) -> int {
+    match t {
+        Some(t) => t.len() as int,
+        None => 0,
+    }
+}
+
+/// How much memory the root's view needs at most for the firmware's RSDP `firmware`: the RSDP's
+/// slot, the MADT, and each root table that the firmware has, with up to 7 bytes of padding.
+pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> int {
+    let xsdt = if xsdt_of(firmware) != 0 {
+        7 + size(table(mem, xsdt_of(firmware)))
+    } else {
+        0
+    };
+    let rsdt = if firmware.rsdt_address != 0 {
+        7 + size(table(mem, firmware.rsdt_address as u64))
+    } else {
+        0
+    };
+    COPIES + size(found(mem, firmware, crate::madt::SIGNATURE@)) + xsdt + rsdt
+}
+
+/// The table at the physical address `address` in `out`, which lies at `base`, by its own `Length`.
+pub open spec fn copy_at(out: Seq<u8>, base: u64, address: u64) -> Seq<u8> {
+    let off = address - base;
+    out.subrange(off, off + spec_u32(out, off + 4))
+}
+
+/// The table at `address` lies in the first `len` bytes of `out`, which lies at `base`.
+pub open spec fn placed(out: Seq<u8>, base: u64, address: u64, len: int) -> bool {
+    let off = address - base;
+    &&& base <= address
+    &&& off + 8 <= len <= out.len()
+    &&& off + spec_u32(out, off + 4) <= len
+}
+
+/// `out`, which lies at `base`, holds at `address` the root's copy of the root table at `root` (the
+/// XSDT if `wide`), with `madt` as the MADT copy's address, in its first `len` bytes.
+pub open spec fn root_copied<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    root: u64,
+    wide: bool,
+    out: Seq<u8>,
+    base: u64,
+    address: u64,
+    len: int,
+) -> bool {
+    let c = copy_at(out, base, address);
+    &&& placed(out, base, address, len)
+    &&& root_table(mem, root, wide) matches Some(t) && is_root_copy(mem, madt, t, wide, c) && lists(
+        mem,
+        madt,
+        t,
+        wide,
+        c,
+    )
+}
+
+/// `view` is the root's view of the ACPI tables that the firmware's RSDP at `rsdp` leads to, in the
+/// first `view.len` bytes of `out`, which lies at `base`:
+/// - the root's RSDP at `base`, with the firmware's OEM ID and revision, leading to the copies;
+/// - the copy of the firmware's MADT that lists only the processors in `apic_ids`;
+/// - a copy of each root table that the firmware has, without the tables that the root doesn't
+///   see, with the MADT copy in place of the MADT, and with every address in it resolving.
+pub open spec fn is_view<M: AcpiMemory>(
+    mem: &M,
+    rsdp: u64,
+    apic_ids: Seq<u32>,
+    base: u64,
+    out: Seq<u8>,
+    view: RootView,
+) -> bool {
+    match mem.spec_bytes_at(rsdp) {
+        Some(bytes) => {
+            let firmware = spec_rsdp(bytes);
+            let root_rsdp = out.subrange(0, V2_LEN as int);
+            let len = view.len as int;
+            &&& valid_rsdp(bytes)
+            &&& view.rsdp == base
+            &&& V2_LEN <= view.len <= out.len()
+            &&& valid_rsdp(root_rsdp)
+            &&& spec_rsdp(root_rsdp) == (Rsdp {
+                oem_id: firmware.oem_id,
+                revision: firmware.revision,
+                rsdt_address: view.rsdt as u32,
+                xsdt_address: if firmware.revision >= 2 {
+                    Some(view.xsdt)
+                } else {
+                    None
+                },
+            })
+            &&& placed(out, base, view.madt, len)
+            &&& found(mem, firmware, crate::madt::SIGNATURE@) matches Some(madt) && is_copy(
+                madt,
+                apic_ids,
+                copy_at(out, base, view.madt),
+            ) && filtered(madt, apic_ids, copy_at(out, base, view.madt))
+            &&& if xsdt_of(firmware) == 0 {
+                view.xsdt == 0
+            } else {
+                root_copied(mem, view.madt, xsdt_of(firmware), true, out, base, view.xsdt, len)
+            }
+            &&& if firmware.rsdt_address == 0 {
+                view.rsdt == 0
+            } else {
+                root_copied(
+                    mem,
+                    view.madt,
+                    firmware.rsdt_address as u64,
+                    false,
+                    out,
+                    base,
+                    view.rsdt,
+                    len,
+                )
+            }
+        },
+        None => false,
+    }
 }
 
 } // verus!

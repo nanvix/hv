@@ -215,8 +215,11 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-acpi",
+ "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-smp",
 ]
 
 [[package]]
@@ -287,6 +290,7 @@ dependencies = [
 name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
+ "hv-spec",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -304,6 +308,14 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 

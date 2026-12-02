@@ -41,6 +41,33 @@ pub(super) proof fn lemma_walk_level<F: Format>(
     }
 }
 
+/// A walk that reads only well-formed entries finds only pages that the table can hold.
+pub proof fn lemma_walk_leaf<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<F>(mem, table, level, va, max_leaf, max_phys),
+    ensures
+        walk::<F>(mem, table, level, va) matches Some(leaf) ==> page_ok::<F>(
+            leaf,
+            max_leaf,
+            max_phys,
+        ),
+    decreases level,
+{
+    if level > 0 {
+        let entry = mem[table][table_index(va, level) as int];
+        if let Entry::Table { addr } = F::interp(entry, level) {
+            lemma_walk_leaf::<F>(mem, addr, (level - 1) as nat, va, max_leaf, max_phys);
+        }
+    }
+}
+
 /// The 512 pages one level down that cover an aligned page are aligned, and they lie in it.
 pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
     requires
@@ -138,6 +165,28 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             ),
     {
         self.lemma_walk_wf_from(self.root, self.levels as nat, va);
+    }
+
+    /// Every page in the view is one that the table can hold.
+    pub proof fn lemma_leaf(&self, va: u64)
+        requires
+            self.wf(),
+        ensures
+            self@(va) matches Some(leaf) ==> page_ok::<F>(
+                leaf,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        self.lemma_walk_wf(va);
+        lemma_walk_leaf::<F>(
+            self.contents(),
+            self.root,
+            self.levels as nat,
+            va,
+            self.max_leaf as nat,
+            self.max_phys,
+        );
     }
 
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at
@@ -725,6 +774,43 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         ) by {
             self.lemma_visits_frame(post.contents(), self.root, self.levels as nat, v, t);
             assert(post.slot_at(v, level, t));
+        }
+    }
+
+    /// The walk of `va` from table `s` keeps the tables that it reads in `new`, if `new` keeps
+    /// every entry of the tree that references a table.
+    proof fn lemma_keeps_from(&self, new: Map<u64, Seq<u64>>, s: u64, ls: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            self.keeps_links(new),
+        ensures
+            keeps_tables::<F>(self.contents(), new, s, ls, va),
+        decreases ls,
+    {
+        if ls > 0 {
+            let i = table_index(va, ls) as int;
+            lemma_index(va, ls);
+            self.lemma_entry(s, i);
+            if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+                self.lemma_keeps_from(new, addr, (ls - 1) as nat, va);
+            }
+        }
+    }
+
+    /// Every walk from the root keeps the tables that it reads in `new`, if `new` keeps every
+    /// entry of the tree that references a table.
+    pub(super) proof fn lemma_keeps(&self, new: Map<u64, Seq<u64>>)
+        requires
+            self.wf(),
+            self.keeps_links(new),
+        ensures
+            forall|va: u64| #[trigger]
+                keeps_tables::<F>(self.contents(), new, self.root, self.levels as nat, va),
+    {
+        assert forall|va: u64| #[trigger]
+            keeps_tables::<F>(self.contents(), new, self.root, self.levels as nat, va) by {
+            self.lemma_keeps_from(new, self.root, self.levels as nat, va);
         }
     }
 }
