@@ -1,22 +1,4 @@
-use super::scenario::Scenario;
 use super::{check_exit, first_missing, printable, version};
-
-#[test]
-fn hv_features_are_feature_names_in_order() {
-    let parse = |features: &str| {
-        Scenario::parse(&format!(
-            "timeout-secs = 1\ndebug-exit = 0x11\nhv-features = {features}\n"
-        ))
-    };
-    let scenario = parse(r#"["test-ud", "test-pf", "test-ud"]"#).unwrap();
-    assert_eq!(scenario.hv_features, ["test-pf", "test-ud"]);
-    for features in [r#"[""]"#, r#"["test-ud,test-pf"]"#, r#"[" test-ud"]"#] {
-        let Err(error) = parse(features) else {
-            panic!("{features} parsed");
-        };
-        assert!(error.to_string().contains("isn't the name"), "{error}");
-    }
-}
 
 #[test]
 fn exit_codes_map_to_outcomes() {
@@ -30,6 +12,12 @@ fn exit_codes_map_to_outcomes() {
     assert!(error(Some(0)).contains("without writing"));
     assert!(error(Some(1)).contains("QEMU failed"));
     assert!(error(None).contains("QEMU failed"));
+    // STATUS_ACCESS_VIOLATION is odd too, but it's QEMU crashing, not the guest's isa-debug-exit.
+    let crash = error(Some(0xc000_0005_u32.cast_signed()));
+    assert!(
+        crash.contains("QEMU failed (exit code 0xc0000005)"),
+        "{crash}"
+    );
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub struct Scenario {
     pub qemu_args: Vec<String>,
     #[serde(default)]
     pub esp: Esp,
+    /// A bare-metal package that QEMU boots directly, instead of firmware and an ESP.
+    pub kernel: Option<Kernel>,
     #[serde(default)]
     pub serial: Serial,
 }
@@ -49,6 +51,23 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
+    /// goes there as a bzImage.
+    #[serde(default)]
+    pub kernels: BTreeMap<String, String>,
+}
+
+/// A bare-metal package whose ELF QEMU's `-kernel` boots through its PVH note, under QEMU's own
+/// firmware (SeaBIOS).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kernel {
+    pub package: String,
+    /// The command line, which QEMU passes in the PVH start info.
+    pub cmdline: Option<String>,
+    /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
+    /// first module.
+    pub initrd: Option<String>,
 }
 
 impl Scenario {
@@ -60,12 +79,18 @@ impl Scenario {
 
     /// Parses and checks a scenario, with its hv features sorted and deduplicated, so that equal
     /// sets build hv the same way.
-    pub(super) fn parse(text: &str) -> Result<Self> {
+    fn parse(text: &str) -> Result<Self> {
         let mut scenario: Self = toml::from_str(text)?;
         // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
         ensure!(
             (1..0x80).contains(&scenario.debug_exit),
             "debug-exit must be in 0x01..=0x7f"
+        );
+        let esp = &scenario.esp;
+        ensure!(
+            scenario.kernel.is_none()
+                || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
+            "a [kernel] scenario boots without an ESP"
         );
         for feature in &scenario.hv_features {
             ensure!(
@@ -81,3 +106,6 @@ impl Scenario {
         Ok(scenario)
     }
 }
+
+#[cfg(test)]
+mod tests;
