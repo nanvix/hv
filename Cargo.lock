@@ -247,6 +247,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-partition"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
