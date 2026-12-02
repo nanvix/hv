@@ -41,11 +41,15 @@ pub open spec fn leaf7_ebx_hidden(c: Config) -> u32 {
 }
 
 pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
-    if c.user_wait {
-        SGX_LC
+    SGX_LC | (if c.user_wait {
+        0
     } else {
-        SGX_LC | WAITPKG
-    }
+        WAITPKG
+    }) | (if c.rdtscp {
+        0
+    } else {
+        RDPID
+    })
 }
 
 /// The leaves that the root sees as zeros: MONITOR and MWAIT's leaf 05H where they're hidden,
@@ -79,8 +83,8 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; and FRED, since hv's
 ///   VMX model assumes FRED transitions are off.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
-///   (`Config`): RDTSCP, INVPCID, XSAVES and XRSTORS (and the IA32_XSS states with them), and
-///   WAITPKG. MONITOR and MWAIT, with their leaf 05H, where their exits are forced.
+///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS (and the IA32_XSS states with
+///   them), and WAITPKG. MONITOR and MWAIT, with their leaf 05H, where their exits are forced.
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.

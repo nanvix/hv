@@ -40,11 +40,13 @@ pub const INVPCID: u32 = 1 << 10;
 
 pub const PT: u32 = 1 << 25;
 
-/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), and SGX launch
-/// control.
+/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, and SGX
+/// launch control.
 pub const OSPKE: u32 = 1 << 4;
 
 pub const WAITPKG: u32 = 1 << 5;
+
+pub const RDPID: u32 = 1 << 22;
 
 pub const SGX_LC: u32 = 1 << 30;
 
@@ -88,8 +90,8 @@ pub struct Regs {
 pub struct Config {
     /// MONITOR and MWAIT exit unconditionally, as nested VMX forces.
     pub hide_monitor: bool,
-    /// The root can execute RDTSCP; INVPCID; XSAVES and XRSTORS; and UMONITOR, UMWAIT, and
-    /// TPAUSE: the backend enables them (hv-virt's `Caps::native`).
+    /// The root can execute RDTSCP and RDPID; INVPCID; XSAVES and XRSTORS; and UMONITOR, UMWAIT,
+    /// and TPAUSE: the backend enables them (hv-virt's `Caps::native`).
     pub rdtscp: bool,
     pub invpcid: bool,
     pub xsaves: bool,
@@ -138,11 +140,17 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             LEAF7_EBX_HIDDEN | INVPCID
         };
-        let ecx_hidden = if c.user_wait {
-            SGX_LC
+        let wait_hidden = if c.user_wait {
+            0
         } else {
-            SGX_LC | WAITPKG
+            WAITPKG
         };
+        let rdpid_hidden = if c.rdtscp {
+            0
+        } else {
+            RDPID
+        };
+        let ecx_hidden = SGX_LC | wait_hidden | rdpid_hidden;
         let ecx = set_bits(native.ecx & !ecx_hidden, OSPKE, cr4 & CR4_PKE != 0);
         let edx = (native.edx & !PCONFIG) | ARCH_CAPABILITIES;
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
