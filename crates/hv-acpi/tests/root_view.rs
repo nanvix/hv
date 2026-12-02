@@ -6,12 +6,22 @@
 
 use hv_acpi::madt::{Madt, MadtEntry};
 use hv_acpi::root_view::madt::copy_madt;
+use hv_acpi::root_view::{AcpiMemory, build};
+use hv_acpi::rsdp::Rsdp;
+use hv_acpi::rsdt::Rsdt;
+use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
+use hv_acpi::xsdt::Xsdt;
 use std::fs;
 use std::path::PathBuf;
 
+fn dir(config: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(config)
+}
+
 fn fixture(config: &str, signature: &str) -> Vec<u8> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    fs::read(dir.join(config).join(format!("{signature}.dat"))).unwrap()
+    fs::read(dir(config).join(format!("{signature}.dat"))).unwrap()
 }
 
 fn processor(e: &MadtEntry) -> Option<u32> {
@@ -59,5 +69,105 @@ fn madt_copy_lists_only_the_root_vcpus() {
                 orig.flags()
             )
         );
+    }
+}
+
+/// A fixture's tables at the physical addresses that its `addresses.txt` gives, each in an ACPI
+/// region of its own.
+struct Firmware(Vec<(u64, Vec<u8>)>);
+
+impl Firmware {
+    /// The fixture's tables, and its RSDP's address.
+    fn load(config: &str) -> (Self, u64) {
+        let addresses = fs::read_to_string(dir(config).join("addresses.txt")).unwrap();
+        let mut rsdp = None;
+        let tables = addresses
+            .lines()
+            .map(|line| {
+                let (signature, address) = line.split_once(' ').unwrap();
+                let address = u64::from_str_radix(address.strip_prefix("0x").unwrap(), 16).unwrap();
+                if signature == "RSDP" {
+                    rsdp = Some(address);
+                }
+                (address, fixture(config, signature))
+            })
+            .collect();
+        (Self(tables), rsdp.unwrap())
+    }
+
+    fn table(&self, address: u64) -> Vec<u8> {
+        self.bytes_at(address).unwrap().to_vec()
+    }
+}
+
+impl AcpiMemory for Firmware {
+    fn bytes_at(&self, address: u64) -> Option<&[u8]> {
+        self.0.iter().find_map(|(base, bytes)| {
+            let off = usize::try_from(address.checked_sub(*base)?).ok()?;
+            (off < bytes.len()).then(|| &bytes[off..])
+        })
+    }
+}
+
+/// Where the tests put the root's view: a page that no fixture table uses.
+const BASE: u64 = 0x10_0000;
+
+const VIEW_LEN: usize = 0x1000;
+
+/// The root's memory at `address`: its view at `BASE`, and the firmware's tables everywhere else.
+fn root<'a>(view: &'a [u8], firmware: &'a Firmware, address: u64) -> &'a [u8] {
+    match address.checked_sub(BASE) {
+        Some(off) if off < VIEW_LEN as u64 => &view[usize::try_from(off).unwrap()..],
+        _ => firmware.bytes_at(address).unwrap(),
+    }
+}
+
+/// The root's view of every fixture re-parses: its RSDP leads to an XSDT and an RSDT that list
+/// the firmware's tables in order, without the DMAR and with the MADT copy in place of the MADT;
+/// every table they list is valid; and the MADT copy lists exactly the root vCPUs.
+#[test]
+fn the_root_view_hides_the_dmar_and_every_address_resolves() {
+    let cases: [(&str, &[u32]); 6] = [
+        ("q35", &[0, 2]),
+        ("q35-iommu", &[0, 2]),
+        ("q35-iommu-ir-ats", &[0]),
+        ("q35-numa", &[0, 2]),
+        ("q35-smp1", &[0]),
+        ("q35-smp2-max8", &[0, 1]),
+    ];
+    for (config, root_vcpus) in cases {
+        let (firmware, firmware_rsdp) = Firmware::load(config);
+        let mut out = vec![0; VIEW_LEN];
+        let view = build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE).unwrap();
+        let root = |address| root(&out, &firmware, address);
+        let rsdp = Rsdp::parse(root(view.rsdp)).unwrap();
+        assert_eq!((rsdp.oem_id, rsdp.revision), (*b"BOCHS ", 2), "{config}");
+        let xsdt = Xsdt::parse(root(rsdp.xsdt_address.unwrap())).unwrap();
+        let rsdt = Rsdt::parse(root(u64::from(rsdp.rsdt_address))).unwrap();
+        assert!(xsdt.entries().eq(rsdt.entries()), "{config}");
+        let original = Rsdp::parse(&firmware.table(firmware_rsdp)).unwrap();
+        let original = firmware.table(original.xsdt_address.unwrap());
+        let expected: Vec<_> = Xsdt::parse(&original)
+            .unwrap()
+            .entries()
+            .filter_map(|address| match &firmware.table(address)[..4] {
+                b"DMAR" => None,
+                b"APIC" => Some(view.madt),
+                _ => Some(address),
+            })
+            .collect();
+        assert_eq!(xsdt.entries().collect::<Vec<_>>(), expected, "{config}");
+        for address in xsdt.entries() {
+            let table = root(address);
+            let signature = SdtHeader::parse(table).unwrap().signature;
+            assert!(
+                sdt::validate(table, signature, HEADER_LEN).is_ok(),
+                "{config}"
+            );
+            assert_ne!(&signature, b"DMAR", "{config}");
+        }
+        let madt = Madt::parse(root(view.madt)).unwrap();
+        let processors: Vec<_> = madt.entries().filter_map(|e| processor(&e)).collect();
+        assert_eq!(processors, root_vcpus, "{config}");
     }
 }
