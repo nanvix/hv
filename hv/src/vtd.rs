@@ -208,8 +208,10 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     }
 }
 
-/// Logs the DMA faults that the units recorded, and clears their records.
-pub fn log_faults(iommu: &mut Vtd) {
+/// Logs the DMA faults that the units recorded, clears their records, and returns how many it
+/// logged.
+pub fn log_faults(iommu: &mut Vtd) -> usize {
+    let mut logged = 0;
     for unit in 0..iommu.count() {
         for _ in 0..MAX_FAULTS {
             let Some(fault) = iommu.take_fault(unit) else {
@@ -222,8 +224,10 @@ pub fn log_faults(iommu: &mut Vtd) {
                 fault.source_id,
                 fault.reason
             );
+            logged += 1;
         }
     }
+    logged
 }
 
 /// Frames for VT-d's tables, from the boot pool, one at a time: the pool hands each frame out

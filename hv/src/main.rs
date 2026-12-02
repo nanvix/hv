@@ -12,7 +12,7 @@ mod entry;
 mod exception;
 mod frames;
 mod gdt;
-#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-dma"))]
 mod hooks;
 mod idt;
 mod log;
@@ -91,6 +91,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
     paging::enter(paging::build(
         &boot,
         &layout,
