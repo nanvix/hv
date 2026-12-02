@@ -45,6 +45,8 @@ pub enum Unusable {
     Blocked(Blocked),
     /// VMXON failed.
     Vmxon(VmFail),
+    /// INVEPT failed right after VMXON, so the processor left VMX operation again.
+    Invept(VmFail),
 }
 
 /// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
@@ -266,9 +268,10 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 }
 
 /// Enters VMX root operation on this processor, hv's CPU `index`: readies it (`prepare`), stamps
-/// `region`, whose physical address is `pa`, with the VMCS revision identifier, and executes
-/// VMXON with it. It takes the processor's host state with its tables, `tables`. A processor that
-/// hv can't use stays outside VMX operation, and the error says why.
+/// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
+/// with it, and then drops every translation that the processor caches from EPT. It takes the
+/// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
+/// VMX operation, and the error says why.
 ///
 /// # Safety
 ///
@@ -284,6 +287,13 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
     // guarantees that it's hv's.
     unsafe { enable(pa)? };
+    // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
+    // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
+    if let Err(failed) = vmx::invept(vmx::InveptType::AllContext, 0) {
+        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+        let _ = unsafe { vmx::vmxoff() };
+        return Err(Unusable::Invept(failed));
+    }
     Ok(
         Cpu {
             caps,
