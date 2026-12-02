@@ -60,9 +60,12 @@ fn changed(root: &Path, base: &str) -> Result<Vec<String>> {
         Ok(String::from_utf8(output)?)
     };
     let merge_base = git(&["merge-base", base, "HEAD"])?;
-    let diff = git(&["diff", "--name-only", "--no-renames", merge_base.trim()])?;
-    let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
-    Ok((diff.lines().chain(untracked.lines()))
+    let merge_base = merge_base.trim();
+    // NUL-separated (-z), so that git doesn't quote paths with unusual characters.
+    let diff = git(&["diff", "--name-only", "--no-renames", "-z", merge_base])?;
+    let untracked = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok((diff.split('\0').chain(untracked.split('\0')))
+        .filter(|file| !file.is_empty())
         .map(str::to_owned)
         .collect())
 }
