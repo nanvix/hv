@@ -73,8 +73,10 @@ to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pu
 also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
 take an hour. Its artifact then holds only the package list. A change to the root's tools (`root/hvctl`,
 `root/hv-testvmm`, `root/libhv`, and the `child-payload` scenario's payload and driver) runs the workflow too, for
-the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `kernel-hv` either; a change to their
-packaging (`packaging/rpm/hv-tools`) always builds them.
+the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `kernel-hv` either. `rpms.sh` builds
+`hv-tools` after `kernel-hv`, so such a run doesn't build `hv-tools` either: the next run that builds the RPMs does,
+at the latest the nightly one, which always builds them. A change to the tools' packaging (`packaging/rpm/hv-tools`)
+always builds the RPMs.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
