@@ -33,7 +33,8 @@ pub open spec fn is_page(entry: u64, level: nat) -> bool {
 }
 
 /// What `entry` means at `level`: absent unless one of bits 2:0 is set; a page's entry carries
-/// its permissions (bits 2:0), its memory type (bits 5:3), and IPAT (bit 6).
+/// its permissions (bits 2:0), its memory type (bits 5:3), IPAT (bit 6), and software's mark
+/// (bit 11).
 pub open spec fn interp(entry: u64, level: nat) -> Entry<Attrs> {
     if entry & 7 == 0 {
         Entry::Absent
@@ -46,6 +47,7 @@ pub open spec fn interp(entry: u64, level: nat) -> Entry<Attrs> {
                 execute: entry & 0x4 != 0,
                 memtype: ((entry >> 3) & 7) as u8,
                 ipat: entry & 0x40 != 0,
+                mark: entry & 0x800 != 0,
             },
         }
     } else {
@@ -54,7 +56,7 @@ pub open spec fn interp(entry: u64, level: nat) -> Entry<Attrs> {
 }
 
 /// The flags of an entry at `level` that maps a page with `attrs`: its permissions, memory type,
-/// and IPAT, and bit 7 above level 1.
+/// IPAT, and mark, and bit 7 above level 1.
 pub open spec fn page_flags(attrs: Attrs, level: nat) -> u64 {
     let read: u64 = if attrs.read {
         0x1
@@ -81,7 +83,12 @@ pub open spec fn page_flags(attrs: Attrs, level: nat) -> u64 {
     } else {
         0x80
     };
-    read | write | execute | ((attrs.memtype as u64) << 3) | ipat | size
+    let mark: u64 = if attrs.mark {
+        0x800
+    } else {
+        0
+    };
+    read | write | execute | ((attrs.memtype as u64) << 3) | ipat | size | mark
 }
 
 /// The entry that hv writes for `e` at `level`: 0 when absent, read, write, and execute for a

@@ -22,6 +22,7 @@ pub open spec fn attrs(rights: Rights, guest_pat: bool) -> Attrs {
         execute: rights.execute,
         memtype: 6,
         ipat: !guest_pat,
+        mark: false,
     }
 }
 

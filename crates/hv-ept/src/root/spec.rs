@@ -73,9 +73,9 @@ pub open spec fn max_leaf(caps: Caps) -> u64 {
 }
 
 /// The attributes of the root's mappings with memory type `memtype`: readable, writable, and
-/// executable, with IPAT clear.
+/// executable, with IPAT clear, and unmarked.
 pub open spec fn attrs(memtype: u8) -> Attrs {
-    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false, mark: false }
 }
 
 /// Whether `gpa` is the address of one of the frames of `r`.
