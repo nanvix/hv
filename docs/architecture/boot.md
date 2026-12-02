@@ -16,9 +16,9 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
-line, and hv's settings, which are the serial port, the log level, and the size of hv's reserved memory (by default
-COM1, `info`, and 256 MiB). Unknown keys are errors, like malformed values, so a typo stops the boot instead of being
-ignored.
+line, and hv's settings, which are the serial port, the log level, the size of hv's reserved memory, and the capacity
+of its deposit pool (by default COM1, `info`, 256 MiB, and 1/64 of the root's RAM frames). Unknown keys are errors,
+like malformed values, so a typo stops the boot instead of being ignored.
 
 ## End-to-end sequence
 
@@ -108,8 +108,11 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, including two pages below 1 MiB for starting the APs: the startup trampoline, which the
-  SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
+- hv's reserved memory, the size that the boot configuration sets, which the loader places below 512 GiB when it can:
+  hv's VT-d structures come from it, and a VT-d unit ignores address bits at or above its host address width, which
+  is at least 39 bits on real hardware;
+- two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
+  the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
@@ -123,6 +126,10 @@ hv validates BootInfo in verified code before it uses it. Validation turns the r
 proofs start from: for example, that the memory map is consistent, and that the payloads and hv's memory lie in RAM
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
+
+The firmware needn't sort its memory map: OVMF lists the RAM above 4 GiB before the MMIO below it. Validation
+accepts the descriptors in any order as long as no two overlap, and then sorts them into the list of regions that
+hv's frame table starts from, each with the class of memory that it holds.
 
 ## hv's load and link model
 
@@ -261,7 +268,8 @@ acknowledgment means that the target received the request.
 
 ## The Linux boot-protocol contract
 
-hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a checklist pins every detail of it.
+hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a
+[checklist](../linux-boot-checklist.md) pins every detail of it.
 The setup is verified, and tests cover non-default load addresses, a large initrd, a fragmented e820 map, and SMP.
 
 hv takes a relocatable bzImage with boot protocol 2.12 or later and a 64-bit entry point, and starts it as a 64-bit
@@ -298,7 +306,7 @@ flowchart LR
 |---|---|
 | Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
 | Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
-| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate`, which override earlier values: the root has no runtime services, hv's kicks are NMIs, and hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off. hv refuses a command line with a NUL byte or a `--` token, after which Linux would hand hv's parameters to init. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
+| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys`, last so that they take precedence over the same parameters earlier on the line. The reasons: the root has no runtime services, hv's kicks are NMIs, hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off, and without interrupt remapping, device interrupts reach every CPU only in x2APIC physical destination mode ([root partition](root-partition.md#the-lapic-contract)). hv refuses a command line with a NUL byte or a `--` token, after which Linux would hand hv's parameters to init. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
