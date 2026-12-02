@@ -29,12 +29,13 @@ use crate::{
         hypercall::{CallCode, Status},
         memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
-        vp::VpIndex,
+        vp::{StateType, VpIndex},
     },
     hypercall::{self, Pages},
     partition::Partition,
     passthrough::{self, Names},
     run::Marks,
+    state::STATE_MAX,
     uapi,
 };
 
@@ -154,6 +155,8 @@ impl MiscDevice for HvFile {
             uapi::CREATE_VP => me.create_vp(user),
             uapi::DELETE_VP => me.delete_vp(user),
             uapi::RUN_VP => me.run_vp(user),
+            uapi::GET_VP_STATE => me.vp_state(user, false),
+            uapi::SET_VP_STATE => me.vp_state(user, true),
             uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
@@ -304,6 +307,26 @@ impl HvFile {
         }
         let partition = self.partition(arg.partition)?;
         let result = partition.run_vp(VpIndex(arg.vp), &self.device.marks);
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
+    }
+
+    /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`.
+    fn vp_state(&self, user: UserSlice, set: bool) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::VpState = reader.read()?;
+        let size = usize::try_from(arg.size)?;
+        if arg.reserved != [0; 3] || size > STATE_MAX {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let buffer = UserPtr::from_addr(usize::try_from(arg.buffer)?);
+        let (vp, state) = (VpIndex(arg.vp), StateType(arg.state));
+        let result = partition.vp_state(vp, state, buffer, size, set);
+        if let (false, Ok((_, size))) = (set, &result) {
+            arg.size = *size;
+        }
+        let result = result.map(|(status, _)| status);
         arg.status = result.as_ref().map_or(0, |status| status.0);
         reply(writer, &arg, result)
     }

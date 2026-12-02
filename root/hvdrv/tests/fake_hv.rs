@@ -34,7 +34,9 @@ use crate::hv_abi::{
         PropertyOutput, SetPropertyInput,
     },
     run_page::RegisterPage,
-    vp::{CreateVpInput, DispatchOutcome},
+    vp::{
+        CreateVpInput, DispatchOutcome, StateType, VP_STATE_MAX_PAGES, VpStateHeader, VpStateOutput,
+    },
 };
 
 /// The most VPs that a partition can have.
@@ -65,6 +67,9 @@ const RESET_RFLAGS: u64 = 2;
 /// The RAX with which a VP spins: every dispatch of it is interrupted, so only a signal or
 /// `immediate_exit` ends its run.
 const SPIN: u64 = 0x5350_494e;
+/// The size of a VP's XSAVE state, which spans two pages.
+const XSAVE_SIZE: usize = 5096;
+const PAGE: usize = 4096;
 /// The fake hv's log.
 const LOG: &[u8] = b"fake hv\n";
 
@@ -130,6 +135,10 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
             hv.create_vp(request)
         }
         CallCode::DELETE_VP => hv.delete_vp(input, output),
+        code @ (CallCode::GET_VP_STATE | CallCode::SET_VP_STATE) => {
+            // SAFETY: The caller vouches for the input and output pages.
+            unsafe { hv.vp_state(code == CallCode::SET_VP_STATE, input, output) }
+        }
         CallCode::DISPATCH_VP => {
             let (status, outcome) = hv.dispatch_vp(input, output);
             rdx = outcome.0;
@@ -344,6 +353,13 @@ struct Partition {
 struct Vp {
     run_page: [u64; 2],
     stats: VpStats,
+    /// The first byte of the VP's XSAVE state, from which the rest follows ([`xsave`]).
+    xsave: u8,
+}
+
+/// Byte `index` of the fake hv's XSAVE state that starts with `first`.
+fn xsave(first: u8, index: usize) -> u8 {
+    first.wrapping_add(index as u8)
 }
 
 impl Vp {
@@ -501,6 +517,7 @@ impl State {
         *run_page = Some(Vp {
             run_page: request.run_page,
             stats: VpStats::default(),
+            xsave: 0,
         });
         let field = |offset: usize| (registers << 12) + offset as u64;
         // SAFETY: The register page is root RAM that the call registers.
@@ -553,6 +570,62 @@ impl State {
             Ok(vp) => (Status::SUCCESS, vp.dispatch()),
             Err(status) => (status, DispatchOutcome(0)),
         }
+    }
+
+    /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`, of the XSAVE state: [`XSAVE_SIZE`] bytes,
+    /// each following from the first ([`xsave`]). A set state that doesn't is malformed.
+    ///
+    /// # Safety
+    ///
+    /// `input` must be root RAM that holds the call's input, and `output` root RAM with room for
+    /// its output, which nothing else uses; so must the pages that the input names.
+    unsafe fn vp_state(&mut self, set: bool, input: u64, output: u64) -> Status {
+        // SAFETY: The caller vouches for the input page.
+        let header: VpStateHeader = unsafe { read(input) };
+        if header.reserved != 0 || header.count > VP_STATE_MAX_PAGES {
+            return Status::INVALID_PARAMETER;
+        }
+        let vp = match self.vp(header.partition.0, header.vp.0.into()) {
+            Ok(vp) => vp,
+            Err(status) => return status,
+        };
+        match header.state {
+            StateType::XSAVE => {}
+            StateType::APIC => return Status::FEATURE_UNAVAILABLE,
+            _ => return Status::INVALID_PARAMETER,
+        }
+        if !set {
+            let reply = VpStateOutput {
+                size: XSAVE_SIZE as u64,
+            };
+            // SAFETY: The caller vouches for the output page.
+            unsafe { write(output, reply) };
+        }
+        if (header.count as usize) * PAGE < XSAVE_SIZE {
+            return Status::INSUFFICIENT_BUFFER;
+        }
+        let byte = |index: usize| {
+            let at = size_of::<VpStateHeader>() + index / PAGE * size_of::<u64>();
+            // SAFETY: The caller vouches for the input page, which holds `count` page numbers.
+            let frame: u64 = unsafe { read(input + at as u64) };
+            (frame << 12) + (index % PAGE) as u64
+        };
+        // SAFETY: The caller vouches for the pages.
+        let first = unsafe { read::<u8>(byte(0)) };
+        for index in 0..XSAVE_SIZE {
+            // SAFETY: The caller vouches for the pages, which have room for the state.
+            unsafe {
+                if !set {
+                    write(byte(index), xsave(vp.xsave, index));
+                } else if read::<u8>(byte(index)) != xsave(first, index) {
+                    return Status::INVALID_PARAMETER;
+                }
+            }
+        }
+        if set {
+            vp.xsave = first;
+        }
+        Status::SUCCESS
     }
 
     /// `MAP_GPA_PAGES` and `UNMAP_GPA_PAGES`.

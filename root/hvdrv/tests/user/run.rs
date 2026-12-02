@@ -25,6 +25,7 @@ use crate::{
     hvcall::vp_stats,
     open,
     partitions::{create, delete, finalize},
+    state::{XSAVE, state},
     uapi,
     vps::{RunPage, create_vp, delete_vp, run_page},
 };
@@ -150,6 +151,9 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
                     return Err("the run stopped by itself".into());
                 }
                 fails(delete_vp(file, id, 0), EBUSY, "deleting a running VP")?;
+                let mut buffer = [0; 2 * uapi::PAGE_SIZE];
+                let get = state(file, id, 0, XSAVE, &mut buffer, false).0;
+                fails(get, EBUSY, "the state of a running VP")?;
                 fails(run_vp(file, id, 0).0, EBUSY, "running a running VP")
             });
             if stop == "immediate_exit" {

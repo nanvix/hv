@@ -2,10 +2,9 @@
 
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
-through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-and memory ioctls, `CREATE_VP`, `DELETE_VP`, `RUN_VP`, and `HVCALL`: the VP state ioctls come with the next step of
-`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
-that it makes, and [root-side software](architecture/root-software.md) its place in the root.
+through which the root's VMMs create and run child partitions. `/dev/hv` answers every ioctl of the interface below.
+This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes,
+and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -136,7 +135,9 @@ loops without returning. hvdrv handles the pending work between dispatches with 
 signals end the run, and rescheduling and the return-to-user work run in place. A VP runs on one thread at a time: a
 second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM clears it before its next run. A CPU
 can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
-hotplug thread off a CPU that runs a child.
+hotplug thread off a CPU that runs a child. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that
+hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
+`size`, even when the buffer is too small for it (`ENOSPC`), so an empty buffer asks for the size.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
