@@ -382,6 +382,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// The slot of `va` at `level` is also the slot of every address in the same page at
+    /// `level`: their walks reach the same table and use the same absent entry. So `remap` can
+    /// fill the slot that `unmap` left through any address in the page.
+    pub proof fn lemma_same_page_slot(&self, va: u64, v: u64, level: nat)
+        requires
+            self.wf(),
+            self.slot(va, level),
+            same_page(v, va, level, self.spec_levels() as nat),
+        ensures
+            self.slot(v, level),
+    {
+        let t = choose|t: u64| self.slot_at(va, level, t);
+        self.lemma_uses(va, t, v);
+        assert(table_index(v, level) == table_index(va, level));
+        assert(self.slot_at(v, level, t));
+    }
+
     /// Setting entry `i` of table `t`, which references no table, to `entry`, which references
     /// none either, keeps the tree well formed, and it changes exactly the walks that use the
     /// entry.
@@ -548,6 +565,166 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             level,
         ) by {
             self.lemma_walk_visits(self.root, self.levels as nat, va, t);
+        }
+    }
+
+    /// The walk of `va` from the root reaches at most one table at each level.
+    pub(super) proof fn lemma_visits_unique(&self, va: u64, a: u64, b: u64)
+        requires
+            self.wf(),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, a),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, b),
+            self.nodes@[a].level == self.nodes@[b].level,
+        ensures
+            a == b,
+        decreases self.levels - self.nodes@[a].level,
+    {
+        self.lemma_visits_level(self.root, self.levels as nat, va, a);
+        self.lemma_visits_level(self.root, self.levels as nat, va, b);
+        if a != self.root && b != self.root {
+            assert(self.node_ok(a));
+            assert(self.node_ok(b));
+            self.lemma_visits_parent(self.root, self.levels as nat, va, a);
+            self.lemma_visits_parent(self.root, self.levels as nat, va, b);
+            self.lemma_visits_unique(va, self.nodes@[a].parent, self.nodes@[b].parent);
+        }
+    }
+
+    /// If the walk of `va` from the root reaches table `s` below table `t`, it goes on from `t`:
+    /// `t`'s entry for `va` references a table.
+    pub(super) proof fn lemma_visits_below(&self, va: u64, t: u64, s: u64)
+        requires
+            self.wf(),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, t),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, s),
+            self.nodes@[s].level < self.nodes@[t].level,
+        ensures
+            F::interp(
+                self.contents()[t][table_index(va, self.nodes@[t].level) as int],
+                self.nodes@[t].level,
+            ) is Table,
+        decreases self.nodes@[t].level - self.nodes@[s].level,
+    {
+        self.lemma_visits_level(self.root, self.levels as nat, va, t);
+        self.lemma_visits_level(self.root, self.levels as nat, va, s);
+        assert(self.node_ok(s));
+        let p = self.nodes@[s].parent;
+        self.lemma_visits_parent(self.root, self.levels as nat, va, s);
+        if self.nodes@[p].level == self.nodes@[t].level {
+            self.lemma_visits_unique(va, p, t);
+        } else {
+            self.lemma_visits_below(va, t, p);
+        }
+    }
+
+    /// A walk from table `s` reaches the same tables in `mem`, if `mem` holds the same entries in
+    /// every table of the tree but maybe entry `i` of table `t`, and the walk doesn't use that
+    /// entry.
+    pub(super) proof fn lemma_visits_update(
+        &self,
+        mem: Map<u64, Seq<u64>>,
+        t: u64,
+        i: int,
+        s: u64,
+        ls: nat,
+        va: u64,
+        target: u64,
+    )
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            self.nodes@.contains_key(t),
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != t ==> mem[x] == self.contents()[x],
+            forall|j: int| 0 <= j < 512 && j != i ==> #[trigger] mem[t][j] == self.contents()[t][j],
+            !(visits::<F>(self.contents(), s, ls, va, t) && table_index(va, self.nodes@[t].level)
+                == i),
+        ensures
+            visits::<F>(mem, s, ls, va, target) == visits::<F>(self.contents(), s, ls, va, target),
+        decreases ls,
+    {
+        if ls > 0 && s != target {
+            let j = table_index(va, ls) as int;
+            lemma_index(va, ls);
+            self.lemma_entry(s, j);
+            assert(mem[s][j] == self.contents()[s][j]);
+            if let Entry::Table { addr } = F::interp(self.contents()[s][j], ls) {
+                self.lemma_visits_update(mem, t, i, addr, (ls - 1) as nat, va, target);
+            }
+        }
+    }
+
+    /// Setting entry `i` of table `t`, which references no table, to `entry` keeps every slot but
+    /// those of the walks that use the entry, at its level; it keeps them all if the entry wasn't
+    /// absent; and if `entry` is absent, it's a slot of the walks that use it. Other changes may
+    /// add tables.
+    pub(super) proof fn lemma_write_slots(&self, post: Self, t: u64, i: int, entry: u64)
+        requires
+            self.wf(),
+            self.nodes@.contains_key(t),
+            0 <= i < 512,
+            !(F::interp(self.contents()[t][i], self.nodes@[t].level) is Table),
+            post.root == self.root,
+            post.levels == self.levels,
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) ==> post.nodes@.contains_key(x) && post.nodes@[x]
+                    == self.nodes@[x],
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != t ==> post.contents()[x] == self.contents()[x],
+            post.contents()[t] == self.contents()[t].update(i, entry),
+        ensures
+            forall|v: u64, l: nat| #[trigger]
+                self.slot(v, l) && !(self.uses(v, t, i) && l == self.nodes@[t].level) ==> post.slot(
+                    v,
+                    l,
+                ),
+            !(F::interp(self.contents()[t][i], self.nodes@[t].level) is Absent) ==> forall|
+                v: u64,
+                l: nat,
+            | #[trigger]
+                self.slot(v, l) ==> post.slot(v, l),
+            F::interp(entry, self.nodes@[t].level) is Absent ==> forall|v: u64|
+                self.uses(v, t, i) ==> #[trigger] post.slot(v, self.nodes@[t].level),
+    {
+        let level = self.nodes@[t].level;
+        assert forall|v: u64, l: nat| #[trigger]
+            self.slot(v, l) && (!(self.uses(v, t, i) && l == level) || !(F::interp(
+                self.contents()[t][i],
+                level,
+            ) is Absent)) implies post.slot(v, l) by {
+            let s = choose|s: u64| self.slot_at(v, l, s);
+            let idx = table_index(v, l) as int;
+            self.lemma_visits_level(self.root, self.levels as nat, v, s);
+            if self.uses(v, t, i) {
+                if l < level {
+                    self.lemma_visits_below(v, t, s);
+                } else if l > level {
+                    self.lemma_visits_below(v, s, t);
+                } else {
+                    self.lemma_visits_unique(v, s, t);
+                }
+            } else {
+                lemma_index(v, l);
+                self.lemma_visits_update(
+                    post.contents(),
+                    t,
+                    i,
+                    self.root,
+                    self.levels as nat,
+                    v,
+                    s,
+                );
+                assert(post.contents()[s][idx] == self.contents()[s][idx]);
+                assert(post.slot_at(v, l, s));
+            }
+        }
+        assert forall|v: u64|
+            F::interp(entry, level) is Absent && self.uses(v, t, i) implies #[trigger] post.slot(
+            v,
+            level,
+        ) by {
+            self.lemma_visits_frame(post.contents(), self.root, self.levels as nat, v, t);
+            assert(post.slot_at(v, level, t));
         }
     }
 }
