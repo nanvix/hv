@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-mm"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-paging"
 version = "0.1.0"
 dependencies = [
