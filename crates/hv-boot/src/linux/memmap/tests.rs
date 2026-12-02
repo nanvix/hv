@@ -157,3 +157,19 @@ fn keeps_a_region_that_one_span_covers_whole() {
     let own = [span(0, 0x100_0000)];
     assert_eq!(restrict(&map, &own), map);
 }
+
+#[test]
+fn cuts_a_region_at_many_spans() {
+    let map = [region(0, 0x80_0000, Kind::Ram)];
+    // The root owns every other page.
+    let own: Vec<Span> = (0..1024u64)
+        .map(|i| span(0x1000 + i * 0x2000, 0x2000 + i * 0x2000))
+        .collect();
+    let out = restrict(&map, &own);
+    assert_eq!(out.len(), 2048);
+    assert_eq!(out[0], region(0, 0x1000, Kind::Reserved));
+    assert_eq!(out[1], region(0x1000, 0x2000, Kind::Ram));
+    assert_eq!(out[2046], region(0x7f_e000, 0x7f_f000, Kind::Reserved));
+    assert_eq!(out[2047], region(0x7f_f000, 0x80_0000, Kind::Ram));
+    assert_eq!(e820::build(&out).len(), 2048);
+}

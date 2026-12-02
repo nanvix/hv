@@ -103,17 +103,22 @@ pub fn from_regions(rs: &[regions::Region]) -> (out: Vec<Region>)
     out
 }
 
-/// The first span of `own` that ends past `at`, or `own.len()` if none does.
-fn first_past(own: &[Span], at: u64) -> (j: usize)
+/// The first span of `own` from `from` on that ends past `at`, or `own.len()` if none does. The
+/// spans before `from` end at or before `at`, so the callers, whose `at` only grows, check each
+/// span once.
+fn first_past(own: &[Span], at: u64, from: usize) -> (j: usize)
+    requires
+        from <= own@.len(),
+        forall|t: int| 0 <= t < from ==> #[trigger] own@[t].end <= at,
     ensures
-        j <= own@.len(),
+        from <= j <= own@.len(),
         forall|t: int| 0 <= t < j ==> #[trigger] own@[t].end <= at,
         j < own@.len() ==> own@[j as int].end > at,
 {
-    let mut j = 0;
+    let mut j = from;
     while j < own.len() && own[j].end <= at
         invariant
-            j <= own@.len(),
+            from <= j <= own@.len(),
             forall|t: int| 0 <= t < j ==> #[trigger] own@[t].end <= at,
         decreases own.len() - j,
     {
@@ -123,28 +128,36 @@ fn first_past(own: &[Span], at: u64) -> (j: usize)
 }
 
 /// The pieces of the RAM region `m`, in order: RAM where a span of `own` holds the memory, and
-/// reserved where none does.
-fn split(m: Region, own: &[Span]) -> (pieces: Vec<Region>)
+/// reserved where none does. The spans before `from` end at or before `m` starts; so do the
+/// spans before the index returned with the pieces, at or before `m` ends.
+fn split(m: Region, own: &[Span], from: usize) -> (r: (Vec<Region>, usize))
     requires
         m.start < m.end,
         ascending(own@),
         forall|j: int| 0 <= j < own@.len() ==> #[trigger] own@[j].start < own@[j].end,
+        from <= own@.len(),
+        forall|t: int| 0 <= t < from ==> #[trigger] own@[t].end <= m.start,
     ensures
-        sorted(pieces@),
+        sorted(r.0@),
         forall|t: int|
-            #![trigger pieces@[t]]
-            0 <= t < pieces@.len() ==> m.start <= pieces@[t].start && pieces@[t].end <= m.end,
+            #![trigger r.0@[t]]
+            0 <= t < r.0@.len() ==> m.start <= r.0@[t].start && r.0@[t].end <= m.end,
         forall|a: int, k: Kind|
-            #![trigger has(pieces@, a, k)]
-            m.start <= a < m.end ==> (has(pieces@, a, k) == (k == spec::ram_kind(own@, a))),
+            #![trigger has(r.0@, a, k)]
+            m.start <= a < m.end ==> (has(r.0@, a, k) == (k == spec::ram_kind(own@, a))),
+        r.1 <= own@.len(),
+        forall|t: int| 0 <= t < r.1 ==> #[trigger] own@[t].end <= m.end,
 {
     let mut pieces: Vec<Region> = Vec::new();
     let mut cursor = m.start;
+    let mut j = from;
     while cursor < m.end
         invariant
             m.start <= cursor <= m.end,
             ascending(own@),
             forall|j: int| 0 <= j < own@.len() ==> #[trigger] own@[j].start < own@[j].end,
+            j <= own@.len(),
+            forall|t: int| 0 <= t < j ==> #[trigger] own@[t].end <= cursor,
             sorted(pieces@),
             forall|t: int|
                 #![trigger pieces@[t]]
@@ -154,7 +167,7 @@ fn split(m: Region, own: &[Span]) -> (pieces: Vec<Region>)
                 m.start <= a < cursor ==> (has(pieces@, a, k) == (k == spec::ram_kind(own@, a))),
         decreases m.end - cursor,
     {
-        let j = first_past(own, cursor);
+        j = first_past(own, cursor, j);
         let ram = j < own.len() && own[j].start <= cursor;
         let end = if ram {
             if own[j].end < m.end {
@@ -194,7 +207,7 @@ fn split(m: Region, own: &[Span]) -> (pieces: Vec<Region>)
         pieces.push(piece);
         cursor = end;
     }
-    pieces
+    (pieces, j)
 }
 
 /// The map `map` with its RAM narrowed to `own`, the memory that the root owns: RAM that no span
@@ -213,12 +226,17 @@ pub fn restrict(map: &[Region], own: &[Span]) -> (out: Vec<Region>)
 {
     let mut out: Vec<Region> = Vec::new();
     let mut i = 0;
+    // The spans before `j` end at or before region `i` starts.
+    let mut j = 0;
     while i < map.len()
         invariant
             i <= map@.len(),
             sorted(map@),
             ascending(own@),
             forall|j: int| 0 <= j < own@.len() ==> #[trigger] own@[j].start < own@[j].end,
+            j <= own@.len(),
+            i < map@.len() ==> forall|t: int|
+                0 <= t < j ==> #[trigger] own@[t].end <= map@[i as int].start,
             sorted(out@),
             i < map@.len() ==> forall|t: int|
                 0 <= t < out@.len() ==> #[trigger] out@[t].end <= map@[i as int].start,
@@ -228,13 +246,19 @@ pub fn restrict(map: &[Region], own: &[Span]) -> (out: Vec<Region>)
         decreases map.len() - i,
     {
         let m = map[i];
+        proof {
+            if i + 1 < map@.len() {
+                assert(map@[i as int].end <= map@[i + 1].start);
+            }
+        }
         match m.kind {
             Kind::Ram => {
-                let mut pieces = split(m, own);
+                let (mut pieces, next) = split(m, own, j);
                 proof {
                     proofs::lemma_step(map@, own@, i as int, out@, pieces@);
                 }
                 out.append(&mut pieces);
+                j = next;
             },
             _ => {
                 proof {
