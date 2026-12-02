@@ -22,7 +22,9 @@ fn a_linux_root_reads_back_its_own_cr4() {
 
 #[test]
 fn owned_bits_never_reach_the_hardware() {
-    assert_eq!(CR4_OWNED, 0x1_0000_6000);
     assert_eq!(actual_cr4(!0) & CR4_OWNED, 0x2000);
+    for hidden in [1 << 14, 1 << 25, 1 << 32] {
+        assert_eq!(actual_cr4(hidden), 0x2000, "{hidden:#x}");
+    }
     assert_eq!(visible_cr4(!0) & CR4_OWNED, 0);
 }
