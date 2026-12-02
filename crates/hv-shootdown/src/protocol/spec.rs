@@ -75,15 +75,28 @@ impl Local {
         }
     }
 
+    /// The CPU's TLB once it purges everything: only the translations of the partition that it
+    /// runs, if any, which it caches again as it goes on running it, under the generation that it
+    /// flushed for the partition.
+    pub open spec fn purged(self) -> Set<(nat, nat)> {
+        match self.phase {
+            Phase::Inside { p } => Set::empty().insert((p, self.flushed_gen(p))),
+            _ => Set::empty(),
+        }
+    }
+
     /// The invariant of a CPU's state, against the generations `gens` of the live partitions and
     /// the last generation issued, `last`. The CPU reads, runs, and caches translations of live
     /// partitions only. Its flushes are at generations that were issued, and that the partitions
     /// have had. It caches translations of a partition under the generation that it flushed for
-    /// the partition or a later one.
+    /// the partition or a later one. While it runs a partition, it accounts for every translation
+    /// of the partition that it caches as it runs, under the generation that it flushed.
     pub open spec fn ok(self, gens: Map<nat, nat>, last: nat) -> bool {
         &&& match self.phase {
             Phase::Checked { p, g } => gens.contains_key(p) && self.flushed_gen(p) <= g <= gens[p],
-            Phase::Inside { p } => gens.contains_key(p),
+            Phase::Inside { p } => gens.contains_key(p) && self.tlb.contains(
+                (p, self.flushed_gen(p)),
+            ),
             _ => true,
         }
         &&& forall|p: nat| #[trigger]

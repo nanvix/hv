@@ -35,7 +35,8 @@ pub enum Phase {
     Published { p: nat },
     /// It has read generation `g` of partition `p`.
     Checked { p: nat, g: nat },
-    /// It runs partition `p`, so it may use and cache p's translations.
+    /// It runs partition `p`, so it may use and cache p's translations, which its TLB holds
+    /// under the generation that it flushed for `p`.
     Inside { p: nat },
 }
 
@@ -278,14 +279,15 @@ tokenized_state_machine! {
             }
         }
 
-        // CPU `c` purges its whole TLB, and shows the round that it read before.
+        // CPU `c` purges its whole TLB, and shows the round that it read before. If it runs a
+        // partition, it caches the partition's translations again as it goes on running it.
         transition! {
             purge(c: nat) {
                 remove local -= [c => let l];
                 require l.purging is Some;
                 remove purged -= [c => let _r];
                 add purged += [c => l.purging->0];
-                add local += [c => Local { tlb: Set::empty(), purging: None, ..l }];
+                add local += [c => Local { tlb: l.purged(), purging: None, ..l }];
             }
         }
 
