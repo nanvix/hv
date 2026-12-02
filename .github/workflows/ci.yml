@@ -24,6 +24,17 @@ defaults:
     shell: bash
 
 jobs:
+  # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
+  trust-report:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+      - run: cargo xtask trust-report
+
   lint:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
