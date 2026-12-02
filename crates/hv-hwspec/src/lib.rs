@@ -20,6 +20,7 @@ pub mod ept;
 pub mod iotlb;
 pub mod memtype;
 pub mod paging;
+pub mod regs;
 pub mod table;
 pub mod tlb;
 pub mod vmx;
