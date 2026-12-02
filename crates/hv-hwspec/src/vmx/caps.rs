@@ -60,7 +60,7 @@ pub struct VmxCaps {
     /// CPUID.(EAX=07H,ECX=0):EBX[11]: RTM.
     pub rtm: bool,
     /// The IA32_DEBUGCTL bits that the processor supports; the other bits are reserved, and
-    /// which ones they are is model-specific (SDM Vol. 3B §19.4.1).
+    /// which ones they are is model-specific (SDM Vol. 3B §20.4.1).
     pub debugctl_supported: u64,
 }
 
