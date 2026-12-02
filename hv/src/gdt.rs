@@ -7,6 +7,8 @@
 
 use core::mem::offset_of;
 
+use core::mem;
+
 use hv_intrinsics::segment;
 
 /// The selector of hv's 64-bit code segment.
@@ -70,14 +72,15 @@ impl CpuTables {
         }
     }
 
-    /// The GDT's linear address.
-    pub fn gdt_base(&self) -> u64 {
-        &raw const self.gdt as u64
+    /// The linear address of the GDT in the tables at `tables`. It's address arithmetic, with no
+    /// reference to the tables, so it can't conflict with [`load`]'s, even on another CPU.
+    pub fn gdt_base(tables: *const Self) -> u64 {
+        tables as u64 + mem::offset_of!(Self, gdt) as u64
     }
 
-    /// The TSS's linear address.
-    pub fn tss_base(&self) -> u64 {
-        &raw const self.tss as u64
+    /// The linear address of the TSS in the tables at `tables`, computed as [`Self::gdt_base`].
+    pub fn tss_base(tables: *const Self) -> u64 {
+        tables as u64 + mem::offset_of!(Self, tss) as u64
     }
 }
 
