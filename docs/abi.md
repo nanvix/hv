@@ -1,7 +1,8 @@
 # Hypercall ABI v0
 
-> **Status: v0, under review.** This is the ABI that `hv-abi-v0` defines (PLAN.md §4.8, §9.4). It's tagged
-> `abi-v0` once this document is accepted; later changes go into a new version (see [Versioning](#versioning)).
+> **Status: v0, frozen and tagged `abi-v0`.** This is the ABI that `hv-abi-v0` defines (PLAN.md §4.8, §9.4). Later
+> changes never change what v0's encodings mean: they clarify this document, or go into a new version (see
+> [Versioning](#versioning)).
 
 The ABI follows the Hyper-V TLFS for its calling convention, its status values, its register names, and the
 layouts of its exit messages and register page, so that OpenVMM's `virt_hv` reuses `virt_mshv`'s decoding. Its calls
@@ -183,7 +184,10 @@ page.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
-run page) or a physical interrupt arrives (interrupted: hvdrv takes it and dispatches again); it fails before
+run page) or hv returns the CPU with nothing for the VMM (interrupted: hvdrv takes any pending interrupt and
+dispatches again). hv returns that way when a physical interrupt arrives, and at two bounds that keep a child from
+holding a CPU in hv: after it reflects an exception whose exit interrupted another event's delivery, which stays
+pending for the next dispatch, and after 64 exits in a row that it handled itself. `DispatchVp` fails before
 finalization and for a running or shut-down VP. The register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
@@ -299,8 +303,8 @@ exit for the VMM. An intercept that interrupted an event delivery can't be emula
 hvdrv dispatches a VP for its VMM thread (PLAN.md §4.4). It disables preemption and then interrupts, and checks for
 other work first: if `immediate_exit` is set or a signal is pending, it re-enables both and returns `-EINTR`; if the
 thread must reschedule, it re-enables both, yields the CPU, and starts over. Otherwise it issues `DispatchVp`, and
-when that returns it re-enables interrupts, which takes the physical interrupt that ended the run, and then
-preemption. An `interrupted` outcome loops without returning to user space; an `exit` returns to the VMM, which
+when that returns it re-enables interrupts, which takes the physical interrupt that ended the run, if one did, and
+then preemption. An `interrupted` outcome loops without returning to user space; an `exit` returns to the VMM, which
 handles the message, completes the exit in the register page, and dispatches again. A kick sets the state the VP
 loop checks, then signals the VP thread, whose handler sets `immediate_exit`
 ([OpenVMM integration](openvmm-integration.md) §4); the signal's IPI forces a running child to exit. hv itself needs
@@ -312,7 +316,7 @@ no kick call.
 |---|---|
 | TLFS exit messages, register page, and register names | [Exit messages](#exit-messages), [the run page](#the-run-page), [registers](#registers) |
 | A two-page run page with `immediate_exit`, injection, and window requests | [The run page](#the-run-page) |
-| A dispatch that returns `-EINTR` on `immediate_exit` or a signal, and loops after physical interrupts | `DispatchVp`'s outcome in RDX; [the run loop](#the-run-loop) |
+| A dispatch that returns `-EINTR` on `immediate_exit` or a signal, and loops when hv returns with nothing for the VMM | `DispatchVp`'s outcome in RDX; [the run loop](#the-run-loop) |
 | Per-VP CPUID within `GetSupportedCpuid`, with the hypervisor leaves the VMM's | `GetSupportedCpuid`, `SetVpCpuid`; [discovery](#discovery) |
 | Unmapping that never fails for whole mappings, and returns after the acknowledged shootdown | `UnmapGpaPages`, which needs no memory and skips unmapped pages |
 | Injection checked at entry, interrupted events re-injected by hv, windows on request | The injection field and the window requests; the pending-interruption register |
