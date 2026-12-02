@@ -8,6 +8,7 @@ mod exception;
 mod gdt;
 mod idt;
 mod log;
+mod percpu;
 mod stop;
 
 use core::panic::PanicInfo;
@@ -15,11 +16,11 @@ use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 
-use crate::gdt::CpuTables;
 use crate::log::{error, info};
+use crate::percpu::PerCpu;
 
-/// The bootstrap processor's descriptor tables and IST stacks.
-static mut BSP_TABLES: CpuTables = CpuTables::new();
+/// The bootstrap processor's data.
+static mut BSP: PerCpu = PerCpu::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log, logs a summary of the BootInfo, and then
@@ -27,8 +28,8 @@ static mut BSP_TABLES: CpuTables = CpuTables::new();
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
-    // SAFETY: only the bootstrap processor uses its tables, and only through this call.
-    unsafe { gdt::load(&raw mut BSP_TABLES) };
+    // SAFETY: the bootstrap processor's data is static, and only this processor uses it.
+    unsafe { percpu::install(&raw mut BSP, 0) };
     // SAFETY: no other processor runs yet, and only this call uses the IDT.
     unsafe { idt::init() };
     // Without the right magic and version, even the console settings are unknown.
@@ -37,6 +38,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     }
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
+    let cpu = percpu::current();
+    info!(
+        "bootstrap processor: CPU {}, x2APIC ID {}",
+        cpu.index, cpu.apic_id
+    );
     summarize(&boot);
     stop::done()
 }
