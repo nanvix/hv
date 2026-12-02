@@ -5,12 +5,12 @@
 //! hv-vp's `dispatch`, as DispatchVp does for the root, on every CPU in turn, so that the VP
 //! migrates from CPU to CPU. The child is a real-mode guest under an EPT that maps only its code
 //! page, with a child's control block (its forced intercepts: external interrupts, NMIs, #AC, #DB,
-//! RDPMC, and CR8) and a filter that sends every port access to its VMM. Its code writes port
-//! E9h, which goes to the VMM (the smoke test, which completes it), halts, which goes to the VMM
-//! too, and then loops on CPUID, which hv handles itself, so every later dispatch returns once
-//! hv has handled 64 exits in a row. The bootstrap processor builds the child and dispatches it
-//! three times, each AP dispatches it once as it starts, and the bootstrap processor dispatches
-//! it once more after the APs.
+//! RDPMC, and CR8, and hv's ownership of the child's bits of CR0 and CR4) and a filter that sends
+//! every port access to its VMM. Its code writes port E9h, which goes to the VMM (the smoke test,
+//! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
+//! itself, so every later dispatch returns once hv has handled 64 exits in a row. The bootstrap
+//! processor builds the child and dispatches it three times, each AP dispatches it once as it
+//! starts, and the bootstrap processor dispatches it once more after the APs.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,7 @@ use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::filter::FilterPolicy;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -201,6 +201,8 @@ fn build(vmx: &Cpu) {
         }
         .for_child(),
     );
+    let owned = |mask| Owned { mask, shadow: 0 };
+    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
     block.set_reg(Reg::Base(Segment::Cs), code);
     let record = &raw mut RECORD;
     // SAFETY: the frame is the record's, and nothing reads it yet.
