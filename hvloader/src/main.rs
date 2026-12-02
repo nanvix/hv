@@ -79,7 +79,7 @@ fn run() -> Result<Infallible> {
         cmdline: cmdline(&mut handover, &config.root.cmdline)?,
     };
     drop(volume);
-    let reserve = u64::from(config.hv.reserve_mib) << 20;
+    let reserve = config.hv.reserve();
     // If the firmware can't place the reserve below the limit, whatever its reason, the reserve goes
     // anywhere: hv then refuses a VT-d unit whose width can't reach it, rather than this loader
     // refusing the machine. If the firmware can't place it at all, that error stops the boot.
@@ -97,10 +97,16 @@ fn run() -> Result<Infallible> {
         pool: handover.add(pool),
         ap_trampoline: handover.add(trampoline),
         deposit_limit: config.hv.deposit_mib.map_or(0, |mib| u64::from(mib) << 20),
+        partitions: config.hv.partitions,
+        reserved: 0,
     };
     println!(
-        "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
-        config.hv.reserve_mib, hv.pool.base, hv.ap_trampoline.base, root.cmdline.base
+        "hvloader: reserved {} KiB at {:#x} ({} partitions), AP trampoline at {:#x}, cmdline at {:#x}",
+        reserve >> 10,
+        hv.pool.base,
+        config.hv.partitions,
+        hv.ap_trampoline.base,
+        root.cmdline.base
     );
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
