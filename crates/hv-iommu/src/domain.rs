@@ -150,6 +150,22 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.table.root()
     }
 
+    /// The levels of the domain's largest pages.
+    pub fn max_leaf(&self) -> (max_leaf: u64)
+        ensures
+            max_leaf == self.spec_max_leaf(),
+    {
+        self.table.max_leaf()
+    }
+
+    /// The bound on the addresses of the domain's tables and pages.
+    pub fn max_phys(&self) -> (max_phys: u64)
+        ensures
+            max_phys == self.spec_max_phys(),
+    {
+        self.table.max_phys()
+    }
+
     /// The root is a 4-KByte-aligned frame below `max_phys`.
     pub proof fn lemma_root(&self)
         requires
