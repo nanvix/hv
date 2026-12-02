@@ -360,4 +360,115 @@ pub proof fn lemma_caches_settle_inv(pre: State, post: State)
     assert(inv_tlbs(post));
 }
 
+/// Nothing having run settles: a state is its own quiescent view.
+pub proof fn lemma_runs_settle_refl(s: State, cpu: CpuId)
+    requires
+        inv(s),
+    ensures
+        runs_settle(s, s, cpu),
+{
+    assert forall|p: PartitionId|
+        #![trigger s.partitions[p]]
+        s.partitions.contains_key(p) implies vps_run(s.partitions[p], s.partitions[p]) by {
+        let part = s.partitions[p];
+        assert forall|i: VpIndex|
+            #![trigger part.vps[i]]
+            part.vps.contains_key(i) implies part.vps[i] == Vp {
+            run: part.vps[i].run,
+            regs: part.vps[i].regs,
+            activity: part.vps[i].activity,
+            events: part.vps[i].events,
+            ..part.vps[i]
+        } by {}
+    }
+}
+
+/// Settling caches is one way for the other CPUs to run, from the view of any CPU.
+pub proof fn lemma_caches_settle_runs(pre: State, post: State, cpu: CpuId)
+    requires
+        inv(pre),
+        caches_settle(pre, post),
+        pre.cpus.contains_key(cpu),
+    ensures
+        runs_settle(pre, post, cpu),
+{
+    lemma_caches_settle_inv(pre, post);
+    lemma_runs_settle_refl(pre, cpu);
+}
+
+/// Two stretches of the other CPUs running make one.
+pub proof fn lemma_runs_settle_trans(a: State, b: State, c: State, cpu: CpuId)
+    requires
+        runs_settle(a, b, cpu),
+        runs_settle(b, c, cpu),
+    ensures
+        runs_settle(a, c, cpu),
+{
+    assert forall|p: PartitionId|
+        #![trigger c.partitions[p]]
+        c.partitions.contains_key(p) implies vps_run(a.partitions[p], c.partitions[p]) by {
+        assert(b.partitions.contains_key(p));
+        lemma_vps_run_trans(a.partitions[p], b.partitions[p], c.partitions[p]);
+    }
+}
+
+/// What the other CPUs' running changes, their running can change back, so `runs_settle` is
+/// symmetric between states that satisfy the invariant.
+pub proof fn lemma_runs_settle_symm(a: State, b: State, cpu: CpuId)
+    requires
+        runs_settle(a, b, cpu),
+        inv(a),
+    ensures
+        runs_settle(b, a, cpu),
+{
+    assert forall|p: PartitionId|
+        #![trigger a.partitions[p]]
+        a.partitions.contains_key(p) implies vps_run(b.partitions[p], a.partitions[p]) by {
+        assert(b.partitions.contains_key(p));
+        lemma_vps_run_symm(a.partitions[p], b.partitions[p]);
+    }
+}
+
+proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
+    requires
+        vps_run(a, b),
+        vps_run(b, c),
+    ensures
+        vps_run(a, c),
+{
+    assert forall|i: VpIndex| #![trigger c.vps[i]] c.vps.contains_key(i) implies c.vps[i] == Vp {
+        run: c.vps[i].run,
+        regs: c.vps[i].regs,
+        activity: c.vps[i].activity,
+        events: c.vps[i].events,
+        ..a.vps[i]
+    } by {
+        assert(b.vps.contains_key(i));
+        assert(b.vps[i] == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        });
+    }
+}
+
+proof fn lemma_vps_run_symm(a: Partition, b: Partition)
+    requires
+        vps_run(a, b),
+    ensures
+        vps_run(b, a),
+{
+    assert forall|i: VpIndex| #![trigger a.vps[i]] a.vps.contains_key(i) implies a.vps[i] == Vp {
+        run: a.vps[i].run,
+        regs: a.vps[i].regs,
+        activity: a.vps[i].activity,
+        events: a.vps[i].events,
+        ..b.vps[i]
+    } by {
+        assert(b.vps.contains_key(i));
+    }
+}
+
 } // verus!
