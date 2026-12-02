@@ -17,6 +17,8 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
   interrupts. Signals, IPIs, and rescheduling work as they do with KVM.
+- A child can't keep a CPU from exiting, either: hv always intercepts #AC and #DB, whose delivery a child could
+  otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
@@ -31,13 +33,16 @@ stateDiagram-v2
     [*] --> Configuring: create
     Configuring --> Configuring: properties, memory, VPs, policies
     Configuring --> Finalized: finalize
-    Finalized --> Finalized: dispatch VPs, change mappings
-    Configuring --> [*]: delete
-    Finalized --> [*]: delete
+    Finalized --> Finalized: dispatch VPs, change mappings, delete VPs
+    Configuring --> [*]: delete, once it has no mappings and no VPs
+    Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
-Deleting a partition requires all its VPs to be idle. Its memory leaves through the [unmap protocol](memory.md), and
-its metadata pages go back to hv's pool. ABI v0 fixes which calls are valid in which state.
+A partition is deleted only once it's empty: `DeletePartition` fails as invalid while the partition still has a GPA
+mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and deletes
+its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back to hv's
+pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step is a
+bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
 
 ## The run loop
 
