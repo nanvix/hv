@@ -63,6 +63,19 @@ fn only_one_service_runs_at_a_time() {
 }
 
 #[test]
+fn a_refused_service_counts_as_pending_until_the_next_one_begins() {
+    let mailbox = Mailbox::new();
+    let service = mailbox.begin().unwrap();
+    assert!(!mailbox.has_pending());
+    assert!(mailbox.begin().is_none());
+    service.end();
+    assert!(mailbox.has_pending());
+    let service = mailbox.begin().unwrap();
+    assert!(!mailbox.has_pending());
+    service.end();
+}
+
+#[test]
 fn every_request_is_acked_after_its_kinds_are_taken() {
     const SENDERS: u16 = 4;
     const REQUESTS: usize = 2_000;
