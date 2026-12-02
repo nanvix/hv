@@ -117,6 +117,17 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.table.root()
     }
 
+    /// The root is a 4-KByte-aligned frame below `max_phys`.
+    pub proof fn lemma_root(&self)
+        requires
+            self.wf(),
+        ensures
+            self.spec_root() % 0x1000 == 0,
+            self.spec_root() < self.spec_max_phys(),
+    {
+        self.table.lemma_walk_wf(0);
+    }
+
     /// Maps the `pages` frames from frame `start` on, at least one, which it doesn't map yet,
     /// each to itself, with 1 GiB and 2 MiB pages where their alignment allows. If it runs out of
     /// frames for tables, it may have mapped some of them, and the domain is unusable.
