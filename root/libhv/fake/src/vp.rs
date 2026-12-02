@@ -24,6 +24,8 @@ pub(crate) struct Vp {
     pub(crate) run_page: RunPagePtr,
     /// What the VP's next runs do, first to last.
     pub(crate) runs: VecDeque<Run>,
+    /// The runs that entered the VP.
+    pub(crate) dispatches: u64,
     /// The registers that libhv set, by name.
     pub(crate) registers: BTreeMap<u32, u128>,
     /// The state that libhv set, by type.
@@ -35,6 +37,7 @@ impl Vp {
         Self {
             run_page,
             runs: VecDeque::new(),
+            dispatches: 0,
             registers: BTreeMap::new(),
             states: BTreeMap::new(),
         }

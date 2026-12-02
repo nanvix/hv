@@ -38,6 +38,10 @@ struct State {
     /// The VPs' run pages, by their `mmap` offsets.
     run_pages: BTreeMap<u64, vp::RunPagePtr>,
     mapped_run_pages: usize,
+    /// hv's log: every byte logged, by position.
+    log: Vec<u8>,
+    /// The position of the oldest byte that hv's ring keeps.
+    log_oldest: u64,
 }
 
 impl FakeHv {
@@ -57,6 +61,8 @@ impl FakeHv {
             next_partition: 1,
             run_pages: BTreeMap::new(),
             mapped_run_pages: 0,
+            log: Vec::new(),
+            log_oldest: 0,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -98,6 +104,16 @@ impl FakeHv {
     /// How many run pages are mapped.
     pub fn mapped_run_pages(&self) -> usize {
         self.state().mapped_run_pages
+    }
+
+    /// Appends `text` to hv's log.
+    pub fn log(&self, text: &str) {
+        self.state().log.extend_from_slice(text.as_bytes());
+    }
+
+    /// Makes hv's ring overwrite the log's oldest `bytes`.
+    pub fn overwrite_log(&self, bytes: u64) {
+        self.state().log_oldest += bytes;
     }
 
     /// A register of the VP's, as libhv last set it, or zero.
@@ -190,6 +206,7 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         return Err(io::ErrorKind::Interrupted.into());
     }
     let run = vp.runs.pop_front();
+    vp.dispatches += u64::from(run.is_some());
     drop(state);
     let run = run.ok_or(io::ErrorKind::Interrupted)?;
     // SAFETY: libhv references the run page only through `immediate_exit`'s atomic during the

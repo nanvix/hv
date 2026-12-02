@@ -3,6 +3,7 @@
 
 //! hv's calls that `HVCALL` makes, with their inputs and outputs in hv-abi's layouts.
 
+use hv_abi::diag::{HvStats, LogReadInput, PartitionStats, StatsInput, VpStats};
 use hv_abi::hypercall::CallCode;
 use hv_abi::partition::{GetPropertyInput, PropertyOutput, SetPropertyInput};
 use hvdrv_uapi as uapi;
@@ -26,6 +27,16 @@ unsafe impl Plain for GetPropertyInput {}
 unsafe impl Plain for SetPropertyInput {}
 // SAFETY: As above.
 unsafe impl Plain for PropertyOutput {}
+// SAFETY: As above.
+unsafe impl Plain for LogReadInput {}
+// SAFETY: As above.
+unsafe impl Plain for StatsInput {}
+// SAFETY: As above.
+unsafe impl Plain for HvStats {}
+// SAFETY: As above.
+unsafe impl Plain for PartitionStats {}
+// SAFETY: As above.
+unsafe impl Plain for VpStats {}
 
 /// The bytes of `value`.
 pub(crate) fn bytes<T: Plain>(value: &T) -> &[u8] {

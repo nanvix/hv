@@ -8,7 +8,8 @@ use std::io;
 use std::ptr;
 use std::slice;
 
-use libhv::hv_abi::hypercall::{CallCode, Status};
+use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
+use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::uapi;
 
@@ -108,6 +109,45 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 registers.push((name, value));
             }
             vp.registers.extend(registers);
+        }
+        CallCode::LOG_READ => {
+            let position = input.u64()?;
+            let end = state.log.len() as u64;
+            let start = position.clamp(state.log_oldest, end);
+            let length = (end - start).min(LOG_READ_MAX.into());
+            let lost = state.log_oldest.saturating_sub(position);
+            let header = [start + length, lost, length];
+            let (header_bytes, text) = output.split_at_mut(size_of::<LogReadHeader>());
+            for (field, value) in header_bytes.as_chunks_mut::<8>().0.iter_mut().zip(header) {
+                *field = value.to_le_bytes();
+            }
+            let (start, length) = (start as usize, length as usize);
+            text[..length].copy_from_slice(&state.log[start..start + length]);
+        }
+        CallCode::STATS => {
+            let (partition, vp, scope) = (input.u64()?, input.u32()?, StatsScope(input.u32()?));
+            let counters = match scope {
+                StatsScope::HV => vec![state.partitions.len() as u64, 0, 0, state.log.len() as u64],
+                StatsScope::PARTITION => {
+                    let partition = state.partition(partition)?;
+                    let mapped = partition.mappings.iter().map(|m| m.size / PAGE_SIZE as u64);
+                    vec![partition.vps.len() as u64, mapped.sum(), 0]
+                }
+                StatsScope::VP => {
+                    let dispatches = state.partition(partition)?.vp(vp)?.dispatches;
+                    vec![dispatches, dispatches, 0, 0]
+                }
+                _ => {
+                    return fail(
+                        status,
+                        io::ErrorKind::InvalidInput,
+                        Status::INVALID_PARAMETER,
+                    );
+                }
+            };
+            for (field, counter) in output.as_chunks_mut::<8>().0.iter_mut().zip(counters) {
+                *field = counter.to_le_bytes();
+            }
         }
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     }
