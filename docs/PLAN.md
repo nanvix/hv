@@ -116,8 +116,8 @@ What the requirements mean here:
 | Bare metal | A **dedicated Intel test machine**, not the development laptop (decided 2026-12-01); later an Intel server with serial / IPMI SOL. Diagnostics still cover machines without a serial port: GOP framebuffer, memory log ring, persistent logs |
 | CI | GitHub Actions hosted runners. Every PR: build, lint, Verus, unit tests, and the trust-report gate. Linux artifacts are built when `docker/`, `packaging/`, or `images/` change, and nightly. No self-hosted runner: QEMU/WHPX scenarios run locally through `cargo xtask qemu` |
 | Repo / license | GitHub `nanvix/hv` (public); **MIT**, held by "The Maintainers of Nanvix". Every source file with comment syntax starts with the Nanvix two-line copyright header (`CONTRIBUTING.md`). `hvdrv` (the Linux kernel module) is "Dual MIT/GPL" so it can use GPL-only kernel symbols |
-| Workflow | Small PRs (about 200 changed lines; the cap is enforced) that the owner reviews and merges with merge commits. Stacked PRs for dependent work stay drafts until the PR below them merges, and every ready PR gets an automated pre-review comment before the owner reviews it. Conventions are in `CONTRIBUTING.md` |
-| Branch protection | `main` requires the `lint`, `build`, and `test` checks; `verify`, `boot-smoke`, and `trust-report` join once their jobs are on `main`. No required reviews (the owner merges his own PRs); force pushes and deletion are blocked. Actions get a read-only default token, can't approve PRs, and must be pinned by SHA |
+| Workflow | Autonomous (decided on the evening of 2026-12-01): PRs of about 400 changed lines (600 at most), one logical change each. GitHub Copilot reviews every ready PR; the author fixes or answers every review thread, resolves it, and labels the PR `ready-to-merge`; the orchestrator's merge captain merges it with a merge commit once the checks pass and every conversation is resolved. Stacked PRs are drafts until they're at most 3 PRs above `main` with green CI, when the merge captain marks them ready. The owner decides design questions only. Conventions are in `CONTRIBUTING.md` |
+| Branch protection | `main` requires the `lint`, `build`, `test`, and `verify` checks and resolved conversations; `boot-smoke` and `trust-report` join once their jobs are on `main`. No required reviews; force pushes and deletion are blocked. Actions get a read-only default token, can't approve PRs, and must be pinned by SHA |
 | Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
 | Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
 | OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
@@ -175,6 +175,17 @@ What the requirements mean here:
 | Hypercall convention (2026-12-01) | TLFS style, with the TLFS exit-message and register layouts | An hv-specific convention and layouts | Still no Microsoft hypervisor ABI compatibility: call codes and semantics are hv's own |
 | `virt_hv` skeleton (2026-12-01) | Stays on `hv/virt-hv-spike` as a reference; `openvmm-virt-hv` lands it through reviewed PRs | Merging the spike into `hv/main` | |
 | Verus pipeline (2026-12-01) | Plain cargo, with `cargo verus verify` as the gate; per-crate rlimit metadata (default 10) | `cargo verus build` for every build; one global `--rlimit 60` | Recommended by `verus-toolchain-spike`; reversible |
+| PR workflow (2026-12-01, evening) | Copilot reviews every ready PR; the author resolves every thread and labels it `ready-to-merge`; the merge captain merges with merge commits; PRs of about 400 lines (600 at most); stacked drafts marked ready at most 3 PRs above `main` | The owner reviewing every PR, after an automated pre-review comment; 200-line PRs | Supersedes the morning's PR workflow, stacked-PR, pre-review, and size-cap entries. The owner decides design questions only; `main` requires resolved conversations |
+| Child MONITOR/MWAIT (2026-12-01) | Under nested VMX, hidden from the child's CPUID, and executing them raises #UD | | Nested VMX forces MONITOR and MWAIT exiting (#142) |
+| `libhv` toolchains (2026-12-01) | Rust 1.100.0 and OpenVMM's 1.97.1 (§7.3) | 1.100.0 only (the approved plan) | `virt_hv`, built with OpenVMM's toolchain, links it (#145) |
+| Root INIT/SIPI (2026-12-01) | hv-level signals on every platform: hv parks APs and emulates INIT and SIPI from the ICR intercept (§4.2) | The verified wait-for-SIPI state machine where the CPU offers that state, parked APs otherwise (the approved plan) | One path everywhere; nested VMX needs parked APs anyway |
+| hv-abi details (2026-12-01) | Verified code sees hv-abi through a dedicated `hv-abi-verus` crate, with its constants checked against hv-abi at compile time; TLFS status values; page-aligned input and output pages; one form (fast or memory) per call; hv picks the frames on withdraw; a root frame maps into a child at most once; atomic register get/set; `DispatchVp` reports its outcome in RDX | hv-abi's Verus spec inside `hv-spec` (§2.3) | All as `hv-abi-v0` recommended |
+| Frame ownership (2026-12-01) | A table of 2 bytes per frame up to max(4 GiB, the end of the memory map), `Reserved` above; free frames on a fixed-capacity stack; children's metadata only from root deposits | | As `frame-ownership` recommended |
+| hv-early details (2026-12-01) | Memory-unsafe intrinsics are `unsafe fn`; a `docs/TRUSTED.md` "hv wiring" category for unverified glue; `isa-debug-exit` only when CPUID reports a hypervisor, else a reset through port 0xcf9; test hooks as cargo features | | As `hv-early` recommended |
+| Hardware models (2026-12-01) | Lemmas public in spec-only crates; hv refuses to start unless VT-d supports read and write draining and needs no write-buffer flush (RWBF = 0); a conservative DEBUGCTL mask (LBR, BTF) with guest writes trapped; unmodeled VMX controls stay off until needed; VM re-entry by a narrow trusted assumption plus executable checks where hv changes guest state; VM-exit conditions and INIT/SIPI register state modeled during `root-vmx` | | As `spec-model` (hwspec) recommended |
+| Minor details (2026-12-01) | Boot: `BootInfo` carries the firmware's UEFI memory map unchanged, and verified hv code parses it; hv is a static higher-half executable at `0xffffffff80000000`; `hv.toml` defaults to `log = "info"`, `serial = "com1"`, and `reserve_mib = 256`, and unknown keys are errors; the entry identity map covers max(4 GiB, the end of RAM, the end of the framebuffer). hv-spec: pool frames record whose metadata they hold; one global EPT-generation counter; hypercalls fail as "invalid" exactly when their preconditions fail, and otherwise only for lack of memory | | All as recommended by the todos that raised them |
+| ACPI, xtask, and CI details (2026-12-01) | ACPI: the RSDP's Length is ignored, as ACPICA does; trailing partial entries are ignored, but entry lists must exactly cover their region; consumers check RMRR alignment; the FADT decodes only the fields hv uses; the fixture capture script stays in Python; fuzzing runs nightly in CI. xtask: a `[package.metadata.hv] target` marker; `fatfs` 0.3.6 for QEMU, and a pinned `fatfs` git revision before bare metal. CI: runs on `main` aren't cancelled; the runner is pinned to `ubuntu-26.04`; QEMU and OVMF come from Ubuntu, unpinned, with their versions printed | | All as recommended |
+| Trusted base listing (2026-12-01) | `docs/TRUSTED.md` gets a "Library specifications" category, and hardware-model entries by module path; the trust report also lists `#[verifier::external]` items and external type specifications. Real-hardware fixtures are committed only after scrubbing, and raw dumps stay local | | All as recommended |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -285,7 +296,9 @@ flowchart TB
      memory or move the IOMMU's registers around hv. If QEMU's q35 leaves them open, hv needs an explicit,
      documented dev-only override.
    - **VT-d comes up as early as possible**, on every DRHD (IOMMU unit), with a root identity domain that
-     excludes hv frames. If firmware already enabled VT-d for pre-boot DMA protection, hv takes it over.
+     excludes hv frames. If firmware already enabled VT-d for pre-boot DMA protection, hv takes it over. hv
+     refuses to start unless every DRHD supports read and write draining and needs no write-buffer flush
+     (RWBF = 0).
    - ATS, PRI, and PASID stay disabled. Invalidations use the queued interface, with wait descriptors that drain
      reads and writes.
    - hv only treats its own memory as DMA-protected after this step. It then builds its page tables and IDT,
@@ -306,13 +319,12 @@ flowchart TB
    The root starts its APs by writing INIT and SIPI to its ICR (the interrupt command register): the x2APIC ICR
    MSR (0x830), the only APIC register hv intercepts. hv acts on INIT and SIPI aimed at a root vCPU, drops them
    for threads that aren't root vCPUs (the parked SMT siblings, by default), and sends every other IPI as written.
-   - Where the CPU offers the wait-for-SIPI activity state (`IA32_VMX_MISC` bit 8), APs follow a **verified
-     INIT/SIPI state machine**. An INIT VM exit resets the vCPU to the architectural INIT state and sets the
-     wait-for-SIPI activity state; a SIPI VM exit sets real-mode CS:IP from the SIPI vector and makes the vCPU
-     active. The same path handles CPU hotplug re-INIT.
-   - Otherwise, and **always under nested VMX** (no wait-for-SIPI, and an INIT IPI to a CPU that runs L2 is
-     dropped, §7.5), hv parks APs inside hv and emulates INIT and SIPI from the intercepted ICR writes, re-INIT
-     for CPU hotplug included.
+   - INIT and SIPI are **hv-level signals on every platform** (decided 2026-12-01): hv parks APs inside hv and
+     emulates INIT and SIPI from the intercepted ICR writes, through a **verified INIT/SIPI state machine**. INIT
+     resets the vCPU to the architectural INIT state; SIPI sets real-mode CS:IP from the SIPI vector and makes
+     the vCPU active. The same path handles CPU hotplug re-INIT.
+   - hv never relies on the wait-for-SIPI activity state (`IA32_VMX_MISC` bit 8), which nested VMX lacks
+     anyway, along with the INIT IPIs that it drops for CPUs that run L2 (§7.5).
 
    A protocol checklist pins the Linux boot details: relocatable placement and alignment, `init_size`, address
    limits, `setup_data` for large e820 maps, and the entry register, GDT, paging, CR0/CR4/EFER, and IF state.
@@ -383,8 +395,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - HLT, MWAIT, and MONITOR exiting are forced on. hv resumes the root in the HLT activity state after a HLT exit,
     and hides MONITOR and MWAIT from the root's CPUID.
   - There's no WBINVD exiting, so hv can't intercept WBINVD there.
-- **Root triple fault:** hv panics. hv's panic path always resets the platform explicitly (port 0xcf9), or ends
-  QEMU through `isa-debug-exit`, because under QEMU/WHPX a triple fault of hv itself hangs the VM.
+- **Root triple fault:** hv panics. hv's panic path always resets the platform explicitly (port 0xcf9), or, when
+  CPUID reports a hypervisor, ends QEMU through `isa-debug-exit`, because under QEMU/WHPX a triple fault of hv
+  itself hangs the VM.
 
 ### 4.4 Children and the world switch (root-dispatched)
 - The VMM thread disables interrupts, then `hvdrv` issues `DispatchVp`. hv saves the root context, loads the
@@ -424,7 +437,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
 ### 4.5 Memory model
 - **Frame ownership table** covering all RAM. States: `Hv`, `Root`, `Shared(Root, P)`, `HvPool` (deposited by
-  the root), and `Reserved`/MMIO. This table is the core verified invariant.
+  the root), and `Reserved`/MMIO. This table is the core verified invariant. It takes 2 bytes per frame up to
+  max(4 GiB, the end of the memory map), and every frame above that is `Reserved`.
 - **Child RAM** is memory OpenVMM allocates in the root. `hvdrv` pins it (`pin_user_pages`, `FOLL_LONGTERM`), and
   `MapGpaPages` places it in the child's EPT. hv checks that every frame is root-owned RAM.
 - **No child-to-child sharing:** a `Shared` frame names exactly one child, so no frame is reachable by two children
@@ -442,6 +456,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
   Process teardown follows the same path.
 - **hv metadata** (EPT tables, VMCS, VP state) comes from a boot-time pool plus **pages the root deposits**.
+  Children's metadata comes only from deposits, and free frames sit on a fixed-capacity stack.
   - Deposits are accepted only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped and stay
     allocated until they are withdrawn.
   - On deposit, hv removes the pages from the root's EPT, invalidates the root context on all CPUs (lazy
@@ -453,7 +468,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - XSETBV, CR accesses, and policy-bound MSRs;
   - external interrupts, the preemption timer, and interrupt/NMI windows. Nested VMX has no preemption timer, so
     the root's own LAPIC timer bounds guest time there: any physical interrupt ends a dispatch (§4.4, §7.5);
-  - VMX instructions (inject #UD);
+  - VMX instructions (inject #UD), and, under nested VMX, MONITOR and MWAIT, which the child's CPUID hides
+    (inject #UD);
   - triple faults (reported to the VMM).
 - **Forwarded to the VMM in the per-VP run page:**
   - port I/O;
@@ -525,7 +541,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     differential-testing oracle for the verified walker).
   - Reference time needs the TSC frequency and a per-partition TSC offset.
 - **The `hv-abi` crate** is plain Rust: no dependencies, no Verus macros, `no_std`, and an MSRV at or below the
-  kernel's rustc (1.94.1).
+  kernel's rustc (1.94.1). Verified code sees it through the dedicated `hv-abi-verus` crate, whose constants are
+  checked against `hv-abi` at compile time (decided 2026-12-01).
   - It is shared by hvloader, hv, `libhv`, and `hvdrv`. `hvdrv` includes it with `#[path]`, because Kbuild can't
     use Cargo crates.
   - The **ABI semantics are specified in `hv-spec`** (an `abi` module), and the ABI is documented in
@@ -545,7 +562,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     memory, runs VPs, and handles signals and `need_resched`.
   - A udev rule creates the device node, plus an SELinux policy module if SELinux is enforcing.
   - Build rules are in §7.3. Contingency: build `hvdrv` in-tree as part of `kernel-hv`.
-- **`libhv`:** a safe Rust API over `/dev/hv`.
+- **`libhv`:** a safe Rust API over `/dev/hv`. It builds with Rust 1.100.0 and with OpenVMM's 1.97.1, because
+  `virt_hv` links it (decided 2026-12-01).
 - **`hvctl`:** the CLI (list, create, start, stop, pause, resume, destroy, console, log, stats).
   - It reads TOML manifests from `/etc/hv/partitions/`, and one systemd unit per partition
     (`hv-partition@.service`) supervises the OpenVMM processes.
@@ -768,7 +786,8 @@ the source of truth.
   `cargo install bindgen-cli --locked`. *2026-12-01:* the Azure Linux 4 repositories have them all, and the build
   image version-locks them (`docker/Dockerfile`).
 - **Additional rustup toolchains:** 1.100.0 (`x86_64-unknown-linux-gnu`) for `libhv`/`hvctl`/`hv-testvmm`, and
-  OpenVMM's 1.97.1 (§7.2).
+  OpenVMM's 1.97.1 (§7.2), which builds `virt_hv` and the `libhv` it links: `libhv` builds with both
+  (decided 2026-12-01).
 - **Outputs:** the `kernel-hv` / `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv` RPMs go into a
   local repo.
 - **`kernel-hv` packaging:** rebuild the Azure Linux 4 kernel source RPM with the config overlay. Either rename
@@ -1342,7 +1361,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     present;
   - MSR and I/O bitmaps: microcode loads blocked, S3/S4 refused, COM1 hidden (§4.7);
   - the x2APIC switch, its lock, and the ICR intercept, and the verified INIT/SIPI state machine with parked APs
-    where needed, re-INIT included (§4.2);
+    on every platform, re-INIT included (§4.2);
   - exit handlers for CPUID, MSR, CR, XSETBV, INVD/WBINVD, GETSEC, VMX instructions (#UD), VMCALL from root user
     mode (#UD), HLT under nested VMX (§4.3), and triple faults (an explicit platform reset).
 - **Done when:**
@@ -1726,6 +1745,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 6. The design questions that the M0 todos raised (the isolation theorems, root-device DMA, lock bits, SMT,
    `/dev/hv`, the root's APIC mode, the QEMU pin, the hypercall convention, and the PR workflow): decided on
    2026-12-01 (§2.1, §2.2).
+7. The design questions raised later that day (a child's MONITOR and MWAIT, `libhv`'s toolchains, the root's
+   INIT and SIPI, the hv-abi details, the frame table, the hv-early and hardware-model details, and the minor
+   ones), and the autonomous PR workflow: decided on 2026-12-01, all as recommended (§2.1, §2.2). From then on,
+   the owner decides design questions only.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -1768,9 +1791,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     (`spec-model`, `ept-manager`);
   - where the run page lives (`hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
-- **From the SMT and AP decisions:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
-  `smp-bringup`), and whether bare metal keeps the wait-for-SIPI path, since nested VMX needs parked APs anyway
-  (`root-vmx`).
+- **From the SMT decision:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
+  `smp-bringup`).
 - **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
   mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
   line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
