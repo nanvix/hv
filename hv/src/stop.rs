@@ -47,6 +47,11 @@ pub fn done() -> ! {
     halt()
 }
 
+/// Whether hv is stopping after a fatal error, whose report has started.
+pub fn stopping() -> bool {
+    STOPPING.load(Ordering::Relaxed)
+}
+
 /// Ends a test run with `code`, if hv runs under a hypervisor.
 fn debug_exit(code: u8) {
     if cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0 {
