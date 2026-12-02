@@ -184,9 +184,9 @@ pub open spec fn injection(c: Seq<u8>) -> Option<Option<nat>> {
     }
 }
 
-/// Control page `c` requests each window with 0 or 1.
+/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15.
 pub open spec fn windows_wf(c: Seq<u8>) -> bool {
-    c[265] <= 1 && c[266] <= 1
+    c[265] <= 1 && c[266] <= 1 && c[267] <= 15
 }
 
 /// The VP that a fast VP call names: the partition in RDX, and the VP index in R8.
@@ -194,11 +194,43 @@ pub open spec fn fast_vp(i: Inputs) -> VpRef {
     VpRef { partition: i.rdx, index: i.r8 }
 }
 
-/// The dirty registers of VP `v`'s register page: none if `v` doesn't exist, and so has no run
-/// page.
+/// The dirty registers of VP `v`'s register page, as the calls that read registers see them:
+/// none if `v` doesn't exist, and so has no run page.
 pub open spec fn vp_dirty(s: State, i: Inputs, v: VpRef) -> Regs {
     if s.has_vp(v) {
         dirty(i.registers)
+    } else {
+        Map::empty()
+    }
+}
+
+/// Interrupt state `value` without an STI or MOV SS shadow: with bit 0
+/// (`interrupt_state::INTERRUPT_SHADOW`) clear.
+pub open spec fn without_shadow(value: int) -> int {
+    value - value % 2
+}
+
+/// The registers that a call that sets VP `v`'s state takes from its register page `p`: the
+/// dirty fields, and with a dirty RIP the interrupt state without a shadow, since the VMM sets
+/// RIP when it completes the instruction that exited.
+pub open spec fn taken(p: Seq<u8>, v: Vp) -> Regs {
+    let state = reg(name::INTERRUPT_STATE);
+    let old = if v.regs.contains_key(state) {
+        v.regs[state]
+    } else {
+        0
+    };
+    if dirty(p).contains_key(reg(name::RIP)) {
+        dirty(p).insert(state, without_shadow(old))
+    } else {
+        dirty(p)
+    }
+}
+
+/// `taken` for VP `v`: none if `v` doesn't exist.
+pub open spec fn vp_taken(s: State, i: Inputs, v: VpRef) -> Regs {
+    if s.has_vp(v) {
+        taken(i.registers, s.vp(v))
     } else {
         Map::empty()
     }
@@ -212,7 +244,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     } else {
         match injection(i.control) {
             Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
-                simple(Call::DispatchVp { vp: v, dirty: dirty(i.registers), event })
+                simple(Call::DispatchVp { vp: v, dirty: taken(i.registers, s.vp(v)), event })
             } else {
                 invalid(i)
             },
@@ -255,7 +287,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
             s.vp(v).activity
         };
         simple(
-            Call::SetVpState { vp: v, regs: vp_dirty(s, i, v).union_prefer_right(regs), activity },
+            Call::SetVpState { vp: v, regs: vp_taken(s, i, v).union_prefer_right(regs), activity },
         )
     }
 }
@@ -266,7 +298,6 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     let v = header_vp(p);
     let kind = le_u32(p, 12);
     let pages = le_u32(p, 16) as nat;
-    let dirty = vp_dirty(s, i, v);
     if le_u32(p, 20) != 0 || pages > VP_STATE_MAX_PAGES || (kind != state_type::XSAVE.0 && kind
         != state_type::APIC.0) {
         invalid(i)
@@ -280,13 +311,13 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     } else if s.has_vp(v) && !dirty_wf(i.registers) {
         invalid(i)
     } else if code(i.rcx) == value(GET_VP_STATE) {
-        simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty })
+        simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty: vp_dirty(s, i, v) })
     } else {
         match xsave_regs(s.vp(v), i.state) {
             Some(regs) => simple(
                 Call::SetVpState {
                     vp: v,
-                    regs: dirty.union_prefer_right(regs),
+                    regs: vp_taken(s, i, v).union_prefer_right(regs),
                     activity: s.vp(v).activity,
                 },
             ),
@@ -338,6 +369,8 @@ const _: () = {
     assert!(offset_of!(ControlPage, injection) == 256);
     assert!(offset_of!(ControlPage, interrupt_window) == 265);
     assert!(offset_of!(ControlPage, nmi_window) == 266);
+    assert!(offset_of!(ControlPage, interrupt_priority) == 267);
+    assert!(hv_abi_verus::register::InterruptState::INTERRUPT_SHADOW == 1);
     assert!(offset_of!(RegisterPage, dirty) == 4 && offset_of!(RegisterPage, gp) == 8);
     assert!(offset_of!(RegisterPage, rip) == 136 && offset_of!(RegisterPage, rflags) == 144);
     assert!(offset_of!(RegisterPage, xmm) == 160 && offset_of!(RegisterPage, segments) == 256);
