@@ -2,7 +2,8 @@
 
 Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-hardening` entries in §9.4.
 
-A child partition is an address space (its EPT), a set of VPs, and per-partition policies such as CPUID and MSRs.
+A child partition is an address space (its EPT), a set of VPs, and its policies: a CPUID policy for each VP and an
+MSR policy for the partition.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model

@@ -2,7 +2,7 @@
 
 Plan: §4.6, with details from the `guest-pt-walker`, `openvmm-virt-hv`, and `vlapic-hv` entries in §9.4.
 
-hv handles the exits it can resolve from its own state and the partition's policy. Everything that involves a
+hv handles the exits it can resolve from its own state and the VMM's policies. Everything that involves a
 device goes to the child's VMM through the per-VP **run page**.
 
 ## Exit routing
@@ -10,7 +10,7 @@ device goes to the child's VMM through the per-VP **run page**.
 ```mermaid
 flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
-    K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the partition's policy"]
+    K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the VMM's policies"]
     K -- "VMX instruction" --> UD["hv injects an invalid-opcode fault"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
@@ -70,8 +70,8 @@ sequenceDiagram
     H->>C: VM entry after the instruction
 ```
 
-The same walker serves the `TranslateGva` hypercall. The VMM doesn't need that call to emulate: like OpenVMM's KVM
-and MSHV backends, it walks the child's page tables itself, starting from the GVA and GPA in the exit message. So
+The same walker serves the `TranslateGva` hypercall. The VMM doesn't need that call to emulate: like OpenVMM's MSHV
+and WHP backends, it walks the child's page tables itself, starting from the GVA and GPA in the exit message. So
 `TranslateGva` serves the debugger, and differential tests of hv's walker against the VMM's.
 
 ## Child interrupts, stage A
@@ -165,13 +165,14 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers need another path there.
-- **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT goes to its VMM, as everywhere else. hv leaves
-  MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them anyway, as
-  for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
+- **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT exits anyway, so forcing HLT exiting changes
+  nothing for children. hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a
+  child executes them anyway, as for VMX instructions. The root's side is on the
+  [root partition](root-partition.md#intercepts) page.
 - **No APICv or posted interrupts,** so stage B relies on its verified fallback.
-- **INITs sent to a CPU that runs a partition are dropped.** Only the root's AP start is affected
-  ([boot](boot.md#ap-start-the-initsipi-state-machine)): a child's INIT and SIPI are APIC work, done by its VMM in
-  stage A and by hv's vLAPIC in stage B.
+- **INITs sent to a CPU that runs a partition are dropped.** hv doesn't need them: INIT and SIPI for the root's
+  CPUs are hv's own signals on every platform ([boot](boot.md#ap-start-the-initsipi-state-machine)), and a child's
+  INIT and SIPI are APIC work, done by its VMM in stage A and by hv's vLAPIC in stage B.
 
 ## Design rationale
 
