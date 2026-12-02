@@ -16,11 +16,13 @@ mod acpi;
 mod boot;
 mod cases;
 mod catch;
+mod chain;
 mod cmdline;
 mod console;
 mod exit;
 mod harness;
 mod idt;
+mod time;
 mod x86;
 
 use core::panic::PanicInfo;
@@ -49,6 +51,10 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         boot::image_base(),
         options.env
     );
+    if options.chain && boot.protocol == boot::Protocol::Pvh {
+        println!("payloads: {}", chain::boot(&boot));
+        exit::exit(false)
+    }
     let passed = harness::run(options.env, &boot, cases::ALL);
     println!("payloads: {}", if passed { "passed" } else { "failed" });
     exit::exit(passed)

@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 use core::ptr::NonNull;
-use core::slice;
+use core::{mem, slice};
 
 use hv_abi::boot::{PAGE_SIZE, PhysRange};
 use uefi::boot::{self, AllocateType, MemoryType};
@@ -60,8 +60,8 @@ impl Drop for Pages {
     }
 }
 
-/// The pages that hvloader allocates for hv. They're freed on drop, so a failure that returns to
-/// the firmware leaves none of them allocated.
+/// The pages that hvloader allocates for hv. Unless the hand-over completes, they're freed on drop,
+/// so a failure that returns to the firmware leaves none of them allocated.
 #[derive(Default)]
 pub struct Handover(Vec<Pages>);
 
@@ -71,6 +71,12 @@ impl Handover {
         let range = pages.range();
         self.0.push(pages);
         range
+    }
+
+    /// Leaves every page allocated, for hv, which owns them from now on. It frees its own list
+    /// through boot services, so it runs before ExitBootServices.
+    pub fn complete(self) {
+        self.0.into_iter().for_each(mem::forget);
     }
 }
 
