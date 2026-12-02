@@ -70,8 +70,14 @@ fn reads_real_kernels() {
 
 #[test]
 fn rejects_a_real_header_in_a_truncated_image() {
-    assert_eq!(header::parse(&image(AZL4, 0x5000)), Err(Error::Size));
-    assert_eq!(header::parse(&image(AZL4, 0x4fff)), Err(Error::Truncated));
-    assert_eq!(header::parse(&image(AZL4, 0x263)), Err(Error::Truncated));
-    assert_eq!(header::parse(&image(AZL4, 0x100)), Err(Error::Truncated));
+    // The Azure Linux 4 kernel's code: 0x5000 bytes of setup, then `syssize` paragraphs.
+    let code_end = 0x5000 + 16_372_224;
+    assert!(header::parse(&image(AZL4, code_end)).is_ok());
+    for len in [code_end - 1, 0x5000, 0x4fff, 0x263, 0x100] {
+        assert_eq!(
+            header::parse(&image(AZL4, len)),
+            Err(Error::Truncated),
+            "{len:#x}"
+        );
+    }
 }

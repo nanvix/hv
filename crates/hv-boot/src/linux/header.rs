@@ -85,7 +85,8 @@ pub const HDRS: u32 = 0x5372_6448;
 /// Why hv rejects a kernel image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The image ends inside its setup header or its setup code.
+    /// The image ends inside its setup header, its setup code, or the protected-mode code that
+    /// `syssize` declares.
     Truncated,
     /// The image isn't a bzImage: its boot flag, jump, or magic is wrong, or it doesn't load high.
     NotBzImage,
@@ -107,9 +108,8 @@ pub struct SetupHeader {
     /// Where the protected-mode code starts in the image: after the boot sector and
     /// `setup_sects` sectors of setup code.
     pub code_offset: u64,
-    /// The length of the protected-mode code, which hv copies to the kernel's load address: the
-    /// rest of the image, or `syssize` paragraphs if that's less (a signature may follow the
-    /// code).
+    /// The length of the protected-mode code, which hv copies to the kernel's load address:
+    /// `syssize` 16-byte paragraphs, which the image holds. A signature may follow them.
     pub code_size: u64,
     /// The end of the setup header in the image: `0x202` plus the jump's offset. The boot
     /// parameters take the header's bytes from [`SETUP_SECTS`] up to here.
@@ -122,7 +122,9 @@ pub struct SetupHeader {
     pub kernel_alignment: u64,
     /// The lowest address the kernel runs at; it moves itself there if it's loaded lower.
     pub pref_address: u64,
-    /// The memory from the load address that the kernel uses before it reads its memory map.
+    /// The memory that the kernel uses before it reads its memory map, from where it runs: its
+    /// load address rounded up to `kernel_alignment`, or `pref_address` if that's higher. hv
+    /// loads it aligned and at or above `pref_address`, so that's the load address.
     pub init_size: u64,
     /// The longest command line the kernel takes, without its NUL.
     pub cmdline_size: u64,
@@ -176,16 +178,13 @@ pub fn parse(image: &[u8]) -> (r: Result<SetupHeader, Error>)
     if !valid_alignment(kernel_alignment) {
         return Err(Error::Alignment);
     }
-    let paragraphs = read_u32(image, SYSSIZE) as u64 * 16;
-    let rest = image.len() as u64 - code_offset;
-    let code_size = if paragraphs < rest {
-        paragraphs
-    } else {
-        rest
-    };
+    let code_size = read_u32(image, SYSSIZE) as u64 * 16;
     let init_size = read_u32(image, INIT_SIZE) as u64;
     if code_size == 0 || code_size > init_size {
         return Err(Error::Size);
+    }
+    if code_size > image.len() as u64 - code_offset {
+        return Err(Error::Truncated);
     }
     Ok(
         SetupHeader {
