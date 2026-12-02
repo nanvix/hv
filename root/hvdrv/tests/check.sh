@@ -51,4 +51,8 @@ if grep -Eq 'BUG|Oops|WARNING|Call Trace' <<<"$log"; then
     echo "hvdrv test: the kernel logged a problem"
     exit 1
 fi
+if dmesg --level=emerg,alert,crit,err | grep -q 'hvdrv: '; then
+    echo "hvdrv test: hvdrv logged an error"
+    exit 1
+fi
 echo "hvdrv test: PASS"

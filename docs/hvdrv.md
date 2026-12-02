@@ -172,7 +172,7 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
   test build, runs the user-space test, checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
-  open file keeps the module loaded, fails on any kernel warning, and loads the installed hvdrv again.
+  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 

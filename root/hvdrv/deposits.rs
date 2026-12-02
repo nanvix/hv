@@ -145,7 +145,7 @@ impl Pool {
             }
             match result.status() {
                 Status::SUCCESS => {}
-                Status::NO_RESOURCES | Status::INSUFFICIENT_MEMORY => break,
+                Status::NO_RESOURCES => break,
                 status => {
                     pr_err!("can't withdraw memory: status {:#x}\n", status.0);
                     break;
