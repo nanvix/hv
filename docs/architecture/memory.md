@@ -33,6 +33,73 @@ flowchart LR
 - **A child** sees the guest-physical layout its VMM chose, backed by root RAM.
 - **Devices** are in the root's VT-d identity domain. Children have no device domains until device assignment.
 
+## hv's page tables
+
+hv builds its own 4-level tables at boot with `hv_paging::hv::build`, from a layout that it derives from the
+validated BootInfo and the linker's symbols:
+
+| Part | Where | Mapping |
+|---|---|---|
+| Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
+| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB for the pool, UC for MMIO |
+| Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
+
+Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
+direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
+go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
+and entry 3 UC. The AP start-up pages aren't executable in hv's tables: only the APs' start-up tables run them.
+
+hv builds the tables from the boot pool once it has validated BootInfo, and moves each processor onto them, the
+bootstrap processor first and every AP on its way in. A processor sets IA32_PAT and EFER.NXE, which the entries
+assume, loads CR3, then sets CR0.WP and, where the processor has them, CR4.SMEP and CR4.SMAP, and enables
+global pages last, so that no translation of the entry tables survives the switch. Until the switch, hv reaches
+physical memory through the entry tables' identity map; after it, through the direct map.
+
+What's verified:
+- `check` accepts exactly the layouts that `build` can map, and that keep W^X across aliases:
+  - aligned segments in one half of the canonical addresses, outside the direct map, that don't overlap, with
+    frames below MAXPHYADDR;
+  - sorted, disjoint ranges below MAXPHYADDR and the direct map's end;
+  - no frame of an executable segment that another segment or the direct map maps writable.
+
+  hv isn't verified, so `build` checks its layout itself.
+- `build` returns tables whose view maps exactly the layout (`hv::spec::maps`), in frames that a verified
+  allocator hands out from an arena that hv sets aside at boot (`hv::frames_needed` sizes it; tested).
+- For any physical memory that holds the tables, hv-hwspec's walk of them, in 4-level paging with NXE, finds
+  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So:
+  - every translation is supervisor-only, none is both writable and executable, and only hv's code is
+    executable (`lemma_protections`);
+  - no frame is executable at one address and writable at another (`lemma_no_writable_alias`).
+- The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
+  pointers ([trusted base](../TRUSTED.md)).
+
+## The root's EPT
+
+The root's EPT is an identity map, built at boot with `hv_ept::root::build` from runs of frames: every frame
+that the root may reach, each run with the EPT memory type that the host's physical-type map gives it. Each
+frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
+root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
+use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
+
+What's verified: `check` accepts exactly the runs that `build` can map (aligned, sorted, disjoint, below
+MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and `build` returns tables whose view maps
+exactly the runs' frames onto themselves (`hv_ept::root::spec::identity`). Through hv-hwspec's EPT walk,
+hardware translates as the view says (`hv_paging::ept::proofs::lemma_walk`).
+
+`hv_ept::root::RootEpt` keeps the tables as deposits and withdrawals change them. A deposit hides a frame:
+`hide` splits the large page around it down to 4 KiB, with tables from hv's own memory, never the pool, and
+unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: `reveal`
+maps the page back into its slot, so it needs no memory and can't fail. Both keep `RootEpt`'s invariant: a
+hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
+keeps its slot. Neither invalidates what processors cache; their callers do.
+
+The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
+variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
+undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped: only the large pages
+that cross a run's ends are split, with tables from hv's own memory, and the leaves in between are rewritten. If
+hv runs out of memory, no type changes. Hidden frames keep their slots and take the new type when they come back.
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
@@ -206,13 +273,16 @@ sequenceDiagram
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
-  hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
-  the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The
-  capacity bounds every pool page, free or in use: a deposit beyond it fails with `INSUFFICIENT_MEMORY`. A
-  call that needs metadata when no page is free fails the same way, without effect; a rep call keeps the reps it
-  completed. The root deposits more and retries, a rep call from the rep that failed, which works while the pool is
-  below its capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting
-  a partition.
+  hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
+  page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
+  metadata when no page is free fails the same way, without effect; a rep call keeps the reps it completed. The
+  root deposits more and retries, a rep call from the rep that failed, which works while the pool is below its
+  capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
+  partition.
+- The capacity is `hv.toml`'s `deposit_mib`, which BootInfo carries as the deposit limit, up to the root's RAM, or
+  a 64th of the root's RAM by default. hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv
+  refuses to start if the free list, 8 bytes per page of capacity, doesn't fit in what is left of the boot-time
+  pool.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
@@ -236,6 +306,10 @@ sequenceDiagram
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
+- Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
+  between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
+  guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
+  `smp-bringup`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).

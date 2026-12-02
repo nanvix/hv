@@ -1,0 +1,21 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots, and once its x2APIC is in x2APIC mode, writes the x2APIC ID register, which raises #GP,
+# through the WRMSR that survives #GP (its test-gp hook): the #GP handler resumes after the write,
+# which reports the refusal, and a write that the processor takes reports that. hv then boots on and
+# stops with the success status (docs/architecture/boot.md, "hv's first steps").
+timeout-secs = 120
+debug-exit = 0x10
+hv-features = ["test-gp"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: BootInfo v",
+    "hv: try_write: x2APIC ID refused: true, IA32_SYSENTER_CS taken: true",
+]

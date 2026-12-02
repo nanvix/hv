@@ -23,7 +23,7 @@ mod tests;
 verus! {
 
 /// `size_of::<BootInfo>()`.
-pub const BOOT_INFO_SIZE: u32 = 264;
+pub const BOOT_INFO_SIZE: u32 = 272;
 
 /// Where low memory ends: an AP starts in real mode, so its trampoline lies below 1 MiB.
 pub const LOW_MEMORY_END: u64 = 0x10_0000;

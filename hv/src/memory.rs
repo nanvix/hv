@@ -1,0 +1,92 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's boot memory: the heap, which hands out the boot pool that hvloader reserved for hv, and
+//! the addresses through which hv reaches physical memory.
+//!
+//! The heap never frees: hv allocates its long-lived structures at boot, such as the frame table
+//! and the IOMMU's units, and keeps them for good. A ticket lock lets every CPU allocate. hv's own
+//! page tables keep the pool at its identity addresses, so the heap's blocks and the frames taken
+//! from the pool are valid at their physical addresses for good.
+
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use hv_abi::boot::PAGE_SIZE;
+use hv_boot::bump::Bump;
+use hv_boot::info::Frames;
+use hv_paging::hv::DIRECT_BASE;
+use hv_smp::lock::{TicketLock, Unconstrained};
+
+/// The allocator over the boot pool; `None` until [`init`] hands it the pool.
+static POOL: TicketLock<Option<Bump>, Unconstrained> = TicketLock::new(None);
+
+/// What [`virt`] adds to a physical address: 0 while hv runs on the entry page tables, and the
+/// direct map's base once it runs on its own ([`use_direct_map`]).
+static OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// hv's heap, over [`POOL`].
+struct Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// Hands the boot pool, the frames `pool` that validation located, to the heap.
+pub fn init(pool: Frames) {
+    let mut guard = POOL.lock();
+    *guard.get_mut() = Some(Bump::new(pool.start * PAGE_SIZE, pool.end * PAGE_SIZE));
+    guard.unlock();
+}
+
+/// Takes `pages` contiguous frames from the boot pool for good, and returns the first one's
+/// physical address, or `None` if the pool can't spare them. The frames hold whatever hvloader
+/// left there.
+pub fn alloc_frames(pages: u64) -> Option<u64> {
+    take(pages.checked_mul(PAGE_SIZE)?, PAGE_SIZE)
+}
+
+/// The bytes of the boot pool that hv hasn't taken yet, before any alignment.
+pub fn available() -> u64 {
+    let guard = POOL.lock();
+    let left = guard.get().as_ref().map_or(0, Bump::left);
+    guard.unlock();
+    left
+}
+
+/// The address through which hv reaches the physical address `phys` of RAM: its identity address
+/// on the entry page tables, whose identity map covers RAM, and its address in the direct map on
+/// hv's own.
+pub fn virt(phys: u64) -> *mut u8 {
+    phys.wrapping_add(OFFSET.load(Ordering::Relaxed)) as *mut u8
+}
+
+/// Makes [`virt`] use hv's direct map: the CPU that calls it runs on hv's page tables.
+pub fn use_direct_map() {
+    OFFSET.store(DIRECT_BASE, Ordering::Relaxed);
+}
+
+/// Takes `size` bytes at a multiple of `align` from the boot pool, and returns their physical
+/// address.
+fn take(size: u64, align: u64) -> Option<u64> {
+    let mut guard = POOL.lock();
+    let start = guard
+        .get_mut()
+        .as_mut()
+        .and_then(|pool| pool.alloc(size, align));
+    guard.unlock();
+    start
+}
+
+// SAFETY: `alloc` hands out each byte of the boot pool at most once, at a multiple of the
+// requested alignment, and the pool is memory that only hv uses, mapped at its identity addresses
+// on the entry page tables and on hv's own. Allocations live for good, so `dealloc` has nothing to
+// do.
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        take(layout.size() as u64, layout.align() as u64)
+            .map_or(ptr::null_mut(), |start| start as *mut u8)
+    }
+
+    unsafe fn dealloc(&self, _block: *mut u8, _layout: Layout) {}
+}

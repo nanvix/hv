@@ -11,20 +11,30 @@ publish.workspace = true
 [dependencies]
 hv-abi = { path = "../crates/hv-abi" }
 hv-acpi = { path = "../crates/hv-acpi" }
+hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
+hv-iommu = { path = "../crates/hv-iommu" }
+hv-mm = { path = "../crates/hv-mm" }
+hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
 hv-smp = { path = "../crates/hv-smp" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
+hv-vp = { path = "../crates/hv-vp" }
 
 [[bin]]
 name = "hv"
 test = false
 bench = false
 
-# Test hooks for the scenarios (tests/scenarios/): with test-vmx, every CPU runs a trivial guest once
-# it's in VMX operation.
+# Test hooks for the scenarios (tests/scenarios/): with test-ud or test-pf, once it has logged its
+# boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
+# test-vmx, every CPU runs a trivial guest once it's in VMX operation.
 [features]
+test-gp = []
+test-ud = []
+test-pf = []
 test-vmx = []
 
 # `cargo xtask build` builds this package for this target only.

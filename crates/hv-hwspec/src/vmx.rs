@@ -15,9 +15,14 @@
 //! and hv keeps them off until they're modeled. Guest state that guest software can set, such
 //! as CR3 or IA32_EFER, is checked as the hardware checks it, so that a VMCS saved by a VM exit
 //! can pass.
+//!
+//! `exits` models which instructions cause VM exits in VMX non-root operation (Chapter 28), and
+//! `exit_info` what a VM exit reports about its cause (§27.9, §30.2).
 
 pub mod caps;
 pub mod controls;
 pub mod entry;
+pub mod exit_info;
+pub mod exits;
 pub mod guest;
 pub mod host;

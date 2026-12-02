@@ -4,15 +4,18 @@
 //! NMIs. An NMI is the kick that makes a CPU serve its mailbox (docs/architecture/root-partition.md),
 //! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2).
 //!
-//! NMIs merge and carry no vector, so an NMI may find no request to serve: a kick that a sender
-//! repeated, or an NMI from the platform. hv ignores those until it runs the root, which will get
-//! them instead. The handler must never fault: the fault's `iretq` would unblock NMIs, and a
-//! nested NMI would reuse the same stack. hv's exception handlers stop hv instead of returning, so
-//! a fault in the handler can't get that far.
+//! The CPU's kick flag says whether a kick explains an NMI (`smp::nmi`). An NMI that no kick
+//! explains comes from the platform or the root. hv drops those until it runs the root, which
+//! will get them instead; a parked CPU drops them for good, as a processor in the wait-for-SIPI
+//! state does. The handler must never fault: the fault's `iretq` would unblock NMIs, and a nested
+//! NMI would reuse the same stack. hv's exception handlers stop hv instead of returning, except
+//! at the instructions of the fixup table, which the handler doesn't run, so a fault in the
+//! handler can't get that far.
 
 use core::arch::global_asm;
+use core::sync::atomic::Ordering;
 
-use crate::smp;
+use crate::{percpu, smp};
 
 global_asm!(
     ".global hv_nmi_entry",
@@ -33,5 +36,11 @@ global_asm!(
 );
 
 extern "C" fn handle() {
-    smp::serve();
+    let cpu = percpu::current();
+    // The handler may have interrupted a record that holds the log's lock: what it logs skips the
+    // lock while the flag is set.
+    cpu.in_nmi.store(true, Ordering::Relaxed);
+    // An NMI that no kick explains is dropped for now: root-vmx will pass the root's on to it.
+    let _kicked = smp::nmi();
+    cpu.in_nmi.store(false, Ordering::Relaxed);
 }

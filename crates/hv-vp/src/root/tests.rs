@@ -1,0 +1,395 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::vec::Vec;
+
+use hv_partition::root::cpuid::{self, Regs};
+use hv_partition::root::io::{self, Pm1};
+use hv_partition::root::msr;
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
+use hv_virt::event::{Injection, Interruptibility, Plan};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::guest::{Activity, Owned, Reg, Segment};
+
+use super::{Next, Platform, Policy, handle};
+
+/// A control block that only records the guest state.
+struct Block {
+    regs: Vec<(Reg, u64)>,
+    activity: Activity,
+    blocking: (bool, bool),
+}
+
+impl ControlBlock for Block {
+    type Filter = ();
+
+    fn reg(&self, r: Reg) -> u64 {
+        self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
+    }
+
+    fn set_reg(&mut self, r: Reg, v: u64) {
+        self.regs.retain(|e| e.0 != r);
+        self.regs.push((r, v));
+    }
+
+    fn activity(&self) -> Activity {
+        self.activity
+    }
+
+    fn set_activity(&mut self, a: Activity) {
+        self.activity = a;
+    }
+
+    fn interruptibility(&self) -> Interruptibility {
+        let (shadow, nmi_blocked) = self.blocking;
+        Interruptibility {
+            interrupt_flag: self.reg(Reg::Rflags) & 0x200 != 0,
+            shadow,
+            nmi_blocked,
+        }
+    }
+
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+        self.blocking = (shadow, nmi_blocked);
+    }
+
+    fn set_plan(&mut self, _: Plan) {}
+
+    fn set_intercepts(&mut self, _: Intercepts) {}
+
+    fn set_filter(&mut self, _: &()) {}
+
+    fn set_cr_ownership(&mut self, _: Owned, _: Owned) {}
+
+    fn set_timer(&mut self, _: Option<u64>) {}
+
+    fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
+}
+
+/// A CPU that answers CPUID with all ones and records what hv does on the root's behalf.
+#[derive(Default)]
+struct Cpu {
+    refuse_msrs: bool,
+    input: u32,
+    log: Vec<&'static str>,
+    out: Vec<(u16, u32, u32)>,
+    xcr0: Option<u64>,
+}
+
+impl Platform for Cpu {
+    fn cpuid(&mut self, _: u32, _: u32) -> Regs {
+        self.log.push("cpuid");
+        Regs {
+            eax: !0,
+            ebx: !0,
+            ecx: !0,
+            edx: !0,
+        }
+    }
+
+    fn write_msr(&mut self, _: u32, _: u64) -> bool {
+        self.log.push("wrmsr");
+        !self.refuse_msrs
+    }
+
+    fn xsetbv(&mut self, value: u64) {
+        self.xcr0 = Some(value);
+    }
+
+    fn wbinvd(&mut self) {
+        self.log.push("wbinvd");
+    }
+
+    fn port_in(&mut self, _: u16, _: u32) -> u32 {
+        self.input
+    }
+
+    fn port_out(&mut self, port: u16, size: u32, value: u32) {
+        self.out.push((port, size, value));
+    }
+}
+
+const GP: Next = Next::Enter {
+    raise: Some(Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    }),
+};
+
+const UD: Next = Next::Enter {
+    raise: Some(Injection::Exception {
+        vector: 6,
+        error_code: None,
+    }),
+};
+
+const ENTER: Next = Next::Enter { raise: None };
+
+const RIP: u64 = 0xffff_ffff_8100_0000;
+
+/// A root VP in 64-bit mode, in an STI shadow.
+fn root() -> Block {
+    let mut block = Block {
+        regs: Vec::new(),
+        activity: Activity::Active,
+        blocking: (true, false),
+    };
+    for (r, v) in [
+        (Reg::Rip, RIP),
+        (Reg::Rflags, 0x246),
+        (Reg::Cr4, 0x0034_06f0),
+        (Reg::Efer, 0xd01),
+        (Reg::Attributes(Segment::Cs), 0xa09b),
+    ] {
+        block.set_reg(r, v);
+    }
+    block
+}
+
+fn policy() -> Policy {
+    let config = cpuid::Config {
+        hide_monitor: false,
+        rdtscp: true,
+        invpcid: true,
+        xsaves: true,
+        user_wait: true,
+        topology: [0; 6],
+    };
+    let env = msr::Env {
+        feature_control: 0x5,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0x85_1889,
+        apic_base: 0xfee0_0d00,
+        xss: Some(0x1800),
+    };
+    let io = io::Config {
+        com1: true,
+        pm1a: Some(Pm1 {
+            port: 0x604,
+            len: 2,
+        }),
+        pm1b: None,
+        s5: Some((0, 0)),
+    };
+    let mut discovery = [Regs {
+        eax: 0,
+        ebx: 0,
+        ecx: 0,
+        edx: 0,
+    }; 6];
+    discovery[0] = Regs {
+        eax: 0x4000_0005,
+        ebx: 0x766e_614e,
+        ecx: 0x6820_7869,
+        edx: 0x76,
+    };
+    Policy {
+        cpuid: config,
+        msr: env,
+        io,
+        xcr0: 0x2e7,
+        discovery,
+    }
+}
+
+fn run(block: &mut Block, exit: Exit, len: u8, cpu: &mut Cpu) -> Next {
+    let info = ExitInfo {
+        exit,
+        insn_len: len,
+        interrupted: None,
+    };
+    handle(block, info, &policy(), cpu).0
+}
+
+#[test]
+fn cpuid_completes_with_the_view() {
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0xdead_beef_0000_0001);
+    let mut cpu = Cpu::default();
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    // Leaf 1 without VMX, SMX, the debug store, and the hypervisor bit; OSXSAVE from CR4.
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xffff_ffff);
+    assert_eq!(block.reg(Reg::Gpr(1)), 0x7ffb_f78b);
+    assert_eq!(block.reg(Reg::Gpr(2)), 0xffdf_ffff);
+    assert_eq!(block.reg(Reg::Rip), RIP + 2);
+    assert_eq!(block.blocking, (false, false));
+}
+
+#[test]
+fn cpuid_answers_hvs_discovery_leaves() {
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x4000_0000);
+    let mut cpu = Cpu::default();
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(3)), 0x766e_614e);
+    assert!(cpu.log.is_empty());
+}
+
+#[test]
+fn rip_wraps_at_32_bits_outside_64_bit_mode() {
+    let mut block = root();
+    block.set_reg(Reg::Efer, 0);
+    block.set_reg(Reg::Rip, 0xffff_fffe);
+    let mut cpu = Cpu::default();
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Rip), 0);
+}
+
+#[test]
+fn msrs() {
+    let mut cpu = Cpu::default();
+    // RDMSR of IA32_FEATURE_CONTROL: locked, without VMX.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(1), 0x3a);
+    assert_eq!(run(&mut block, msr_exit(0x3a, false), 2, &mut cpu), ENTER);
+    assert_eq!((block.reg(Reg::Gpr(0)), block.reg(Reg::Gpr(2))), (1, 0));
+    // WRMSR of IA32_DEBUGCTL: LBR and BTF go to the guest's register, other bits raise #GP.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 3);
+    assert_eq!(run(&mut block, msr_exit(0x1d9, true), 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::DebugCtl), 3);
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 4);
+    assert_eq!(run(&mut block, msr_exit(0x1d9, true), 2, &mut cpu), GP);
+    assert_eq!(block.reg(Reg::Rip), RIP);
+    // A write that hv makes for the root raises the CPU's #GP in the root.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x800);
+    cpu.refuse_msrs = true;
+    assert_eq!(run(&mut block, msr_exit(0xda0, true), 2, &mut cpu), GP);
+    cpu.refuse_msrs = false;
+    assert_eq!(run(&mut block, msr_exit(0xda0, true), 2, &mut cpu), ENTER);
+    // The MTRRs and the ICR go to the caller, which completes them.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(2), 0x1);
+    block.set_reg(Reg::Gpr(0), 0x4500);
+    assert_eq!(
+        run(&mut block, msr_exit(0x830, true), 2, &mut cpu),
+        Next::Icr(0x1_0000_4500)
+    );
+    assert_eq!(
+        run(&mut block, msr_exit(0x2ff, false), 2, &mut cpu),
+        Next::Mtrr {
+            msr: 0x2ff,
+            value: None
+        }
+    );
+    assert_eq!(block.reg(Reg::Rip), RIP);
+    // A native MSR doesn't exit, and an unlisted one raises #GP.
+    assert_eq!(
+        run(&mut block, msr_exit(0x10, false), 2, &mut cpu),
+        Next::Other
+    );
+    assert_eq!(run(&mut block, msr_exit(0x480, false), 2, &mut cpu), GP);
+}
+
+fn msr_exit(msr: u32, write: bool) -> Exit {
+    Exit::Msr { msr, write }
+}
+
+fn io_exit(port: u16, size: u8, write: bool, string: bool) -> Exit {
+    Exit::PortIo {
+        port,
+        size,
+        write,
+        string,
+        rep: false,
+    }
+}
+
+#[test]
+fn port_io() {
+    let mut cpu = Cpu {
+        input: 0x1234_5678,
+        ..Cpu::default()
+    };
+    // COM1 reads as all ones in AL, and the rest of RAX stays.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0xaaaa_aaaa_aaaa_aa00);
+    assert_eq!(
+        run(&mut block, io_exit(0x3f8, 1, false, false), 1, &mut cpu),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_aaaa_aaff);
+    // A sleep request other than S5 is dropped; a write without SLP_EN goes to the hardware.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x3400);
+    assert_eq!(
+        run(&mut block, io_exit(0x604, 2, true, false), 1, &mut cpu),
+        ENTER
+    );
+    assert!(cpu.out.is_empty());
+    block.set_reg(Reg::Gpr(0), 0x1400);
+    assert_eq!(
+        run(&mut block, io_exit(0x604, 2, true, false), 1, &mut cpu),
+        ENTER
+    );
+    assert_eq!(cpu.out, [(0x604, 2, 0x1400)]);
+    // A 32-bit IN that hv forwards zero-extends into RAX.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), !0);
+    assert_eq!(
+        run(&mut block, io_exit(0x604, 4, false, false), 1, &mut cpu),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Gpr(0)), 0x1234_5678);
+    // String I/O to a port that hv owns raises #GP.
+    assert_eq!(
+        run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
+        GP
+    );
+}
+
+#[test]
+fn xsetbv_and_cr4() {
+    let mut cpu = Cpu::default();
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x7);
+    assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), ENTER);
+    assert_eq!(cpu.xcr0, Some(0x7));
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x1f);
+    assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), GP);
+    let write = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 0 },
+    };
+    assert_eq!(run(&mut block, write, 3, &mut cpu), GP);
+    let read = Exit::CrAccess {
+        cr: 3,
+        op: CrOp::Read { gpr: 0 },
+    };
+    assert_eq!(run(&mut block, read, 3, &mut cpu), Next::Reset);
+}
+
+#[test]
+fn instructions() {
+    let mut cpu = Cpu::default();
+    let mut block = root();
+    for exit in [
+        Exit::Getsec,
+        Exit::VirtInstruction,
+        Exit::Monitor,
+        Exit::Mwait,
+    ] {
+        assert_eq!(run(&mut block, exit, 3, &mut cpu), UD, "{exit:?}");
+    }
+    assert_eq!(block.reg(Reg::Rip), RIP);
+    assert_eq!(run(&mut block, Exit::Invd, 2, &mut cpu), ENTER);
+    assert_eq!(cpu.log, ["wbinvd"]);
+    assert_eq!(run(&mut block, Exit::Hlt, 1, &mut cpu), ENTER);
+    assert_eq!(block.activity, Activity::Halted);
+    assert_eq!(block.reg(Reg::Rip), RIP + 3);
+    assert_eq!(run(&mut block, Exit::TripleFault, 0, &mut cpu), Next::Reset);
+    assert_eq!(
+        run(&mut block, Exit::Hypercall, 3, &mut cpu),
+        Next::Hypercall
+    );
+    assert_eq!(run(&mut block, Exit::Nmi, 0, &mut cpu), Next::Other);
+}

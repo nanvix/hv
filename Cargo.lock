@@ -212,11 +212,17 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
  "hv-acpi",
+ "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-iommu",
+ "hv-mm",
+ "hv-paging",
+ "hv-partition",
  "hv-smp",
  "hv-virt",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]
@@ -255,6 +261,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-ept"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-paging",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -269,9 +284,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-iommu"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-paging",
+ "vstd",
+]
+
+[[package]]
+name = "hv-mm"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-paging"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
@@ -312,6 +353,16 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-virt",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vp"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-partition",
  "hv-virt",
  "vstd",
 ]

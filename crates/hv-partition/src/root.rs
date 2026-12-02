@@ -5,5 +5,8 @@
 
 pub mod cpuid;
 pub mod cpus;
+pub mod cr;
+pub mod exits;
+pub mod io;
 pub mod msr;
 pub mod mtrr;

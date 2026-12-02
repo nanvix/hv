@@ -1,0 +1,235 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What `handle` does to the root VP, as a function of its guest state, the exit, the root's
+//! policies, and what the CPU answered (`Observed`).
+
+use vstd::prelude::*;
+
+use hv_hwspec::cr::xsetbv_faults;
+use hv_partition::root::cpuid::spec::view;
+use hv_partition::root::io::spec as io;
+use hv_partition::root::msr::spec as msr;
+
+use super::*;
+
+verus! {
+
+/// Whether the guest runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L (bit 13 of its access
+/// rights).
+pub open spec fn long_mode(g: Guest) -> bool {
+    g.reg(Reg::Efer) & 0x400 != 0 && g.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
+}
+
+/// RIP after an instruction of `len` bytes at `rip`, which wraps at 32 bits outside 64-bit mode.
+pub open spec fn advance(rip: u64, len: u8, long: bool) -> u64 {
+    let next = (rip as u128 + len as u128) as u64;
+    if long {
+        next
+    } else {
+        next & 0xffff_ffff
+    }
+}
+
+/// The guest once hv has completed its instruction of `len` bytes: RIP past it, and the blocking
+/// by STI or MOV SS that it was under over.
+pub open spec fn completed(g: Guest, len: u8) -> Guest {
+    Guest { shadow: false, ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))) }
+}
+
+/// EDX:EAX, the operand of WRMSR and XSETBV.
+pub open spec fn edx_eax(g: Guest) -> u64 {
+    ((g.reg(Reg::Gpr(2)) & 0xffff_ffff) << 32) | (g.reg(Reg::Gpr(0)) & 0xffff_ffff)
+}
+
+/// The guest with RDMSR's result `v` in EDX:EAX, whose high halves it clears.
+pub open spec fn with_edx_eax(g: Guest, v: u64) -> Guest {
+    g.with_reg(Reg::Gpr(0), v & 0xffff_ffff).with_reg(Reg::Gpr(2), v >> 32)
+}
+
+/// RAX after an IN of `size` bytes that read `v`: AL or AX take it, and EAX zero-extends it.
+pub open spec fn rax_after_in(rax: u64, size: u32, v: u32) -> u64 {
+    if size == 1 {
+        (rax & !0xffu64) | (v as u64 & 0xff)
+    } else if size == 2 {
+        (rax & !0xffffu64) | (v as u64 & 0xffff)
+    } else {
+        v as u64
+    }
+}
+
+/// What an OUT of `size` bytes writes: AL, AX, or EAX.
+pub open spec fn out_value(rax: u64, size: u32) -> u32 {
+    if size == 1 {
+        (rax & 0xff) as u32
+    } else if size == 2 {
+        (rax & 0xffff) as u32
+    } else {
+        (rax & 0xffff_ffff) as u32
+    }
+}
+
+/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root: hv's discovery leaves for
+/// 4000_0000H to 4000_0005H, and otherwise the root's view of the CPU's results `native`.
+pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p: Policy) -> Regs {
+    if 0x4000_0000 <= leaf < 0x4000_0006 {
+        p.discovery[leaf - 0x4000_0000]
+    } else {
+        view(leaf, subleaf, native, g.reg(Reg::Cr4), p.cpuid)
+    }
+}
+
+pub open spec fn gp() -> Next {
+    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+}
+
+pub open spec fn ud() -> Next {
+    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+}
+
+pub open spec fn done(g: Guest, len: u8) -> (Guest, Next) {
+    (completed(g, len), Next::Enter { raise: None })
+}
+
+pub open spec fn cpuid_step(g: Guest, len: u8, p: Policy, o: Observed) -> (Guest, Next) {
+    let r = cpuid_answer(g, g.reg(Reg::Gpr(0)) as u32, g.reg(Reg::Gpr(1)) as u32, o.native, p);
+    let g = g.with_reg(Reg::Gpr(0), r.eax as u64).with_reg(Reg::Gpr(3), r.ebx as u64).with_reg(
+        Reg::Gpr(1),
+        r.ecx as u64,
+    ).with_reg(Reg::Gpr(2), r.edx as u64);
+    done(g, len)
+}
+
+pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: Observed) -> (
+    Guest,
+    Next,
+) {
+    let value = if write {
+        Some(edx_eax(g))
+    } else {
+        None
+    };
+    if !msr::exits(m, write) {
+        (g, Next::Other)
+    } else {
+        match msr::handle(m, value, p.msr) {
+            hv_partition::root::msr::Outcome::Value(v) => done(with_edx_eax(g, v), len),
+            hv_partition::root::msr::Outcome::Done => done(g, len),
+            hv_partition::root::msr::Outcome::DebugCtl(v) => done(
+                g.with_reg(Reg::DebugCtl, v),
+                len,
+            ),
+            hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
+                done(g, len)
+            } else {
+                (g, gp())
+            },
+            hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
+            hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
+            hv_partition::root::msr::Outcome::Gp => (g, gp()),
+        }
+    }
+}
+
+pub open spec fn io_step(
+    g: Guest,
+    len: u8,
+    port: u16,
+    size: u8,
+    write: bool,
+    string: bool,
+    p: Policy,
+    o: Observed,
+) -> (Guest, Next) {
+    let size = size as u32;
+    let rax = g.reg(Reg::Gpr(0));
+    if !(size == 1 || size == 2 || size == 4) {
+        (g, Next::Other)
+    } else {
+        let value = if write {
+            Some(out_value(rax, size))
+        } else {
+            None
+        };
+        let out = io::handle(port, size, value, string, p.io);
+        if out is Gp {
+            (g, gp())
+        } else if string {
+            (g, Next::Other)
+        } else {
+            match out {
+                hv_partition::root::io::Outcome::Value(v) => done(
+                    g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, v)),
+                    len,
+                ),
+                hv_partition::root::io::Outcome::Dropped => done(g, len),
+                hv_partition::root::io::Outcome::Forward => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
+                hv_partition::root::io::Outcome::Gp => (g, gp()),
+            }
+        }
+    }
+}
+
+/// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest.
+pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
+    match exits::spec_decide(e) {
+        Effect::Ud => (g, ud()),
+        Effect::Wbinvd => done(g, len),
+        Effect::Halt => (
+            Guest { activity: Activity::Halted, ..completed(g, len) },
+            Next::Enter { raise: None },
+        ),
+        Effect::Reset => (g, Next::Reset),
+        _ => (g, gp()),
+    }
+}
+
+/// What `handle` does with exit `info` of the root VP whose guest state is `g`, by the root's
+/// policies `p`, where the CPU answered `o`: the VP's new guest state, and what comes next.
+pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Guest, Next) {
+    let len = info.insn_len;
+    match info.exit {
+        Exit::Cpuid => cpuid_step(g, len, p, o),
+        Exit::Msr { msr: m, write } => msr_step(g, len, m, write, p, o),
+        Exit::PortIo { port, size, write, string, .. } => io_step(
+            g,
+            len,
+            port,
+            size,
+            write,
+            string,
+            p,
+            o,
+        ),
+        Exit::Xsetbv => if xsetbv_faults(g.reg(Reg::Gpr(1)) as u32, edx_eax(g), p.xcr0) {
+            (g, gp())
+        } else {
+            done(g, len)
+        },
+        Exit::CrAccess { cr, op } => if cr == 4 && op is Write {
+            (g, gp())
+        } else {
+            (g, Next::Reset)
+        },
+        Exit::Invd => decided(g, len, exits::Exit::Invd),
+        Exit::Getsec => decided(g, len, exits::Exit::Getsec),
+        Exit::VirtInstruction => decided(g, len, exits::Exit::Vmx),
+        Exit::Hlt => decided(g, len, exits::Exit::Hlt),
+        Exit::Monitor => decided(g, len, exits::Exit::Monitor),
+        Exit::Mwait => decided(g, len, exits::Exit::Mwait),
+        Exit::TripleFault => decided(g, len, exits::Exit::TripleFault),
+        Exit::Wbinvd | Exit::Pause => done(g, len),
+        Exit::Hypercall => (g, Next::Hypercall),
+        Exit::NestedFault { .. }
+        | Exit::NestedMisconfig { .. }
+        | Exit::Unsupported { .. }
+        | Exit::Exception { .. } => (g, Next::Reset),
+        _ => (g, Next::Other),
+    }
+}
+
+} // verus!

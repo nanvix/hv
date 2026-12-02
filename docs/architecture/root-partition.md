@@ -95,8 +95,9 @@ sequenceDiagram
     participant M as Target's mailbox
     participant T as Target CPU
     S->>M: post the request with generation g
-    S->>T: NMI kick
+    S->>T: set T's kick flag, and NMI kick if it was clear
     Note over T: NMI exit if a partition is running,<br/>otherwise hv's NMI handler
+    Note over T: consume the kick flag
     T->>M: take every pending request up to g
     Note over T: act on them, for example INVEPT
     T->>M: ack g
@@ -104,14 +105,20 @@ sequenceDiagram
     loop until the ack reaches g
         S->>M: check the ack
         opt timeout
-            S->>T: kick again, since NMIs can merge
+            S->>T: kick again, if the flag is clear
         end
     end
 ```
 
-NMIs carry no vector and can merge, so a target always drains every pending request, and senders retry. An NMI
-that no mailbox explains belongs to the root and is re-injected into it as a virtual NMI. The root runs with
-`nmi_watchdog=0` at first. A root NMI that merges with a kick is lost; that's a documented limitation.
+NMIs carry no vector and can merge, so a target always drains every pending request, and senders retry. The
+mailbox alone can't tell a kick from another NMI: a kick whose request an earlier round already took finds
+nothing pending. So each CPU has a **kick flag**. A sender sets it before it kicks, and sends the NMI only if the
+flag was clear, so at most one kick is in flight to a CPU. The target consumes the flag when it takes an NMI. An
+NMI that finds the flag clear belongs to the root, or to the platform, and is re-injected into the root as a
+virtual NMI; a parked CPU drops it, as a processor in the wait-for-SIPI state does. Each flag that a sender sets
+is consumed by one NMI, so hv never passes on more NMIs than the root and the platform sent. The root runs with
+`nmi_watchdog=0` at first. A root NMI that merges with a kick is lost, at most one per kick; that's a documented
+limitation.
 
 ## Memory types and MTRR virtualization
 

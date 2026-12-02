@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots, logs its summary, and then reads an address that no page table maps (its test-pf hook).
+# Its exception handler logs the page fault and its address, and stops hv with the failure status
+# (docs/architecture/boot.md, "hv's first steps").
+timeout-secs = 120
+debug-exit = 0x11
+hv-features = ["test-pf"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: BootInfo v1",
+    "hv: error: exception 14 (#PF), error code 0x0, at 0xffffffff8",
+    "hv: error: page-fault address 0x",
+    "hv: error: rax ",
+]

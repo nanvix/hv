@@ -4,8 +4,10 @@
 //! The AP startup trampoline (SDM Vol. 3A §11.4.4, §12.8.5). A start-up IPI starts an AP in real
 //! mode at the start of a page below 1 MiB, and the bootstrap processor copies the code below and
 //! its parameters there. The code loads a temporary GDT, enters protected mode, enables paging on
-//! the bootstrap processor's page tables, which identity-map the page, and so enters 64-bit mode.
-//! It then moves to the AP's stack and calls the AP's entry point in hv's image.
+//! startup page tables, and so enters 64-bit mode. Their root is the next page, and they map the
+//! code's page at its own address and share the upper half of hv's page tables: hv's image and
+//! the direct map. The code then moves to the AP's stack and calls the AP's entry point in hv's
+//! image, which moves the AP onto hv's page tables.
 //!
 //! The code is position-independent: it reaches its parameters through CS's base in real mode,
 //! through the page's address in EBX in protected mode, and RIP-relative in 64-bit mode. Only the
@@ -19,6 +21,7 @@ use core::ptr;
 use hv_abi::boot::{PAGE_SIZE, PhysRange};
 use hv_intrinsics::{cr, msr};
 
+use crate::memory;
 use crate::percpu::PerCpu;
 
 /// IA32_EFER (SDM Vol. 4 Table 2-2), its IA-32e mode active flag, which the processor sets, and
@@ -26,6 +29,19 @@ use crate::percpu::PerCpu;
 const EFER_MSR: u32 = 0xc000_0080;
 const EFER_LMA: u64 = 1 << 10;
 const CR4_PCIDE: u64 = 1 << 17;
+
+/// The frames of the startup page tables below their root: a page-directory-pointer table, a page
+/// directory, and a page table, which map the code's page.
+pub const TABLE_FRAMES: u64 = 3;
+
+/// The entries of a page-table page, and an entry's present and writable bits (SDM Vol. 3A
+/// §5.5.4).
+const ENTRIES: usize = 512;
+const PRESENT: u64 = 1 << 0;
+const WRITABLE: u64 = 1 << 1;
+
+/// The first entry of a PML4 that maps the upper half of the address space.
+const UPPER_HALF: usize = ENTRIES / 2;
 
 /// The temporary GDT: a 32-bit code segment, a data segment, and a 64-bit code segment, all flat.
 const CODE32_SELECTOR: u16 = 0x08;
@@ -59,15 +75,17 @@ struct Far {
 #[repr(C)]
 struct Parameters {
     gdt: [u64; 4],
-    /// The bootstrap processor's control registers and IA32_EFER, which the AP takes over.
+    /// The bootstrap processor's CR0, CR4, and IA32_EFER, which the AP takes over, and the
+    /// startup page tables' root.
     cr0: u64,
     cr3: u64,
     cr4: u64,
     efer: u64,
-    /// The AP's stack, and its entry point and the argument of the call.
+    /// The AP's stack, and its entry point and the arguments of the call.
     stack: u64,
     entry: u64,
     arg: u64,
+    root: u64,
     gdtr: Pseudo,
     /// An empty IDT: an exception before hv's IDT is loaded shuts the processor down.
     idtr: Pseudo,
@@ -123,6 +141,7 @@ global_asm!(
     "lea rbx, [rip + hv_ap_trampoline]",
     "mov rsp, [rbx + {stack}]",
     "mov rdi, [rbx + {arg}]",
+    "mov rsi, [rbx + {root}]",
     "xor ebp, ebp",
     "call qword ptr [rbx + {entry}]",
     "ud2",
@@ -138,6 +157,7 @@ global_asm!(
     stack = const PARAMETERS + offset_of!(Parameters, stack),
     entry = const PARAMETERS + offset_of!(Parameters, entry),
     arg = const PARAMETERS + offset_of!(Parameters, arg),
+    root = const PARAMETERS + offset_of!(Parameters, root),
     far32 = const PARAMETERS + offset_of!(Parameters, far32),
     far64 = const PARAMETERS + offset_of!(Parameters, far64),
     data = const DATA_SELECTOR,
@@ -151,53 +171,52 @@ unsafe extern "C" {
     static hv_ap_trampoline_end: u8;
 }
 
-/// The function that an AP calls with its data once it runs in 64-bit mode.
-pub type Entry = extern "C" fn(cpu: &'static PerCpu) -> !;
+/// The function that an AP calls with its data and the root of hv's page tables once it runs in
+/// 64-bit mode.
+pub type Entry = extern "C" fn(cpu: &'static PerCpu, root: u64) -> !;
 
-/// The trampoline, installed in its page.
+/// The trampoline, installed in its pages.
 pub struct Trampoline {
     page: u64,
 }
 
 /// Why the trampoline can't be installed.
 pub enum Error {
-    /// The page isn't a page-aligned page below 1 MiB, in the identity map.
-    Page(u64),
-    /// The page tables lie above 4 GiB, where 32-bit code can't load them.
-    PageTables(u64),
+    /// The pages aren't two page-aligned pages below 1 MiB.
+    Pages(u64),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Page(base) => write!(f, "{base:#x} isn't a page below 1 MiB in the identity map"),
-            Self::PageTables(cr3) => write!(f, "the page tables at {cr3:#x} are above 4 GiB"),
+            Self::Pages(base) => write!(f, "{base:#x} doesn't start two pages below 1 MiB"),
         }
     }
 }
 
 impl Trampoline {
-    /// Copies the trampoline into `page` (BootInfo's `ap_trampoline`), with the processor's
-    /// current control registers and IA32_EFER as the APs' own, apart from CR4.PCIDE, which hv
-    /// doesn't use. The identity map, which must cover the page, ends at `identity_end`.
+    /// Copies the trampoline into the first page of `pages` (BootInfo's `ap_trampoline`), with
+    /// the processor's current CR0, CR4, and IA32_EFER as the APs' own, apart from CR4.PCIDE,
+    /// which hv doesn't use. The startup page tables go in the second page, their root, and in the
+    /// `TABLE_FRAMES` frames from `tables`; they share the upper half of the page tables at `root`,
+    /// which the APs move to.
     ///
     /// # Safety
     ///
-    /// Nothing else uses the page, and the page tables that CR3 points to stay in place until
-    /// every AP has started.
-    pub unsafe fn install(page: PhysRange, identity_end: u64) -> Result<Self, Error> {
-        let base = page.base;
-        let end = base.checked_add(PAGE_SIZE);
+    /// Nothing else uses the pages or the frames, which `memory::virt` reaches, and the page tables
+    /// at `root` are hv's, which map hv's image in their upper half, and stay in place.
+    pub unsafe fn install(pages: PhysRange, tables: u64, root: u64) -> Result<Self, Error> {
+        let base = pages.base;
+        let end = base.checked_add(2 * PAGE_SIZE);
         if !base.is_multiple_of(PAGE_SIZE)
-            || page.size < PAGE_SIZE
-            || end.is_none_or(|end| end > (1 << 20).min(identity_end))
+            || pages.size < 2 * PAGE_SIZE
+            || end.is_none_or(|end| end > 1 << 20)
         {
-            return Err(Error::Page(base));
+            return Err(Error::Pages(base));
         }
-        let cr3 = cr::read_cr3();
-        if cr3 >> 32 != 0 {
-            return Err(Error::PageTables(cr3));
-        }
+        let pml4 = base + PAGE_SIZE;
+        // SAFETY: the caller hands over the pages and the frames, and `root` is hv's PML4.
+        unsafe { map_code(pml4, tables, base, root) };
         let start = &raw const hv_ap_trampoline as u64;
         let offset = |label: *const u8| (label as u64 - start) as u32;
         let size = offset(&raw const hv_ap_trampoline_end) as usize;
@@ -208,13 +227,14 @@ impl Trampoline {
         let parameters = Parameters {
             gdt: GDT,
             cr0: cr::read_cr0(),
-            cr3,
+            cr3: pml4,
             cr4: cr::read_cr4() & !CR4_PCIDE,
             // SAFETY: IA32_EFER exists on every x86-64 processor, and reading it has no side effect.
             efer: unsafe { msr::read(EFER_MSR) } & !EFER_LMA,
             stack: 0,
             entry: 0,
             arg: 0,
+            root,
             gdtr: Pseudo {
                 limit: (size_of::<[u64; 4]>() - 1) as u16,
                 base: (base as usize + PARAMETERS + offset_of!(Parameters, gdt)) as u32,
@@ -229,11 +249,12 @@ impl Trampoline {
                 selector: CODE64_SELECTOR,
             },
         };
-        // SAFETY: the page is identity-mapped, writable, and only this code uses it; the code is
-        // `size` bytes of hv's read-only data, and the parameters come after it.
+        let page = memory::virt(base);
+        // SAFETY: `virt` reaches the page, which is writable there and only this code uses; the
+        // code is `size` bytes of hv's read-only data, and the parameters come after it.
         unsafe {
-            ptr::copy_nonoverlapping(start as *const u8, base as *mut u8, size);
-            ptr::write((base as usize + PARAMETERS) as *mut Parameters, parameters);
+            ptr::copy_nonoverlapping(start as *const u8, page, size);
+            ptr::write(page.add(PARAMETERS).cast::<Parameters>(), parameters);
         }
         Ok(Self { page: base })
     }
@@ -243,19 +264,51 @@ impl Trampoline {
         (self.page >> 12) as u8
     }
 
-    /// Makes the next AP that starts call `entry(cpu)` on the stack that ends at `stack`.
+    /// Makes the next AP that starts call `entry(cpu, root)` on the stack that ends at `stack`,
+    /// with the `root` that `install` got.
     ///
     /// # Safety
     ///
-    /// No AP runs the trampoline, and `stack` is the top of a stack, aligned to 16 bytes, that
-    /// only that AP uses.
+    /// No AP runs the trampoline, and `stack` is the top of a stack in hv's image, aligned to 16
+    /// bytes, that only that AP uses.
     pub unsafe fn prepare(&self, entry: Entry, cpu: &'static PerCpu, stack: u64) {
-        let parameters = (self.page as usize + PARAMETERS) as *mut Parameters;
-        // SAFETY: `install` wrote the parameters, and no AP reads them now.
+        let parameters = memory::virt(self.page)
+            .wrapping_add(PARAMETERS)
+            .cast::<Parameters>();
+        // SAFETY: `install` wrote the parameters, which `virt` reaches, and no AP reads them now.
         unsafe {
             (*parameters).stack = stack;
             (*parameters).entry = entry as usize as u64;
             (*parameters).arg = cpu as *const PerCpu as u64;
         }
     }
+}
+
+/// Builds the startup page tables: the PML4 at `pml4` maps the page at `code` at its own address,
+/// present and executable but read-only, through the three tables at `tables`, and shares the
+/// upper half of the PML4 at `root`.
+///
+/// # Safety
+///
+/// `virt` reaches the four pages, which only this code uses, and `root` is a PML4.
+unsafe fn map_code(pml4: u64, tables: u64, code: u64, root: u64) {
+    let index = |level: u32| (code >> (12 + 9 * level)) as usize % ENTRIES;
+    let [pdpt, pd, pt] = [0, 1, 2].map(|frame| tables + frame * PAGE_SIZE);
+    // SAFETY: the caller hands over the four pages, which `virt` reaches, and `root` is a PML4
+    // apart from them.
+    let ([pml4_table, pdpt_table, pd_table, pt_table], root) = unsafe {
+        (
+            [pml4, pdpt, pd, pt].map(|frame| &mut *memory::virt(frame).cast::<[u64; ENTRIES]>()),
+            &*memory::virt(root).cast::<[u64; ENTRIES]>(),
+        )
+    };
+    *pml4_table = [0; ENTRIES];
+    pml4_table[UPPER_HALF..].copy_from_slice(&root[UPPER_HALF..]);
+    pml4_table[index(3)] = pdpt | PRESENT | WRITABLE;
+    *pdpt_table = [0; ENTRIES];
+    pdpt_table[index(2)] = pd | PRESENT | WRITABLE;
+    *pd_table = [0; ENTRIES];
+    pd_table[index(1)] = pt | PRESENT | WRITABLE;
+    *pt_table = [0; ENTRIES];
+    pt_table[index(0)] = code | PRESENT;
 }

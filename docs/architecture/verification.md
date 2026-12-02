@@ -195,9 +195,5 @@ The cost is managed with early specifications, a layered invariant, per-module v
 Prior art includes VeriSMo, Atmosphere, HyperEnclave's page-table verification, COCONUT-SVSM, and Verus's own
 page-table work.
 
-## Open points
-
-- How verified code uses the plain-Rust ABI types (`verus-toolchain-spike`, `hv-abi-v0`).
-
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
 [threat model](../threat-model.md).
