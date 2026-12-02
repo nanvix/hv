@@ -79,7 +79,7 @@ sequenceDiagram
 | Class | Calls |
 |---|---|
 | Partitions | Create, delete, get and set properties, finalize |
-| Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls). A map rep maps a 4 KiB page, or a 2 MiB one with the large-page flag |
+| Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls). With the large-page flag, a map, unmap, or protect rep covers a 2 MiB page instead of a 4 KiB one |
 | VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE, APIC) |
 | Translation and events | `TranslateGva`; assert an interrupt or inject an event |
 | Policy | Set each VP's CPUID policy, and the partition's MSR policy |
@@ -176,8 +176,8 @@ flowchart TD
 
 ## Tearing down a child
 
-`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it fails as
-invalid, without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
+`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it's refused,
+without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
 
 ```mermaid
 sequenceDiagram
@@ -193,7 +193,8 @@ sequenceDiagram
 ```
 
 Every step does bounded work, and hv has no "deleting" state: a partition exists, with everything it had, until
-the call that deletes it. Unmapping never fails, so the teardown can always finish.
+the call that deletes it. An unmap that covers each of its mappings whole, as `hvdrv`'s does, never fails, so the
+teardown can always finish.
 
 ## The ABI crate
 

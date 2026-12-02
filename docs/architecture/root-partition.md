@@ -56,8 +56,9 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   ([boot](boot.md#the-linux-boot-protocol-contract)), since Linux picks that mode by itself only under a hypervisor
   it recognizes. Without interrupt remapping, a device interrupt (an MSI or an IOAPIC entry) carries only 8
   destination bits, so in Linux's default cluster mode it couldn't reach a CPU whose x2APIC ID is 8 or more. For the
-  same reason, every root CPU's x2APIC ID must be below 255, Linux's limit without interrupt remapping. The cost is
-  one intercepted ICR write per destination CPU of a multicast IPI, rather than one per cluster of up to 16.
+  same reason, every root CPU's x2APIC ID must be below 255, Linux's limit without interrupt remapping, and hv
+  refuses to start on a platform where one isn't. The cost is one intercepted ICR write per destination CPU of a
+  multicast IPI, rather than one per cluster of up to 16.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
@@ -207,8 +208,6 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 ## Open points
 
 - What hv does when the root touches the hidden IOMMU registers (`root-vmx`).
-- What hv does on a platform where a root CPU's x2APIC ID is 255 or more: refuse to start, or leave that CPU out of
-  the root (`smp-bringup`, `root-vmx`).
 - The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
 - Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
   registers in memory space: hv must police it too, or refuse to start (`root-vmx`).

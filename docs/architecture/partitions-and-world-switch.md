@@ -40,7 +40,7 @@ stateDiagram-v2
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
-A partition is deleted only once it's empty: `DeletePartition` fails as invalid while the partition still has a GPA
+A partition is deleted only once it's empty: `DeletePartition` is refused while the partition still has a GPA
 mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and deletes
 its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back to hv's
 pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step is a
