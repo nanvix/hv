@@ -106,7 +106,8 @@ impl Serial {
         const TRANSMIT_EMPTY: u8 = 1 << 5;
         loop {
             let status: u8;
-            // SAFETY: reading the UART's line status register has no side effects.
+            // SAFETY: port I/O to the UART that BootInfo names touches no memory. The read clears
+            // the line status error bits, which nothing else reads.
             unsafe {
                 asm!("in al, dx", out("al") status, in("dx") self.0 + LINE_STATUS, options(nomem, nostack))
             };
