@@ -12,3 +12,4 @@ extern crate alloc;
 pub mod bump;
 pub mod bytes;
 pub mod linux;
+pub mod map;
