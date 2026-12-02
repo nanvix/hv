@@ -4,7 +4,9 @@
 manifest, a TOML file in `/etc/hv/partitions`, and a systemd service, `hv-partition@<name>.service`, which
 runs its VMM: OpenVMM with its hv backend, or `hv-testvmm` for flat test payloads. The VMM creates the
 partition through hvdrv's `/dev/hv`, and the partition lives as long as the VMM's process: when it exits,
-hvdrv tears the partition down. `hvctl` and the service ship in the `hv-tools` RPM.
+hvdrv tears the partition down. `hvctl`, `hv-testvmm`, and the service ship in the `hv-tools` RPM, and
+`hv-tools-tests` adds the `child-payload` scenario's payload, partition, and driver
+(`tests/scenarios/child-payload.toml`).
 
 ## Commands
 
