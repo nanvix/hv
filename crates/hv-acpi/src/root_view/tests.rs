@@ -1,4 +1,5 @@
 use super::*;
+use crate::madt::{Madt, MadtEntry};
 use crate::rsdt::Rsdt;
 use crate::testing::{fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
@@ -162,5 +163,56 @@ fn finds_a_table_by_signature_in_the_xsdt_or_the_rsdt() {
         let rsdp = Rsdp::parse(memory.bytes_at(RSDP).unwrap()).unwrap();
         assert_eq!(find(&memory, &rsdp, b"HPET"), Ok(&memory.0[3].1[..]));
         assert_eq!(find(&memory, &rsdp, b"SSDT"), Err(Error::Missing));
+    }
+}
+
+const BASE: u64 = 0x10_0000;
+
+/// The view's bytes from the table at `address` on.
+fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
+    &out[usize::try_from(address - BASE).unwrap()..view.len]
+}
+
+#[test]
+fn the_view_hides_the_dmar_and_the_parked_processors() {
+    for revision in [0, 2] {
+        let mut out = vec![0; 0x200];
+        let view = build(&firmware(revision), RSDP, &[2, 0], &mut out, BASE).unwrap();
+        assert_eq!(view.rsdp, BASE);
+        let rsdp = Rsdp::parse(at(&out, view, view.rsdp)).unwrap();
+        assert_eq!(u64::from(rsdp.rsdt_address), view.rsdt);
+        assert_eq!(rsdp.xsdt_address, (revision >= 2).then_some(view.xsdt));
+        let listed = vec![0x1000, view.madt, 0x4000];
+        let rsdt = Rsdt::parse(at(&out, view, view.rsdt)).unwrap();
+        assert_eq!(rsdt.entries().collect::<Vec<_>>(), listed);
+        if revision >= 2 {
+            let xsdt = Xsdt::parse(at(&out, view, view.xsdt)).unwrap();
+            assert_eq!(xsdt.entries().collect::<Vec<_>>(), listed);
+        }
+        let madt = Madt::parse(at(&out, view, view.madt)).unwrap();
+        let apic_id = |e| match e {
+            MadtEntry::LocalApic { apic_id, .. } => apic_id,
+            _ => panic!("expected only processors"),
+        };
+        assert_eq!(madt.entries().map(apic_id).collect::<Vec<_>>(), [0, 2]);
+    }
+}
+
+#[test]
+fn the_view_needs_a_madt_and_room_below_4_gib() {
+    let mut out = vec![0; 0x200];
+    let mut without_madt = firmware(2);
+    without_madt.0[1].1 = new_table(b"SSDT", 1, &[0; 8]);
+    let cases = [
+        (firmware(2), 0x80, BASE, Error::Space),
+        (firmware(2), 0x200, 0x1_0000_0000 - 0x100, Error::Space),
+        (Memory(vec![]), 0x200, BASE, Error::Address),
+        (without_madt, 0x200, BASE, Error::Missing),
+    ];
+    for (memory, len, base, error) in cases {
+        assert_eq!(
+            build(&memory, RSDP, &[0], &mut out[..len], base),
+            Err(error)
+        );
     }
 }

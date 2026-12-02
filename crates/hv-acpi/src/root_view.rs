@@ -21,6 +21,8 @@ use crate::Error;
 use crate::bytes::{read_u32, read_u64, starts_with};
 use crate::rsdp::Rsdp;
 #[cfg(verus_only)]
+use crate::rsdp::V2_LEN;
+#[cfg(verus_only)]
 use crate::sdt::spec::table_at;
 use crate::sdt::{HEADER_LEN, checksum};
 #[cfg(verus_only)]
@@ -28,6 +30,8 @@ use crate::write::proofs::{lemma_append, lemma_finished};
 #[cfg(verus_only)]
 use crate::write::spec::same_outside;
 use crate::write::{copy, finish, write_u32, write_u64};
+use madt::copy_madt;
+use rsdp::write_rsdp;
 use vstd::prelude::*;
 
 verus! {
@@ -103,7 +107,12 @@ pub fn copy_root<M: AcpiMemory>(
             wide,
             final(out)@.subrange(off as int, off + n),
         ) && spec::lists(mem, madt, t, wide, final(out)@.subrange(off as int, off + n)),
-        r matches Ok(n) ==> same_outside(old(out)@, final(out)@, off as int, off + n),
+        r matches Ok(n) ==> off + n <= old(out).len() && same_outside(
+            old(out)@,
+            final(out)@,
+            off as int,
+            off + n,
+        ),
 {
     let t = table(mem, root)?;
     let signature = if wide {
@@ -196,6 +205,21 @@ pub fn copy_root<M: AcpiMemory>(
     Ok(end - off)
 }
 
+/// Where the root's view lies: physical addresses in the memory that hv reserves for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootView {
+    /// The root's RSDP, which the root's boot parameters point to.
+    pub rsdp: u64,
+    /// The root's copy of the MADT.
+    pub madt: u64,
+    /// The root's copy of the XSDT, or 0 if the firmware has no XSDT.
+    pub xsdt: u64,
+    /// The root's copy of the RSDT, or 0 if the firmware has no RSDT.
+    pub rsdt: u64,
+    /// How many bytes of the memory the view takes, from its start.
+    pub len: usize,
+}
+
 /// The first table with `signature` that the RSDP's root table lists: the XSDT if the RSDP gives
 /// one, as OSPM does, and the RSDT otherwise. Fails if the root table or a table before the one
 /// with `signature` isn't valid, or if no table has `signature`.
@@ -260,5 +284,112 @@ pub fn find<'m, M: AcpiMemory>(mem: &'m M, rsdp: &Rsdp, signature: &[u8; 4]) -> 
     }
     Err(Error::Missing)
 }
+
+/// Where the next copy goes after `at`: the next multiple of 8, if `len` bytes have room for a
+/// table header there.
+fn next_copy(at: usize, len: usize) -> (r: Result<usize, Error>)
+    ensures
+        r matches Ok(n) ==> at <= n && n + HEADER_LEN <= len,
+{
+    let pad = (8 - at % 8) % 8;
+    if at > len || len - at < pad + HEADER_LEN {
+        return Err(Error::Space);
+    }
+    Ok(at + pad)
+}
+
+/// Where the root's copies start in their memory: after the RSDP, aligned to 8.
+const COPIES: usize = 40;
+
+/// Copies the root table at `root`, the XSDT if `wide`, to the first multiple of 8 at or after
+/// `at` in `out`, which lies at `base`, with `madt` as the MADT copy's address. Returns the copy's
+/// address and where it ends.
+fn copy_next<M: AcpiMemory>(
+    mem: &M,
+    root: u64,
+    wide: bool,
+    madt: u64,
+    out: &mut [u8],
+    base: u64,
+    at: usize,
+) -> (r: Result<(u64, usize), Error>)
+    requires
+        madt <= u32::MAX,
+        base + old(out).len() <= LIMIT,
+    ensures
+        r matches Ok((address, end)) ==> {
+            &&& at <= address - base <= end <= old(out).len()
+            &&& base <= address
+            &&& same_outside(old(out)@, final(out)@, at as int, end as int)
+            &&& spec::root_copied(mem, madt, root, wide, final(out)@, base, address, end as int)
+        },
+{
+    let off = next_copy(at, out.len())?;
+    let len = copy_root(mem, root, wide, madt, out, off)?;
+    let address = base + off as u64;
+    proof { proofs::lemma_placed(out@, base, address, len as int) }
+    Ok((address, off + len))
+}
+
+/// Builds the root's ACPI view in `out`, the memory that hv reserves for it at the physical address
+/// `base`, below 4 GiB, from the firmware's RSDP at `rsdp`. `apic_ids` lists the x2APIC IDs of
+/// the root vCPUs. The view starts with the root's RSDP, followed by the root's copies of the MADT,
+/// the XSDT, and the RSDT.
+pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8], base: u64) -> (r:
+    Result<RootView, Error>)
+    ensures
+        r matches Ok(view) ==> spec::is_view(mem, rsdp, apic_ids@, base, final(out)@, view),
+{
+    if out.len() < COPIES || base > LIMIT || out.len() as u64 > LIMIT - base {
+        return Err(Error::Space);
+    }
+    let firmware = match mem.bytes_at(rsdp) {
+        Some(bytes) => Rsdp::parse(bytes)?,
+        None => return Err(Error::Address),
+    };
+    let madt = find(mem, &firmware, &crate::madt::SIGNATURE)?;
+    let madt_len = copy_madt(madt, apic_ids, out, COPIES)?;
+    let madt_at = base + COPIES as u64;
+    proof { proofs::lemma_placed(out@, base, madt_at, madt_len as int) }
+    let mut end = COPIES + madt_len;
+    let xsdt = firmware.xsdt_address.unwrap_or(0);
+    let mut xsdt_at = 0;
+    if xsdt != 0 {
+        let ghost before = out@;
+        let (address, next) = copy_next(mem, xsdt, true, madt_at, out, base, end)?;
+        proof { proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at) }
+        xsdt_at = address;
+        end = next;
+    }
+    let mut rsdt_at = 0;
+    if firmware.rsdt_address != 0 {
+        let ghost before = out@;
+        let root = firmware.rsdt_address as u64;
+        let (address, next) = copy_next(mem, root, false, madt_at, out, base, end)?;
+        proof {
+            proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at);
+            if xsdt != 0 {
+                proofs::lemma_kept_at(before, out@, end as int, next as int, base, xsdt_at);
+            }
+        }
+        rsdt_at = address;
+        end = next;
+    }
+    let ghost before = out@;
+    write_rsdp(&firmware, rsdt_at as u32, xsdt_at, out, 0);
+    proof {
+        proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, madt_at);
+        if xsdt != 0 {
+            proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, xsdt_at);
+        }
+        if firmware.rsdt_address != 0 {
+            proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, rsdt_at);
+        }
+    }
+    Ok(RootView { rsdp: base, madt: madt_at, xsdt: xsdt_at, rsdt: rsdt_at, len: end })
+}
+
+/// The end of the physical memory that the RSDT's 32-bit addresses reach.
+const LIMIT: u64 = 0x1_0000_0000;
 
 } // verus!

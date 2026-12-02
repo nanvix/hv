@@ -83,7 +83,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
-        survey(&tables);
+        survey(&tables, boot.entry.identity_end);
     }
     paging::enter(paging::build(&boot, &layout, &regions));
     info!("running on hv's page tables");
@@ -113,8 +113,9 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
-/// logs what it found.
-fn survey(tables: &acpi::Tables) {
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -149,7 +150,9 @@ fn survey(tables: &acpi::Tables) {
         cpus.len(),
         siblings.count()
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref()) else {
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
@@ -164,14 +167,14 @@ fn start_aps(boot: &BootInfo) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: only this code uses the trampoline's pages and the frames, and this processor runs
-    // on hv's page tables, whose root CR3 holds.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
+    // and this processor runs on hv's page tables, whose root CR3 holds.
     let trampoline =
         match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
             Ok(trampoline) => trampoline,
             Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
         };
-    // SAFETY: the CPUs are listed, and this processor is set up.
+    // SAFETY: the CPUs are listed, this processor is set up, and the startup tables stay in place.
     unsafe { ap::start(&trampoline) };
     let cpus = percpu::cpus();
     let mut online = 0;
@@ -221,6 +224,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
+    info!("partitions: at most {}", boot.hv.partition_cap());
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {
