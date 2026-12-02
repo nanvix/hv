@@ -157,3 +157,149 @@ fn direct_offsets_physical_addresses() {
     assert_eq!(direct(0), DIRECT_BASE);
     assert_eq!(direct(0x1234_5000), 0xffff_8000_1234_5000);
 }
+
+extern crate std;
+use crate::mem::{Bump, DirectMem};
+use std::alloc::{self, Layout as Buffer};
+
+/// Frames for tables: a heap buffer that stands for the physical frames from `BASE` on.
+struct Arena {
+    buffer: *mut u8,
+    frames: u64,
+}
+
+const BASE: u64 = 0x10_0000_0000;
+
+impl Arena {
+    fn new(frames: u64) -> Arena {
+        // SAFETY: the buffer has at least one frame.
+        let buffer = unsafe { alloc::alloc_zeroed(Arena::layout(frames)) };
+        assert!(!buffer.is_null());
+        Arena { buffer, frames }
+    }
+
+    fn layout(frames: u64) -> Buffer {
+        Buffer::from_size_align((frames.max(1) * 0x1000) as usize, 0x1000).unwrap()
+    }
+
+    fn build(&self, segments: &[Segment], direct: &[Range], caps: Caps) -> Built {
+        let mut bump = Bump::new(BASE, self.frames).unwrap();
+        // SAFETY: `bump` hands out only frames of the buffer, which the tables alone use.
+        let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
+        let layout = Layout { segments, direct };
+        build(&layout, caps, mem, &mut bump).map(|table| (table, self.frames - bump.left()))
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        // SAFETY: `new` allocated the buffer with this layout.
+        unsafe { alloc::dealloc(self.buffer, Arena::layout(self.frames)) };
+    }
+}
+
+/// The tables, and the number of frames that they took.
+type Built = Result<(PageTable<X64, DirectMem>, u64), Error>;
+
+/// Where `table` translates `va` to, with what, and the level of the page.
+fn translate(table: &PageTable<X64, DirectMem>, va: u64) -> Option<(u64, Attrs, u64)> {
+    let leaf = table.lookup(va)?;
+    let size = 1 << (12 + 9 * (leaf.level - 1));
+    Some((leaf.addr + va % size, leaf.attrs, leaf.level))
+}
+
+const fn rights(access: Access, pat: u8, global: bool) -> Attrs {
+    Attrs {
+        writable: matches!(access, Access::ReadWrite),
+        user: false,
+        no_execute: !matches!(access, Access::ReadExecute),
+        global,
+        pat,
+    }
+}
+
+const WB_RW: Attrs = rights(Access::ReadWrite, 0, false);
+
+fn uncached(range: Range) -> Range {
+    let cache = Cache::Uncacheable;
+    Range { cache, ..range }
+}
+
+/// The RAM of `ram`, a framebuffer, and RAM above 4 GiB, for 1 GiB pages.
+fn direct_map() -> [Range; 5] {
+    let [a, b, c] = ram();
+    let framebuffer = uncached(range(0xfd00_0000, 0xfd30_0000));
+    [a, b, c, framebuffer, range(0x1_0000_0000, 0x2_0000_0000)]
+}
+
+#[test]
+fn build_maps_each_segment_with_its_rights() {
+    let arena = Arena::new(32);
+    let (table, _) = arena.build(&IMAGE, &direct_map(), CAPS).unwrap();
+    let code = rights(Access::ReadExecute, 0, true);
+    assert_eq!(translate(&table, TEXT.virt), Some((TEXT.phys, code, 1)));
+    let last = TEXT.virt + 0xf123;
+    assert_eq!(translate(&table, last), Some((TEXT.phys + 0xf123, code, 1)));
+    let constants = rights(Access::Read, 0, true);
+    assert_eq!(
+        translate(&table, RODATA.virt + 0x7fff),
+        Some((0x21_7fff, constants, 1))
+    );
+    let guard = RODATA.virt + 0x8000;
+    assert_eq!(translate(&table, guard), None);
+    let data = rights(Access::ReadWrite, 0, true);
+    assert_eq!(translate(&table, DATA.virt), Some((DATA.phys, data, 1)));
+    assert_eq!(translate(&table, DATA.virt + 0x2_0000), None);
+    assert_eq!(translate(&table, 0x8000), Some((0x8000, code, 1)));
+    assert_eq!(translate(&table, 0x7000), None);
+}
+
+#[test]
+fn build_maps_the_direct_map_with_the_largest_pages() {
+    let arena = Arena::new(32);
+    let (table, _) = arena.build(&IMAGE, &direct_map(), CAPS).unwrap();
+    assert_eq!(translate(&table, direct(0x1000)), Some((0x1000, WB_RW, 1)));
+    for hole in [0x8000, 0x20_0000, 0x23_f000, 0x4000_0000, 0x2_0000_0000] {
+        assert_eq!(translate(&table, direct(hole)), None);
+    }
+    assert_eq!(
+        translate(&table, direct(0x3fff_f000)),
+        Some((0x3fff_f000, WB_RW, 2))
+    );
+    let framebuffer = rights(Access::ReadWrite, 3, false);
+    assert_eq!(
+        translate(&table, direct(0xfd2f_f000)),
+        Some((0xfd2f_f000, framebuffer, 1))
+    );
+    assert_eq!(
+        translate(&table, direct(0x1_4000_1234)),
+        Some((0x1_4000_1234, WB_RW, 3))
+    );
+    let caps = Caps {
+        page_1g: false,
+        ..CAPS
+    };
+    let arena = Arena::new(32);
+    let (table, _) = arena.build(&IMAGE, &direct_map(), caps).unwrap();
+    assert_eq!(
+        translate(&table, direct(0x1_4000_1234)),
+        Some((0x1_4000_1234, WB_RW, 2))
+    );
+}
+
+#[test]
+fn build_checks_the_layout_and_needs_frames() {
+    let arena = Arena::new(32);
+    let overlap = [TEXT, TEXT];
+    assert_eq!(
+        arena.build(&overlap, &[], CAPS).err(),
+        Some(Error::InvalidLayout)
+    );
+    for frames in [0, 1, 3] {
+        let arena = Arena::new(frames);
+        assert_eq!(
+            arena.build(&IMAGE, &[], CAPS).err(),
+            Some(Error::OutOfMemory)
+        );
+    }
+}
