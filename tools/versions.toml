@@ -35,3 +35,10 @@ base-image = "mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001"
 image-customizer = "mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3"
 # The exact kernel version comes from the Azure Linux 4 repository at build time.
 kernel-series = "6.18"
+
+[fuzz]
+# cargo-fuzz runs the fuzz targets under crates/*/fuzz in an Azure Linux 4 container
+# (crates/hv-acpi/fuzz/README.md). It needs a nightly toolchain, which the fuzz crates use instead
+# of rust.toolchain.
+nightly = "nightly-2026-11-30"
+cargo-fuzz = "0.13.2"
