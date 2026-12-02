@@ -32,6 +32,9 @@ pub struct Args {
     /// either, Verus uses one per CPU
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     threads: Option<u32>,
+    /// More options for Verus, after `--`: for example `-- -V spinoff-all`
+    #[arg(last = true, value_name = "VERUS_OPTIONS")]
+    verus_options: Vec<String>,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -65,6 +68,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         if let Some(module) = &args.verify_module {
             cargo.args(["--verify-module", module]);
         }
+        cargo.args(&args.verus_options);
         cargo
     });
     process::run_all(commands.collect())
