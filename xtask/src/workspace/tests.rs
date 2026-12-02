@@ -64,7 +64,8 @@ fn packages_build_on_what_cargo_resolves() {
         {"name": "lib", "manifest_path": "/ws/lib/Cargo.toml"},
         {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml"}
     ]}"#;
-    // hv's vstd comes from a `[patch]` with a path; its other dependencies are as declared.
+    // hv's vstd comes from a `[patch]` with a path, and so does the crate that its crates.io
+    // verus_state_machines_macros builds on; its other dependencies are as declared.
     let resolved = br#"{
         "workspace_members": ["path+file:///ws/lib#0.1.0", "path+file:///ws/hv#0.1.0"],
         "packages": [
@@ -73,6 +74,11 @@ fn packages_build_on_what_cargo_resolves() {
             {"name": "vstd", "id": "path+file:///ws/forks/vstd#0.1.0", "source": null},
             {"name": "verus_builtin", "id": "registry+https://github.com/rust-lang/crates.io-index#verus_builtin@0.1.0",
              "source": "registry+https://github.com/rust-lang/crates.io-index"},
+            {"name": "verus_state_machines_macros",
+             "id": "registry+https://github.com/rust-lang/crates.io-index#verus_state_machines_macros@0.1.0",
+             "source": "registry+https://github.com/rust-lang/crates.io-index"},
+            {"name": "verus_builtin_macros", "id": "path+file:///ws/forks/verus_builtin_macros#0.1.0",
+             "source": null},
             {"name": "cc", "id": "sparse+https://index.crates.io/#cc@1.0.0",
              "source": "sparse+https://index.crates.io/"},
             {"name": "forked", "id": "git+https://example.com/forked#0.1.0", "source": "git+https://example.com/forked"},
@@ -87,6 +93,9 @@ fn packages_build_on_what_cargo_resolves() {
                 {"name": "verus_builtin",
                  "pkg": "registry+https://github.com/rust-lang/crates.io-index#verus_builtin@0.1.0",
                  "dep_kinds": [{"kind": null, "target": null}]},
+                {"name": "verus_state_machines_macros",
+                 "pkg": "registry+https://github.com/rust-lang/crates.io-index#verus_state_machines_macros@0.1.0",
+                 "dep_kinds": [{"kind": null, "target": null}]},
                 {"name": "lib", "pkg": "path+file:///ws/lib#0.1.0",
                  "dep_kinds": [{"kind": "dev", "target": null}, {"kind": null, "target": null}]},
                 {"name": "cc", "pkg": "sparse+https://index.crates.io/#cc@1.0.0",
@@ -96,7 +105,11 @@ fn packages_build_on_what_cargo_resolves() {
                 {"name": "probe", "pkg": "sparse+https://index.crates.io/#probe@1.0.0",
                  "dep_kinds": [{"kind": "dev", "target": null}]}
             ]},
-            {"id": "path+file:///ws/forks/vstd#0.1.0", "deps": []}
+            {"id": "path+file:///ws/forks/vstd#0.1.0", "deps": []},
+            {"id": "registry+https://github.com/rust-lang/crates.io-index#verus_state_machines_macros@0.1.0", "deps": [
+                {"name": "verus_builtin_macros", "pkg": "path+file:///ws/forks/verus_builtin_macros#0.1.0",
+                 "dep_kinds": [{"kind": null, "target": null}]}
+            ]}
         ]}
     }"#;
     let mut packages = parse_packages(members).unwrap();
@@ -109,6 +122,7 @@ fn packages_build_on_what_cargo_resolves() {
         [
             builds_on("vstd", Origin::Other),
             builds_on("verus_builtin", Origin::CratesIo),
+            builds_on("verus_state_machines_macros", Origin::Other),
             builds_on("lib", Origin::Member),
             builds_on("cc", Origin::CratesIo),
             builds_on("forked", Origin::Other),

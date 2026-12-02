@@ -500,6 +500,10 @@ macro_rules! modules { () => { #[path = "../hidden.rs"] mod generated; }; }
 macro_rules! declare { ($kw:tt $name:ident) => {} }
 declare!(mod passed);
 other::verus! { mod qualified; }
+macro_rules! factory { ($rules:ident) => { #[macro_export] $rules! verus { () => {} }; }; }
+factory!(macro_rules);
+declare!(mod faked {});
+verus! { verus! { mod nested_verus; } }
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -509,7 +513,8 @@ include!("../macros.rs");
     .collect();
     // A cast isn't a `use`, and a `use` may rename anything to another name: what a macro puts
     // in its path was written where the report reads it, such as `include` in `load!(include)`.
-    // The module declarations among a module's items, in `verus!` too, are the walk's to follow.
+    // The module declarations among a module's items, in an outermost `verus!` too, are the walk's
+    // to follow. A macro that gets `macro_rules` or `mod` from its arguments is found by them.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -522,6 +527,9 @@ include!("../macros.rs");
         "hv_abi::generated",
         "hv_abi::passed",
         "hv_abi::qualified",
+        "hv_abi::macro_rules!",
+        "hv_abi::faked",
+        "hv_abi::nested_verus",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);

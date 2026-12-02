@@ -166,45 +166,45 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 /// - a `macro_rules!`, or a name that a `use` gives with `as`, that the report trusts, raw or not,
 ///   or that a macro generates (`$name`), which could be one;
 /// - the identifier `include`, raw or not, through which `include!` reads a file that the report
-///   doesn't. A macro can't make up an identifier, so every way to `include!`, whether an
-///   invocation, a `use`, or a macro's argument, names it in the sources;
-/// - a module with a file of its own declared anywhere but among a module's items, such as in a
-///   function or a macro, where the report can't follow it to its file. The keyword `mod` too can
-///   only come from the sources.
+///   doesn't, and `macro_rules` other than in a definition: a macro can't make up an identifier,
+///   so a macro that would build an `include!` or a `macro_rules!` from what it's given needs it
+///   written where this finds it;
+/// - the keyword `mod` anywhere but among a module's items, such as in a function or a macro,
+///   where the report can't follow a declaration to its file. The module's items are a file's, an
+///   inline module's, and an outermost `verus!`'s among them, which the walk follows too.
+///
+/// It reads tokens and doesn't expand macros, so it can't see a `use ... as` that a macro builds
+/// from an `as` passed to it, which casts make too common a token to reject.
 ///
 /// It runs on the verified crates, and on the workspace packages that they build on, whose macros
 /// expand in them.
 pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize)>> {
-    // `items` says whether `tokens` are a module's items, whose module declarations the report
-    // follows: a file's, an inline module's, and those in `verus!` among them.
+    // `items` says whether `tokens` are a module's items, and `verus` whether they're in `verus!`.
     fn scan(
         tokens: &[TokenTree],
         module: &[String],
-        items: bool,
+        (items, verus): (bool, bool),
         found: &mut Vec<(String, usize)>,
     ) {
         let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
         let add = |found: &mut Vec<_>, name: String, line: usize| {
             found.push((item(module, Some(name)), line));
         };
-        // Whether the name that starts at `j`, `name` or `$name`, comes before a body.
-        let body_after = |j: usize| {
-            let k = if text(j) == "$" { j + 2 } else { j + 1 };
-            matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace)
-        };
         for (j, token) in tokens.iter().enumerate() {
             let line = token.span().start().line;
             match token {
-                TokenTree::Ident(ident) if ident == "macro_rules" && text(j + 1) == "!" => {
+                TokenTree::Ident(ident) if ident == "macro_rules" => {
                     let name = named(&text(j + 2), &text(j + 3));
-                    if trusted_name(&name) || name.starts_with('$') {
+                    if text(j + 1) != "!" {
+                        add(found, "macro_rules!".to_owned(), line);
+                    } else if trusted_name(&name) || name.starts_with('$') {
                         add(found, format!("{name}!"), line);
                     }
                 }
                 TokenTree::Ident(ident) if unraw(&ident.to_string()) == "include" => {
                     add(found, format!("{ident}!"), line);
                 }
-                TokenTree::Ident(ident) if ident == "mod" && !items && !body_after(j + 1) => {
+                TokenTree::Ident(ident) if ident == "mod" && !items => {
                     add(found, named(&text(j + 1), &text(j + 2)), line);
                 }
                 // A `use` item, up to its `;`, but not the `use<...>` of precise capturing.
@@ -221,14 +221,19 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                     }
                 }
                 TokenTree::Group(group) => {
-                    // Only a bare `verus!`'s, which the walk follows too.
-                    let module_body = j >= 2 && text(j - 2) == "mod" && body_after(j - 1);
+                    // An inline module's body, and a bare `verus!`'s outside any other.
+                    let module_body =
+                        j >= 2 && text(j - 2) == "mod" && group.delimiter() == Delimiter::Brace;
                     let verus_body = j >= 2
                         && text(j - 2) == "verus"
                         && text(j - 1) == "!"
                         && (j < 3 || text(j - 3) != ":");
+                    let inner = (
+                        items && (module_body || (verus_body && !verus)),
+                        verus || verus_body,
+                    );
                     let tokens = group.stream().into_iter().collect::<Vec<_>>();
-                    scan(&tokens, module, items && (module_body || verus_body), found);
+                    scan(&tokens, module, inner, found);
                 }
                 _ => {}
             }
@@ -264,7 +269,7 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
     scan(
         &tokens.into_iter().collect::<Vec<_>>(),
         module,
-        true,
+        (true, false),
         &mut found,
     );
     Ok(found)

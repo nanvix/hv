@@ -56,9 +56,10 @@ pub struct Package {
 pub enum Origin {
     /// The workspace.
     Member,
-    /// crates.io.
+    /// crates.io, with everything that it builds on.
     CratesIo,
-    /// Anywhere else: another path, a git repository, or another registry.
+    /// Anywhere else: another path, a git repository, or another registry, for it or for something
+    /// that it builds on.
     Other,
 }
 
@@ -225,7 +226,7 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
 /// Fills in what each of `packages`, the workspace's, builds on from `json`, `cargo metadata`'s
 /// output with its resolve graph. That graph names the package that cargo builds for each
 /// dependency, which a `[patch]` or `[replace]` may have swapped for another: a `vstd` from a path
-/// is no longer crates.io's.
+/// is no longer crates.io's, and nor is a `vstd` that builds on a crate from a path.
 fn parse_builds_on(packages: &mut [Package], json: &[u8]) -> Result<()> {
     let metadata: Value = serde_json::from_slice(json).context("failed to parse cargo metadata")?;
     let members: BTreeSet<_> = (metadata["workspace_members"]
@@ -244,6 +245,34 @@ fn parse_builds_on(packages: &mut [Package], json: &[u8]) -> Result<()> {
     let nodes = metadata["resolve"]["nodes"]
         .as_array()
         .context("cargo metadata has no resolve graph")?;
+    // A node's normal and build dependencies, not its dev-dependencies, which only tests use.
+    let builds = |node: &'_ Value| -> Vec<String> {
+        (node["deps"].as_array().into_iter().flatten())
+            .filter(|dependency| {
+                (dependency["dep_kinds"].as_array().into_iter().flatten())
+                    .any(|kind| kind["kind"] != "dev")
+            })
+            .map(|dependency| dependency["pkg"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let graph: BTreeMap<_, _> = (nodes.iter())
+        .map(|node| (node["id"].as_str().unwrap_or_default(), builds(node)))
+        .collect();
+    // Whether the package `id`, and everything that it builds on, comes from crates.io.
+    let from_crates_io = |id: &str| {
+        let (mut stack, mut seen) = (vec![id.to_owned()], BTreeSet::new());
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let source = known.get(id.as_str()).and_then(|(_, source)| *source);
+            if !source.is_some_and(|source| CRATES_IO.contains(&source)) {
+                return false;
+            }
+            stack.extend(graph.get(id.as_str()).into_iter().flatten().cloned());
+        }
+        true
+    };
     let mut resolved = BTreeSet::new();
     for node in nodes {
         let id = node["id"].as_str().unwrap_or_default();
@@ -257,18 +286,13 @@ fn parse_builds_on(packages: &mut [Package], json: &[u8]) -> Result<()> {
             continue;
         };
         let mut builds_on = Vec::new();
-        for dependency in node["deps"].as_array().into_iter().flatten() {
-            let kinds = dependency["dep_kinds"].as_array().into_iter().flatten();
-            if !kinds.clone().any(|kind| kind["kind"] != "dev") {
-                continue;
-            }
-            let id = dependency["pkg"].as_str().unwrap_or_default();
-            let (name, source) = known
-                .get(id)
+        for id in builds(node) {
+            let (name, _) = known
+                .get(id.as_str())
                 .with_context(|| format!("cargo metadata lacks the package {id}"))?;
-            let origin = if members.contains(id) {
+            let origin = if members.contains(id.as_str()) {
                 Origin::Member
-            } else if source.is_some_and(|source| CRATES_IO.contains(&source)) {
+            } else if from_crates_io(&id) {
                 Origin::CratesIo
             } else {
                 Origin::Other
