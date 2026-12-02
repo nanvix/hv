@@ -14,6 +14,7 @@ mod mtrr;
 mod nmi;
 mod pio;
 mod sleep;
+mod smp;
 
 use crate::harness::Case;
 
@@ -28,5 +29,6 @@ pub const ALL: &[Case] = &[
     ("pio", pio::run),
     ("mtrr", mtrr::run),
     ("nmi", nmi::run),
+    ("smp", smp::run),
     ("sleep", sleep::run),
 ];

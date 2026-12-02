@@ -9,5 +9,7 @@
 //! (the "zero page"), and enters the kernel's 64-bit entry point in long mode with RSI pointing at
 //! them.
 
+pub mod e820;
 pub mod header;
+pub mod layout;
 pub mod place;
