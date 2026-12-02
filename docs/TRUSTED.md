@@ -43,7 +43,7 @@ drivers.
 | hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
 | hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios |
 | hv's NMI entry, `hv_nmi_entry` | `hv/src/nmi.rs` | Assembly: saves the registers that a call may clobber, calls the NMI handler, restores them, and returns with `iretq` | Review against SDM Vol. 3A §7.14.2 and the System V ABI; boot-smoke's kick round trip |
-| hv's AP trampoline, `hv_ap_trampoline` | `hv/src/trampoline.rs` | Assembly that the bootstrap processor copies below 1 MiB with its parameters: takes an AP from real mode through protected mode into 64-bit mode, with a temporary GDT and the bootstrap processor's CR0, CR3, CR4, and IA32_EFER, then calls the AP's entry on the AP's stack | Review against SDM Vol. 3A §11.4.4 and §12.8.5; smp-smoke starts seven APs through it |
+| hv's AP trampoline, `hv_ap_trampoline` | `hv/src/trampoline.rs` | Assembly that the bootstrap processor copies below 1 MiB with its parameters: takes an AP from real mode through protected mode into 64-bit mode, with a temporary GDT, the bootstrap processor's CR0, CR4, and IA32_EFER, and startup page tables in its second page, which map it at its own address and share the upper half of hv's page tables; then calls the AP's entry on the AP's stack | Review against SDM Vol. 3A §11.4.4 and §12.8.5; smp-smoke starts seven APs through it |
 
 ### hv wiring
 
@@ -54,7 +54,10 @@ exception dispatch, and the boot sequence that composes the verified components.
 |---|---|---|---|
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
-| hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
+| hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP moves onto hv's page tables, loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
+| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation and region sort the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
+| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; frames taken from the pool; and the addresses through which hv reaches physical memory: the entry page tables' identity map, then hv's direct map | Review; hv-boot's proofs and tests of the bump allocator; every scenario boots through it |
+| hv's page-table glue | `hv/src/paging.rs` | Describes hv's address space to hv-paging's verified builder: the image's parts from the linker script, the boot pool and the framebuffer at their identity addresses, and RAM and the ACPI tables, without the image, in the direct map, with frames from the boot pool; then moves the processor onto the tables with the protections that their entries assume (IA32_PAT, EFER.NXE, CR0.WP, CR4.SMEP, SMAP, and PGE) | hv-paging's proofs that the tables map exactly the layout, with W^X, NX, and supervisor-only mappings; every scenario runs on them, and the page-fault scenario shows the protections in CR0 and CR4 |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
@@ -68,7 +71,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, specified with `external_body`.
+Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, and for the loads and stores through
+which hv reaches its page tables, specified with `external_body`.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -98,6 +102,10 @@ boot step that is to run each one in every QEMU scenario; until hv calls a wrapp
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
 | `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
 | `hv_intrinsics::segment::load_segments` | `crates/hv-intrinsics/src/segment.rs` | Reloads CS with a far return, then DS, ES, SS, FS, and GS | Boot switches to hv's GDT |
+| `hv_paging::mem::direct::DirectMem::new` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that each frame the memory adopts is RAM that hv uses for nothing else meanwhile, mapped read-write at its address plus the offset. Assumes that the memory starts out holding no table | Review; host tests (`mem::tests`) |
+| `hv_paging::mem::direct::DirectMem::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host tests |
+| `hv_paging::mem::direct::DirectMem::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host tests |
+| `hv_paging::mem::direct::DirectMem::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review |
 
 ### hvloader (the UEFI phase)
 
@@ -125,7 +133,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned), with `__rodata_start` and `__data_start` where the read-only data and the data start. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 

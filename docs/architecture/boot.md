@@ -124,6 +124,10 @@ proofs start from: for example, that the memory map is consistent, and that the 
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
 
+The firmware needn't sort its memory map: OVMF lists the RAM above 4 GiB before the MMIO below it. Validation
+accepts the descriptors in any order as long as no two overlap, and then sorts them into the list of regions that
+hv's frame table starts from, each with the class of memory that it holds.
+
 ## hv's load and link model
 
 hv is a static executable, linked at fixed addresses in the top 2 GiB of the virtual address space, from
@@ -142,7 +146,8 @@ Before it validates BootInfo, hv stops depending on the loader's stack and the f
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
 whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
 (serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
-live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo;
+if the record is invalid, hv logs why and stops.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.
@@ -153,16 +158,20 @@ The bootstrap processor lists the CPUs from the MADT: itself first, then the oth
 vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
 sibling. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. For now, hv runs on at most 64
-CPUs.
+CPUs. The bootstrap processor lists the CPUs, and calibrates the TSC, before it moves onto its own page tables:
+until then, the entry page tables' identity map reaches the ACPI tables and the HPET's registers.
 
-hv then starts each AP in turn, following the SDM's MP initialization sequence: INIT, 10 ms, a start-up IPI,
-200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that hvloader reserved for the
-trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR3, CR4, and EFER, and the AP's
-stack and entry point. The trampoline goes from real mode through protected mode into 64-bit mode, on the bootstrap
-processor's page tables, which identity-map the page. It loads CR3 in 32-bit mode, so those tables must lie below
-4 GiB.
+hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
+10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that
+hvloader reserved for the trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR4, and EFER, and the AP's stack
+and entry point. In the second page, hv builds the PML4 that the APs start on. Through three tables from the boot
+pool, it maps the trampoline at its own address, executable and read-only. Its upper half is that of hv's page
+tables: hv's image and the direct map. The trampoline goes from real mode through protected mode into 64-bit mode
+on these startup tables, and loads their PML4 into CR3 in 32-bit mode, which the page's place below 1 MiB allows.
 
 The AP then:
+- moves onto hv's page tables, with the protections that their entries assume, before it touches anything
+  outside hv's image;
 - loads its own GDT, TSS, and IDT, with CR4.MCE already set;
 - switches its local APIC to x2APIC mode;
 - marks itself online.

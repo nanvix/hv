@@ -3,20 +3,27 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod acpi;
 mod ap;
 mod apic;
 mod entry;
 mod exception;
 mod gdt;
+#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+mod hooks;
 mod idt;
 mod log;
+mod memory;
 mod nmi;
+mod paging;
 mod percpu;
 mod smp;
 mod stop;
 mod trampoline;
 mod tsc;
+mod validation;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -24,6 +31,7 @@ use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::madt::{self, MadtEntry};
+use hv_boot::info::Layout;
 use hv_intrinsics::cr;
 
 use crate::log::{error, info};
@@ -34,11 +42,12 @@ use crate::trampoline::Trampoline;
 const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, starts
-/// the other CPUs, checks that NMI kicks reach every CPU, and then stops.
+/// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
+/// and calibrates the TSC from the ACPI tables, moves to its own page tables, logs a summary of
+/// the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
-    let boot = unsafe { (boot_info as *const BootInfo).read() };
+    let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
     // SAFETY: only the bootstrap processor runs, and this comes first.
     unsafe { percpu::install_bsp() };
     // SAFETY: no other processor runs yet, and only this code uses the IDT. `install_bsp` loaded
@@ -60,12 +69,49 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
-    summarize(&boot);
-    let memory = acpi::Memory::new(&boot);
-    let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
-        Ok(tables) => tables,
-        Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
-    };
+    let layout = validation::validate(&boot, boot_info);
+    memory::init(layout.pool);
+    let regions = validation::regions(&boot);
+    // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
+    // tables replace: nothing that points into the tables outlives this block.
+    {
+        let memory = acpi::Memory::new(&boot);
+        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+            Ok(tables) => tables,
+            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+        };
+        survey(&tables);
+    }
+    paging::enter(paging::build(&boot, &layout, &regions));
+    info!("running on hv's page tables");
+    summarize(&boot, &layout);
+    #[cfg(feature = "test-ud")]
+    hooks::raise_undefined_opcode();
+    // The first address past the entry identity map is mapped nowhere, on the entry page tables
+    // or on hv's.
+    #[cfg(feature = "test-pf")]
+    hooks::raise_page_fault(boot.entry.identity_end);
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    cpu.online.store(true, Ordering::Release);
+    start_aps(&boot);
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    {
+        smp::send(cpu, smp::kind::PING);
+        info!(
+            "NMI kick round trip on CPU {}, x2APIC ID {}",
+            cpu.index, cpu.apic_id
+        );
+    }
+    stop::done()
+}
+
+/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
+/// logs what it found.
+fn survey(tables: &acpi::Tables) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -108,29 +154,20 @@ extern "C" fn main(boot_info: u64) -> ! {
         tsc_hz / 1_000_000,
         tsc_hz / 1_000 % 1_000
     );
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
-    }
-    cpu.online.store(true, Ordering::Release);
-    start_aps(&boot);
-    for cpu in cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)) {
-        smp::send(cpu, smp::kind::PING);
-        info!(
-            "NMI kick round trip on CPU {}, x2APIC ID {}",
-            cpu.index, cpu.apic_id
-        );
-    }
-    stop::done()
 }
 
 /// Starts the APs through the trampoline, and logs which ones came online.
 fn start_aps(boot: &BootInfo) {
-    let page = boot.hv.ap_trampoline;
-    // SAFETY: only this code uses the trampoline's page, and the entry page tables stay in place.
-    let trampoline = match unsafe { Trampoline::install(page, boot.entry.identity_end) } {
-        Ok(trampoline) => trampoline,
-        Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+    let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
+        stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
+    // SAFETY: only this code uses the trampoline's pages and the frames, and this processor runs
+    // on hv's page tables, whose root CR3 holds.
+    let trampoline =
+        match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
+            Ok(trampoline) => trampoline,
+            Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+        };
     // SAFETY: the CPUs are listed, and this processor is set up.
     unsafe { ap::start(&trampoline) };
     let cpus = percpu::cpus();
@@ -148,8 +185,8 @@ fn start_aps(boot: &BootInfo) {
     info!("{online} of {} CPUs online", cpus.len());
 }
 
-/// Logs what `boot` describes.
-fn summarize(boot: &BootInfo) {
+/// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
+fn summarize(boot: &BootInfo, layout: &Layout) {
     let map = &boot.memory_map;
     let entries = map.size / u64::from(map.descriptor_size.max(1));
     info!("BootInfo v{}: {entries} memory map entries", boot.version);
@@ -163,16 +200,23 @@ fn summarize(boot: &BootInfo) {
         "GOP {}x{}, stride {}, format {}",
         fb.width, fb.height, fb.stride, fb.format.0
     );
+    info!(
+        "framebuffer at {:#x}, {} bytes",
+        fb.memory.base, fb.memory.size
+    );
     let ranges = [
-        ("framebuffer", fb.memory),
-        ("image", boot.hv.image),
-        ("pool", boot.hv.pool),
-        ("AP trampoline", boot.hv.ap_trampoline),
-        ("kernel", boot.root.kernel),
-        ("initrd", boot.root.initrd),
+        ("image", layout.image),
+        ("pool", layout.pool),
+        ("AP trampoline", layout.trampoline),
+        ("entry page tables", layout.page_tables),
+        ("entry stack", layout.stack),
+        ("BootInfo", layout.boot_info),
+        ("memory map", layout.memory_map),
+        ("kernel", layout.kernel),
+        ("initrd", layout.initrd),
     ];
-    for (name, range) in ranges {
-        info!("{name} at {:#x}, {} bytes", range.base, range.size);
+    for (name, frames) in ranges {
+        info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
@@ -180,7 +224,7 @@ fn summarize(boot: &BootInfo) {
         &[]
     } else {
         // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+        unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
     info!(
         "cmdline {:?}",
