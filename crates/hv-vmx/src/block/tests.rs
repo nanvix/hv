@@ -276,3 +276,40 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
     assert_eq!(proc1(&root) & 0x18_0800, 0);
     assert!(root.vmcs.check(&caps));
 }
+
+#[test]
+fn the_guests_efer_decides_its_ia32e_mode() {
+    // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
+    // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
+    let (caps, mut block) = translated();
+    let long = [
+        (Reg::Cr0, 0x8000_0031),
+        (Reg::Cr3, 0x10_0000),
+        (Reg::Cr4, 0x2020),
+        (Reg::Efer, 0x500),
+        (Reg::Attributes(Segment::Cs), 0x209b),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+    ];
+    for (r, v) in long {
+        block.write(r, v);
+    }
+    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set,
+    // but `enter` takes it from EFER.LMA, as `Processor::valid` checks it.
+    assert!(!block.vmcs.check(&caps));
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0x200);
+    assert!(block.vmcs.check(&caps));
+    // Leaving long mode clears it again.
+    for (r, v) in [
+        (Reg::Cr0, 0x31),
+        (Reg::Efer, 0),
+        (Reg::Attributes(Segment::Cs), 0x9b),
+    ] {
+        block.write(r, v);
+    }
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
+    assert!(block.vmcs.check(&caps));
+}
