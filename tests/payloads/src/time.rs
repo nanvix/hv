@@ -62,6 +62,11 @@ pub fn wait_for(us: u64, done: impl Fn() -> bool) -> bool {
     true
 }
 
+/// Waits `us` microseconds.
+pub fn delay(us: u64) {
+    wait_for(us, || false);
+}
+
 /// The PM timer's count, or 0 before [`init`].
 fn read() -> u32 {
     let port = PORT.load(Ordering::Relaxed);
