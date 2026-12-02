@@ -184,23 +184,27 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 `tests/probes/verus-spike/probe` links the sample crate into both kinds of hv binary: a UEFI application
 (`x86_64-unknown-uefi`), and an ELF that QEMU's `-kernel` boots directly through its Xen PVH note
 (`x86_64-unknown-none`). Each prints one line to COM1 and exits through `isa-debug-exit`, with status 33
-on success and 35 on failure. The probe is its own workspace, so build it from its directory:
+on success and 35 on failure. The probe is its own workspace, so build it from its directory. QEMU isn't on
+`PATH` ([dev-setup.md](dev-setup.md)), so resolve the pinned one first, from the repository root:
 
 ```powershell
+Import-Module .\tools\HvTools.psm1
+$qemu = Get-HvToolDir qemu
 cd tests\probes\verus-spike\probe
 cargo build --target x86_64-unknown-none    # target\x86_64-unknown-none\debug\verus-spike-probe
 cargo build --target x86_64-unknown-uefi    # target\x86_64-unknown-uefi\debug\verus-spike-probe.efi
-qemu-system-x86_64 -accel whpx -machine q35 -m 512 -nic none -display none -monitor none -no-reboot `
-  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial file:probe.log <boot>
+& "$qemu\qemu-system-x86_64.exe" -accel whpx -machine q35 -m 512 -nic none -display none -monitor none `
+  -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial file:probe.log <boot>
 ```
 
 - ELF: `<boot>` is `-kernel target\x86_64-unknown-none\debug\verus-spike-probe`.
-- UEFI: copy the `.efi` to `esp\EFI\BOOT\BOOTX64.EFI` and the OVMF variables (`share\edk2-i386-vars.fd`)
+- UEFI: copy the `.efi` to `esp\EFI\BOOT\BOOTX64.EFI` and the OVMF variables (`$qemu\share\edk2-i386-vars.fd`)
   to `ovmf-vars.fd`; `<boot>` is
-  `-drive if=pflash,format=raw,readonly=on,file=<qemu>\share\edk2-x86_64-code.fd
+  `-drive "if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd"
   -drive if=pflash,format=raw,file=ovmf-vars.fd
   -drive if=none,id=esp,format=raw,readonly=on,file=fat:esp -device virtio-blk-pci,drive=esp`.
-  A read-only `fat:` drive needs virtio-blk: q35's default disk refuses it.
+  Quote a `-drive` value that names `$qemu`: PowerShell 7 doesn't expand a variable inside an unquoted,
+  comma-separated argument. A read-only `fat:` drive needs virtio-blk: q35's default disk refuses it.
 
 Both pass with WHPX and with `-accel tcg`, and print
 `verus-spike-probe (<target>): allocated [Some(0), Some(1), Some(2)], freed 1, reallocated Some(1),
