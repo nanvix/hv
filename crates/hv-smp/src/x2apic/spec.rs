@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::{DeliveryMode, ICR_RESERVED, Icr, Shorthand};
+use super::{BROADCAST, DeliveryMode, ICR_RESERVED, Icr, Shorthand};
 
 verus! {
 
@@ -53,12 +53,14 @@ pub open spec fn shorthand(bits: u64) -> Shorthand {
 }
 
 impl Icr {
-    /// A valid value that sends to the processor whose x2APIC ID is `destination`, and to no other.
+    /// A valid value that sends to the processor whose x2APIC ID is `destination`, and to no other:
+    /// a physical destination other than the broadcast one, and no shorthand.
     pub open spec fn is_physical(self, destination: u32) -> bool {
         &&& self.0 & ICR_RESERVED == 0
         &&& (self.0 >> 11) & 1 == 0
         &&& shorthand_of(self.0) == 0
         &&& destination_of(self.0) == destination
+        &&& destination != BROADCAST
     }
 }
 

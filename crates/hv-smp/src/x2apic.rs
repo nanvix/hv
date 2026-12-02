@@ -47,8 +47,12 @@ pub const SVR_ENABLE: u64 = 1 << 8;
 /// The interrupt command register's MSR.
 pub const ICR_MSR: u32 = 0x830;
 
-/// The ICR's bits that x2APIC mode reserves: writing one raises #GP.
-pub const ICR_RESERVED: u64 = 0xfff3_3000;
+/// The ICR's bits that x2APIC mode reserves: writing one raises #GP. Bit 12, the xAPIC's delivery
+/// status, isn't among them: x2APIC mode ignores it on writes.
+pub const ICR_RESERVED: u64 = 0xfff3_2000;
+
+/// The destination that sends an IPI to every processor, in physical destination mode too.
+pub const BROADCAST: u32 = 0xffff_ffff;
 
 /// How an IPI is delivered: the ICR's bits 10:8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,8 @@ pub struct Icr(pub u64);
 impl Icr {
     /// An NMI to the processor whose x2APIC ID is `destination`.
     pub fn nmi(destination: u32) -> (icr: Icr)
+        requires
+            destination != BROADCAST,
         ensures
             icr.is_physical(destination),
             mode_of(icr.0) == 4,
@@ -92,6 +98,8 @@ impl Icr {
     /// An INIT IPI, level-triggered and asserted, to the processor whose x2APIC ID is
     /// `destination`.
     pub fn init(destination: u32) -> (icr: Icr)
+        requires
+            destination != BROADCAST,
         ensures
             icr.is_physical(destination),
             mode_of(icr.0) == 5,
@@ -106,6 +114,8 @@ impl Icr {
     /// A start-up IPI to the processor whose x2APIC ID is `destination`: it starts executing in
     /// real mode at `page << 12`.
     pub fn startup(destination: u32, page: u8) -> (icr: Icr)
+        requires
+            destination != BROADCAST,
         ensures
             icr.is_physical(destination),
             mode_of(icr.0) == 6,
