@@ -2,19 +2,29 @@
 // Licensed under the MIT License.
 
 //! A double of the VP directory for host tests: the phase of each slot that holds a child, and the
-//! run pages of the VPs, by partition and index.
+//! VPs, by partition and index, with their run pages and the pool frames of their records.
 
 extern crate std;
 
 use std::collections::BTreeMap;
+use std::vec::Vec;
 
 use super::*;
 use crate::partition::Phase;
+
+/// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
+/// XSAVE area, and its child's EPT root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub frames: Vec<u64>,
+    pub ept: u64,
+}
 
 #[derive(Default)]
 pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
     pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
+    pub records: BTreeMap<(u16, u32), Record>,
 }
 
 impl Vps for Directory {
@@ -35,7 +45,38 @@ impl Vps for Directory {
         !self.run_pages.keys().any(|&(q, _)| q == p)
     }
 
+    fn exists(&self, p: u16, i: u32) -> bool {
+        self.run_pages.contains_key(&(p, i))
+    }
+
     fn in_run_page(&self, frame: u64) -> bool {
         self.run_pages.values().any(|pages| pages.contains(&frame))
+    }
+
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        ept: u64,
+        run_page: [u64; 2],
+    ) -> Result<(), NoMemory> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
+        let mut taken = Vec::new();
+        while taken.len() < 3 {
+            match frames.take(p) {
+                Ok(frame) => taken.push(frame),
+                Err(_) => {
+                    for frame in taken {
+                        frames.release(frame, p).unwrap();
+                    }
+                    return Err(NoMemory);
+                }
+            }
+        }
+        self.run_pages.insert((p, i), run_page);
+        self.records.insert((p, i), Record { frames: taken, ept });
+        Ok(())
     }
 }

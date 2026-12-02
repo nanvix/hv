@@ -46,6 +46,7 @@ pub mod retype;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+pub mod vp;
 
 verus! {
 
@@ -65,13 +66,17 @@ pub enum Reason {
     /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
     /// address width, or an unmapped guest frame to protect.
     Parameter,
-    /// What the call would use is in use: the guest frame is mapped, the frame is shared, or the
-    /// child to delete still maps guest frames or has VPs.
+    /// What the call would use is in use: the guest frame is mapped, the frame is shared or a
+    /// VP's run page, the child to delete still maps guest frames or has VPs, or the VP to create
+    /// exists.
     InUse,
     /// The frame isn't the root's RAM.
     Access,
     /// The pool has no free frame to withdraw.
     NoResources,
+    /// The VP index is at or above the most VPs that a child can have, or the child has no such
+    /// VP.
+    VpIndex,
 }
 
 /// Why a call failed.
