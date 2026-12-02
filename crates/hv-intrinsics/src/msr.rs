@@ -2,6 +2,12 @@
 // Licensed under the MIT License.
 
 //! Model-specific registers: `rdmsr` and `wrmsr` (SDM Vol. 4).
+//!
+//! `rdmsr` is `nomem`: it touches no memory, so the compiler may move memory accesses across a
+//! read, and a read's callers mustn't rely on its order relative to them. `wrmsr` isn't `nomem`,
+//! so the compiler doesn't move memory accesses across it: a write can change how memory behaves
+//! (PAT, the MTRRs, the FS and GS bases) or reach a device, such as an IPI that the x2APIC's ICR
+//! sends to a CPU that reads memory that hv wrote before the write.
 
 use core::arch::asm;
 use vstd::prelude::*;
@@ -12,7 +18,8 @@ verus! {
 ///
 /// # Safety
 ///
-/// The MSR exists, and reading it has no side effect that can break memory safety.
+/// The MSR must exist, and reading it must have no side effect that can break memory safety. The
+/// compiler may move memory accesses across the read.
 #[verifier::external_body]
 pub unsafe fn read(msr: u32) -> u64
     opens_invariants none
@@ -36,7 +43,7 @@ pub unsafe fn read(msr: u32) -> u64
 ///
 /// # Safety
 ///
-/// The MSR exists and accepts `value`, and the new configuration keeps the code that runs
+/// The MSR must exist and accept `value`, and the new configuration must keep the code that runs
 /// afterwards sound.
 #[verifier::external_body]
 pub unsafe fn write(msr: u32, value: u64)
