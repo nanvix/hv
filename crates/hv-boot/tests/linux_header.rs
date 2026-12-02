@@ -44,37 +44,47 @@ const AZL4_HV: &[u8] = include_bytes!("fixtures/linux/azl4-hv-6.18.64-1.1.bin");
 
 const AZL3: &[u8] = include_bytes!("fixtures/linux/azl3-6.6.162.1-1.bin");
 
+/// What the Azure Linux 4 kernel's header says.
+fn azl4() -> SetupHeader {
+    header_with(0x5000, 16_372_224, 0x7f, 0x20_0000, 0x3ea_9000)
+}
+
 #[test]
 fn reads_real_kernels() {
     let kernels = [
+        ("azl4", AZL4, 16_403_304, azl4()),
         (
-            AZL4,
-            16_403_304,
-            header_with(0x5000, 16_372_224, 0x7f, 0x20_0000, 0x3ea_9000),
-        ),
-        (
+            "azl4-hv",
             AZL4_HV,
             16_525_560,
             header_with(0x5000, 16_503_296, 0x7f, 0x20_0000, 0x3ea_b000),
         ),
         (
+            "azl3",
             AZL3,
             15_260_008,
             header_with(0x4000, 15_233_024, 0x3b, 0x100_0000, 0x37c_f000),
         ),
     ];
-    for (bytes, len, want) in kernels {
-        assert_eq!(header::parse(&image(bytes, len)), Ok(want));
+    for (name, bytes, len, want) in kernels {
+        assert_eq!(header::parse(&image(bytes, len)), Ok(want), "{name}");
     }
 }
 
 #[test]
 fn rejects_a_real_header_in_a_truncated_image() {
-    // The Azure Linux 4 kernel's code: 0x5000 bytes of setup, then `syssize` paragraphs.
-    let code_end = 0x5000 + 16_372_224;
+    // The kernel's code: its setup, then `syssize` paragraphs.
+    let setup = azl4().code_offset as usize;
+    let code_end = setup + azl4().code_size as usize;
     let whole = image(AZL4, code_end);
     assert!(header::parse(&whole).is_ok());
-    for len in [code_end - 1, 0x5000, 0x4fff, 0x263, 0x100] {
+    for len in [
+        code_end - 1,
+        setup,
+        setup - 1,
+        header::FIELDS_END - 1,
+        0x100,
+    ] {
         assert_eq!(
             header::parse(&whole[..len]),
             Err(Error::Truncated),
