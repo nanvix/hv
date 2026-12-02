@@ -64,8 +64,13 @@ fn summarize(boot: &BootInfo) {
         info!("{name} at {:#x}, {} bytes", range.base, range.size);
     }
     let cmdline = boot.root.cmdline;
-    // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-    let bytes = unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) };
+    // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
+    let bytes: &[u8] = if cmdline.size == 0 {
+        &[]
+    } else {
+        // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
+        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+    };
     info!(
         "cmdline {:?}",
         str::from_utf8(bytes).unwrap_or("<not UTF-8>")
