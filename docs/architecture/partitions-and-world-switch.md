@@ -187,19 +187,20 @@ stateDiagram-v2
   old CPU acknowledges its VMCLEAR: the old CPU parks the VP, making it idle again, only after its VMCLEAR, and the
   next owner takes it from there.
 - All children's VPs share one VPID, apart from the root's (owner decision). That's safe because, with EPT on, the
-  CPU tags every guest-physical and combined translation with the EPT root (EP4TA) as well as the VPID, and an EPT
-  root is reused only after every CPU has invalidated it (T4). So the shared VPID never lets a partition use
-  another partition's translations, and T4's rule for VPIDs never comes into play: the children's VPID never
-  passes to another owner. It only has to keep apart the VPs of one partition, which share an EPT root. A CPU uses
-  only the translations that it cached itself, so hv keeps each CPU's translations under that VPID to one VP: a
-  dispatch invalidates the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and, since
-  then, hasn't run elsewhere nor had its registers or state set by a call. Such a call can change the VP's paging
-  state (CR3, for example) without the invalidation that the guest's own change would bring, and a VM entry
-  doesn't invalidate either. So no VP runs with another VP's translations, nor with stale ones of its own, and a
-  slip in this rule could only confuse the VPs of one partition, never leak across partitions. A VP that is
-  deleted and created again counts as a new one. The proofs keep, for each CPU, the VP that its translations
-  under the children's VPID belong to, and show that a dispatch to any other VP, or to one whose translations went
-  stale, invalidates them first.
+  CPU tags guest-physical translations with the EPT root (EPTRTA) alone, and combined translations with the VPID
+  and the EPTRTA, and an EPT root is reused only after every CPU has invalidated it (T4). So the shared VPID never
+  lets a partition use another partition's translations, and T4's rule for VPIDs never comes into play: the
+  children's VPID never passes to another owner. It only has to keep apart the combined translations of one
+  partition's VPs, which share an EPT root. A CPU uses only the translations that it cached itself, so hv keeps
+  each CPU's combined translations under that VPID to one VP: a dispatch invalidates the VPID on its CPU (INVVPID,
+  which drops combined translations and needn't touch guest-physical ones, the partition's own) unless the VP was
+  the last child to run on this CPU and, since then, hasn't run elsewhere nor had its registers or state set by a
+  call. Such a call can change the VP's paging state (CR3, for example) without the invalidation that the guest's
+  own change would bring, and a VM entry doesn't invalidate either. So no VP runs with another VP's translations,
+  nor with stale ones of its own, and a slip in this rule could only confuse the VPs of one partition, never leak
+  across partitions. A VP that is deleted and created again counts as a new one. The proofs keep, for each CPU,
+  the VP that its translations under the children's VPID belong to, and show that a dispatch to any other VP, or
+  to one whose translations went stale, invalidates them first.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
   the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
   reuse rule then covers.
