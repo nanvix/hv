@@ -38,8 +38,8 @@ pub fn virt(phys: u64) -> *mut u8 {
 }
 
 // SAFETY: `alloc` hands out each byte of the boot pool at most once, at a multiple of the
-// requested alignment, and the pool is memory that only hv uses, mapped at `virt`'s addresses.
-// Allocations live for good, so `dealloc` has nothing to do.
+// requested alignment, and the pool is memory that only hv uses, which the entry page tables map
+// at its identity addresses. Allocations live for good, so `dealloc` has nothing to do.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let mut guard = POOL.lock();
@@ -48,7 +48,7 @@ unsafe impl GlobalAlloc for Heap {
             .as_mut()
             .and_then(|pool| pool.alloc(layout.size() as u64, layout.align() as u64));
         guard.unlock();
-        block.map_or(ptr::null_mut(), virt)
+        block.map_or(ptr::null_mut(), |start| start as *mut u8)
     }
 
     unsafe fn dealloc(&self, _block: *mut u8, _layout: Layout) {}
