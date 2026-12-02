@@ -18,6 +18,8 @@ architecture is described in [docs/architecture/](docs/architecture/).
   merged.
 - Every ready pull request gets a GitHub Copilot code review. The repository ruleset
   `copilot-code-review` requests it, runs it again after every push, and skips drafts.
+- CI skips drafts too: their jobs report as skipped, and marking a pull request ready for review runs
+  them.
 - The author addresses every review thread, with a fix on the branch (restacking the drafts above it
   if needed) or a reply that explains why not, and then resolves the thread. Once the review of the
   last push is done, every thread is resolved, and the checks pass, the author adds the
