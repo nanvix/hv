@@ -20,6 +20,12 @@ mod memory;
 mod nmi;
 mod paging;
 mod percpu;
+// The hypercall hookup names the adapters in the partition table's type.
+#[allow(
+    dead_code,
+    reason = "the hypercall hookup, next on world-switch/integration, uses them"
+)]
+mod ports;
 mod root;
 mod sipi;
 mod smp;
