@@ -203,6 +203,7 @@ What the requirements mean here:
 | iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 executable entries instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take one pool frame for the table, so it can fail with `INSUFFICIENT_MEMORY`. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
 | `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `kernel-hv` stays a configuration-only change (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
 | Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
+| `/dev/hv` interface (2026-12-02, owner) | One open file per VMM, which names its partitions by hv's IDs. Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in bytes), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`. `RUN_VP` returns `EINTR` on a signal, each ioctl's argument carries the exact `HV_STATUS` of a failed call, and the ioctl type is `0xB9` (§4.9, `docs/hvdrv.md`) | Typed ioctls for every call (KVM style, about 22); a descriptor per partition or VP | No root frame ever comes from user space: hv validates every value that `HVCALL` passes, and `hvdrv` checks that the partition is the file's. Descriptors per partition or VP would need an anonymous-inode abstraction, which 6.18's kernel crate lacks |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -615,8 +616,17 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     eventually work.
 - **`hvdrv`:** an out-of-tree **Rust-for-Linux** module, built against `kernel-hv-devel` and packaged as the
   `hvdrv-kmod` RPM.
-  - It exposes `/dev/hv`, which is root-only, and each open file manages only the partitions it created. It pins
-    memory, runs VPs, and handles signals and `need_resched`.
+  - It exposes `/dev/hv` (owner, 2026-12-02; `docs/hvdrv.md`), which is root-only. A VMM opens it once, and each
+    open file manages only the partitions it created, named by hv's partition IDs. It pins memory, runs VPs, and
+    handles signals and `need_resched`.
+  - Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in
+    bytes), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. So no root frame ever comes from
+    user space.
+  - One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as
+    properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`: hv validates the
+    values, and `hvdrv` checks that the partition is the file's.
+  - `RUN_VP` returns `EINTR` on a signal, never `ERESTARTSYS`. Each ioctl's argument carries the exact `HV_STATUS`
+    of a failed call, and the ioctl type is `0xB9`.
   - A udev rule creates the device node, plus an SELinux policy module if SELinux is enforcing.
   - Build rules are in §7.3: a small C file inside the module wraps only the kernel functions that are macros or
     inline in C, and `hvdrv` stays unsigned for now (owner, 2026-12-02).
@@ -1068,8 +1078,8 @@ work is in open PRs), **in progress** (being worked on), or **pending** (not sta
 | 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | in review |
 | 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
 | 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | pending |
-| 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | pending |
-| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | pending |
+| 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | in progress |
+| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | in progress |
 | 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | pending |
 | 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | pending |
 | 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | pending |
@@ -1588,8 +1598,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:** `root/hvdrv` ("Dual MIT/GPL"), packaged as the `hvdrv-kmod` RPM for `kernel-hv`, unsigned for now (§7.3):
   - a start from `root/hvdrv-spike`: its layout, the `#[path]` include of `hv-abi`, the C file, and the build;
   - discovery via CPUID, and VMCALL wrappers;
-  - `/dev/hv` miscdevice ioctls (partitions, memory, VPs, run, interrupts, log), root-only and scoped to each open
-    file's partitions (§4.9), with a udev rule and an SELinux policy module if SELinux is enforcing;
+  - `/dev/hv` as decided (§4.9, `docs/hvdrv.md`): the typed ioctls and the allowlisted `HVCALL` pass-through,
+    defined in plain Rust by the `hvdrv-uapi` crate (`root/hvdrv/uapi`), which `hvdrv` includes through `#[path]`
+    and `libhv` depends on. It's root-only and scoped to each open file's partitions, with a udev rule and an
+    SELinux policy module if SELinux is enforcing;
   - `pin_user_pages` with `FOLL_LONGTERM`, plus batched map hypercalls. A 2 MiB chunk gets a large-page entry when
     it lies whole inside one map call's range at an aligned GPA and its pinned frames are contiguous and aligned,
     checked on the frames rather than on folio orders; everything else gets 4 KiB entries;
@@ -1604,10 +1616,12 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `libhv-hvctl` — Building libhv, hvctl and the test VMM
 - **Depends on:** `hvdrv-module`, `hv-abi-v0`
 - **Work:**
-  - `root/libhv`: a safe `std` Rust API over `/dev/hv`.
+  - `root/libhv`: a safe `std` Rust API over `/dev/hv`, on `hvdrv-uapi`'s types (`docs/hvdrv.md`): one open file
+    per VMM, shared by its VP threads; the typed ioctls; `HVCALL` with `hv-abi`'s encodings; and each VP's
+    `mmap`ed run page.
   - `root/hvctl`: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads TOML
     manifests from `/etc/hv/partitions` (§4.9), and `hv-partition@.service` units supervise the OpenVMM
-    processes.
+    processes. It opens its own `/dev/hv` file to read hv's log and counters.
   - `root/hv-testvmm`.
   - Everything ships as the `hv-tools` RPM in the root image.
 - **Done when:**
@@ -1856,7 +1870,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    images are accepted as built, a child can't pin a CPU in hv with an exception-delivery loop, ABI v0 is tagged,
    and CPUs affected by iTLB multihit back child large mappings with 4 KiB EPT entries (owner); children always
    intercept #AC and #DB, and the root uses x2APIC physical destination mode. `hvdrv` is an out-of-tree Rust
-   module with a C file inside it, and it stays unsigned for now (owner).
+   module with a C file inside it, and it stays unsigned for now. `/dev/hv` gives each VMM one open file, with
+   typed ioctls for whatever owns kernel resources or root frames, and an allowlisted pass-through for value-only
+   calls (owner).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
