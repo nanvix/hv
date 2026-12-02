@@ -89,6 +89,11 @@ The installers also run on their own: `tools\install-verus.ps1` (Verus and verus
 `tools\install-qemu.ps1` (7-Zip and QEMU). Both take `-ToolsRoot` and `-DownloadDir`, to install
 into another directory, and `-Force`, to replace an invalid install. A valid install is never touched.
 
+Another tools root has to be named everywhere: `setup-windows.ps1 -ToolsRoot <root>`, and
+`Get-HvToolDir <tool> -ToolsRoot <root>`. `cargo xtask` doesn't take a root, but a directory per
+tool: `HV_VERUS_DIR` (`<root>\verus\<version>\verus-x86-win`), `HV_VERUSFMT_DIR`
+(`<root>\verusfmt\<version>`), and `HV_QEMU_DIR` (`<root>\qemu\<version>`).
+
 ## Troubleshooting
 
 - **`... is not a valid ... install`:** an install directory exists but fails validation (a missing
@@ -107,5 +112,8 @@ into another directory, and `-Force`, to replace an invalid install. A valid ins
 - **Docker checks fail:** start Docker Desktop, switch it to Linux containers, and allow privileged
   containers. The loop-device check installs `util-linux-core` in its throwaway container, so it
   needs network access.
-- **QEMU 11.2:** the pin stays at 11.1.0 until a working 11.2 installer is published
-  ([PLAN.md](PLAN.md) §7.4).
+- **QEMU 11.1.0 and VMX:** with `-cpu host`, OVMF hangs under WHPX: 11.1.0 has it write
+  IA32_FEATURE_CONTROL, which Hyper-V has already locked ([nested-probe.md](nested-probe.md),
+  finding 1). Only `-cpu host,-vmx` boots, and it hides VMX from the guest's CPUID, so VT-x work
+  needs 11.2 ([PLAN.md](PLAN.md) §7.2 and §11.2). The setup check boots OVMF with QEMU's default
+  CPU model, which doesn't show VMX, so the hang doesn't affect it.
