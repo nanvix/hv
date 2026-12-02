@@ -58,8 +58,8 @@ run.
   administrator rights and may not show DMAR while Hyper-V runs.
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
-  public, so only QEMU fixtures and scrubbed real-hardware fixtures are committed: identifying strings replaced, and
-  checksums fixed. Raw dumps stay local.
+  public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
+  fixed. Raw dumps stay local and are never committed.
 - Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
 
 ## Fuzzing
