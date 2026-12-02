@@ -29,9 +29,10 @@ fn decoding_reads_every_field() {
 
 #[test]
 fn reserved_bits_are_invalid() {
-    // The delivery status bit, which x2APIC mode reserves.
-    assert!(!Icr(0x1000).is_valid());
+    assert!(!Icr(0x2000).is_valid());
     assert!(!Icr(0x1_0000).is_valid());
     assert!(!Icr(0x8000_0000).is_valid());
-    assert!(Icr(0xffff_ffff_000c_c7ff).is_valid());
+    // x2APIC mode ignores the xAPIC's delivery status bit on writes.
+    assert!(Icr(0x1400).is_valid());
+    assert!(Icr(0xffff_ffff_000c_d7ff).is_valid());
 }
