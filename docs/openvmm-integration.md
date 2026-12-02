@@ -145,9 +145,15 @@ return without running the guest. `virt_hv` uses `virt_kvm`'s protocol (`vm/kvm/
 
 1. The kicker first sets the state that the VP loop checks (the yield flag, the APIC's IRR), then
    sends `SIGRTMIN` to the VP thread (unless it is the VP thread).
-2. The signal handler reads a thread-local dispatch state. If the thread is dispatching, it sets
-   the run page's `immediate_exit`. Otherwise it records the kick, and the next dispatch sets
-   `immediate_exit` itself before it calls hvdrv.
+2. The signal handler runs on the VP thread, in user space, and reads a thread-local dispatch
+   state:
+   - not dispatching: it records the kick, and the next dispatch sets `immediate_exit` itself
+     before it calls hvdrv;
+   - run page published (step 3) but hvdrv not entered yet: it sets `immediate_exit`, and hvdrv
+     returns `-EINTR` without `DispatchVp`;
+   - inside hvdrv: the handler can't run until the thread returns to user space. The pending
+     signal ends the dispatch instead (hvdrv returns `-EINTR`), and the `immediate_exit` that
+     the handler then sets is cleared before the next dispatch.
 3. The VP thread clears `immediate_exit` before it publishes the run page to the handler. A kick
    lost to that clear is still seen through the state set in step 1.
 
@@ -162,11 +168,17 @@ sequenceDiagram
     participant H as hv
     D->>D: set IRR or yield flag
     D->>V: SIGRTMIN
-    alt VP thread is dispatching
+    alt VP thread is inside hvdrv
+        opt the child is running
+            Note over K,H: the signal's IPI forces a child exit
+            H-->>K: interrupted
+        end
+        K-->>V: -EINTR, since a signal is pending
+        V->>V: handler sets immediate_exit, cleared before the next dispatch
+    else run page published, hvdrv not entered yet
         V->>V: handler sets immediate_exit
-        Note over K,H: the signal's IPI forces a child exit
-        H-->>K: interrupted
-        K-->>V: -EINTR
+        V->>K: dispatch
+        K-->>V: -EINTR without DispatchVp
     else VP thread is not dispatching
         V->>V: handler records the kick
         V->>K: dispatch with immediate_exit set
@@ -205,15 +217,19 @@ events that the VMM selects.
 
 **Injection:**
 - The VMM decides whether the VP can take the event from the register page, without a
-  hypercall: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending interruption, and CR8
-  against the vector's priority class; for NMIs, NMI blocking.
+  hypercall. For an interrupt: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending
+  interruption, a pending event, and CR8 against the vector's priority class. For an NMI: NMI
+  blocking, the interrupt shadow, a pending interruption, and a pending event, as `virt_whp`'s
+  `inject_nmi` checks.
 - If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
   ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
   `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
   take the event.
-- hv re-checks the event against the live guest state when it dispatches, because VM entry
-  requires `RFLAGS.IF = 1` and no STI or MOV SS blocking for an external interrupt. If the event
-  isn't deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
+- hv re-checks the event against the live guest state when it dispatches, because VM entry fails
+  otherwise: an external interrupt needs `RFLAGS.IF = 1` and no STI or MOV SS blocking, and an
+  NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
+  NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
+  deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
   without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
   its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
   as the register page's pending interruption.
@@ -394,10 +410,12 @@ registers, as in `virt_mshv`, so the injection field only carries interrupts and
 
 - At the next dispatch, hv applies the fields whose dirty bits are set, validates them as
   `SetVpRegisters` would, and clears the dirty bits. It does the same before any VP state call.
-- The page holds everything the VMM needs to complete an exit without a hypercall: the
-  instruction emulator's registers and segments, the paging state for its GVA walks (§10), the
+- The page holds what the VMM needs to complete most exits without a hypercall: the instruction
+  emulator's general registers and segments, the paging state for its GVA walks (§10), the
   injection readiness inputs (§5), and the registers of the hypercall ABI, including XMM0–XMM5 for
-  fast hypercalls.
+  fast hypercalls. An instruction that uses XMM6–XMM15 reaches them through `Get/SetVpRegisters`,
+  as `virt_mshv`'s emulator support does, and so do the exceptions that the emulator raises (page 0,
+  above).
 - Only the VP's thread touches the run page, and only between dispatches, except for
   `immediate_exit`.
 
@@ -409,24 +427,29 @@ that hv opens for its own (re-)injections, and VMX instructions (hv injects `#UD
 
 **Forwarded to the VMM** as TLFS messages. Every intercept message starts with the TLFS intercept
 header: the VP index, the instruction length, the access type, the execution state (CPL,
-`CR0.PE`, `EFER.LMA`, a pending interruption, the interrupt shadow), CS, RIP, and RFLAGS.
+`CR0.PE`, `EFER.LMA`, a pending interruption, the interrupt shadow), CS, RIP, and RFLAGS. The
+invalid-VP-state message is the exception: it has no intercept header.
 
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
-| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`; RIP past the instruction |
-| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), GVA and whether it is valid, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
-| MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`; RIP past the instruction |
-| VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the result and outputs; RIP past `VMCALL` |
+| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
+| MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
+| VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
 | HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
 | Interrupt or NMI window | `X64InterruptionDeliverable` (`8001_0008h`) | whether an interrupt or an NMI can be delivered | §5 | none |
 | Triple fault | `UnrecoverableException` (`8000_0021h`) | none | `VpHaltReason::TripleFault`: OpenVMM resets or stops the VM | none |
-| Invalid VP state | `InvalidVpRegisterValue` (`8000_0020h`) | none | a fatal error | none |
+| Invalid VP state | `InvalidVpRegisterValue` (`8000_0020h`) | `HvInvalidVpRegisterMessage`: the VP index and a reserved 32-bit field (8 bytes) | a fatal error | none |
 
 - For I/O, MSR, and VMCALL intercepts, RIP and the instruction length identify the instruction,
-  and the VMM moves RIP past it.
+  and the VMM moves RIP past it only when the instruction completes: not when it raises a fault,
+  not when a `REP` string operation stops early, and not when a hypercall is to run again.
 - For memory intercepts, hv fetches the instruction bytes with its verified guest page-table
-  walker. When the VMX exit qualification says the guest-linear address is valid, the message
-  carries the GVA and GPA, and the emulator skips its own walk.
+  walker. The message carries the GVA and GPA, and their flags follow the VMX exit qualification:
+  `gva_valid` when the guest-linear address is valid (bit 7), and `gva_gpa_valid` when the access
+  was to that address's translation (bit 8) rather than to a paging-structure entry during the
+  walk. Only with both does the emulator seed its translation cache from them and skip its own walk,
+  as `virt_mshv`'s `initial_gva_translation` does.
 - An intercept caused by event delivery (the interruption-pending execution-state bit) can't be
   emulated; OpenVMM treats it as a fatal error.
 - Debug exits for OpenVMM's debugger (`Processor::set_debug_state`) aren't in v0: `virt_hv`
