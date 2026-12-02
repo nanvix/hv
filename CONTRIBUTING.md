@@ -64,6 +64,7 @@ Proofs live in separate files from the executable code. For a module `foo`:
 | `foo.rs` | Executable code, with the contracts Verus needs inline (`requires`, `ensures`, loop `invariant`, `decreases`) and at most short `proof { lemma_…(…); }` calls |
 | `foo/spec.rs` | Spec functions, views, and invariants (`mod spec;`) |
 | `foo/proofs.rs` | Proof functions and lemmas (`mod proofs;`) |
+| `foo/protocol.rs` | A VerusSync state machine, for code that follows a concurrency protocol through ghost atomics (`mod protocol;`, compiled in plain builds too; see `docs/verification.md`) |
 
 Child modules can see their parent's private items, so this split needs no extra visibility. Push
 non-trivial reasoning into lemmas, so that executable signatures stay readable.
