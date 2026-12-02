@@ -116,7 +116,7 @@ sequenceDiagram
   tables so that an instruction fetch hits two entries of the instruction TLB, and the processor then takes a
   machine check that can lock it up. A CPU is affected unless it enumerates PSCHANGE_MC_NO, bit 6 of
   `IA32_ARCH_CAPABILITIES`; one without that MSR (CPUID.(7,0):EDX[29] clear) counts as affected. There, hv backs
-  each large mapping with one table of 512 4 KiB entries, which carry the mapping's rights, instead of a 2 MiB
+  each large mapping with one table of 512 4 KiB EPT entries, each with the mapping's rights, instead of a 2 MiB
   leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. Both backings give the same
   view, and the mapping stays one whole unit to the ABI, so only TLB reach changes. Unmapping a table-backed mapping
   frees its table, so unmapping still never needs memory, but a large map on an affected CPU may need a pool frame
