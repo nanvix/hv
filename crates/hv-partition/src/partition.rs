@@ -77,6 +77,8 @@ pub enum Reason {
     /// The VP index is at or above the most VPs that a child can have, or the child has no such
     /// VP.
     VpIndex,
+    /// The VP that the call needs idle runs.
+    VpState,
 }
 
 /// Why a call failed.

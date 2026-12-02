@@ -37,6 +37,12 @@ verus! {
 /// The most VPs that a child can have (hv-abi's `discovery::MAX_VPS`): VP indices are below it.
 pub const MAX_VPS: u32 = 256;
 
+/// A call found the VP that it needs idle running, on CPU `cpu`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub cpu: u32,
+}
+
 /// The VP directory.
 pub trait Vps: Sized {
     /// The phase of the child in slot `p`, as a dispatch reads it, or `None` if the slot holds no
@@ -164,6 +170,47 @@ pub trait Vps: Sized {
                     )
                 },
                 Err(_) => {
+                    &&& final(self).vps(p as nat) == old(self).vps(p as nat)
+                    &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
+                    &&& final(frames)@ == old(frames)@
+                },
+            },
+    ;
+
+    /// Deletes VP `i` of child `p` unless a dispatch runs it, and returns its records to the pool.
+    /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
+    /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes.
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> (r: Result<(), Running>)
+        requires
+            old(self).wf(),
+            old(frames).wf(),
+            0 < p < PARTITIONS,
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
+        ensures
+            final(self).wf(),
+            final(frames).wf(),
+            final(frames).capacity() == old(frames).capacity(),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            match r {
+                Ok(()) => {
+                    &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
+                    &&& final(self).metadata(p as nat) <= old(self).metadata(p as nat)
+                    &&& final(self).vps(p as nat).is_empty() ==> final(self).metadata(
+                        p as nat,
+                    ).is_empty()
+                    &&& retabled(
+                        old(frames)@,
+                        final(frames)@,
+                        p as nat,
+                        old(self).metadata(p as nat),
+                        final(self).metadata(p as nat),
+                    )
+                },
+                Err(_) => {
+                    &&& old(self).phase(p as nat) == Some(Phase::Finalized)
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                     &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
                     &&& final(frames)@ == old(frames)@

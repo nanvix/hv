@@ -50,6 +50,11 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
     assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
+    assert forall|p: PartitionId, i: nat|
+        #![trigger t.vps.vps(p)[i]]
+        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle by {
+        assert(t.vps.vps(p).dom().is_empty());
+    }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
         <==> t.live(p)) by {
         assert(s.partitions.dom() == set![ROOT]);

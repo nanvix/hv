@@ -128,3 +128,51 @@ fn delete_partition_refuses_a_child_with_a_vp() {
         Err(Error::Invalid(Reason::InUse))
     );
 }
+
+fn delete_vp(t: &mut Table, p: u64, index: u32) -> Result<(), Error> {
+    t.delete_vp(p, index, Ghost::assume_new()).0
+}
+
+#[test]
+fn deleting_a_vp_returns_its_records_and_frees_its_run_page() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    let records = t.vps.records[&(1, 0)].frames.clone();
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+    assert!(!t.vps.exists(1, 0));
+    for frame in records {
+        assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: None });
+    }
+    // The run page and the pool frames can serve a new VP, and the child can go.
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+    assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
+}
+
+#[test]
+fn deletion_refuses_missing_children_and_vps_and_a_vp_that_runs() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            delete_vp(&mut t, p, 0),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            delete_vp(&mut t, 1, index),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A dispatch runs the VP on CPU 3.
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        delete_vp(&mut t, 1, 0),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    assert!(t.vps.exists(1, 0));
+    t.vps.running.clear();
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+}
