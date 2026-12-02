@@ -3,12 +3,14 @@
 
 //! The boot parameters (the "zero page", `struct boot_params`) that the root kernel starts with:
 //! its own setup header with the boot loader's fields filled in, the framebuffer, the address of
-//! the root's RSDP, and the e820 map (`zero-page.rst` and boot.rst in the kernel tree).
+//! the root's RSDP, hv's EFI tables, and the e820 map (`zero-page.rst` and boot.rst in the kernel
+//! tree).
 
-use hv_abi_verus::boot::Framebuffer;
+use hv_abi_verus::boot::{Framebuffer, memory_descriptor};
 use vstd::prelude::*;
 
 use super::e820::{self, Region};
+use super::efi::{self, Info};
 use super::header::{SETUP_SECTS, SetupHeader};
 use super::place::Span;
 use super::screen;
@@ -18,14 +20,16 @@ use crate::bytes::{write_bytes, write_u8, write_u16, write_u32, write_u64};
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_only)]
+use crate::bytes::spec::unchanged;
 
 verus! {
 
 /// The size of the boot parameters.
 pub const SIZE: usize = 0x1000;
 
-// The offsets of the fields that hv fills in, named as in `struct boot_params` and
-// `struct setup_header`.
+// The offsets of the fields that hv fills in, named as in `struct boot_params`,
+// `struct efi_info`, and `struct setup_header`.
 pub const ACPI_RSDP_ADDR: usize = 0x070;
 
 pub const EXT_RAMDISK_IMAGE: usize = 0x0c0;
@@ -33,6 +37,22 @@ pub const EXT_RAMDISK_IMAGE: usize = 0x0c0;
 pub const EXT_RAMDISK_SIZE: usize = 0x0c4;
 
 pub const EXT_CMD_LINE_PTR: usize = 0x0c8;
+
+pub const EFI_LOADER_SIGNATURE: usize = 0x1c0;
+
+pub const EFI_SYSTAB: usize = 0x1c4;
+
+pub const EFI_MEMDESC_SIZE: usize = 0x1c8;
+
+pub const EFI_MEMDESC_VERSION: usize = 0x1cc;
+
+pub const EFI_MEMMAP: usize = 0x1d0;
+
+pub const EFI_MEMMAP_SIZE: usize = 0x1d4;
+
+pub const EFI_SYSTAB_HI: usize = 0x1d8;
+
+pub const EFI_MEMMAP_HI: usize = 0x1dc;
 
 pub const VID_MODE: usize = 0x1fa;
 
@@ -45,6 +65,9 @@ pub const RAMDISK_SIZE: usize = 0x21c;
 pub const CMD_LINE_PTR: usize = 0x228;
 
 pub const SETUP_DATA: usize = 0x250;
+
+/// `efi_loader_signature`: a 64-bit EFI boot, "EL64".
+pub const EL64: u32 = 0x3436_4c45;
 
 /// `vid_mode`: "normal", the mode the firmware left.
 pub const NORMAL_VGA: u16 = 0xffff;
@@ -63,6 +86,8 @@ pub struct Pointers {
     pub setup_data: u64,
     /// The root's RSDP.
     pub acpi_rsdp: u64,
+    /// hv's EFI system table and memory map.
+    pub efi: Info,
 }
 
 /// Why hv can't build the boot parameters.
@@ -72,9 +97,29 @@ pub enum Error {
     Map,
 }
 
+/// Writes `efi_info` in the boot parameters `bp`: where the system table and memory map of `info`
+/// are.
+fn write_efi_info(bp: &mut [u8], info: Info)
+    requires
+        old(bp)@.len() == SIZE,
+    ensures
+        spec::efi_info(final(bp)@, info),
+        unchanged(old(bp)@, final(bp)@, EFI_LOADER_SIGNATURE as int, 0x20),
+{
+    write_u32(bp, EFI_LOADER_SIGNATURE, EL64);
+    write_u32(bp, EFI_SYSTAB, info.systab as u32);
+    write_u32(bp, EFI_MEMDESC_SIZE, efi::DESC_SIZE as u32);
+    write_u32(bp, EFI_MEMDESC_VERSION, memory_descriptor::VERSION);
+    write_u32(bp, EFI_MEMMAP, info.memmap as u32);
+    write_u32(bp, EFI_MEMMAP_SIZE, info.memmap_size);
+    write_u32(bp, EFI_SYSTAB_HI, (info.systab >> 32) as u32);
+    write_u32(bp, EFI_MEMMAP_HI, (info.memmap >> 32) as u32);
+}
+
 /// Fills in the boot parameters `bp`, which are all zeros, for the kernel `image` whose setup
-/// header is `header`: the header itself, the loader's fields from `ptrs`, the framebuffer `fb`,
-/// the RSDP's address, and the e820 map's first entries. On an error, `bp` is unchanged.
+/// header is `header`: the header itself, the loader's fields and `efi_info` from `ptrs`, the
+/// framebuffer `fb`, the RSDP's address, and the e820 map's first entries. On an error, `bp` is
+/// unchanged.
 pub fn write(
     bp: &mut [u8],
     image: &[u8],
@@ -122,6 +167,7 @@ pub fn write(
     write_u32(bp, EXT_RAMDISK_SIZE, (size >> 32) as u32);
     write_u32(bp, EXT_CMD_LINE_PTR, (ptrs.cmdline >> 32) as u32);
     screen::write(bp, fb);
+    write_efi_info(bp, ptrs.efi);
     e820::write_zeropage(bp, map);
     proof {
         assert forall|i: int|
