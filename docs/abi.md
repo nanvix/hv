@@ -158,12 +158,14 @@ host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
-one child, at one guest page, write-back with the child's PAT in effect. Rights are read, write, and execute, and
-must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and unmap
-and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the child's
-that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps its
-own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result is
-zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
+one child, at one guest page, write-back with the child's PAT in effect. On a CPU without self-snoop
+(CPUID.01H:EDX.SS), a child's uncached or write-combining alias of the root's write-back mapping wouldn't stay
+coherent, so there hv ignores the child's PAT and every access is write-back. Rights are read, write, and execute,
+and must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and
+unmap and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the
+child's that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps
+its own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result
+is zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
 2^52, the pages of 64-bit addresses: a call whose range reaches past them fails with `INVALID_PARAMETER`.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
