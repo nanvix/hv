@@ -6,9 +6,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
-- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
-  hardware models, the linker layout, and the components listed below.
+- Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
+  specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
+  unverified wiring, hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
