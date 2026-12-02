@@ -143,9 +143,15 @@ return without running the guest. `virt_hv` uses `virt_kvm`'s protocol (`vm/kvm/
 
 1. The kicker first sets the state that the VP loop checks (the yield flag, the APIC's IRR), then
    sends `SIGRTMIN` to the VP thread (unless it is the VP thread).
-2. The signal handler reads a thread-local dispatch state. If the thread is dispatching, it sets
-   the run page's `immediate_exit`. Otherwise it records the kick, and the next dispatch sets
-   `immediate_exit` itself before it calls hvdrv.
+2. The signal handler runs on the VP thread, in user space, and reads a thread-local dispatch
+   state:
+   - not dispatching: it records the kick, and the next dispatch sets `immediate_exit` itself
+     before it calls hvdrv;
+   - run page published (step 3) but hvdrv not entered yet: it sets `immediate_exit`, and hvdrv
+     returns `-EINTR` without `DispatchVp`;
+   - inside hvdrv: the handler can't run until the thread returns to user space. The pending
+     signal ends the dispatch instead (hvdrv returns `-EINTR`), and the `immediate_exit` that
+     the handler then sets is cleared before the next dispatch.
 3. The VP thread clears `immediate_exit` before it publishes the run page to the handler. A kick
    lost to that clear is still seen through the state set in step 1.
 
@@ -160,11 +166,17 @@ sequenceDiagram
     participant H as hv
     D->>D: set IRR or yield flag
     D->>V: SIGRTMIN
-    alt VP thread is dispatching
+    alt VP thread is inside hvdrv
+        opt the child is running
+            Note over K,H: the signal's IPI forces a child exit
+            H-->>K: interrupted
+        end
+        K-->>V: -EINTR, since a signal is pending
+        V->>V: handler sets immediate_exit, cleared before the next dispatch
+    else run page published, hvdrv not entered yet
         V->>V: handler sets immediate_exit
-        Note over K,H: the signal's IPI forces a child exit
-        H-->>K: interrupted
-        K-->>V: -EINTR
+        V->>K: dispatch
+        K-->>V: -EINTR without DispatchVp
     else VP thread is not dispatching
         V->>V: handler records the kick
         V->>K: dispatch with immediate_exit set
@@ -203,18 +215,20 @@ events that the VMM selects.
 
 **Injection:**
 - The VMM decides whether the VP can take the event from the register page, without a
-  hypercall: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending interruption, and CR8
-  against the vector's priority class; for NMIs, NMI blocking.
+  hypercall. For an interrupt: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending
+  interruption, and CR8 against the vector's priority class. For an NMI: NMI blocking, the
+  interrupt shadow, and a pending interruption, as `virt_whp`'s `inject_nmi` checks.
 - If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
   ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
   `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
   take the event.
-- hv re-checks the event against the live guest state when it dispatches, because VM entry
-  requires `RFLAGS.IF = 1` and no STI or MOV SS blocking for an external interrupt. If the event
-  isn't deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
-  without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
-  its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
-  as the register page's pending interruption.
+- hv re-checks the event against the live guest state when it dispatches, because VM entry fails
+  otherwise: an external interrupt needs `RFLAGS.IF = 1` and no STI or MOV SS blocking, and an
+  NMI needs no MOV SS blocking and, with virtual NMIs, no NMI blocking (SDM Vol. 3C §27.3.1.4
+  and §27.3.1.5). If the event isn't deliverable, hv keeps it pending, opens the window, and
+  injects it when the window opens, without an exit. hv clears the event's valid bit once it has
+  injected it. hv also re-injects, on its own, an event whose delivery an exit interrupted
+  (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
