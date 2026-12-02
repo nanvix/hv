@@ -1,0 +1,233 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VMX on the processor that runs this code (SDM Vol. 3C Chapters 24 and 25), through
+//! hv-intrinsics' trusted wrappers: reading the processor's VMX capabilities, preparing it for
+//! VMX operation, entering it, and the host state that its VMCSs return to.
+
+use hv_hwspec::vmx::host::VmcsHost;
+use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::cr;
+use hv_intrinsics::msr;
+use hv_intrinsics::vmx::{self, VmFail};
+use vstd::prelude::*;
+
+use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
+
+verus! {
+
+/// The architectural MSRs that hv reads or writes here (SDM Vol. 4).
+const IA32_FEATURE_CONTROL: u32 = 0x3a;
+
+const IA32_SYSENTER_CS: u32 = 0x174;
+
+const IA32_SYSENTER_ESP: u32 = 0x175;
+
+const IA32_SYSENTER_EIP: u32 = 0x176;
+
+const IA32_PAT: u32 = 0x277;
+
+const IA32_TME_ACTIVATE: u32 = 0x982;
+
+const IA32_EFER: u32 = 0xc000_0080;
+
+const IA32_FS_BASE: u32 = 0xc000_0100;
+
+const IA32_GS_BASE: u32 = 0xc000_0101;
+
+/// Why a processor can't run guests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// It lacks what hv needs from VMX.
+    Missing(Missing),
+    /// VMX operation can't start.
+    Blocked(Blocked),
+    /// VMXON failed.
+    Vmxon(VmFail),
+}
+
+/// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
+/// (§28.5.2). hv's descriptor-table code knows them.
+pub struct HostTables {
+    pub cs: u16,
+    pub ss: u16,
+    pub ds: u16,
+    pub es: u16,
+    pub fs: u16,
+    pub gs: u16,
+    pub tr: u16,
+    pub tr_base: u64,
+    pub gdtr_base: u64,
+    pub idtr_base: u64,
+}
+
+/// The value of MSR `msr` if `exists`, and 0 otherwise.
+///
+/// # Safety
+///
+/// If `exists`, the MSR exists and reads without side effects.
+unsafe fn read_msr_if(exists: bool, msr: u32) -> u64 {
+    if exists {
+        // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
+        unsafe { msr::read(msr) }
+    } else {
+        0
+    }
+}
+
+/// Reads what capability discovery needs on this processor, each MSR only where CPUID or another
+/// capability MSR enumerates it.
+pub fn read_raw() -> Raw {
+    let max_leaf = cpuid(0, 0).eax;
+    let max_extended = cpuid(0x8000_0000, 0).eax;
+    let cpuid_1_ecx = cpuid(1, 0).ecx;
+    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx) = if max_leaf >= 7 {
+        let leaf = cpuid(7, 0);
+        (leaf.eax, leaf.ebx, leaf.ecx)
+    } else {
+        (0, 0, 0)
+    };
+    let cpuid_7_1_eax = if max_leaf >= 7 && leaf7_eax >= 1 {
+        cpuid(7, 1).eax
+    } else {
+        0
+    };
+    let cpuid_80000001_edx = if max_extended >= 0x8000_0001 {
+        cpuid(0x8000_0001, 0).edx
+    } else {
+        0
+    };
+    let cpuid_80000008_eax = if max_extended >= 0x8000_0008 {
+        cpuid(0x8000_0008, 0).eax
+    } else {
+        0
+    };
+    let vmx = cpuid_1_ecx & 0x20 != 0;
+    // SAFETY: capability MSRs read without side effects, and each one is read only where it's
+    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; MSRs 480H to 48AH by
+    // CPUID.01H:ECX[5] (A.1); the TRUE MSRs by IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2
+    // by bit 63 of IA32_VMX_PROCBASED_CTLS (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of
+    // that (A.10).
+    unsafe {
+        let basic = read_msr_if(vmx, 0x480);
+        let controls = Controls {
+            pinbased: read_msr_if(vmx, 0x481),
+            procbased: read_msr_if(vmx, 0x482),
+            exit: read_msr_if(vmx, 0x483),
+            entry: read_msr_if(vmx, 0x484),
+        };
+        let has_true = basic & (1 << 55) != 0;
+        let true_controls = Controls {
+            pinbased: read_msr_if(has_true, 0x48d),
+            procbased: read_msr_if(has_true, 0x48e),
+            exit: read_msr_if(has_true, 0x48f),
+            entry: read_msr_if(has_true, 0x490),
+        };
+        let procbased2 = read_msr_if(controls.procbased & (1 << 63) != 0, 0x48b);
+        Raw {
+            cpuid_1_ecx,
+            cpuid_7_ebx,
+            cpuid_7_1_eax,
+            cpuid_80000001_edx,
+            cpuid_80000008_eax,
+            tme_activate: read_msr_if(leaf7_ecx & 0x2000 != 0, IA32_TME_ACTIVATE),
+            basic,
+            controls,
+            true_controls,
+            procbased2,
+            ept_vpid_cap: read_msr_if(procbased2 & 0x22_0000_0000 != 0, 0x48c),
+            misc: read_msr_if(vmx, 0x485),
+            cr0_fixed0: read_msr_if(vmx, 0x486),
+            cr0_fixed1: read_msr_if(vmx, 0x487),
+            cr4_fixed0: read_msr_if(vmx, 0x488),
+            cr4_fixed1: read_msr_if(vmx, 0x489),
+        }
+    }
+}
+
+/// Discovers this processor's VMX capabilities and readies it for VMXON (`vmxon`): locks
+/// IA32_FEATURE_CONTROL with VMX enabled outside SMX if firmware left it unlocked, and sets CR0.NE
+/// and CR4.VMXE.
+pub fn prepare() -> Result<Caps, Unusable> {
+    let caps = match discover(&read_raw()) {
+        Ok(caps) => caps,
+        Err(missing) => return Err(Unusable::Missing(missing)),
+    };
+    // SAFETY: VMX enumerates IA32_FEATURE_CONTROL, which reads without side effects.
+    let value = unsafe { msr::read(IA32_FEATURE_CONTROL) };
+    match feature_control(value) {
+        Ok(FeatureControl::Ready) => {},
+        Ok(FeatureControl::Lock(locked)) => {
+            // SAFETY: the MSR is unlocked, so it takes the write, which only enables VMX outside
+            // SMX and locks the MSR.
+            unsafe { msr::write(IA32_FEATURE_CONTROL, locked) };
+        },
+        Err(blocked) => return Err(Unusable::Blocked(blocked)),
+    }
+    match control_registers(&caps, cr::read_cr0(), cr::read_cr4()) {
+        Ok((cr0, cr4)) => {
+            // SAFETY: the new values only add CR0.NE (native x87 error reporting) and CR4.VMXE,
+            // which change nothing that hv's code relies on.
+            unsafe {
+                cr::write_cr0(cr0);
+                cr::write_cr4(cr4);
+            }
+            Ok(caps)
+        },
+        Err(blocked) => Err(Unusable::Blocked(blocked)),
+    }
+}
+
+/// Enters VMX root operation with the VMXON region at physical address `region`.
+///
+/// # Safety
+///
+/// `prepare` succeeded on this processor, with capabilities `caps`, and `region` is a 4-KByte
+/// frame that starts with `caps.revision()`, which nothing else uses until VMXOFF.
+pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
+    // SAFETY: the caller guarantees that VMX operation can start and that the region is hv's.
+    match unsafe { vmx::vmxon(region) } {
+        Ok(()) => Ok(()),
+        Err(failed) => Err(Unusable::Vmxon(failed)),
+    }
+}
+
+/// This processor's host state for a VMCS: its control registers, the tables in `tables`, the MSRs
+/// that VM exits load, and `exit_rip()` as the host RIP (§27.5).
+pub fn host_state(tables: &HostTables) -> VmcsHost {
+    // SAFETY: these architectural MSRs exist on every processor with VMX and read without side
+    // effects.
+    unsafe {
+        VmcsHost {
+            cr0: cr::read_cr0(),
+            cr3: cr::read_cr3(),
+            cr4: cr::read_cr4(),
+            rip: vmx::exit_rip(),
+            cs: tables.cs,
+            ss: tables.ss,
+            ds: tables.ds,
+            es: tables.es,
+            fs: tables.fs,
+            gs: tables.gs,
+            tr: tables.tr,
+            fs_base: msr::read(IA32_FS_BASE),
+            gs_base: msr::read(IA32_GS_BASE),
+            tr_base: tables.tr_base,
+            gdtr_base: tables.gdtr_base,
+            idtr_base: tables.idtr_base,
+            sysenter_esp: msr::read(IA32_SYSENTER_ESP),
+            sysenter_eip: msr::read(IA32_SYSENTER_EIP),
+            pat: msr::read(IA32_PAT),
+            efer: msr::read(IA32_EFER),
+        }
+    }
+}
+
+/// This processor's IA32_SYSENTER_CS, which VM exits load from the host state (§28.5.1).
+pub fn host_sysenter_cs() -> u32 {
+    // SAFETY: IA32_SYSENTER_CS exists on every processor with VMX and reads without side effects.
+    unsafe { msr::read(IA32_SYSENTER_CS) as u32 }
+}
+
+} // verus!

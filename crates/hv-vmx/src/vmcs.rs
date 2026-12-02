@@ -1,0 +1,201 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's VMCS shadow (SDM Vol. 3C Chapter 27): an in-memory copy of every VMCS field that hv uses,
+//! the guest's general-purpose registers, and the VMCS's launch state.
+//!
+//! The fields that VM entry checks are hwspec's `Vmcs`. The VMX backend writes them to the
+//! hardware VMCS before each entry and reads the guest state back after each exit, so they are the
+//! state that the processor enters with and that `check` validates (T8). The fields that VM entry
+//! doesn't check live beside them.
+
+use hv_hwspec::vmx::controls::VmcsControls;
+pub use hv_hwspec::vmx::entry::Vmcs as Checked;
+use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
+use vstd::prelude::*;
+
+use crate::caps::Caps;
+use crate::checks::vm_entry_checks_pass;
+
+pub mod field;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The VMCS fields that hv writes and VM entry doesn't check.
+pub struct Unchecked {
+    /// The guest's RSP.
+    pub rsp: u64,
+    /// The guest's and the host's IA32_SYSENTER_CS.
+    pub guest_sysenter_cs: u32,
+    pub host_sysenter_cs: u32,
+    /// The exceptions that exit, and which page faults among them (§27.6.3).
+    pub exception_bitmap: u32,
+    pub pf_error_code_mask: u32,
+    pub pf_error_code_match: u32,
+    /// The CR0 and CR4 bits that hv owns, and the values that the guest reads in them (§27.6.6).
+    pub cr0_mask: u64,
+    pub cr0_read_shadow: u64,
+    pub cr4_mask: u64,
+    pub cr4_read_shadow: u64,
+}
+
+/// hv's copy of a VMCS.
+pub struct Vmcs {
+    /// The physical address of the VMCS region, which names the VMCS.
+    pub region: u64,
+    pub checked: Checked,
+    pub unchecked: Unchecked,
+    /// The guest's general-purpose registers by number. RSP's slot is unused: the VMCS holds RSP.
+    pub gprs: [u64; 16],
+    /// The launch state: VMLAUNCH makes it launched, and VMCLEAR clear (§26.11.3).
+    pub launched: bool,
+}
+
+impl Vmcs {
+    /// A clear VMCS in the region at `region`, with these fields and the guest's registers zeroed.
+    pub fn new(region: u64, checked: Checked, unchecked: Unchecked) -> (v: Vmcs)
+        ensures
+            v.region == region && v.checked == checked && v.unchecked == unchecked,
+            !v.launched,
+    {
+        Vmcs { region, checked, unchecked, gprs: [0;16], launched: false }
+    }
+
+    /// Whether the next entry with this VMCS passes every VM-entry check: VMLAUNCH while it's
+    /// clear, and VMRESUME while it's launched.
+    pub fn check(&self, caps: &Caps) -> (r: bool)
+        ensures
+            r == hv_hwspec::vmx::entry::vm_entry_checks_pass(
+                caps@,
+                self.checked,
+                self.launched,
+                self.launched,
+            ),
+    {
+        vm_entry_checks_pass(caps, &self.checked, self.launched, self.launched)
+    }
+}
+
+/// What a VMCS's controls turn on beyond the ones that every VMCS of hv's sets, and where its
+/// EPT, VPID, and bitmaps are.
+pub struct Choice {
+    /// External-interrupt exiting: a child exits at every physical interrupt, which the root then
+    /// takes; the root takes them natively.
+    pub external_interrupts: bool,
+    /// HLT, MWAIT, and MONITOR exiting, which children need and nested VMX forces on.
+    pub idle_exits: bool,
+    /// "IA-32e mode guest": the guest enters in IA-32e mode.
+    pub ia32e: bool,
+    pub eptp: u64,
+    pub vpid: u16,
+    pub io_bitmap_a: u64,
+    pub io_bitmap_b: u64,
+    pub msr_bitmap: u64,
+}
+
+/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; the
+/// I/O and MSR bitmaps and the secondary controls; EPT, VPID, and unrestricted guest; saving debug
+/// controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at exits; and loading
+/// debug controls, IA32_PAT, and IA32_EFER at entries.
+const PIN_ALWAYS: u64 = 0x28;
+
+const PROC_ALWAYS: u64 = 0x9200_0000;
+
+const PROC2_ALWAYS: u64 = 0xa2;
+
+const EXIT_ALWAYS: u64 = 0x3c_0204;
+
+const ENTRY_ALWAYS: u64 = 0xc004;
+
+/// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
+/// 0-settings) and that hv always sets, plus `choice`.
+pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
+    let vmx = caps.vmx();
+    let pin = PIN_ALWAYS | if choice.external_interrupts {
+        1
+    } else {
+        0
+    };
+    let proc1 = PROC_ALWAYS | if choice.idle_exits {
+        0x2000_0480
+    } else {
+        0
+    };
+    let entry = ENTRY_ALWAYS | if choice.ia32e {
+        0x200
+    } else {
+        0
+    };
+    VmcsControls {
+        pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
+        proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS) as u32,
+        exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
+        entry: ((vmx.entry & 0xffff_ffff) | entry) as u32,
+        cr3_target_count: 0,
+        io_bitmap_a: choice.io_bitmap_a,
+        io_bitmap_b: choice.io_bitmap_b,
+        msr_bitmap: choice.msr_bitmap,
+        vpid: choice.vpid,
+        eptp: choice.eptp,
+        tsc_multiplier: 0,
+        exit_msr_store_count: 0,
+        exit_msr_load_count: 0,
+        entry_msr_load_count: 0,
+        event: 0,
+        event_error_code: 0,
+        entry_instruction_length: 0,
+    }
+}
+
+/// A segment register with these fields.
+fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segment)
+    ensures
+        s == (Segment { selector, base, limit, access_rights }),
+{
+    Segment { selector, base, limit, access_rights }
+}
+
+/// The guest state of a guest in real mode at `cs_base` + `rip`, active and with interrupts
+/// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
+/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest.
+pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
+    let vmx = caps.vmx();
+    VmcsGuest {
+        cr0: ((vmx.cr0_fixed0 & !0x8000_0001) | 0x10) & vmx.cr0_fixed1,
+        cr3: 0,
+        cr4: vmx.cr4_fixed0 & vmx.cr4_fixed1,
+        dr7: 0x400,
+        rip,
+        rflags: 0x2,
+        es: segment(0, 0, 0xffff, 0x93),
+        cs: segment((cs_base >> 4) as u16, cs_base, 0xffff, 0x9b),
+        ss: segment(0, 0, 0xffff, 0x93),
+        ds: segment(0, 0, 0xffff, 0x93),
+        fs: segment(0, 0, 0xffff, 0x93),
+        gs: segment(0, 0, 0xffff, 0x93),
+        ldtr: segment(0, 0, 0xffff, 0x82),
+        tr: segment(0, 0, 0xffff, 0x8b),
+        gdtr_base: 0,
+        gdtr_limit: 0xffff,
+        idtr_base: 0,
+        idtr_limit: 0xffff,
+        debugctl: 0,
+        sysenter_esp: 0,
+        sysenter_eip: 0,
+        pat: 0x0007_0406_0007_0406,
+        efer: 0,
+        activity: 0,
+        interruptibility: 0,
+        pending_debug: 0,
+        link_pointer: u64::MAX,
+        pdpte0: 0,
+        pdpte1: 0,
+        pdpte2: 0,
+        pdpte3: 0,
+    }
+}
+
+} // verus!

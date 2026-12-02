@@ -190,6 +190,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-hwspec"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
@@ -200,6 +207,15 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-intrinsics",
  "vstd",
 ]
 
