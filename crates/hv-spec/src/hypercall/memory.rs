@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Memory hypercalls (§4.5, §4.8), one frame or guest frame at a time, as the reps of rep calls:
-//! deposit and withdraw a frame, and map and unmap a guest frame.
+//! deposit and withdraw a frame, and map, unmap, and protect a guest frame.
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -136,6 +136,26 @@ pub open spec fn unmap(s: State, p: PartitionId, g: Gfn) -> State {
         domains: update_domains(s, p, |m: Map<Gfn, Mapping>| m.remove(g)),
         iotlb: s.iotlb.filter(|e: IotlbEntry| !(owned_by(s, e.domain, p) && e.gfn == g)),
         ..s.shrunk(p, s.aspace(p).remove(g))
+    }
+}
+
+/// `m` with the translation of `g`, if any, limited to rights `perms`.
+pub open spec fn restrict_rights(m: Map<Gfn, Mapping>, g: Gfn, perms: Perms) -> Map<Gfn, Mapping> {
+    if m.contains_key(g) {
+        m.insert(g, Mapping { perms: m[g].perms.and(perms), ..m[g] })
+    } else {
+        m
+    }
+}
+
+/// Giving guest frame `g` of child `p` rights `perms` follows the unmap protocol, since rights
+/// may shrink (§4.5); its device domains keep only the rights both grant.
+pub open spec fn protect(s: State, p: PartitionId, g: Gfn, perms: Perms) -> State {
+    let a = s.aspace(p);
+    State {
+        domains: update_domains(s, p, |m: Map<Gfn, Mapping>| restrict_rights(m, g, perms)),
+        iotlb: s.iotlb.filter(|e: IotlbEntry| !(owned_by(s, e.domain, p) && e.gfn == g)),
+        ..s.shrunk(p, a.insert(g, Mapping { perms, ..a[g] }))
     }
 }
 
