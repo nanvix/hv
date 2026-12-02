@@ -10,6 +10,23 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
+use hv_abi_verus::vp::call_code::DISPATCH_VP;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::{Inputs, decode, generic_failure};
+#[cfg(verus_only)]
+use hv_spec::hypercall::Outcome;
+#[cfg(verus_only)]
+use hv_spec::invariant::inv;
+use hv_spec::state::State;
+
+use crate::call;
+use crate::control::{self, Decoded, Form};
+use crate::handler::{DiagCalls, MemoryCalls, PartitionCalls, RootPages, VpCalls};
+use crate::page::Page;
+use crate::rep::{self, Clock, RepCall};
+use crate::result;
+
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -41,6 +58,257 @@ pub enum Return {
     Continue { rcx: u64 },
     /// DispatchVp, which the world switch runs and completes.
     DispatchVp { partition: u64, vp: u64 },
+}
+
+/// Runs the root's VMCALL with registers `regs`, with `input` and `output` as hv's copies of the
+/// input and output pages, and returns how hv returns to the root and the state after the call.
+pub fn handle<H, C: Clock>(
+    h: &mut H,
+    clock: &mut C,
+    pre: Ghost<State>,
+    regs: VmcallRegs,
+    input: &mut Page,
+    output: &mut Page,
+) -> (r: (Return, Ghost<State>)) where
+    H: PartitionCalls + MemoryCalls + VpCalls + DiagCalls + RootPages,
+
+    requires
+        old(h).refines(pre@),
+        inv(pre@),
+    ensures
+        final(h).refines(r.1@),
+        r.0 is Ud == ((regs.ss_attributes >> 5u16) & 3 != 0),
+        r.0 is Ud || r.0 is DispatchVp ==> r.1@ == pre@,
+        r.0 matches Return::DispatchVp { partition, vp } ==> spec::dispatch(
+            pre@,
+            regs.rcx,
+            regs.rdx,
+            regs.r8,
+        ) && partition == regs.rdx && vp == regs.r8,
+        r.0 is Complete || r.0 is Continue ==> spec::handled(pre@, r.1@, regs, final(input)@, r.0),
+        r.0 is Continue ==> final(clock).passed(),
+{
+    hide(decode);
+    hide(generic_failure);
+    hide(hv_spec::abi::decode::form);
+    hide(spec::handled);
+    if (regs.ss_attributes >> 5u16) & 3 != 0 {
+        return (Return::Ud, pre);
+    }
+    let d = match control::decode(regs.rcx, regs.rdx, regs.r8) {
+        Ok(d) => d,
+        Err(m) => {
+            let ret = complete(m.status, m.reps);
+            proof {
+                let i = spec::inputs(regs, input@);
+                proofs::lemma_malformed(pre@, i, m.status, m.reps);
+                proofs::lemma_handled(
+                    pre@,
+                    pre@,
+                    pre@,
+                    regs,
+                    i,
+                    spec::failed(m.status, m.reps),
+                    ret,
+                );
+            }
+            return (ret, pre);
+        },
+    };
+    if d.code == DISPATCH_VP.0 {
+        proof {
+            proofs::lemma_dispatch_form();
+        }
+        return (Return::DispatchVp { partition: regs.rdx, vp: regs.r8 }, pre);
+    }
+    let output_page = match d.form {
+        Form::Fast => None,
+        Form::Simple { output } | Form::Rep { output, .. } => {
+            let out = regs.r8 / PAGE_SIZE as u64;
+            if !h.copy_in(pre, regs.rdx / PAGE_SIZE as u64, input) || output && !h.root_ram(
+                pre,
+                out,
+            ) {
+                let ret = complete(status::ACCESS_DENIED, d.start);
+                proof {
+                    let i = spec::inputs(regs, input@);
+                    assert(generic_failure(pre@, i) == Some(status::ACCESS_DENIED));
+                    proofs::lemma_malformed(pre@, i, status::ACCESS_DENIED, d.start);
+                    let outcome = spec::failed(status::ACCESS_DENIED, d.start);
+                    proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, ret);
+                }
+                return (ret, pre);
+            }
+            if output {
+                Some(out)
+            } else {
+                None
+            }
+        },
+    };
+    match d.form {
+        Form::Rep { .. } => run_reps(h, clock, pre, regs, d, input, output),
+        _ => simple(h, pre, regs, d, input, output, output_page),
+    }
+}
+
+/// Runs the simple or fast call that `d` decodes from `regs`, but DispatchVp, with hv's copy of
+/// the input page `input`, and writes its output to `output` and, if the call has an output page,
+/// to the root's frame `output_page`. Returns how hv returns to the root, and the state after the
+/// call.
+fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
+    h: &mut H,
+    pre: Ghost<State>,
+    regs: VmcallRegs,
+    d: Decoded,
+    input: &Page,
+    output: &mut Page,
+    output_page: Option<u64>,
+) -> (r: (Return, Ghost<State>))
+    requires
+        old(h).refines(pre@),
+        inv(pre@),
+        spec::checked(pre@, regs, d),
+        !(d.form is Rep),
+        d.code != DISPATCH_VP.0,
+    ensures
+        final(h).refines(r.1@),
+        r.0 is Complete,
+        spec::handled(pre@, r.1@, regs, input@, r.0),
+{
+    hide(decode);
+    hide(generic_failure);
+    hide(hv_spec::abi::decode::form);
+    hide(hv_spec::abi::decode::partition::decode);
+    hide(hv_spec::abi::decode::diag::decode);
+    hide(spec::handled);
+    let ghost i = spec::inputs(regs, input@);
+    proof {
+        proofs::lemma_class(pre@, i);
+        proofs::lemma_shift8(d.code);
+    }
+    let ghost mut j = i;
+    let class = d.code >> 8u16;
+    let (s, length, post, Ghost(out)) = if class == 0 {
+        call::partition::run(h, pre, regs.rcx, regs.rdx, input, output)
+    } else if class == 5 {
+        let (s, length, out) = call::diag::run(h, pre, regs.rcx, input, output);
+        (s, length, pre, out)
+    } else {
+        let r = h.vp_call(pre, regs.rcx, regs.rdx, regs.r8, input, output);
+        proof {
+            j =
+            choose|j: Inputs|
+                j.rcx == regs.rcx && j.rdx == regs.rdx && j.r8 == regs.r8 && j.page == input@
+                    && crate::call::spec::simple_ran(
+                    pre@,
+                    r.2@,
+                    #[trigger] decode(pre@, j),
+                    r.0,
+                    r.3@,
+                );
+        }
+        r
+    };
+    if let Some(frame) = output_page {
+        h.copy_out(post, frame, output, 0, length);
+    }
+    let ret = complete(s, 0);
+    proof {
+        let hc = decode(pre@, j);
+        assert(crate::call::spec::simple_ran(pre@, post@, hc, s, out));
+        proofs::lemma_simple(pre@, post@, hc, s, out);
+        let (mid, outcome) = (spec::simple_mid(pre@, hc, s, out), spec::simple_outcome(s, out));
+        proofs::lemma_handled(pre@, mid, post@, regs, j, outcome, ret);
+    }
+    (ret, post)
+}
+
+/// Runs the rep call that `d` decodes from `regs`, from its rep start index, with hv's copy of the
+/// input page `input`, and writes the output elements of the reps it completes to `output` and
+/// to the root's output page. Returns how hv returns to the root, and the state after the reps.
+fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
+    h: &mut H,
+    clock: &mut C,
+    pre: Ghost<State>,
+    regs: VmcallRegs,
+    d: Decoded,
+    input: &Page,
+    output: &mut Page,
+) -> (r: (Return, Ghost<State>))
+    requires
+        old(h).refines(pre@),
+        inv(pre@),
+        spec::checked(pre@, regs, d),
+        d.form is Rep,
+    ensures
+        final(h).refines(r.1@),
+        r.0 is Complete || r.0 is Continue,
+        spec::handled(pre@, r.1@, regs, input@, r.0),
+        r.0 is Continue ==> final(clock).passed(),
+{
+    hide(decode);
+    hide(generic_failure);
+    hide(hv_spec::abi::decode::form);
+    hide(hv_spec::abi::decode::memory::decode);
+    hide(spec::handled);
+    let ghost i = spec::inputs(regs, input@);
+    proof {
+        proofs::lemma_class(pre@, i);
+    }
+    let reps = match call::memory::reps(regs.rcx, d.count, input) {
+        Some(reps) => reps,
+        None => {
+            let ret = complete(status::INVALID_PARAMETER, d.start);
+            proof {
+                proofs::lemma_invalid_header(pre@, i, d.start);
+                let outcome = spec::failed(status::INVALID_PARAMETER, d.start);
+                proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, ret);
+            }
+            return (ret, pre);
+        },
+    };
+    proof {
+        assert(hv_spec::abi::decode::memory::decode(i) is Rep);
+    }
+    let call = RepCall { reps, count: d.count, start: d.start };
+    let ghost before = output@;
+    let (end, status, post, Ghost(outs)) = rep::run(h, clock, pre, call, input, output);
+    if reps.has_output() {
+        let (at, length) = (8 * d.start as usize, 8 * (end - d.start) as usize);
+        h.copy_out(post, regs.r8 / PAGE_SIZE as u64, output, at, length);
+    }
+    let ret = match status {
+        Some(s) => complete(s, end),
+        None => Return::Continue { rcx: control::with_start(regs.rcx, end) },
+    };
+    proof {
+        proofs::lemma_reps(
+            pre@,
+            post@,
+            decode(pre@, i),
+            call,
+            input@,
+            (before, output@),
+            end,
+            status,
+            outs,
+        );
+        let mid = rep::spec::reached(pre@, call, input@, outs, end as nat);
+        proofs::lemma_handled(pre@, mid, post@, regs, i, spec::rep_outcome(end, status, outs), ret);
+    }
+    (ret, post)
+}
+
+/// The result of a call that completes with `status` after `reps` reps.
+fn complete(status: Status, reps: u16) -> (ret: Return)
+    requires
+        reps <= hv_abi_verus::hypercall::control::MAX_REPS,
+    ensures
+        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret->rax as nat == hv_spec::abi::result_value(result::spec::status(status), reps as nat),
+{
+    Return::Complete { rax: result::value(status, reps), fast_out: None }
 }
 
 } // verus!
