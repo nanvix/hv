@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
-//! and result, what CPL the root calls hv at, and hv's discovery leaves. hv-abi defines the
-//! encoding, and the definitions here use its values through hv-abi-verus, whose constants are
-//! checked against hv-abi at compile time.
+//! and result, how hv decodes a call from them and its input (`decode`), what CPL the root calls
+//! hv at, and hv's discovery leaves. hv-abi defines the encoding, and the definitions here use its
+//! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
 //! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format.
@@ -21,6 +21,8 @@ use crate::hypercall::vp::max_vps;
 use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Vp};
+
+pub mod decode;
 
 verus! {
 
