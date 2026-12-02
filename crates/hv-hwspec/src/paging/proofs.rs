@@ -19,8 +19,8 @@ proof fn lemma_and_ignores_accessed_dirty(e1: u64, e2: u64, m: u64)
 {
     assert(e1 & m == e2 & m) by (bit_vector)
         requires
-            e1 & !0x60u64 == e2 & !0x60u64,
-            m & 0x60u64 == 0,
+            e1 & !ACCESSED_DIRTY == e2 & !ACCESSED_DIRTY,
+            m & ACCESSED_DIRTY == 0,
     ;
 }
 
@@ -38,7 +38,7 @@ pub proof fn lemma_entry_ignores_accessed_dirty(mode: PagingMode, a: u64, b: u64
         forall|r: Rights| #[trigger] leaf_translation(a, level, r) == leaf_translation(b, level, r),
 {
     assert forall|i: u64| i < 64 && i != 5 && i != 6 implies #[trigger] bit(a, i) == bit(b, i) by {
-        assert((1u64 << i) & 0x60u64 == 0) by (bit_vector)
+        assert((1u64 << i) & ACCESSED_DIRTY == 0) by (bit_vector)
             requires
                 i < 64 && i != 5 && i != 6,
         ;
@@ -46,7 +46,8 @@ pub proof fn lemma_entry_ignores_accessed_dirty(mode: PagingMode, a: u64, b: u64
     }
     assert forall|hi: u64, lo: u64| lo <= hi < 64 && (7 <= lo || hi < 5) implies a
         & #[trigger] mask(hi, lo) == b & mask(hi, lo) by {
-        assert((u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << lo) & 0x60u64 == 0) by (bit_vector)
+        assert((u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << lo) & ACCESSED_DIRTY == 0)
+            by (bit_vector)
             requires
                 lo <= hi < 64 && (7 <= lo || hi < 5),
         ;
