@@ -59,7 +59,7 @@ pub fn id() -> u32 {
     catch::rdmsr(X2APIC_ID).map_or(u32::MAX, |id| id as u32)
 }
 
-/// The logical x2APIC ID of the CPU with the x2APIC ID `id` (SDM Vol. 3A, section 11.12.10.2):
+/// The logical x2APIC ID of the CPU with the x2APIC ID `id` (SDM Vol. 3A, section 13.12.10.2):
 /// its cluster, `id[19:4]`, and its bit in the cluster, `1 << id[3:0]`.
 pub fn logical(id: u32) -> u32 {
     (id >> 4) << 16 | 1 << (id & 0xf)
