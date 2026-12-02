@@ -49,6 +49,9 @@ pub enum Exit {
     Invd,
     /// WBINVD or WBNOINVD.
     Wbinvd,
+    /// RDPMC, which hv intercepts for every child (`Intercepts::child_safe`): the PMU is hidden
+    /// from children, so hv injects #GP.
+    Rdpmc,
     Xsetbv,
     /// GETSEC (VMX only; SVM's SKINIT is a virtualization instruction).
     Getsec,

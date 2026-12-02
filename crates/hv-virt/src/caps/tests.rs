@@ -11,6 +11,7 @@ const NONE: Intercepts = Intercepts {
     monitor: false,
     pause: false,
     wbinvd: false,
+    rdpmc: false,
     exceptions: 0,
 };
 
@@ -20,6 +21,7 @@ fn nested_vmx() -> Caps {
     (forced.hlt, forced.mwait, forced.monitor) = (true, true, true);
     let mut available = forced;
     (available.external_interrupt, available.nmi, available.pause) = (true, true, true);
+    available.rdpmc = true;
     available.exceptions = u32::MAX;
     Caps {
         forced,
@@ -58,7 +60,7 @@ fn allows_takes_only_available_exits() {
 }
 
 #[test]
-fn a_child_always_intercepts_db_and_ac() {
+fn a_child_always_intercepts_db_ac_and_rdpmc() {
     let caps = nested_vmx();
     let asked = Intercepts {
         exceptions: 1 << 14,
@@ -71,4 +73,5 @@ fn a_child_always_intercepts_db_and_ac() {
     let mut without_ac = x;
     without_ac.exceptions &= !(1 << 17);
     assert!(!without_ac.child_safe());
+    assert!(!Intercepts { rdpmc: false, ..x }.child_safe());
 }
