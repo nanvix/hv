@@ -13,9 +13,18 @@ use crate::memory::GpaReader;
 pub struct TestMemory {
     words: BTreeMap<u64, u64>,
     unreadable: BTreeSet<u64>,
+    all_unreadable: bool,
 }
 
 impl TestMemory {
+    /// Guest memory in which no word can be read.
+    pub fn unreadable() -> Self {
+        TestMemory {
+            all_unreadable: true,
+            ..Default::default()
+        }
+    }
+
     /// Writes the 8-byte word at the 8-byte-aligned `gpa`.
     pub fn write(&mut self, gpa: u64, value: u64) {
         assert_eq!(gpa & 7, 0);
@@ -32,7 +41,7 @@ impl TestMemory {
 impl GpaReader for TestMemory {
     fn read_u64(&self, gpa: u64) -> Option<u64> {
         assert_eq!(gpa & 7, 0);
-        if self.unreadable.contains(&gpa) {
+        if self.all_unreadable || self.unreadable.contains(&gpa) {
             None
         } else {
             Some(self.words.get(&gpa).copied().unwrap_or(0))
