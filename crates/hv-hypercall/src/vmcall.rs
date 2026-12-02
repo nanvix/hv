@@ -17,6 +17,8 @@ use hv_spec::abi::decode::{Inputs, decode, generic_failure};
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
+use hv_spec::env::runs_settle;
+#[cfg(verus_only)]
 use hv_spec::hypercall::Outcome;
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
@@ -201,7 +203,7 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     }
     let ghost mut j = i;
     let class = d.code >> 8u16;
-    let (s, length, post, Ghost(out), Ghost(lin)) = if class == 0 {
+    let (s, length, post, Ghost(out), Ghost(lin), Ghost(after)) = if class == 0 {
         let (s, length, post, out) = call::partition::run(
             h,
             pre,
@@ -213,13 +215,13 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
-        (s, length, post, out, pre)
+        (s, length, post, out, pre, Ghost(post@))
     } else if class == 5 {
         let (s, length, out) = call::diag::run(h, pre, regs.rcx, input, output);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
-        (s, length, pre, out, pre)
+        (s, length, pre, out, pre, pre)
     } else {
         let r = h.vp_call(pre, cpu, regs, input, output);
         proof {
@@ -230,7 +232,7 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
                         == input@
                     &&& crate::call::spec::simple_ran(
                         r.4@,
-                        r.2@,
+                        r.5@,
                         #[trigger] decode(r.4@, j),
                         r.0,
                         r.3@,
@@ -254,12 +256,13 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     let ret = complete(s, 0);
     proof {
         let hc = decode(lin, j);
-        assert(crate::call::spec::simple_ran(lin, post@, hc, s, out));
+        assert(crate::call::spec::simple_ran(lin, after, hc, s, out));
         assert(crate::call::spec::simple_wrote(lin, j, hc, s, out, output@, length as nat));
-        proofs::lemma_simple(lin, post@, j, hc, s, out, output@, length as nat);
+        assert(after == post@ || runs_settle(post@, after, cpu as nat));
+        proofs::lemma_simple(lin, after, j, hc, s, out, output@, length as nat);
         let (mid, outcome) = (spec::simple_mid(lin, hc, s, out), spec::simple_outcome(s, out));
-        proofs::lemma_handled(lin, mid, post@, regs, j, outcome, output@, ret);
-        proofs::lemma_settled(pre@, lin, post@, cpu as nat, regs, input@, output@, ret);
+        proofs::lemma_handled(lin, mid, after, regs, j, outcome, output@, ret);
+        proofs::lemma_settled(pre@, lin, after, post@, cpu as nat, regs, input@, output@, ret);
     }
     (ret, post)
 }
