@@ -10,7 +10,7 @@ base. Every component lands with its proofs, so there's no separate verification
 
 ```mermaid
 flowchart TB
-    SPEC["hv-spec: the abstract model<br/>partitions, VPs, frame ownership, address spaces,<br/>device domains, interrupt routes, ABI semantics,<br/>theorems T1–T9"]
+    SPEC["hv-spec: the abstract model<br/>partitions, VPs, frame ownership, address spaces,<br/>device domains, interrupt routes, ABI semantics,<br/>theorems T1–T10"]
     HWS["hv-hwspec: trusted hardware models<br/>paging and EPT walks with memory types, VT-d tables,<br/>VM-entry checks, invalidation on a ghost TLB,<br/>LAPIC and IPI delivery, a register file"]
     IMPL["Implementation crates<br/>executable code, contracts, and proofs"]
     IMPL -- "concrete tables and registers, read through the models" --> HWS
@@ -34,15 +34,16 @@ flowchart TB
 
 | # | Theorem | Main components |
 |---|---|---|
-| T1 | Child memory isolation: no frame is reachable by two children unless both explicitly share it | Frame ownership, the EPT manager, the GPA map and unmap calls |
+| T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
-| T3 | Root confinement: the root reaches only root-owned or shared frames and permitted MMIO | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB holds a stale translation | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation |
+| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The world-switch state model, the switch obligations, the CPUID/MSR policy |
 | T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
 | T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
 | T9 | Panic and UB freedom across hv | Every verified component |
+| T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
 
 ## Verified and trusted
 
@@ -91,7 +92,7 @@ and ghost atomics:
 Each protocol is a state machine whose global state is split into tokens, held by the CPUs that take part. An
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
-say how each invalidation removes them. T4 follows from the shootdown protocol's invariant.
+say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
 
 ## What the proofs don't cover
 
@@ -119,8 +120,7 @@ page-table work.
 
 ## Open points
 
-- The precise statements of T1–T9 (`spec-model`, reviewed by the owner). With lazy invalidation, T4 needs to be
-  stated over translations a CPU can *use*: an idle CPU may still cache entries it can't use.
+- The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
 - How verified code uses the plain-Rust ABI types (`verus-toolchain-spike`, `hv-abi-v0`).
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
