@@ -307,6 +307,82 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// Whether some address in the page at `level` that holds `va` maps a page. The table is
+    /// pruned, so that's whether the walk of `va` meets an entry that isn't absent by `level`: it
+    /// reads one entry per level at most.
+    pub fn maps_any(&self, va: u64, level: u64) -> (r: bool)
+        requires
+            self.wf(),
+            self.pruned(),
+            1 <= level <= self.spec_levels(),
+        ensures
+            r == exists|v: u64|
+                spec::same_page(v, va, level as nat, self.spec_levels() as nat) && #[trigger] self@(
+                    v,
+                ) is Some,
+    {
+        let mut table = self.root;
+        let mut l = self.levels;
+        loop
+            invariant
+                self.wf(),
+                self.pruned(),
+                1 <= level <= l <= self.levels,
+                self.has_node(table, l as nat),
+                spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+            decreases l,
+        {
+            let i = index(va, l);
+            let entry = self.mem.read(table, i);
+            proof {
+                self.lemma_entry(table, i as int);
+            }
+            match F::decode(entry, l) {
+                Entry::Absent => {
+                    proof {
+                        assert forall|v: u64|
+                            spec::same_page(
+                                v,
+                                va,
+                                level as nat,
+                                self.levels as nat,
+                            ) implies #[trigger] self@(v) is None by {
+                            self.lemma_uses(va, table, v);
+                            assert(spec::same_page(v, va, l as nat, self.levels as nat));
+                            self.lemma_walk_visits(self.root, self.levels as nat, v, table);
+                        }
+                    }
+                    return false;
+                },
+                Entry::Page { .. } => {
+                    proof {
+                        self.lemma_walk_visits(self.root, self.levels as nat, va, table);
+                        assert(spec::same_page(va, va, level as nat, self.levels as nat));
+                        assert(self@(va) is Some);
+                    }
+                    return true;
+                },
+                Entry::Table { addr } => {
+                    if l == level {
+                        proof {
+                            assert(self.node_ok(addr));
+                            let v = self.lemma_some_page(addr);
+                            self.lemma_visits_parent(self.root, self.levels as nat, v, addr);
+                            self.lemma_uses(va, table, v);
+                            assert(self@(v) is Some);
+                        }
+                        return true;
+                    }
+                    proof {
+                        self.lemma_visits_next(self.root, self.levels as nat, va, table, addr);
+                    }
+                    table = addr;
+                    l -= 1;
+                },
+            }
+        }
+    }
+
     /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
     /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
     /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a

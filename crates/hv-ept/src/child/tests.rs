@@ -255,3 +255,16 @@ fn map_large_without_memory_changes_nothing() {
     ept.map_large(&mut pool, 0, last, RW).unwrap();
     assert_eq!(ept.lookup(511), Some((last + 511, RW)));
 }
+
+#[test]
+fn maps_any_says_whether_a_large_pages_frames_are_mapped() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(true).unwrap();
+    assert!(!ept.maps_any(0));
+    ept.map(&mut pool, 700, 0x1234, RW).unwrap();
+    ept.map_large(&mut pool, 1024, 0x400, R).unwrap();
+    assert!(ept.maps_any(512) && ept.maps_any(1024));
+    assert!(!ept.maps_any(0) && !ept.maps_any(1536) && !ept.maps_any(MAX_GFN));
+    ept.unmap(&mut pool, 700).unwrap();
+    assert!(!ept.maps_any(512) && ept.maps_any(1024));
+}

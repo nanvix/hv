@@ -575,6 +575,33 @@ impl<M: TableMem> ChildEpt<M> {
         }
     }
 
+    /// Whether any of the 512 guest frames from `gfn`, a multiple of 512, is mapped, by a large
+    /// page or by 4 KiB pages. It reads one entry per level at most, rather than looking each
+    /// frame up.
+    pub fn maps_any(&self, gfn: u64) -> (r: bool)
+        requires
+            self.wf(),
+            gfn % 512 == 0,
+        ensures
+            r == exists|g: nat|
+                spec::large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g),
+    {
+        if gfn >= MAX_GFN {
+            proof {
+                assert forall|g: nat|
+                    spec::large_range(gfn as nat).contains(
+                        g,
+                    ) implies !#[trigger] self.view().contains_key(g) by {}
+            }
+            return false;
+        }
+        proof {
+            proofs::lemma_gpa(gfn);
+            self.lemma_maps_any(gfn);
+        }
+        self.table.maps_any(gfn * 0x1000, 2)
+    }
+
     /// Gives the root table back to `alloc`: an address space that maps nothing holds no other
     /// table.
     pub fn destroy<A: FrameAlloc>(self, alloc: &mut A)

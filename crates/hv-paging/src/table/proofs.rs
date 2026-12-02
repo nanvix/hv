@@ -1047,7 +1047,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
 
     /// In a pruned tree, some address maps a page through table `x`, which isn't empty: its
     /// entries lead to a page.
-    proof fn lemma_some_page(&self, x: u64) -> (va: u64)
+    pub(super) proof fn lemma_some_page(&self, x: u64) -> (va: u64)
         requires
             self.wf(),
             self.pruned(),
@@ -1055,6 +1055,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             !self.empty(x),
         ensures
             self@(va) is Some,
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, x),
         decreases self.nodes@[x].level,
     {
         let level = self.nodes@[x].level;
@@ -1064,7 +1065,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         assert(self.node_ok(x));
         if let Entry::Table { addr } = F::interp(self.contents()[x][j], level) {
             assert(self.node_ok(addr));
-            self.lemma_some_page(addr)
+            let va = self.lemma_some_page(addr);
+            self.lemma_visits_parent(self.root, self.levels as nat, va, addr);
+            va
         } else {
             let v = self.lemma_reach(x);
             let va = with_index(v, level, j as u64);

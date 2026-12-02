@@ -180,6 +180,47 @@ impl<M: TableMem> ChildEpt<M> {
             }
         }
     }
+
+    /// The EPT maps an address in the large page from guest frame `gfn`, a multiple of 512, exactly
+    /// when the address space translates one of the page's guest frames.
+    pub(super) proof fn lemma_maps_any(&self, gfn: u64)
+        requires
+            self.wf(),
+            gfn % 512 == 0,
+            gfn < MAX_GFN,
+        ensures
+            (exists|v: u64|
+                same_page(v, (gfn * 0x1000) as u64, 2, 4) && #[trigger] self.table@(v) is Some) == (
+            exists|g: nat|
+                large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g)),
+    {
+        broadcast use vstd::set_lib::range_set_properties;
+
+        let gpa = (gfn * 0x1000) as u64;
+        lemma_gpa(gfn);
+        if exists|v: u64| same_page(v, gpa, 2, 4) && #[trigger] self.table@(v) is Some {
+            let v = choose|v: u64| same_page(v, gpa, 2, 4) && #[trigger] self.table@(v) is Some;
+            let x = v & 0xffff_ffff_ffff;
+            lemma_low_page(v);
+            self.table.lemma_leaf(v);
+            self.table.lemma_same_leaf(v, x);
+            assert(same_page(x, gpa, 2, 4));
+            lemma_same_large(x, gfn);
+            let g = spec::gfn(x);
+            lemma_large_base(g, gfn as nat);
+            assert(large_range(gfn as nat).contains(g) && self.view().contains_key(g));
+        }
+        if exists|g: nat|
+            large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g) {
+            let g = choose|g: nat|
+                large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g);
+            lemma_gpa(g as u64);
+            lemma_large_base(g, gfn as nat);
+            lemma_same_large((g * 0x1000) as u64, gfn);
+            assert(same_page((g * 0x1000) as u64, gpa, 2, 4));
+            assert(self.table@((g * 0x1000) as u64) is Some);
+        }
+    }
 }
 
 } // verus!
