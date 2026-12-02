@@ -110,6 +110,8 @@ pub enum Quiet { Low }
 pub struct Nested { pub value: u64 }
 #[cfg_attr(test, cfg_attr(all(), derive(Debug)))]
 pub struct TestOnly;
+#[r#derive(Default)]
+pub struct RawDerive;
 "#;
     let expected = [
         "hv_x::unchecked",
@@ -132,8 +134,16 @@ pub struct TestOnly;
         "hv_x::Settings",
         "hv_x::Level",
         "hv_x::Nested",
+        "hv_x::RawDerive",
     ];
     assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn finds_macros_whatever_their_names() {
+    // `q́`, a `q` and a combining acute accent, is an identifier that isn't alphanumeric.
+    let source = "const UNICODE: () = q\u{301}!();";
+    assert_eq!(unverified(source), ["hv_x::q\u{301}!"]);
 }
 
 #[test]
@@ -192,6 +202,12 @@ mod testing {
 #[cfg(test)]
 fn helper() {}
 
+#[cfg(test)]
+fn generic_helper<T: Bound<{ 1 }>>() { let _ = || (); }
+
+#[r#cfg(test)]
+fn raw_helper() {}
+
 #[cfg(not(test))]
 fn shipped() {}
 "#;
@@ -229,6 +245,8 @@ mod moved { mod inner; }
 mod nested;
 mod r#type;
 mod r#async { mod child; }
+#[r#path = "actual.rs"]
+mod raw_path;
 "#;
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
     let module = |inline: &[&str], dirs: &[&str], name: &str, path: Option<&str>| Module {
@@ -256,6 +274,7 @@ mod r#async { mod child; }
         // A raw identifier names the file and the directory without its `r#`.
         module(&[], &[], "type", None),
         module(&["r#async"], &["async"], "child", None),
+        module(&[], &[], "raw_path", Some("actual.rs")),
     ];
     assert_eq!(found(source).modules, expected);
 }

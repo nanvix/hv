@@ -190,6 +190,11 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             tokens,
             k,
             !const_fn && !inline_const && matches!(keyword.as_str(), "const" | "static" | "type"),
+            const_fn
+                || matches!(
+                    keyword.as_str(),
+                    "fn" | "impl" | "trait" | "struct" | "enum" | "union"
+                ),
         );
         if test {
             i = end;
@@ -533,48 +538,59 @@ fn macro_path(tokens: &[TokenTree], bang: usize) -> Option<usize> {
 }
 
 /// The macro that `tokens`, an item or a statement, invokes, if it's an invocation, `name!(...)` or
-/// `path::name! { ... }`: its path as written, without a leading `::`, and its body.
+/// `path::name! { ... }`: its path as written, without a leading `::`, and its body. Any identifier
+/// that the tokenizer accepts names a segment, as `q́` does, whatever its characters.
 fn invocation(tokens: &[TokenTree]) -> Option<(String, Vec<TokenTree>)> {
     let bang = (tokens.iter())
         .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '!'))?;
     let Some(TokenTree::Group(body)) = tokens.get(bang + 1) else {
         return None;
     };
-    let path: String = tokens[..bang].iter().map(ToString::to_string).collect();
-    let path = path.strip_prefix("::").unwrap_or(&path);
-    let segment = |name: &str| {
-        let name = name.strip_prefix("r#").unwrap_or(name);
-        name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-    };
-    let first = path.split("::").next().unwrap_or_default();
-    let valid = path.split("::").all(segment) && !KEYWORDS.contains(&first);
-    valid.then(|| (path.to_owned(), body.stream().into_iter().collect()))
+    // Identifiers separated by `::`, after an optional leading `::`.
+    let colons = |j: usize| is_punct(tokens, j, ':') && is_punct(tokens, j + 1, ':');
+    let mut names = Vec::new();
+    let mut j = if colons(0) { 2 } else { 0 };
+    while j < bang {
+        let TokenTree::Ident(name) = &tokens[j] else {
+            return None;
+        };
+        names.push(name.to_string());
+        j += 1;
+        if j < bang {
+            if !colons(j) {
+                return None;
+            }
+            j += 2;
+        }
+    }
+    let first = names.first()?;
+    (j == bang && !KEYWORDS.contains(&first.as_str()))
+        .then(|| (names.join("::"), body.stream().into_iter().collect()))
+}
+
+/// Whether `token` is the identifier `name`, raw or not: `r#path` is `path`.
+fn is_named(token: &TokenTree, name: &str) -> bool {
+    matches!(token, TokenTree::Ident(ident) if unraw(&ident.to_string()) == name)
 }
 
 /// Whether `attribute`, the bracketed part of an attribute, is `cfg(test)`.
 fn cfg_test(attribute: &Group) -> bool {
     let tokens: Vec<_> = attribute.stream().into_iter().collect();
-    let [TokenTree::Ident(cfg), TokenTree::Group(predicate)] = tokens.as_slice() else {
+    let [cfg, TokenTree::Group(predicate)] = tokens.as_slice() else {
         return false;
     };
     let delimiter = predicate.delimiter();
     let predicate: Vec<_> = predicate.stream().into_iter().collect();
-    cfg == "cfg"
+    is_named(cfg, "cfg")
         && delimiter == Delimiter::Parenthesis
-        && matches!(predicate.as_slice(), [TokenTree::Ident(test)] if test == "test")
+        && matches!(predicate.as_slice(), [test] if is_named(test, "test"))
 }
 
 /// The file that `attribute`, the bracketed part of an attribute, names if it's `path = "..."`. A
 /// literal other than a plain string comes back as written, which names no file.
 fn path_attribute(attribute: &Group) -> Option<String> {
     let tokens: Vec<_> = attribute.stream().into_iter().collect();
-    let [
-        TokenTree::Ident(name),
-        TokenTree::Punct(eq),
-        TokenTree::Literal(file),
-    ] = tokens.as_slice()
-    else {
+    let [name, TokenTree::Punct(eq), TokenTree::Literal(file)] = tokens.as_slice() else {
         return None;
     };
     let file = file.to_string();
@@ -582,12 +598,13 @@ fn path_attribute(attribute: &Group) -> Option<String> {
         .strip_prefix('"')
         .and_then(|file| file.strip_suffix('"')))
     .filter(|file| !file.contains('\\'));
-    (name == "path" && eq.as_char() == '=').then(|| plain.map_or(file.clone(), str::to_owned))
+    (is_named(name, "path") && eq.as_char() == '=')
+        .then(|| plain.map_or(file.clone(), str::to_owned))
 }
 
 /// Whether `attribute`, the bracketed part of an attribute, is `name(...)` or `name = ...`.
 fn starts_with(attribute: &Group, name: &str) -> bool {
-    matches!(attribute.stream().into_iter().next(), Some(TokenTree::Ident(ident)) if ident == name)
+    (attribute.stream().into_iter().next()).is_some_and(|first| is_named(&first, name))
 }
 
 /// Whether `attribute`, the bracketed part of an attribute, is a `cfg_attr` that may apply the
@@ -602,7 +619,7 @@ fn under_cfg_attr(attribute: &Group, name: &str) -> bool {
 /// Whether the attribute `tokens` is a `cfg_attr` that may apply the attribute `name` outside
 /// tests, at any depth of nesting.
 fn applies(tokens: &[TokenTree], name: &str) -> bool {
-    let [TokenTree::Ident(cfg_attr), TokenTree::Group(arguments)] = tokens else {
+    let [cfg_attr, TokenTree::Group(arguments)] = tokens else {
         return false;
     };
     let arguments: Vec<_> = arguments.stream().into_iter().collect();
@@ -610,23 +627,31 @@ fn applies(tokens: &[TokenTree], name: &str) -> bool {
     let mut parts =
         arguments.split(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ','));
     let predicate = parts.next().unwrap_or_default();
-    let tests_only = matches!(predicate, [TokenTree::Ident(test)] if test == "test");
-    cfg_attr == "cfg_attr"
+    let tests_only = matches!(predicate, [test] if is_named(test, "test"));
+    is_named(cfg_attr, "cfg_attr")
         && !tests_only
         && parts.any(|attribute| {
-            matches!(attribute.first(), Some(TokenTree::Ident(ident)) if ident == name)
-                || applies(attribute, name)
+            attribute.first().is_some_and(|first| is_named(first, name)) || applies(attribute, name)
         })
 }
 
 /// Where the item that starts at `start` ends: after its `;`, or else after its first braces and
 /// any `;` that follows them. A constant, static, or type alias ends only at its `;`, because its
-/// value may hold braces.
-fn end(tokens: &[TokenTree], start: usize, at_semicolon: bool) -> usize {
+/// value may hold braces. In an item with `generics`, braces inside `<...>`, as in
+/// `Bound<{ 1 }>`, are a constant argument rather than the body.
+fn end(tokens: &[TokenTree], start: usize, at_semicolon: bool, generics: bool) -> usize {
+    let mut depth = 0usize;
     for (j, token) in tokens.iter().enumerate().skip(start) {
+        let arrow = j > 0 && (is_punct(tokens, j - 1, '-') || is_punct(tokens, j - 1, '='));
         match token {
             TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace && !at_semicolon => {
+            TokenTree::Punct(punct) if generics && punct.as_char() == '<' => depth += 1,
+            TokenTree::Punct(punct) if generics && punct.as_char() == '>' && !arrow => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenTree::Group(group)
+                if group.delimiter() == Delimiter::Brace && !at_semicolon && depth == 0 =>
+            {
                 let semicolon =
                     matches!(tokens.get(j + 1), Some(TokenTree::Punct(p)) if p.as_char() == ';');
                 return j + 1 + usize::from(semicolon);
