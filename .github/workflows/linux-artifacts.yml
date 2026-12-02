@@ -32,9 +32,10 @@ jobs:
   linux-artifacts:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    # A cold kernel-hv build took 59 minutes on a hosted runner's 4 CPUs (64 for the whole job, in
-    # #503's run), so the timeout leaves about twice that.
-    timeout-minutes: 120
+    # A cold kernel-hv build takes 1 to 1.5 hours on a hosted runner's 4 CPUs: 59, 94, and 92 minutes
+    # in its first three runs, plus about 5 for the rest of the job. The timeout leaves about twice
+    # the slowest.
+    timeout-minutes: 180
     steps:
       # The runner image's preinstalled SDKs leave too little space for the Linux builds: the kernel's
       # rpmbuild tree alone peaks at 15 to 20 GB.

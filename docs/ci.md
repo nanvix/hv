@@ -61,11 +61,11 @@ and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
 `target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
-`kernel-hv` RPMs. A cold `kernel-hv` build takes about an hour on the runner's 4 CPUs (59 minutes in #503's run), so
-the job's timeout is 2 hours, and the built RPMs are cached under a key that covers what `rpms.sh` rebuilds for: the
-source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier one's restores its
-RPMs and skips the build. The packages float with the Azure Linux repositories, so expect a cold build when they
-publish updates. The images join the artifact later.
+`kernel-hv` RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
+three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
+rebuilds for: the source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier
+one's restores its RPMs and skips the build. The packages float with the Azure Linux repositories, so expect a cold
+build when they publish updates. The images join the artifact later.
 
 `hvdrv` builds `hv-abi`'s modules into the kernel with the kernel's rustc (1.94.1), in edition 2021 and with warnings
 as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
