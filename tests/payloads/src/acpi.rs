@@ -27,6 +27,19 @@ const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1 << 0;
 /// The most processors that the payload keeps.
 const CPUS_MAX: usize = 64;
+/// The FADT's DSDT and, from ACPI 2.0, X_DSDT fields.
+const FADT_DSDT: usize = 40;
+const FADT_X_DSDT: usize = 140;
+/// The AML that a sleep state's package uses (ACPI 6.5, section 20.2): NameOp, the root prefix,
+/// PackageOp, and the constants ZeroOp, OneOp, and BytePrefix.
+const NAME_OP: u8 = 0x08;
+const ROOT_PREFIX: u8 = b'\\';
+const PACKAGE_OP: u8 = 0x12;
+const ZERO_OP: u8 = 0x00;
+const ONE_OP: u8 = 0x01;
+const BYTE_PREFIX: u8 = 0x0a;
+/// The largest sleep type, which the 3-bit SLP_TYP field holds.
+const SLEEP_TYPE_MAX: u8 = 7;
 
 /// The RSDP: `given`, the loader's, or else the one in the BIOS areas where the ACPI specification
 /// puts it on PC-compatible systems: the EBDA's first KiB, and 0xE0000 to 0xFFFFF. QEMU's PVH
@@ -113,6 +126,45 @@ impl Acpi {
             .flatten()
             .find(|table| &table[..4] == signature)
     }
+
+    /// The DSDT that the FADT points at: X_DSDT, or DSDT where X_DSDT is 0 or absent.
+    pub fn dsdt(&self) -> Option<&'static [u8]> {
+        let fadt = self.find(b"FACP")?;
+        let extended = fadt.get(FADT_X_DSDT..FADT_X_DSDT + 8).map_or(0, le);
+        let address = match extended {
+            0 => le(fadt.get(FADT_DSDT..FADT_DSDT + 4)?),
+            address => address,
+        };
+        // SAFETY: the FADT points at the DSDT, in RAM.
+        unsafe { table(address) }.filter(|dsdt| &dsdt[..4] == b"DSDT")
+    }
+}
+
+/// The PM1a sleep type of the sleep state `state`, `_S3_` for one, in `dsdt`'s AML: the first
+/// element of the package in its first `Name (state, Package (n) { a, b, ... })`, if that element
+/// is a constant that fits SLP_TYP. Firmware defines sleep states in this form, so the payload
+/// scans for it, as hv-acpi does for \_S5_, where an AML interpreter would evaluate the name.
+pub fn sleep_type(dsdt: &[u8], state: &[u8; 4]) -> Option<u8> {
+    let aml = dsdt.get(HEADER_SIZE..)?;
+    let named =
+        |at: usize| aml[..at].ends_with(&[NAME_OP]) || aml[..at].ends_with(&[NAME_OP, ROOT_PREFIX]);
+    let at = (1..aml.len()).find(|&at| aml[at..].starts_with(state) && named(at))?;
+    // PackageOp, then PkgLength, whose first byte's bits 7:6 count the bytes that follow it, then
+    // NumElements, and the elements.
+    let [PACKAGE_OP, lead, ..] = *aml.get(at + 4..)? else {
+        return None;
+    };
+    let [count, ref elements @ ..] = *aml.get(at + 6 + usize::from(lead >> 6)..)? else {
+        return None;
+    };
+    let value = match *elements {
+        _ if count == 0 => return None,
+        [ZERO_OP, ..] => 0,
+        [ONE_OP, ..] => 1,
+        [BYTE_PREFIX, value, ..] => value,
+        _ => return None,
+    };
+    (value <= SLEEP_TYPE_MAX).then_some(value)
 }
 
 /// The x2APIC IDs of the processors that the MADT lists as enabled, in its order.

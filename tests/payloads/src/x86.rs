@@ -45,6 +45,28 @@ pub unsafe fn inl(port: u16) -> u32 {
     value
 }
 
+/// Writes `value` to the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outw(port: u16, value: u16) {
+    // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack)) };
+}
+
+/// Reads the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inw(port: u16) -> u16 {
+    let value: u16;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe { asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
 /// Halts the processor until the next interrupt.
 pub fn hlt() {
     // SAFETY: `hlt` only pauses the processor; it touches no memory.
