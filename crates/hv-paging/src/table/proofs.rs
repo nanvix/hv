@@ -14,7 +14,7 @@ use crate::format::{encodable, page_size};
 verus! {
 
 /// Every index selects one of a table's 512 entries.
-pub(super) proof fn lemma_index(va: u64, level: nat)
+pub proof fn lemma_index(va: u64, level: nat)
     ensures
         table_index(va, level) < 512,
 {
@@ -103,6 +103,41 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             self.node_ok(t),
             self.entry_ok(t, i),
     {
+    }
+
+    /// The walk of `va` from table `t`, at `level`, reads only well-formed entries of tables in
+    /// the memory.
+    proof fn lemma_walk_wf_from(&self, t: u64, level: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(t, level),
+        ensures
+            walk_wf::<F>(self.contents(), t, level, va, self.max_leaf as nat, self.max_phys),
+        decreases level,
+    {
+        let i = table_index(va, level) as int;
+        lemma_index(va, level);
+        self.lemma_entry(t, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[t][i], level) {
+            self.lemma_walk_wf_from(addr, (level - 1) as nat, va);
+        }
+    }
+
+    /// The walk of every address reads only well-formed entries of tables in the memory.
+    pub proof fn lemma_walk_wf(&self, va: u64)
+        requires
+            self.wf(),
+        ensures
+            walk_wf::<F>(
+                self.contents(),
+                self.spec_root(),
+                self.spec_levels() as nat,
+                va,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        self.lemma_walk_wf_from(self.root, self.levels as nat, va);
     }
 
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at
