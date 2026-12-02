@@ -1,0 +1,76 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_mm::region::{Region, RegionKind};
+use hv_mm::table::{FrameTable, Owner};
+
+use super::*;
+use crate::ports::mock::Space;
+
+type Table = Partitions<Space>;
+
+/// A table with `capacity` slots, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200,
+/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them.
+fn table(capacity: usize, pool: u64) -> Table {
+    let region = |start, pages, kind| Region { start, pages, kind };
+    let regions = [
+        region(0, 0x100, RegionKind::Ram),
+        region(0x100, 0x100, RegionKind::Hv),
+    ];
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
+    for frame in 0x80..0x80 + pool {
+        assert_eq!(frames.deposit(frame), Ok(()));
+    }
+    Partitions::new(frames, capacity)
+}
+
+fn create(t: &mut Table) -> Result<u64, Error> {
+    t.create_partition(Ghost::assume_new()).0
+}
+
+fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {
+    t.finalize_partition(p, Ghost::assume_new()).0
+}
+
+#[test]
+fn children_get_the_free_slots_in_order_until_the_table_is_full() {
+    let mut t = table(4, 4);
+    assert_eq!(t.ept(1), None);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(create(&mut t), Ok(2));
+    assert_eq!(create(&mut t), Ok(3));
+    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    assert_eq!(t.generation, 3);
+}
+
+#[test]
+fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_pool() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    let root = t.child_at(1).space.root;
+    assert_eq!(t.ept(1), Some((root, 1)));
+    assert_eq!(t.child_at(1).phase, Phase::Setup);
+    assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });
+    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    assert!(t.children[2].is_none());
+    assert_eq!(t.generation, 1);
+}
+
+#[test]
+fn finalize_ends_setup_once() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(finalize(&mut t, 1), Ok(()));
+    assert_eq!(t.child_at(1).phase, Phase::Finalized);
+    assert_eq!(finalize(&mut t, 1), Err(Error::Invalid(Reason::State)));
+}
+
+#[test]
+fn calls_on_the_root_or_on_missing_children_fail() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    for p in [0, 2, 4, u64::MAX] {
+        assert_eq!(t.ept(p), None);
+        assert_eq!(finalize(&mut t, p), Err(Error::Invalid(Reason::Partition)));
+    }
+}

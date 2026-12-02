@@ -3,10 +3,13 @@
 
 //! hv's partitions and their policies (docs/PLAN.md §5).
 //!
-//! The partition and memory hypercalls change what hv-mm's frame table records and what other
-//! components own, through the `ports`: a child's address space (its EPT), and what the CPUs
-//! cache of the address spaces. Each port's view is hv-spec's, so that the calls can refine
-//! hv-spec's transitions.
+//! The partition table (`partition`) holds the children that the root creates, and carries out
+//! the partition and memory hypercalls on them. Each call refines its hv-spec transition: the
+//! table, hv-mm's frame table, and the components behind the `ports` refine hv-spec's state, and
+//! a call takes them from a state to the state after the call's transition.
 #![no_std]
 
+extern crate alloc;
+
+pub mod partition;
 pub mod ports;
