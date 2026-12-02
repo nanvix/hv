@@ -75,6 +75,11 @@ pub fn init() {
             offset & 0xffff | CODE << 16 | INTERRUPT_GATE << 40 | (offset >> 16 & 0xffff) << 48;
         *gate = [low, offset >> 32];
     }
+    load();
+}
+
+/// Loads the IDT on this CPU, once the BSP has filled it.
+pub fn load() {
     let pointer = Pointer {
         limit: (size_of::<[Gate; 256]>() - 1) as u16,
         base: IDT.0.get() as u64,
