@@ -29,6 +29,9 @@ pub type Frame = nat;
 /// partition that owns the device.
 pub type Gfn = nat;
 
+/// The frames of a large page: 2 MiB in 4 KiB frames, which one EPT leaf maps.
+pub spec const LARGE_PAGE_FRAMES: nat = 512;
+
 /// A PCI requester: the identity of a DMA or interrupt source at the IOMMU.
 pub type DeviceId = nat;
 
