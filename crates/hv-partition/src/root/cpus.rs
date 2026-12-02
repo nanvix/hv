@@ -43,20 +43,20 @@ impl<'a> RootCpus<'a> {
     }
 
     /// The table `ids`, or `None` if two of its root vCPUs share an x2APIC ID or one has
-    /// `BROADCAST`.
+    /// `BROADCAST`. Any number of CPUs may lack a root vCPU (`None`), and an empty table is valid.
     pub fn new(ids: &'a [Option<u32>]) -> (r: Option<Self>)
         ensures
             r is Some == wf(ids@),
             r matches Some(c) ==> c@ == ids@,
     {
+        // Each entry is checked against every other one, which is quadratic: hv builds the table
+        // once, at boot, from its CPU list of at most 64 CPUs, and has no allocator for a set of
+        // the IDs seen so far.
         let mut i = 0;
         while i < ids.len()
             invariant
                 i <= ids.len(),
-                forall|a: int| 0 <= a < i ==> ids@[a] != Some(BROADCAST),
-                forall|a: int, b: int|
-                    0 <= a < i && 0 <= b < ids.len() && a != b && ids@[a] is Some ==> ids@[a]
-                        != ids@[b],
+                wf_prefix(ids@, i as int),
             decreases ids.len() - i,
         {
             if clashes(ids, i) {
