@@ -168,8 +168,18 @@ impl HvFile {
             GFP_KERNEL,
         )?;
         arg.partition = partition.id.0;
-        reply(writer, &arg, status)?;
-        Ok(self.partitions.lock().push(partition, GFP_KERNEL)?)
+        // The file holds the partition before its caller learns the ID, and lets it go again if
+        // the caller can't.
+        self.partitions.lock().push(partition, GFP_KERNEL)?;
+        let replied = reply(writer, &arg, status);
+        if replied.is_err() {
+            let mut partitions = self.partitions.lock();
+            let index = partitions.iter().position(|p| p.id.0 == arg.partition);
+            let partition = index.map(|index| partitions.remove(index));
+            drop(partitions);
+            drop(partition);
+        }
+        replied
     }
 
     fn delete_partition(&self, mut reader: UserSliceReader) -> Result {
