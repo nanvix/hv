@@ -47,6 +47,20 @@ pub open spec fn placed(base: u64, len: nat, limit: nat) -> bool {
     &&& base as nat + len <= limit * PAGE_SIZE as nat
 }
 
+/// The frames that hold any of the `len` bytes at `base`, which needn't be page-aligned.
+pub open spec fn covering(base: u64, len: nat) -> Frames {
+    let end = base as nat + len;
+    Frames {
+        start: (base as nat / PAGE_SIZE as nat) as u64,
+        end: ((end + (PAGE_SIZE - 1) as nat) / PAGE_SIZE as nat) as u64,
+    }
+}
+
+/// The `len` bytes at `base` end at or below the frame `limit`.
+pub open spec fn within(base: u64, len: nat, limit: nat) -> bool {
+    base as nat + len <= limit * PAGE_SIZE as nat
+}
+
 /// `range`, one of hv's, is nonempty, whole pages, and placed below the frame `limit`.
 pub open spec fn hv_range(range: PhysRange, limit: nat) -> bool {
     &&& range.size > 0
@@ -54,13 +68,17 @@ pub open spec fn hv_range(range: PhysRange, limit: nat) -> bool {
     &&& placed(range.base, range.size as nat, limit)
 }
 
-/// The layout that `boot` describes. The command line's range includes its NUL.
-pub open spec fn layout(boot: BootInfo) -> Layout {
+/// The layout that `boot`, at the address `boot_info`, describes. The command line's range
+/// includes its NUL.
+pub open spec fn layout(boot: BootInfo, boot_info: u64) -> Layout {
     Layout {
         image: frames(boot.hv.image.base, boot.hv.image.size as nat),
         pool: frames(boot.hv.pool.base, boot.hv.pool.size as nat),
         trampoline: frames(boot.hv.ap_trampoline.base, boot.hv.ap_trampoline.size as nat),
         page_tables: frames(boot.entry.page_tables.base, boot.entry.page_tables.size as nat),
+        stack: frames(boot.entry.stack.base, boot.entry.stack.size as nat),
+        boot_info: covering(boot_info, BOOT_INFO_SIZE as nat),
+        memory_map: covering(boot.memory_map.base, boot.memory_map.size as nat),
         kernel: frames(boot.root.kernel.base, boot.root.kernel.size as nat),
         initrd: frames(boot.root.initrd.base, boot.root.initrd.size as nat),
         cmdline: frames(boot.root.cmdline.base, boot.root.cmdline.size as nat + 1),
@@ -75,15 +93,19 @@ impl Layout {
             self.pool,
             self.trampoline,
             self.page_tables,
+            self.stack,
+            self.boot_info,
+            self.memory_map,
             self.kernel,
             self.initrd,
             self.cmdline,
         ]
     }
 
-    /// hv's ranges, which it keeps for good.
+    /// The ranges that hv keeps for good: its own, and the memory that hvloader hands over with
+    /// them, so that nothing hv may still read becomes the root's RAM.
     pub open spec fn hv(self) -> Seq<Frames> {
-        self.ranges().take(4)
+        self.ranges().take(7)
     }
 }
 
@@ -123,9 +145,7 @@ pub open spec fn masks(fb: Framebuffer) -> bool {
 
 /// The frames that hold the framebuffer, whose base needn't be page-aligned.
 pub open spec fn framebuffer_frames(fb: Framebuffer) -> Frames {
-    let start = fb.memory.base as nat / PAGE_SIZE as nat;
-    let end = fb.memory.base as nat + fb.memory.size as nat;
-    Frames { start: start as u64, end: ((end + (PAGE_SIZE - 1) as nat) / PAGE_SIZE as nat) as u64 }
+    covering(fb.memory.base, fb.memory.size as nat)
 }
 
 /// The framebuffer is absent, or a valid mode of 32-bit pixels outside RAM.
@@ -153,11 +173,12 @@ pub open spec fn identity(boot: BootInfo, map: Seq<u8>, size: nat) -> bool {
         + boot.framebuffer.memory.size as nat <= end
 }
 
-/// `boot` is a valid BootInfo record for hv linked at `image_virt` and spanning `image_size`
-/// bytes, on a platform whose physical addresses reach the frame `limit`. Its memory map is
-/// `map`, and its command line, with the NUL, is `cmdline`.
+/// `boot`, at the address `boot_info`, is a valid BootInfo record for hv linked at `image_virt`
+/// and spanning `image_size` bytes, on a platform whose physical addresses reach the frame
+/// `limit`. Its memory map is `map`, and its command line, with the NUL, is `cmdline`.
 pub open spec fn valid(
     boot: BootInfo,
+    boot_info: u64,
     map: Seq<u8>,
     cmdline: Seq<u8>,
     limit: nat,
@@ -165,13 +186,16 @@ pub open spec fn valid(
     image_size: u64,
 ) -> bool {
     let size = boot.memory_map.descriptor_size as nat;
-    let layout = layout(boot);
+    let layout = layout(boot, boot_info);
     &&& boot.magic == BOOT_INFO_MAGIC && boot.version == BOOT_INFO_VERSION
     &&& boot.size == BOOT_INFO_SIZE
     &&& map.len() == boot.memory_map.size
     &&& crate::map::spec::valid(map, size, boot.memory_map.descriptor_version, limit)
     &&& hv_range(boot.hv.image, limit) && hv_range(boot.hv.pool, limit)
     &&& hv_range(boot.hv.ap_trampoline, limit) && hv_range(boot.entry.page_tables, limit)
+    &&& hv_range(boot.entry.stack, limit)
+    &&& within(boot_info, BOOT_INFO_SIZE as nat, limit)
+    &&& within(boot.memory_map.base, boot.memory_map.size as nat, limit)
     &&& boot.hv.ap_trampoline.base as nat + boot.hv.ap_trampoline.size as nat <= LOW_MEMORY_END
     &&& boot.entry.image_virt == image_virt && boot.hv.image.size >= image_size
     &&& boot.root.kernel.size > 0 && placed(
@@ -189,9 +213,9 @@ pub open spec fn valid(
     &&& cmdline.last() == 0
     &&& forall|i: int, j: int|
         #![trigger layout.ranges()[i], layout.ranges()[j]]
-        0 <= i < j < 7 ==> layout.ranges()[i].disjoint(layout.ranges()[j])
+        0 <= i < j < 10 ==> layout.ranges()[i].disjoint(layout.ranges()[j])
     &&& forall|i: int|
-        0 <= i < 7 && !(#[trigger] layout.ranges()[i]).is_empty() ==> in_ram(
+        0 <= i < 10 && !(#[trigger] layout.ranges()[i]).is_empty() ==> in_ram(
             map,
             size,
             layout.ranges()[i],

@@ -44,19 +44,23 @@ pub struct Frames {
     pub end: u64,
 }
 
-/// The ranges that BootInfo locates.
+/// The ranges that BootInfo locates, and the record itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
     Image,
     Pool,
     Trampoline,
     PageTables,
+    Stack,
+    BootInfo,
+    MemoryMap,
     Kernel,
     Initrd,
     Cmdline,
 }
 
-/// Where hv's memory and the root's payloads lie, as frames.
+/// Where hv's memory, the memory that hvloader hands over with it, and the root's payloads lie,
+/// as frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// hv's image.
@@ -67,6 +71,12 @@ pub struct Layout {
     pub trampoline: Frames,
     /// The entry page tables, which hv uses until it runs on its own.
     pub page_tables: Frames,
+    /// The stack that hvloader enters hv on.
+    pub stack: Frames,
+    /// The BootInfo record.
+    pub boot_info: Frames,
+    /// The memory map, whose start needn't be page-aligned.
+    pub memory_map: Frames,
     /// The root's kernel.
     pub kernel: Frames,
     /// The root's initramfs; empty if there's none.
@@ -101,12 +111,13 @@ pub enum Error {
     Identity,
 }
 
-/// Validates `boot`, whose memory map is `map` and whose command line, with its NUL, is
-/// `cmdline`, for hv linked at `image_virt` and spanning `image_size` bytes, on a platform
-/// whose physical addresses reach the frame `limit`. Returns where hv's memory and the root's
-/// payloads lie.
+/// Validates `boot`, which hvloader handed over at the address `boot_info`, whose memory map is
+/// `map`, and whose command line, with its NUL, is `cmdline`, for hv linked at `image_virt` and
+/// spanning `image_size` bytes, on a platform whose physical addresses reach the frame `limit`.
+/// Returns where hv's memory, the memory handed over with it, and the root's payloads lie.
 pub fn validate(
     boot: &BootInfo,
+    boot_info: u64,
     map: &[u8],
     cmdline: &[u8],
     limit: u64,
@@ -118,12 +129,13 @@ pub fn validate(
     ensures
         result matches Ok(layout) ==> spec::valid(
             *boot,
+            boot_info,
             map@,
             cmdline@,
             limit as nat,
             image_virt,
             image_size,
-        ) && layout == spec::layout(*boot),
+        ) && layout == spec::layout(*boot, boot_info),
 {
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION || boot.size
         != BOOT_INFO_SIZE {
@@ -141,6 +153,9 @@ pub fn validate(
     let pool = hv_frames(boot.hv.pool, limit, Range::Pool)?;
     let trampoline = hv_frames(boot.hv.ap_trampoline, limit, Range::Trampoline)?;
     let page_tables = hv_frames(boot.entry.page_tables, limit, Range::PageTables)?;
+    let stack = hv_frames(boot.entry.stack, limit, Range::Stack)?;
+    let record = covering(boot_info, BOOT_INFO_SIZE as u64, limit, Range::BootInfo)?;
+    let memory_map = covering(boot.memory_map.base, boot.memory_map.size, limit, Range::MemoryMap)?;
     let root = boot.root;
     if root.kernel.size == 0 {
         return Err(Error::Range(Range::Kernel));
@@ -173,51 +188,68 @@ pub fn validate(
         pool,
         trampoline,
         page_tables,
+        stack,
+        boot_info: record,
+        memory_map,
         kernel,
         initrd,
         cmdline: cmdline_frames,
     };
-    let ranges = [image, pool, trampoline, page_tables, kernel, initrd, cmdline_frames];
+    let ranges = [
+        image,
+        pool,
+        trampoline,
+        page_tables,
+        stack,
+        record,
+        memory_map,
+        kernel,
+        initrd,
+        cmdline_frames,
+    ];
     let names = [
         Range::Image,
         Range::Pool,
         Range::Trampoline,
         Range::PageTables,
+        Range::Stack,
+        Range::BootInfo,
+        Range::MemoryMap,
         Range::Kernel,
         Range::Initrd,
         Range::Cmdline,
     ];
     proof {
-        assert(ranges@ =~= spec::layout(*boot).ranges());
+        assert(ranges@ =~= spec::layout(*boot, boot_info).ranges());
     }
     let mut i: usize = 0;
-    while i < 7
+    while i < 10
         invariant
-            ranges@ == spec::layout(*boot).ranges(),
-            i <= 7,
+            ranges@ == spec::layout(*boot, boot_info).ranges(),
+            i <= 10,
             shaped(map@, size as nat),
             descriptors == count(map@, size as nat),
             forall|p: int, q: int|
                 #![trigger ranges@[p], ranges@[q]]
-                0 <= p < q < 7 && p < i ==> ranges@[p].disjoint(ranges@[q]),
+                0 <= p < q < 10 && p < i ==> ranges@[p].disjoint(ranges@[q]),
             forall|p: int|
                 0 <= p < i && !(#[trigger] ranges@[p]).is_empty() ==> spec::in_ram(
                     map@,
                     size as nat,
                     ranges@[p],
                 ),
-        decreases 7 - i,
+        decreases 10 - i,
     {
         let mut j = i + 1;
-        while j < 7
+        while j < 10
             invariant
-                ranges@ == spec::layout(*boot).ranges(),
-                i < j <= 7,
+                ranges@ == spec::layout(*boot, boot_info).ranges(),
+                i < j <= 10,
                 forall|p: int, q: int|
                     #![trigger ranges@[p], ranges@[q]]
-                    0 <= p < q < 7 && p < i ==> ranges@[p].disjoint(ranges@[q]),
+                    0 <= p < q < 10 && p < i ==> ranges@[p].disjoint(ranges@[q]),
                 forall|q: int| i < q < j ==> ranges@[i as int].disjoint(#[trigger] ranges@[q]),
-            decreases 7 - j,
+            decreases 10 - j,
         {
             if !disjoint(ranges[i], ranges[j]) {
                 return Err(Error::Overlap(names[i], names[j]));
@@ -225,7 +257,7 @@ pub fn validate(
             j += 1;
         }
         proof {
-            assert forall|p: int, q: int| 0 <= p < q < 7 && p < i + 1 implies ranges@[p].disjoint(
+            assert forall|p: int, q: int| 0 <= p < q < 10 && p < i + 1 implies ranges@[p].disjoint(
                 ranges@[q],
             ) by {
                 if p == i {
@@ -283,6 +315,30 @@ fn placed(base: u64, len: u64, limit: u64, which: Range) -> (result: Result<Fram
         return Err(Error::Range(which));
     }
     Ok(Frames { start, end: start + pages })
+}
+
+/// The frames that hold any of the `len` bytes at `base`, which needn't start on a page but must
+/// end at or below the frame `limit`.
+fn covering(base: u64, len: u64, limit: u64, which: Range) -> (result: Result<Frames, Error>)
+    requires
+        limit <= MAX_FRAMES,
+    ensures
+        result matches Ok(frames) ==> spec::within(base, len as nat, limit as nat) && frames
+            == spec::covering(base, len as nat),
+{
+    let end = match base.checked_add(len) {
+        Some(end) => end,
+        None => return Err(Error::Range(which)),
+    };
+    let last = end / PAGE_SIZE + if end.is_multiple_of(PAGE_SIZE) {
+        0
+    } else {
+        1
+    };
+    if last > limit {
+        return Err(Error::Range(which));
+    }
+    Ok(Frames { start: base / PAGE_SIZE, end: last })
 }
 
 /// Whether `a` and `b` share no frame.
