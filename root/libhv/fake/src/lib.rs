@@ -153,6 +153,16 @@ impl State {
         self.partitions.get_mut(&partition).ok_or(missing.into())
     }
 
+    fn map_gpa(&mut self, arg: &mut uapi::MapGpa) -> io::Result<()> {
+        // Overlapping memory stands for frames that another mapping, of any partition, holds.
+        let (address, end) = (arg.user_address, arg.user_address.saturating_add(arg.size));
+        let mapped = (self.partitions.values())
+            .flat_map(|partition| &partition.mappings)
+            .any(|m| m.user_address < end && address < m.user_address + m.size);
+        let gpa_width = self.info.gpa_width;
+        self.partition(arg.partition)?.map(arg, gpa_width, mapped)
+    }
+
     fn create_vp(&mut self, arg: &mut uapi::CreateVp) -> io::Result<()> {
         let (max_vps, run_page) = (self.info.max_vps, vp::RunPagePtr::new());
         self.partition(arg.partition)?
@@ -236,7 +246,7 @@ impl Device for FakeHv {
                 state.partitions.remove(partition);
             }
             Ioctl::FinalizePartition(arg) => state.partition(arg.partition)?.finalize(arg)?,
-            Ioctl::MapGpa(arg) => state.partition(arg.partition)?.map(arg)?,
+            Ioctl::MapGpa(arg) => state.map_gpa(arg)?,
             Ioctl::UnmapGpa(arg) => state.partition(arg.partition)?.unmap(arg)?,
             Ioctl::CreateVp(arg) => state.create_vp(arg)?,
             Ioctl::DeleteVp(arg) => state.delete_vp(arg)?,
