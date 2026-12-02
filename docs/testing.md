@@ -13,7 +13,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Locally; campaigns move into CI with `perf-hardening` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
-| QEMU scenarios | End-to-end behavior under QEMU/WHPX | Locally, with `cargo xtask qemu <name>` |
+| QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
@@ -24,11 +24,13 @@ architecture of the build and test system (the nesting levels, the scenario fram
 
 Each scenario is defined in `tests/scenarios/<name>.toml`: the QEMU arguments, the serial markers to expect, a
 timeout, and the expected exit code. `cargo xtask qemu <name>` builds the ESP image, attaches the root disk, runs
-QEMU with WHPX, captures both serial ports (hv on COM1, the root on COM2), and maps the result to pass or fail. A
-test ends a run by writing a value to the `isa-debug-exit` port, and QEMU exits with `(value << 1) | 1`.
+QEMU (with WHPX, or with TCG for a scenario that doesn't need VT-x), captures both serial ports (hv on COM1, the
+root on COM2), and maps the result to pass or fail. A test ends a run by writing a value to the `isa-debug-exit`
+port, and QEMU exits with `(value << 1) | 1`.
 
-There's no self-hosted CI runner, so scenarios run on the development host. A PR that affects a scenario runs it
-and reports the result under "How verified".
+CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
+OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
+because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
