@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 #![no_main]
 
 use hv_acpi::rsdp::Rsdp;

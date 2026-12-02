@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The PCI Express memory-mapped configuration table (PCI Firmware Specification 3.3 §4.1.2): where
 //! each PCI segment's ECAM region is.
 #[cfg(verus_keep_ghost)]
