@@ -12,8 +12,12 @@ use super::*;
 pub struct Frames;
 
 impl Records<u64> for Frames {
-    fn exec_address(frame: u64) -> *mut u64 {
-        frame as *mut u64
+    fn exec_page<T>(frame: u64) -> *mut T {
+        frame as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
     }
 }
 
@@ -105,6 +109,45 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
     s[0].discard(s[0].hold(0).ok().unwrap());
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].stats(), zero);
+}
+
+#[test]
+fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let none = Events {
+        nmi: false,
+        interrupt: None,
+    };
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none);
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 1);
+    for vector in [0x20, 0xff, 0x41, 0x00] {
+        s[0].assert_interrupt(vector);
+    }
+    s[0].assert_nmi();
+    let all = Events {
+        nmi: true,
+        interrupt: Some(0xff),
+    };
+    assert_eq!(s[0].events(), all, "the highest vector first");
+    s[0].take(Injection::Nmi);
+    s[0].take(Injection::Interrupt { vector: 0xff });
+    s[0].take(Injection::Exception {
+        vector: 0x41,
+        error_code: None,
+    });
+    let left = Events {
+        nmi: false,
+        interrupt: Some(0x41),
+    };
+    assert_eq!(s[0].events(), left, "an exception was never asserted");
+    s[0].take(Injection::Interrupt { vector: 0x41 });
+    s[0].take(Injection::Interrupt { vector: 0x20 });
+    assert_eq!(s[0].events().interrupt, Some(0x00));
+    s[0].park(running);
+    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
 }
 
 #[test]

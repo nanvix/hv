@@ -45,7 +45,7 @@ pub struct Word {
 /// `perm` is the record of an idle VP whose record is in frame `frame`: it's at the frame's
 /// address, initialized, and parked.
 pub open spec fn fits<R, M: Records<R>>(frame: nat, perm: PointsTo<R>) -> bool {
-    &&& perm.ptr() == M::address(frame)
+    &&& perm.ptr() == M::page::<R>(frame)
     &&& perm.is_init()
     &&& M::parked(perm.value())
 }

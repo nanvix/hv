@@ -23,6 +23,7 @@ use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
+use vstd::raw_ptr::PointsTo;
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -65,10 +66,22 @@ fn caps() -> Caps {
 /// A child's VP, loaded on a CPU that runs `script`.
 fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     let mut cpu = Cpu::new(0, caps());
-    let mut rec = Record::new(block());
+    let mut rec = record();
     cpu.load(&mut rec.block);
     cpu.script(script);
     (cpu, rec)
+}
+
+/// A new child's VP's record, whose run page, XSAVE area, and CPUID table no test reaches.
+fn record() -> Record<Block> {
+    Record::new(
+        block(),
+        [0; 2],
+        0,
+        Tracked::assume_new(),
+        0,
+        Tracked::assume_new(),
+    )
 }
 
 /// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
@@ -401,8 +414,12 @@ fn a_spurious_nested_fault_resumes_the_child() {
 struct Heap;
 
 impl Records<Record<Block>> for Heap {
-    fn exec_address(frame: u64) -> *mut Record<Block> {
-        frame as *mut Record<Block>
+    fn exec_page<T>(frame: u64) -> *mut T {
+        frame as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
     }
 }
 
@@ -413,7 +430,7 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
     assert!(!frame.is_null());
-    let mut rec = Record::new(block());
+    let mut rec = record();
     vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };

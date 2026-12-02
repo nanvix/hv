@@ -140,8 +140,9 @@ stateDiagram-v2
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.
 - An idle VP's state is parked: its VMCS is clear, so any CPU may load it ([below](#vmcs-migration)).
-- The directory's words outlive the VPs, whose state lives in pool frames that `DeleteVp` releases, so a racing
-  dispatch never touches a freed frame.
+- The directory's words outlive the VPs, whose state lives in pool frames that `DeleteVp` releases (the VP's
+  record, with its VMCS shadow and the registers that hv switches in software, its XSAVE area, and its CPUID table),
+  so a racing dispatch never touches a freed frame.
 
 ## State-switch obligations
 
