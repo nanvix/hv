@@ -8,6 +8,9 @@ use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// What the VMCS reports about an exit beyond its `Exit`, as hv-hwspec models it. hv's handling
