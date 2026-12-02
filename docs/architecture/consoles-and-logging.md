@@ -34,11 +34,14 @@ QEMU/WHPX, a triple fault of hv itself would hang the VM instead of resetting it
 
 ## The GOP text console
 
-Until it starts the root, hv draws every record on the GOP framebuffer, in the mode that the firmware left
-active: the 8x8 glyphs of the public-domain font8x8, at twice their size, white on black. Text wraps at the right
-edge, the screen scrolls up at the bottom, and bytes that aren't printable ASCII show as `?`. The console checks
-that the framebuffer's scan lines fit in the memory that GOP reported before it draws anything; if they don't,
-or if the mode has no linear framebuffer, hv runs without it.
+From the moment BootInfo is valid until it starts the root, hv draws every record on the GOP framebuffer, in the
+mode that the firmware left active: the 8x8 glyphs of the public-domain font8x8, at twice their size, white on
+black. Text wraps at the right edge, the screen scrolls up at the bottom, and bytes that aren't printable ASCII
+show as `?`. The console checks that the framebuffer's scan lines fit in the memory that GOP reported before it
+draws anything; if they don't, or if the mode has no linear framebuffer, hv runs without it. It starts only once
+BootInfo validation has checked that the framebuffer holds no memory that may become RAM, because it clears the
+screen when it starts; the records before that, including a failed validation's, go to the serial console and the
+log ring only.
 
 ## Log flow
 
