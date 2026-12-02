@@ -6,9 +6,11 @@
 //!
 //! Pages are named by page number: a guest-physical address divided by 4 KiB. For the root, a
 //! guest page number is the host frame number. Child RAM is mapped write-back, with the child's PAT
-//! in effect, and a root frame is mapped at most once, into one child. Unmapping and protecting
-//! never need memory, and they return only after no CPU and no IOMMU can still use a translation
-//! that they removed or narrowed.
+//! in effect on CPUs with self-snoop (CPUID.01H:EDX.SS): without it, a child's uncached or
+//! write-combining alias of the root's write-back mapping wouldn't stay coherent, so hv ignores
+//! the child's PAT there and every access is write-back. A root frame is mapped at most once, into
+//! one child. Unmapping and protecting never need memory, and they return only after no CPU and no
+//! IOMMU can still use a translation that they removed or narrowed.
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
@@ -17,7 +19,9 @@ impl CallCode {
     /// Rep: [`DepositHeader`], then one root page number per rep. Moves root frames into hv's
     /// pool, out of the root's reach. Each must be root RAM that no child shares and no VP uses as
     /// its run page. Fails with `INVALID_PARAMETER` (reserved bits), `ACCESS_DENIED` (not root
-    /// RAM), `OBJECT_IN_USE` (shared, or a run page), or `INSUFFICIENT_MEMORY`.
+    /// RAM), `OBJECT_IN_USE` (shared, or a run page), or `INSUFFICIENT_MEMORY` (the pool is full,
+    /// or removing the frame from the root's mappings needs a table split that hv's boot-time
+    /// memory can't supply).
     pub const DEPOSIT_MEMORY: Self = Self(0x0101);
     /// Rep: [`WithdrawHeader`]; the output holds one root page number per rep. Returns free pool
     /// frames, of hv's choosing, to the root. Fails with `INVALID_PARAMETER` (reserved bits),

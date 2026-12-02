@@ -16,4 +16,9 @@ pub open spec fn spec_u32(b: Seq<u8>, off: int) -> u32 {
     (spec_u16(b, off) as u32) | ((spec_u16(b, off + 2) as u32) << 16)
 }
 
+/// The little-endian `u64` at `b[off..off + 8]`.
+pub open spec fn spec_u64(b: Seq<u8>, off: int) -> u64 {
+    (spec_u32(b, off) as u64) | ((spec_u32(b, off + 4) as u64) << 32)
+}
+
 } // verus!
