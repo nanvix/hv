@@ -49,6 +49,8 @@ pub struct Sim {
     pub tail: Cell<u64>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
+    /// FECTL_REG.
+    pub fectl: Cell<u32>,
 }
 
 impl Sim {
@@ -78,6 +80,8 @@ impl Bus for &Sim {
         match offset {
             CAP => QEMU_CAP,
             ECAP => QEMU_ECAP,
+            IQH => self.head.get() << 4,
+            IQT => self.tail.get() << 4,
             QEMU_FRCD => self.frcd.get().0,
             o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),
@@ -88,6 +92,7 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
+            FECTL => self.fectl.set(value),
             o if o == QEMU_FRCD + 12 => {
                 assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
                 let (lo, hi) = self.frcd.get();
@@ -138,6 +143,13 @@ impl Sim {
                 "QIE set with IQT {:#x}",
                 self.tail.get()
             );
+            self.head.set(0);
+        }
+        if changed & QIE != 0 && value & QIE == 0 {
+            // QEMU keeps a queue with descriptors that it hasn't fetched.
+            if self.head.get() != self.tail.get() {
+                return;
+            }
             self.head.set(0);
         }
         if srtp {

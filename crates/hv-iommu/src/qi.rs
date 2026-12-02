@@ -73,6 +73,7 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
     ensures
         final(regs).hw().te == old(regs).hw().te,
         final(regs).hw().rta == old(regs).hw().rta,
+        final(regs).hw().ire == old(regs).hw().ire,
         r matches Ok(queue) ==> idle(final(regs).hw()) && queue.wf(final(regs).hw()),
 {
     regs.set_iqa(frame);
@@ -86,8 +87,10 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
             regs.hw().submitted.len() == 0,
             !regs.hw().srtp,
             regs.hw().te == regs.hw().tes,
+            regs.hw().ire == regs.hw().ires,
             regs.hw().te == old(regs).hw().te,
             regs.hw().rta == old(regs).hw().rta,
+            regs.hw().ire == old(regs).hw().ire,
             holds_queue(&mem, frame),
             status.spec_addr() & 3 == 0,
         decreases POLLS - polls,
@@ -120,6 +123,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         idle(final(regs).hw()),
         final(regs).hw().te == old(regs).hw().te,
         final(regs).hw().rta == old(regs).hw().rta,
+        final(regs).hw().ire == old(regs).hw().ire,
         r is Ok ==> {
             &&& final(queue).wf(final(regs).hw())
             &&& final(regs).hw().submitted.len() == old(regs).hw().submitted.len() + descs.len() + 1
@@ -181,6 +185,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             regs.hw().tail == queue.tail,
             regs.hw().te == old(regs).hw().te,
             regs.hw().rta == old(regs).hw().rta,
+            regs.hw().ire == old(regs).hw().ire,
             holds_queue(&queue.mem, queue.frame),
             queue.status == old(queue).status,
             queue.status.spec_addr() & 3 == 0,
