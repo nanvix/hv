@@ -1,0 +1,52 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+name: Detect code changes
+description: >-
+  Whether the pull request changes anything that a CI job checks. A pull request that changes only
+  documentation (docs/, LICENSE, and Markdown files outside every cargo package) checks nothing, so
+  the jobs skip their work and still report. Pushes always count as code changes.
+
+outputs:
+  code:
+    description: "'true' unless a pull request changes only documentation"
+    value: ${{ steps.changes.outputs.code }}
+
+runs:
+  using: composite
+  steps:
+    - id: changes
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+      run: |
+        # A Markdown file is documentation unless a cargo package holds it (rustdoc can include it).
+        docs() {
+          case "$1" in
+            docs/* | LICENSE) return 0 ;;
+            *.md) ;;
+            *) return 1 ;;
+          esac
+          local dir
+          dir=$(dirname "$1")
+          while [[ $dir != . ]]; do
+            [[ -f "$dir/Cargo.toml" ]] && return 1
+            dir=$(dirname "$dir")
+          done
+        }
+        code=true
+        # The checkout is the merge commit, and its first parent is the base branch. Without that
+        # parent, every job does its work.
+        if [[ $EVENT == pull_request ]] && files=$(git diff --name-only --no-renames HEAD^1 HEAD); then
+          code=false
+          while IFS= read -r file; do
+            if [[ -n $file ]] && ! docs "$file"; then
+              code=true
+              break
+            fi
+          done <<< "$files"
+        fi
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [[ $code == false ]]; then
+          echo "::notice::This pull request changes only documentation, so this job has nothing to check."
+        fi
