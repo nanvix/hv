@@ -10,13 +10,25 @@ use vstd::prelude::*;
 
 verus! {
 
-/// A DRHD holds its fixed fields; hv doesn't check the structures that it doesn't interpret.
-pub open spec fn valid_structure(t: Seq<u8>, start: int, end: int) -> bool {
-    spec_u16(t, start) == DRHD ==> end - start >= 16
+/// Where the device scopes of a structure of this type start; 0 for the types hv doesn't interpret.
+pub open spec fn scopes_offset(kind: u16) -> int {
+    if kind == DRHD {
+        16
+    } else {
+        0
+    }
 }
 
-/// The remapping structure at `b[s]`.
-pub open spec fn structure(b: Seq<u8>, s: int) -> RemappingStructure {
+/// A DRHD holds its fixed fields and then well-formed device scopes; hv doesn't check the structures
+/// that it doesn't interpret.
+pub open spec fn valid_structure(t: Seq<u8>, start: int, end: int) -> bool {
+    let off = scopes_offset(spec_u16(t, start));
+    off > 0 ==> start + off <= end && entries_valid::<ScopeKind>(t, start + off, end)
+}
+
+/// The remapping structure `t[s..e]`.
+pub open spec fn structure<'a>(t: &'a [u8], s: int, e: int) -> RemappingStructure<'a> {
+    let b = t@;
     let kind = spec_u16(b, s);
     if kind == DRHD {
         RemappingStructure::Drhd(
@@ -25,10 +37,24 @@ pub open spec fn structure(b: Seq<u8>, s: int) -> RemappingStructure {
                 size: b[s + 5],
                 segment: spec_u16(b, s + 6),
                 register_base: spec_u64(b, s + 8),
+                scopes: Entries::spec_new(t, s + 16, e),
             },
         )
     } else {
         RemappingStructure::Other { kind }
+    }
+}
+
+/// The device scope `t[s..e]`: its path holds one (device, function) hop per two bytes after the
+/// six-byte header.
+pub open spec fn scope<'a>(t: &'a [u8], s: int, e: int) -> DeviceScope<'a> {
+    let b = t@;
+    DeviceScope {
+        kind: b[s],
+        flags: b[s + 2],
+        enumeration_id: b[s + 4],
+        start_bus: b[s + 5],
+        path: Records::spec_new(t, s + 6, (e - s - 6) / 2),
     }
 }
 
@@ -37,7 +63,7 @@ pub open spec fn valid_dmar(t: Seq<u8>) -> bool {
     &&& entries_valid::<RemappingKind>(t, FIXED_LEN as int, t.len() as int)
 }
 
-pub open spec fn structures<'a>(t: &'a [u8]) -> Seq<RemappingStructure> {
+pub open spec fn structures<'a>(t: &'a [u8]) -> Seq<RemappingStructure<'a>> {
     entries::<RemappingKind>(t, FIXED_LEN as int, t@.len() as int)
 }
 
