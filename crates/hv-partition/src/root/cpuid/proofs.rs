@@ -6,8 +6,7 @@
 use vstd::prelude::*;
 
 use super::spec::{
-    hidden_xss_state, leaf1_ecx_hidden, leaf7_ebx_hidden, leaf7_ecx_hidden, topology_count, view,
-    zeroed,
+    leaf1_ecx_hidden, leaf7_ebx_hidden, leaf7_ecx_hidden, topology_count, view, zeroed,
 };
 use super::*;
 
@@ -20,8 +19,7 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     ensures
         ({
             let r = view(leaf, subleaf, native, cr4, c);
-            &&& zeroed(leaf, subleaf, c) || hidden_xss_state(leaf, subleaf, native, c) ==> r
-                == Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
+            &&& zeroed(leaf, subleaf, c) ==> r == Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
             &&& leaf == 1 ==> r.ecx & LEAF1_ECX_HIDDEN == 0 && r.edx & DS == 0
             &&& leaf == 1 && c.hide_monitor ==> r.ecx & MONITOR == 0
             &&& leaf == 6 ==> r.eax & LEAF6_EAX_HIDDEN == 0 && r.ecx & THREAD_DIRECTOR_CLASSES == 0
@@ -34,9 +32,9 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
                 &&& !c.rdtscp ==> r.ecx & RDPID == 0
             }
             &&& leaf == 7 && subleaf == 1 ==> r.eax & LEAF7_1_EAX_HIDDEN == 0 && r.ebx & PPIN == 0
-                && r.ecx & MSR_IMM == 0
-            &&& leaf == 0xd && subleaf == 0 ==> r.eax & XCR0_HIDDEN == 0
-            &&& leaf == 0xd && subleaf == 1 ==> r.ecx & XSS_HIDDEN == 0
+                && r.ecx & MSR_IMM == 0 && r.edx & APX == 0
+            &&& leaf == 0xd && subleaf == 0 ==> r.eax & !XCR0_VISIBLE == 0 && r.edx == 0
+            &&& leaf == 0xd && subleaf == 1 ==> r.ecx & !XSS_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 && !c.xsaves ==> r.eax & XSAVES == 0 && r.ecx == 0
                 && r.edx == 0
             &&& leaf == 0x19 ==> r.ebx & IWKEY_BACKUP == 0
@@ -79,8 +77,8 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     assert(LEAF7_1_EAX_HIDDEN & LEAF7_1_EAX_HIDDEN == LEAF7_1_EAX_HIDDEN) by (compute);
     assert(0u32 & LEAF7_1_EAX_HIDDEN == 0 && PPIN & PPIN == PPIN && 0u32 & PPIN == 0) by (compute);
     assert(MSR_IMM & MSR_IMM == MSR_IMM && 0u32 & MSR_IMM == 0) by (compute);
-    assert(XCR0_HIDDEN & XCR0_HIDDEN == XCR0_HIDDEN && 0u32 & XCR0_HIDDEN == 0) by (compute);
-    assert(XSS_HIDDEN & XSS_HIDDEN == XSS_HIDDEN && 0u32 & XSS_HIDDEN == 0) by (compute);
+    assert(APX & APX == APX && 0u32 & APX == 0) by (compute);
+    assert(0u32 & !XCR0_VISIBLE == 0 && 0u32 & !XSS_VISIBLE == 0) by (compute);
     assert(XSAVES & XSAVES == XSAVES && 0u32 & XSAVES == 0) by (compute);
     assert(IWKEY_BACKUP & IWKEY_BACKUP == IWKEY_BACKUP && 0u32 & IWKEY_BACKUP == 0) by (compute);
     assert(RDTSCP & RDTSCP == RDTSCP && 0u32 & RDTSCP == 0) by (compute);
@@ -106,8 +104,9 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     lemma_clear_then_set(n.eax, LEAF7_1_EAX_HIDDEN, 0, LEAF7_1_EAX_HIDDEN);
     lemma_clear_then_set(n.ebx, PPIN, 0, PPIN);
     lemma_clear_then_set(n.ecx, MSR_IMM, 0, MSR_IMM);
-    lemma_clear_then_set(n.eax, XCR0_HIDDEN, 0, XCR0_HIDDEN);
-    lemma_clear_then_set(n.ecx, XSS_HIDDEN, 0, XSS_HIDDEN);
+    lemma_clear_then_set(n.edx, APX, 0, APX);
+    lemma_keep(n.eax, XCR0_VISIBLE);
+    lemma_keep(n.ecx, XSS_VISIBLE);
     lemma_clear_then_set(n.eax, XSAVES, 0, XSAVES);
     lemma_clear_then_set(n.ebx, IWKEY_BACKUP, 0, IWKEY_BACKUP);
     lemma_clear_then_set(n.edx, RDTSCP, 0, RDTSCP);
@@ -129,7 +128,7 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
                 &&& r.edx & !(n.edx | ARCH_CAPABILITIES) == 0
             }
             &&& leaf == 7 && subleaf == 1 ==> r.eax & !n.eax == 0 && r.ebx & !n.ebx == 0 && r.ecx
-                & !n.ecx == 0
+                & !n.ecx == 0 && r.edx & !n.edx == 0
             &&& leaf == 0xd && subleaf <= 1 ==> r.eax & !n.eax == 0 && r.ecx & !n.ecx == 0 && r.edx
                 & !n.edx == 0
             &&& leaf == 0x19 ==> r.ebx & !n.ebx == 0
@@ -147,9 +146,10 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
     lemma_within(n.eax, LEAF7_1_EAX_HIDDEN, 0);
     lemma_within(n.ebx, PPIN, 0);
     lemma_within(n.ecx, MSR_IMM, 0);
-    lemma_within(n.eax, XCR0_HIDDEN, 0);
+    lemma_within(n.edx, APX, 0);
+    lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_within(n.eax, XSAVES, 0);
-    lemma_within(n.ecx, XSS_HIDDEN, 0);
+    lemma_keep(n.ecx, XSS_VISIBLE);
     lemma_within(n.ebx, IWKEY_BACKUP, 0);
     lemma_within(n.edx, RDTSCP, 0);
     lemma_within_self(n.eax);
@@ -213,6 +213,15 @@ proof fn lemma_within(x: u32, hidden: u32, mask: u32)
         (x & !hidden) & !x == 0,
         ((x & !hidden) | mask) & !(x | mask) == 0,
         ((x & !hidden) & !mask) & !(x | mask) == 0,
+{
+}
+
+/// Keeping only the bits of `keep` in `x` sets none outside either.
+#[verifier::bit_vector]
+proof fn lemma_keep(x: u32, keep: u32)
+    ensures
+        (x & keep) & !keep == 0,
+        (x & keep) & !x == 0,
 {
 }
 

@@ -12,12 +12,12 @@ mrixw 0,0,0,0,0,0 40000  0x1        0 00000000 00000000 00000000 00000000  00000
 # Leaf 6: no HDC, fast IA32_HWP_REQUEST access, HFI, or Thread Director, nor their enumeration.
 mrixw 0,0,0,0,0,0 0      0x6        0 ffffffff ffffffff ffffffff ffffffff  ff73dfff ffffffff ffff00ff 00000000
 # Leaf 7: no SGX, RDT, MPX, Processor Trace, bus-lock detection, ENQCMD, SGX launch control,
-# user interrupts, TSX force-abort, PCONFIG, architectural LBRs, FRED, HRESET, MSRLIST, PPIN, or
-# MSR_IMM; IA32_ARCH_CAPABILITIES always; OSPKE from CR4.
+# user interrupts, TSX force-abort, PCONFIG, architectural LBRs, FRED, HRESET, MSRLIST, PPIN,
+# MSR_IMM, or APX; IA32_ARCH_CAPABILITIES always; OSPKE from CR4.
 mrixw 0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffff fff3dfdf
 mrixw 0,0,0,0,0,0 0      0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffef fff3dfdf
 mrixw 0,0,0,0,0,0 400000 0x7        0 00000000 00000000 00000000 00000000  00000000 00000000 00000010 20000000
-mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdffff fffffffe ffffffdf ffffffff
+mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdffff fffffffe ffffffdf ffdfffff
 mrixw 0,0,0,0,0,0 0      0x7        2 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Instructions that the backend doesn't enable: INVPCID, WAITPKG, XSAVES with its IA32_XSS states,
 # and RDTSCP with RDPID.
@@ -31,11 +31,12 @@ mrixw 0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  fffff
 m     0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000010 00000000 00000001 00000000
 m     0,0,0,0,0,0 0      0xd        2 00000100 00000240 00000000 00000000  00000100 00000240 00000000 00000000
-# The XSAVE states of hidden features, MPX's in XCR0, and Processor Trace's, PASID's, HDC's, user
-# interrupts', and architectural LBRs' in IA32_XSS, aren't enumerated, and their subleaves of leaf
-# 0DH are zeros; other states (HWP's 0DH.10H) stay.
-mrixw 0,0,0,0,0,0 0      0xd        0 ffffffff ffffffff ffffffff ffffffff  ffffffe7 ffffffff ffffffff ffffffff
-mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffff1aff ffffffff
+# Only the XSAVE states that hv allows are enumerated, XCR0's 0-2, 5-7, 9, 17, and 18, and
+# IA32_XSS's CET and HWP states; the others' subleaves of leaf 0DH are zeros: MPX's (3, 4),
+# Processor Trace's (8), PASID's (0AH), HDC's (0DH), user interrupts' (0EH), architectural LBRs'
+# (0FH), and APX's (13H). HWP's (10H) stays.
+mrixw 0,0,0,0,0,0 0      0xd        0 ffffffff ffffffff ffffffff ffffffff  000602e7 ffffffff ffffffff 00000000
+mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 00011800 00000000
 mrixw 0,0,0,0,0,0 0      0xd        3 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd        4 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd        8 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
@@ -43,6 +44,7 @@ mrixw 0,0,0,0,0,0 0      0xd      0xa ffffffff ffffffff ffffffff ffffffff  00000
 mrixw 0,0,0,0,0,0 0      0xd      0xd ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd      0xe ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd      0xf ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd     0x13 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd     0x10 00000008 00000000 00000001 00000000  00000008 00000000 00000001 00000000
 # Key Locker, without its IWKey backup.
 mrixw 0,0,0,0,0,0 0      0x19       0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffef ffffffff ffffffff

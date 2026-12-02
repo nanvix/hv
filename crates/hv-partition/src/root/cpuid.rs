@@ -92,8 +92,8 @@ pub const ARCH_LBR: u32 = 1 << 19;
 pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
 /// CPUID.(EAX=07H,ECX=1): EAX[17] FRED, EAX[22] HRESET, and EAX[27] MSRLIST (RDMSRLIST and
-/// WRMSRLIST); EBX[0] the protected processor inventory number (PPIN); and ECX[5] MSR_IMM, the
-/// immediate forms of RDMSR and WRMSRNS.
+/// WRMSRLIST); EBX[0] the protected processor inventory number (PPIN); ECX[5] MSR_IMM, the
+/// immediate forms of RDMSR and WRMSRNS; and EDX[21] APX.
 pub const FRED: u32 = 1 << 17;
 
 pub const HRESET: u32 = 1 << 22;
@@ -104,25 +104,21 @@ pub const PPIN: u32 = 1 << 0;
 
 pub const MSR_IMM: u32 = 1 << 5;
 
+pub const APX: u32 = 1 << 21;
+
 /// CPUID.(EAX=0DH,ECX=1):EAX[3]: XSAVES and XRSTORS.
 pub const XSAVES: u32 = 1 << 3;
 
-/// XSAVE state components, as bits of XCR0 (CPUID.(EAX=0DH,ECX=0):EAX) and of IA32_XSS
-/// (CPUID.(EAX=0DH,ECX=1):ECX): MPX's BNDREGS and BNDCSR; and Processor Trace, PASID, HDC, user
-/// interrupts, and architectural LBRs.
-pub const XCR0_BNDREGS: u32 = 1 << 3;
+/// The XSAVE state components that the root may see, as bits of XCR0 (CPUID.(EAX=0DH,ECX=0):EAX)
+/// and of IA32_XSS (CPUID.(EAX=0DH,ECX=1):ECX): x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and
+/// Hi16_ZMM, PKRU, and AMX's TILECFG and TILEDATA (bits 0 to 2, 5 to 7, 9, 17, and 18); and CET's
+/// user and supervisor states and HWP's (bits 11, 12, and 16), whose MSRs are native to the root.
+/// The others stay hidden: MPX's, whose IA32_BNDCFGS is denied; those whose XRSTORS would load
+/// denied MSRs (Processor Trace, PASID, HDC, user interrupts, and architectural LBRs); and any
+/// later one, such as APX's, whose XSETBV rules hv doesn't model.
+pub const XCR0_VISIBLE: u32 = 0x6_02e7;
 
-pub const XCR0_BNDCSR: u32 = 1 << 4;
-
-pub const XSS_PT: u32 = 1 << 8;
-
-pub const XSS_PASID: u32 = 1 << 10;
-
-pub const XSS_HDC: u32 = 1 << 13;
-
-pub const XSS_UINTR: u32 = 1 << 14;
-
-pub const XSS_LBR: u32 = 1 << 15;
+pub const XSS_VISIBLE: u32 = 0x1_1800;
 
 /// CPUID.19H:EBX[4]: Key Locker's IWKey backup.
 pub const IWKEY_BACKUP: u32 = 1 << 4;
@@ -147,13 +143,6 @@ pub const LEAF7_ECX_HIDDEN: u32 = BUS_LOCK_DETECT | ENQCMD | SGX_LC;
 pub const LEAF7_EDX_HIDDEN: u32 = UINTR | TSX_FORCE_ABORT | PCONFIG | ARCH_LBR;
 
 pub const LEAF7_1_EAX_HIDDEN: u32 = FRED | HRESET | MSRLIST;
-
-pub const XCR0_HIDDEN: u32 = XCR0_BNDREGS | XCR0_BNDCSR;
-
-pub const XSS_HIDDEN: u32 = XSS_PT | XSS_PASID | XSS_HDC | XSS_UINTR | XSS_LBR;
-
-/// The XSAVE state components that the root never sees, whose subleaves of leaf 0DH are zeros.
-pub const HIDDEN_STATES: u32 = XCR0_HIDDEN | XSS_HIDDEN;
 
 /// CPUID's results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,8 +190,7 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         r == spec::view(leaf, subleaf, native, cr4, config),
 {
     let c = config;
-    let supervisor_state = leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0;
-    if zeroed(leaf, subleaf, &c) || (supervisor_state && !c.xsaves) {
+    if zeroed(leaf, subleaf, &c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
         let hidden = if c.hide_monitor {
@@ -237,12 +225,13 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
     } else if leaf == 7 && subleaf == 1 {
         let eax = native.eax & !LEAF7_1_EAX_HIDDEN;
-        Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, ..native }
+        let edx = native.edx & !APX;
+        Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, edx }
     } else if leaf == 0xd && subleaf == 0 {
-        Regs { eax: native.eax & !XCR0_HIDDEN, ..native }
+        Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
     } else if leaf == 0xd && subleaf == 1 {
         if c.xsaves {
-            Regs { ecx: native.ecx & !XSS_HIDDEN, ..native }
+            Regs { ecx: native.ecx & XSS_VISIBLE, edx: 0, ..native }
         } else {
             Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
         }
@@ -278,7 +267,12 @@ fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
         r == spec::zeroed(leaf, subleaf, *c),
 {
     let monitor = leaf == 5 && c.hide_monitor;
-    let state = leaf == 0xd && subleaf < 32 && HIDDEN_STATES & (1u32 << subleaf) != 0;
+    let visible = if c.xsaves {
+        XCR0_VISIBLE | XSS_VISIBLE
+    } else {
+        XCR0_VISIBLE
+    };
+    let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
         == 0x1b || leaf == 0x1c || leaf == 0x20;
     hypervisor_leaf(leaf) || monitor || state || features
