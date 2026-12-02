@@ -52,7 +52,7 @@ pub enum Kind {
 
 /// The MSRs that the table lists, as ranges `first..=last` in increasing order, with what hv does
 /// with reads and writes.
-pub const TABLE: [(u32, u32, Kind, Kind); 69] = [
+pub const TABLE: [(u32, u32, Kind, Kind); 70] = [
 // The TSC, the platform ID, and the APIC base.
 
     (0x10, 0x10, Native, Native),
@@ -105,8 +105,10 @@ pub const TABLE: [(u32, u32, Kind, Kind); 69] = [
     (0x277, 0x277, Native, Native),
     (0x280, 0x29f, Native, Native),
     (0x2ff, 0x2ff, Mtrr, Mtrr),
-    // Fixed and global performance counters, C-state residencies, and machine-check banks.
+    // Fixed and global performance counters, top-down metrics, C-state residencies, and
+    // machine-check banks.
     (0x309, 0x30c, Native, Native),
+    (0x329, 0x329, Native, Native),
     (0x345, 0x345, Native, Native),
     (0x38d, 0x392, Native, Native),
     (0x3f8, 0x3fe, Native, Native),

@@ -54,6 +54,18 @@ fn unlisted_msrs_are_denied() {
     }
 }
 
+/// The root owns the PMU that IA32_PERF_CAPABILITIES describes, top-down metrics included.
+#[test]
+fn performance_monitoring_is_native() {
+    for msr in [0xc1, 0x186, 0x309, 0x30c, 0x329, 0x345, 0x38f] {
+        assert_eq!(
+            (kind(msr, false), kind(msr, true)),
+            (Kind::Native, Kind::Native),
+            "{msr:#x}"
+        );
+    }
+}
+
 #[test]
 fn virtualized_msrs_reach_their_handlers() {
     let cases = [
