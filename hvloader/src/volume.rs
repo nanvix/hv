@@ -7,7 +7,7 @@ use uefi::proto::media::file::{Directory, File as _, FileAttribute, FileInfo, Fi
 use uefi::proto::media::fs::SimpleFileSystem;
 
 use crate::error::{Context, Error, Result};
-use crate::memory::Pages;
+use crate::memory::{Handover, Pages};
 
 pub struct Volume {
     root: Directory,
@@ -59,11 +59,11 @@ impl File {
         &self.pages.as_mut_slice()[..self.size]
     }
 
-    /// Keeps the file's pages allocated for hv, and returns where the contents are.
-    pub fn keep(self) -> PhysRange {
+    /// Hands the file's pages over for hv, and returns where the contents are.
+    pub fn hand_over(self, handover: &mut Handover) -> PhysRange {
         PhysRange {
+            base: handover.add(self.pages).base,
             size: self.size as u64,
-            base: self.pages.keep(),
         }
     }
 }
