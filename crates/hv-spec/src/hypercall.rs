@@ -212,17 +212,18 @@ pub open spec fn needs_memory(call: Call) -> bool {
     call is CreatePartition || call is CreateVp || call is SetVpCpuid
 }
 
-/// Whether ABI status `code` says why simple call `call` isn't valid in `s`. hv-abi-v0 defines
-/// it.
+/// Whether ABI status `code` says why simple call `call` isn't valid in `s`: the status of one
+/// of the call's preconditions that fails (`abi::explain::call_explains`).
 #[verifier::opaque]
 pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
-    arbitrary::<spec_fn(State, Call, nat) -> bool>()(s, call, code)
+    crate::abi::explain::call_explains(s, call, code)
 }
 
-/// Whether ABI status `code` says why rep `r` isn't valid in `s`. hv-abi-v0 defines it.
+/// Whether ABI status `code` says why rep `r` isn't valid in `s`: the status of one of the rep's
+/// preconditions that fails (`abi::explain::rep_call_explains`).
 #[verifier::opaque]
 pub open spec fn rep_explains(s: State, r: Rep, code: nat) -> bool {
-    arbitrary::<spec_fn(State, Rep, nat) -> bool>()(s, r, code)
+    crate::abi::explain::rep_call_explains(s, r, code)
 }
 
 /// What hv can virtualize for CPUID leaf and subleaf `query`, from which the VMM builds its VPs'
