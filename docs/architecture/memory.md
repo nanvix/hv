@@ -85,6 +85,16 @@ maps the page back into its slot, so it needs no memory and can't fail. Both kee
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
 keeps its slot. Neither invalidates what processors cache; their callers do.
 
+The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
+variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
+undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped in two steps, each
+followed by an invalidation of the root's translations on every processor. First, only the large pages that cross a
+run's ends are split, with tables from hv's own memory, and every frame keeps its type. Then the leaves in between
+are rewritten. No processor may hold a split page's translation together with translations of its parts of another
+type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
+type when they come back.
+
 ## Children's address spaces
 
 Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
