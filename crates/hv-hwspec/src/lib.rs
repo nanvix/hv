@@ -15,3 +15,5 @@
 
 pub mod addr;
 pub mod bits;
+pub mod paging;
+pub mod table;
