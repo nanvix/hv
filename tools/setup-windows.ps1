@@ -28,10 +28,11 @@ $rust = Get-HvPin rust toolchain -Versions $versions
 # rust-toolchain.toml lists the components and targets that the toolchain needs.
 $toolchainFile = Get-Content -Raw -LiteralPath (Join-Path $repo 'rust-toolchain.toml')
 function Get-ToolchainList([string] $Key) {
-    if ($toolchainFile -notmatch "(?m)^$Key\s*=\s*\[([^\]]*)\]") {
+    $list = [regex]::Match($toolchainFile, "(?m)^$Key\s*=\s*\[([^\]]*)\]")
+    if (-not $list.Success) {
         throw "rust-toolchain.toml has no $Key list"
     }
-    [regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+    [regex]::Matches($list.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
 }
 $components = Get-ToolchainList components
 $targets = Get-ToolchainList targets
