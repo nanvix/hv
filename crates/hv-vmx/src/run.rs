@@ -206,7 +206,13 @@ unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
         write_segment(4, &g.fs)?;
         write_segment(5, &g.gs)?;
         write_segment(6, &g.ldtr)?;
-        write_segment(7, &g.tr)
+        write_segment(7, &g.tr)?;
+        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS run natively for an empty
+        // XSS-exiting bitmap (§27.6.20). The field exists only where that control can be 1.
+        if c.proc2 & 0x10_0000 != 0 {
+            vmx::vmwrite(field::XSS_EXIT_BITMAP, 0)?;
+        }
+        Ok(())
     }
 }
 

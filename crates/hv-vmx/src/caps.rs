@@ -97,6 +97,12 @@ pub const PROC_FORCEABLE: u64 = 0xf600_65f2;
 /// EPT (bit 1), enable VPID (5), and unrestricted guest (7). A processor may force only these on.
 pub const PROC2_USED: u64 = 0xa2;
 
+/// The secondary controls that let guests execute instructions natively, which would raise #UD
+/// in VMX non-root operation without them (Table 27-7): enable RDTSCP (bit 3), enable INVPCID
+/// (12), enable XSAVES/XRSTORS (20), and enable user wait and pause (26). hv's VMCSs set the ones
+/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`).
+pub const PROC2_NATIVE: u64 = 0x0410_1008;
+
 /// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
 /// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
 /// 21).

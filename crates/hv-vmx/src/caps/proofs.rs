@@ -56,7 +56,7 @@ pub(crate) proof fn lemma_used_modeled()
     ensures
         (PIN_USED | PIN_FORCEABLE) & !PIN_MODELED == 0,
         (PROC_USED | PROC_FORCEABLE) & !PROC1_MODELED == 0,
-        PROC2_USED & !PROC2_MODELED == 0,
+        (PROC2_USED | PROC2_NATIVE) & !PROC2_MODELED == 0,
         (EXIT_USED | EXIT_FORCEABLE) & !EXIT_MODELED == 0,
         (ENTRY_USED | ENTRY_FORCEABLE) & !ENTRY_MODELED == 0,
         PIN_USED >> 32 == 0 && PROC_USED >> 32 == 0 && PROC2_USED >> 32 == 0,
@@ -64,7 +64,7 @@ pub(crate) proof fn lemma_used_modeled()
 {
     assert((0x29u64 | 0x3fu64) & !0x7fu64 == 0) by (bit_vector);
     assert((0xb240_0484u64 | 0xf600_65f2u64) & !0xffd9_fffeu64 == 0) by (bit_vector);
-    assert(0xa2u64 & !0x4619_1ceeu64 == 0) by (bit_vector);
+    assert((0xa2u64 | 0x0410_1008u64) & !0x4619_1ceeu64 == 0) by (bit_vector);
     assert((0x3c_0204u64 | 0x3f_6fffu64) & !0x0fff_efffu64 == 0) by (bit_vector);
     assert((0xc204u64 | 0xd1ffu64) & !0x2_d3ffu64 == 0) by (bit_vector);
     assert(0x29u64 >> 32 == 0 && 0xb240_0484u64 >> 32 == 0 && 0xa2u64 >> 32 == 0) by (bit_vector);
