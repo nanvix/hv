@@ -2,12 +2,18 @@
 // Licensed under the MIT License.
 
 //! hv's verified page tables (docs/PLAN.md §5, §6): a radix table engine that every paging format
-//! of hv shares: hv's own page tables, the EPT, and later VT-d second-level tables and NPT.
+//! of hv shares, hv's own page tables, the EPT, and later VT-d second-level tables and NPT.
 //!
-//! The tables are 4 KiB tables of 512 entries in a [`mem::TableMem`], and a [`format::Format`]
-//! says what each entry means.
+//! The engine keeps a tree of 4 KiB tables of 512 entries in memory that a [`mem::TableMem`]
+//! provides, and a [`format::Format`] says what each entry means. Its view is the walk that
+//! hardware does, entry by entry; each format proves that this walk is the one that hv-hwspec
+//! models, so the hardware translates exactly what the view says.
 
 #![no_std]
 
+// The specs and proofs use hv-hwspec, and plain builds erase them.
+use hv_hwspec as _;
+
 pub mod format;
 pub mod mem;
+pub mod table;
