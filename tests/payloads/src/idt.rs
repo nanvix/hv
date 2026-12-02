@@ -83,18 +83,23 @@ pub fn init() {
     unsafe { asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags)) };
 }
 
-/// The common handler's Rust half.
-extern "C" fn handle(frame: &mut Frame) {
+/// The common handler's Rust half. For an NMI, it returns the address of the flag that the NMI's
+/// exit clears (`idt_nmi_exit`), and 0 for every other vector.
+extern "C" fn handle(frame: &mut Frame) -> u64 {
     // An NMI can arrive just as a guarded instruction is about to run.
     if frame.vector == NMI {
-        nmi::handle();
-        return;
+        unsafe extern "C" {
+            static idt_nmi_window: u8;
+            static idt_nmi_iret: u8;
+        }
+        let window = &raw const idt_nmi_window as u64..=&raw const idt_nmi_iret as u64;
+        return nmi::handle(window.contains(&frame.rip)).as_ptr() as u64;
     }
     if let Some(resume) = catch::fixup(frame.rip) {
         frame.gprs[R10] = frame.vector + 1;
         frame.gprs[R11] = frame.error;
         frame.rip = resume;
-        return;
+        return 0;
     }
     println!(
         "payloads: unexpected exception {} (error {:#x}) at {:#x}:{:#x}",
@@ -136,6 +141,26 @@ idt_stubs:
     .set idt_vector, idt_vector + 1
     .endr
 
+    /* Restores the registers that idt_common saved, and drops the vector and the error code. */
+    .macro idt_restore
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    .endm
+
 idt_common:
     push rax
     push rbx
@@ -156,22 +181,22 @@ idt_common:
     mov rdi, rsp
     cld
     call {handle}
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rbp
-    pop rdi
-    pop rsi
-    pop rdx
-    pop rcx
-    pop rbx
-    pop rax
-    add rsp, 16                     /* the vector and the error code */
+    test rax, rax
+    jnz idt_nmi_exit
+    idt_restore
+    iretq
+
+    /*
+     * An NMI's exit. It clears the CPU's NMI flag (nmi.rs), which covers the handler until here,
+     * and from idt_nmi_window to the IRET, the interrupted address marks an NMI as nested.
+     */
+idt_nmi_exit:
+    mov byte ptr [rax], 0
+    .global idt_nmi_window
+idt_nmi_window:
+    idt_restore
+    .global idt_nmi_iret
+idt_nmi_iret:
     iretq
 "#,
     handle = sym handle,

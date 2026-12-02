@@ -16,6 +16,7 @@ const IDS: usize = 256;
 struct Counters {
     taken: AtomicU32,
     nested: AtomicU32,
+    /// Whether the CPU runs its NMI handler, up to the exit that the IDT's code clears it in.
     in_handler: AtomicBool,
     /// Whether the next NMI sends this CPU another one, from the handler.
     resend: AtomicBool,
@@ -35,11 +36,13 @@ fn counters(id: u32) -> &'static Counters {
     &COUNTERS[id as usize % IDS]
 }
 
-/// Called by the IDT's handler on an NMI.
-pub fn handle() {
+/// Called by the IDT's handler on an NMI, which interrupted another NMI's exit if `exiting`.
+/// Returns the CPU's in-handler flag, which the IDT's code clears as the handler exits: an NMI
+/// that arrives while the flag is set, or during that exit, is nested.
+pub fn handle(exiting: bool) -> &'static AtomicBool {
     let id = apic::id();
     let counters = counters(id);
-    if counters.in_handler.swap(true, Ordering::SeqCst) {
+    if counters.in_handler.swap(true, Ordering::SeqCst) || exiting {
         counters.nested.fetch_add(1, Ordering::SeqCst);
     }
     counters.taken.fetch_add(1, Ordering::SeqCst);
@@ -47,7 +50,7 @@ pub fn handle() {
         // SAFETY: an NMI only runs this handler again. A failure shows as a missing NMI.
         let _ = unsafe { apic::send(id, apic::NMI) };
     }
-    counters.in_handler.store(false, Ordering::SeqCst);
+    &counters.in_handler
 }
 
 /// The NMIs that the CPU with the x2APIC ID `id` has taken.
