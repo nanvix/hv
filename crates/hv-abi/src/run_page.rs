@@ -33,13 +33,19 @@ pub struct ControlPage {
     /// at any time, and hv never reads it.
     pub immediate_exit: u8,
     /// 1 asks hv to end the dispatch with an `X64_INTERRUPTION_DELIVERABLE` message once the VP
-    /// can take an external interrupt; 0 doesn't. Other values fail `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`.
+    /// can take an external interrupt of class `interrupt_priority`; 0 doesn't. Other values fail
+    /// `DISPATCH_VP` with `INVALID_PARAMETER`.
     pub interrupt_window: u8,
-    /// The same as `interrupt_window`, for an NMI.
+    /// The same as `interrupt_window`, for an NMI: once NMIs aren't blocked.
     pub nmi_window: u8,
+    /// The priority class of the interrupt that the VMM waits to inject: its vector's high 4 bits,
+    /// as the TLFS deliverability notifications' `InterruptPriority`. The VP can take it once
+    /// RFLAGS.IF is set, no interrupt shadow or pending event blocks it, and CR8 is below the
+    /// class; class 0, as for ExtINT, skips the CR8 check. Values above 15 fail `DISPATCH_VP` with
+    /// `INVALID_PARAMETER`.
+    pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
-    pub reserved: [u8; PAGE_SIZE - 267],
+    pub reserved: [u8; PAGE_SIZE - 268],
 }
 
 /// Page 1 of a run page: TLFS `HV_X64_REGISTER_PAGE`. hv rewrites it at every exit, and whenever
@@ -59,7 +65,9 @@ pub struct RegisterPage {
     pub dirty: u32,
     /// RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, and R8 to R15: [`Self::DIRTY_GENERAL_PURPOSE`].
     pub gp: [u64; 16],
-    /// [`Self::DIRTY_INSTRUCTION_POINTER`].
+    /// [`Self::DIRTY_INSTRUCTION_POINTER`]. The VMM sets RIP when it completes the instruction that
+    /// exited, so a call that takes a dirty RIP also ends an STI or MOV SS interrupt shadow, as
+    /// executing the instruction would, unless the call names the interrupt state itself.
     pub rip: u64,
     /// [`Self::DIRTY_FLAGS`].
     pub rflags: u64,
@@ -102,6 +110,7 @@ const _: () = {
     assert!(size_of::<ControlPage>() == PAGE_SIZE);
     assert!(core::mem::offset_of!(ControlPage, injection) == 256);
     assert!(core::mem::offset_of!(ControlPage, immediate_exit) == 264);
+    assert!(core::mem::offset_of!(ControlPage, interrupt_priority) == 267);
     assert!(size_of::<RegisterPage>() == PAGE_SIZE);
     assert!(core::mem::offset_of!(RegisterPage, xmm) == 160);
     assert!(core::mem::offset_of!(RegisterPage, segments) == 256);
