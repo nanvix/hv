@@ -22,8 +22,16 @@ pub struct ExitInfo {
     pub qualification: nat,
     pub instruction_length: nat,
     pub instruction_info: nat,
-    /// For exits on exceptions and interrupts, what was being delivered.
+    /// For an exit on an exception or an interrupt, which one it is (the VM-exit interruption
+    /// information), and the exception's error code, if it has one.
     pub interruption_info: nat,
+    pub interruption_error_code: nat,
+    /// For an exit during the delivery of an event, that event and its error code (the
+    /// IDT-vectoring information). hv reflects an exception that interrupted a delivery as the
+    /// processor would combine the two: an exception during a double fault's delivery combines into
+    /// a triple fault, which hv reports as `Exit::TripleFault`.
+    pub idt_vectoring_info: nat,
+    pub idt_vectoring_error_code: nat,
     /// For an EPT violation, the guest-physical address that the access used, whose frame is
     /// `Exit::Mmio`'s `gfn`. The exit message carries it, byte offset included.
     pub guest_physical_address: nat,
@@ -75,8 +83,9 @@ pub enum Exit {
     Nmi,
     /// A child's triple fault, reported to the VMM.
     TripleFault,
-    /// Port I/O, forwarded to the VMM.
-    PortIo,
+    /// Port I/O, forwarded to the VMM with the instruction bytes that hv fetched through the guest
+    /// page-table walker for a string instruction (INS, OUTS), as for MMIO; empty for the others.
+    PortIo { insn: Seq<u8> },
     /// An access to a guest frame that the child's address space doesn't translate with the
     /// rights the access needs (MMIO), forwarded with the instruction bytes that hv fetched
     /// through the guest page-table walker.
@@ -218,11 +227,17 @@ pub open spec fn injected(regs: Regs, e: Event) -> Regs {
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its
-/// outcome (`abi::dispatch_return`). The exit message, from `exit` and what the VMCS reports about
-/// it, `info`, may carry the child VP's state, since the root is the VMM (§4.3, §4.6); it goes to
-/// the run page, root memory, which the model leaves out.
+/// outcome (`abi::dispatch_return`). The exit message of child VP `vp`, from `exit` and what the
+/// VMCS reports about it, `info`, names the VP and may carry its state `child`, since the root is
+/// the VMM (§4.3, §4.6); it goes to the run page, root memory, which the model leaves out.
 #[verifier::opaque]
-pub open spec fn dispatch_return(root: Regs, exit: Exit, info: ExitInfo, child: Regs) -> Regs {
+pub open spec fn dispatch_return(
+    root: Regs,
+    vp: VpRef,
+    exit: Exit,
+    info: ExitInfo,
+    child: Regs,
+) -> Regs {
     crate::abi::dispatch_return(root, exit)
 }
 
@@ -279,7 +294,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         Exit::ExternalInterrupt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Nmi => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::TripleFault => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
-        Exit::PortIo => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::PortIo { insn: _ } => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Vmcall => if v.partition == ROOT {
             crate::hypercall::cpl(pre.vp(v).regs) != 0 && post == handled(pre, v, exit, info)
         } else {
@@ -332,7 +347,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
-        Vp { regs: dispatch_return(s.vp(r).regs, exit, info, regs), ..s.vp(r) },
+        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }

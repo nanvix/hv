@@ -14,6 +14,7 @@ use hv_abi_verus::vp::call_code::*;
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES, state_type};
 
 use super::*;
+use crate::hypercall::vp::idle_child_vp;
 
 verus! {
 
@@ -296,6 +297,9 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
 }
 
 /// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC.
+/// For an idle VP of a child, pages that can't hold its state fail with `INSUFFICIENT_BUFFER`, and
+/// `GET_VP_STATE` still reports the size then, so a VMM asks for it with no pages (docs/abi.md).
+/// hv checks the size once it holds the VP, so any other VP fails as the call's validity says.
 pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -309,7 +313,7 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     } else if exists|k: int|
         0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
         malformed(i.rcx, status::ACCESS_DENIED)
-    } else if s.has_vp(v) && pages * 4096 < xsave_size(s.vp(v)) {
+    } else if idle_child_vp(s, v) && pages * 4096 < xsave_size(s.vp(v)) {
         malformed(i.rcx, status::INSUFFICIENT_BUFFER)
     } else if s.has_vp(v) && !dirty_wf(i.registers) {
         invalid(i)
