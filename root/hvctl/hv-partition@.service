@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# One of hv's child partitions: hvctl runs the VMM that the partition's
+# manifest, /etc/hv/partitions/%i.toml, names (docs/hvctl.md).
+[Unit]
+Description=hv child partition %i
+Documentation=https://github.com/nanvix/hv/blob/main/docs/hvctl.md
+# hvdrv creates /dev/hv only under hv; the partition stops if hvdrv goes.
+BindsTo=dev-hv.device
+After=dev-hv.device
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/hvctl exec %i
+
+[Install]
+WantedBy=multi-user.target
