@@ -50,9 +50,15 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
   view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
   Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
-- hv intercepts only the x2APIC ICR. It handles INIT and SIPI itself ([boot](boot.md#ap-start-the-initsipi-state-machine)),
-  drops them for threads that aren't root vCPUs, and sends every other IPI as the root wrote it. There's no xAPIC
-  MMIO trapping.
+- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
+  and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
+  address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
+  physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
+  destination expands over the root's vCPUs only, and never reaches a parked sibling. The forwarding is verified:
+  an IPI reaches exactly the root vCPUs it addresses, once each, and never as INIT or SIPI.
+- hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling.
+  The ICR emulation and the root's CPUID view both use it, so the IPIs that the root can address and the
+  processors that its CPUID reports always agree.
 - The root owns the physical LAPIC timer, the LVTs, and the TPR.
 - Children never touch the physical LAPIC: their APIC is virtual, with a TPR shadow or CR8 exiting. So the root's
   LAPIC state survives child execution.
@@ -96,7 +102,9 @@ that no mailbox explains belongs to the root and is re-injected into it as a vir
   resources. RAM is WB and MMIO is UC, unless the MTRRs say otherwise.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
-- The root's MTRR reads and writes are virtualized. A change takes effect in a rendezvous of all CPUs:
+- The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
+  A write that changes the shadow takes effect in a rendezvous of all CPUs, and an invalid one gets #GP:
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +114,7 @@ sequenceDiagram
     R->>H: MTRR write exit
     H->>O: rendezvous request (mailbox and NMI kick)
     Note over H,O: every CPU waits in hv
-    Note over H: update the virtual MTRRs and the identity EPT's memory types
+    Note over H: update the shadow MTRRs and the identity EPT's memory types
     H->>O: release
     Note over H,O: each CPU runs INVEPT before it resumes the root
     H->>R: resume after the write
@@ -114,11 +122,30 @@ sequenceDiagram
 
 ## CPUID policy
 
-- Native, minus VMX and any feature hv can't support.
+- Native, minus what hv owns or can't support for the root:
+  - VMX and SMX: hv owns VMX, and GETSEC raises #UD;
+  - the debug store (BTS and PEBS records go to a linear address that stays in effect while hv runs), SGX (the root
+    has no EPC), Processor Trace (its output addresses are physical, so EPT wouldn't confine them), PCONFIG, and
+    FRED (hv's VMX model assumes that FRED transitions are off);
+  - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
+    nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
+    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
+    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
+    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
+    1BH): the leaves they share with other features keep the rest of their enumeration;
+  - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
+- XSAVE states come from an allowlist, because hv's model of XSETBV's checks goes only up to AMX. XCR0 offers x87,
+  SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states and HWP, and only when XSAVES is enabled.
+  Every other state is hidden, and its CPUID subleaf reads as zero: MPX, Processor Trace, PASID, HDC, user
+  interrupts, architectural LBRs, and any later one, such as APX, whose feature bit is hidden too.
+- `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
+- The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
+- The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
+  keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.
-- Under nested VMX, MONITOR and MWAIT are hidden too, because HLT, MWAIT, and MONITOR exiting are forced there.
 
 ## Intercepts
 
@@ -128,20 +155,22 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
 | VMX and feature-control MSRs | VMX belongs to hv | Hidden |
+| Any MSR that the root's MSR policy doesn't list | One verified policy says, for each MSR and direction, whether the root accesses it natively or hv intercepts it, and how hv answers | Denied with #GP |
 | CPUID | The CPUID policy | As above |
-| CR accesses | Bits that hv owns, such as CR4.VMXE | Shadowed |
-| XSETBV | XSAVE features must be supported and switched | Checked |
-| MTRR reads and writes | Memory types live in the EPT | Virtualized and folded into EPT memory types |
+| CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, which the root reads as clear | Setting an owned bit gets #GP, as on a CPU without the feature; CR0 isn't intercepted, and CR0.NE stays set |
+| XSETBV and `IA32_XSS` writes | The XSAVE states must be in the allowlist, which hv supports and switches | A state outside it, or an `IA32_XSS` write without XSAVES, gets #GP |
+| MTRR reads and writes | Memory types live in the EPT | Virtualized in one shadow and folded into the identity EPT's memory types |
+| `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR and BTF: a write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden |
 | `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
 | `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS` reads | The LAPIC contract | The x2APIC reported as locked |
-| x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI handled by hv; other IPIs sent as written |
+| x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
 | ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
-| GETSEC | TXT/SMX state affects VMX | Handled per policy |
+| GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
-| INIT and SIPI exits | AP start, where the CPU offers wait-for-SIPI | The [INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine) |
+| Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
@@ -164,10 +193,10 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 - What hv does when the root touches the hidden IOMMU registers (`root-vmx`).
 - Without interrupt remapping, device interrupts must use x2APIC physical destination mode, which Linux picks by
   itself only under a hypervisor it recognizes: whether the root gets it from its command line (`x2apic_phys`) or
-  from its FADT (`root-vmx`, `acpi-root-view`).
-- Whether the virtual MTRRs are per vCPU or partition-wide; Linux programs the same values on every CPU
-  (`root-vmx`).
-- The GETSEC policy, and the `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
+  from its FADT (`root-vmx`, `acpi-root-view`). The FADT route adds an FADT copy to the
+  [root's ACPI view](boot.md#the-roots-acpi-view), with the flag that forces physical destination mode (bit 19)
+  set.
+- The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
 - How an unexplained NMI that arrives while a child runs reaches the root (`world-switch`).
 - hv-managed early microcode (not scheduled).
 

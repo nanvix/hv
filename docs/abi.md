@@ -10,8 +10,9 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
   `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
   documentation states each call's inputs, outputs, and failures.
-- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module ties
-  the encodings to those transitions.
+- `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
+  review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
+  constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
 - [OpenVMM integration](openvmm-integration.md) records what OpenVMM needs; [below](#what-openvmm-needs) maps each
   requirement to the ABI. The [hypercall interface](architecture/hypercall-interface.md) page has the architecture.
 
@@ -57,8 +58,8 @@ to its VMM.
 
 - **Control word:** bits 15:0 the call code, bit 16 the fast flag, bits 43:32 the rep count, bits 59:48 the rep
   start index; the other bits are zero. A malformed control word (a reserved bit, a fast flag that doesn't match
-  the call, a rep field in a simple call, a start index above the count, or a count above the call's limit) fails
-  with `INVALID_HYPERCALL_INPUT`.
+  the call, a rep field in a simple call, a rep call whose count isn't above its start index, so a count of zero
+  too, or a count above the call's limit) fails with `INVALID_HYPERCALL_INPUT`, as in the TLFS.
 - **Result value:** bits 15:0 the status, bits 43:32 the reps completed; the other bits are zero.
 - **Pages:** the input and output pages are page aligned (else `INVALID_ALIGNMENT`) and root RAM (else
   `ACCESS_DENIED`). A call without an output ignores R8. hv copies the input in once, before it checks it, and
@@ -107,7 +108,9 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
+that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
+retrying, until deletions free metadata.
 
 ## Calls
 
@@ -116,7 +119,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | Code | Call | Form | Input → output |
 |---|---|---|---|
 | `0001h` | `CreatePartition` | Simple | Flags (zero) → the new child's ID |
-| `0002h` | `DeletePartition` | Fast | RDX: a child |
+| `0002h` | `DeletePartition` | Fast | RDX: an empty child (no mapped guest pages, no VPs) |
 | `0003h` | `GetPartitionProperty` | Simple | Partition, property → value |
 | `0004h` | `SetPartitionProperty` | Simple | Child, property, value |
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
@@ -145,19 +148,25 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
-`DeletePartition` needs every VP idle; it deletes the VPs, unmaps the child's memory as `UnmapGpaPages` does, and
-returns the child's metadata to the pool. A child's ID isn't reused while a CPU may still hold translations tagged
-with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the host's plus the offset; it defaults to
-0, and the root's is always 0.
+`DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
+`UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
+and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
+may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
+host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
-one child, at one guest page, write-back with the child's PAT in effect. Rights are read, write, and execute, and
-must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and unmap
-and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the child's
-that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps its
-own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result is
-zero for an unmapped page, else the root frame's address and the rights.
+one child, at one guest page, write-back with the child's PAT in effect. On a CPU without self-snoop
+(CPUID.01H:EDX.SS), a child's uncached or write-combining alias of the root's write-back mapping wouldn't stay
+coherent, so there hv ignores the child's PAT and every access is write-back. Rights are read, write, and execute,
+and must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and
+unmap and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the
+child's that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps
+its own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result
+is zero for an unmapped page, else the root frame's address and the rights. The guest pages of every call stay below
+2^52, the pages of 64-bit addresses: a call whose range reaches past them fails with `INVALID_PARAMETER`.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
@@ -179,7 +188,9 @@ the highest vector, once the VP can take it, opening the interrupt or NMI window
 answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
 table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
+leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
+follows CR4.OSXSAVE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and
+IA32_XSS. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
 The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
@@ -199,6 +210,7 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Group | Names |
 |---|---|
 | General | RAX to R15, RIP, RFLAGS |
+| Vector | XMM0 to XMM15 |
 | Control | CR0, CR2, CR3, CR4, CR8, XCR0 (`XFEM`) |
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
@@ -207,14 +219,14 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero. Writing the activity state makes a VP
-that a triple fault shut down active again. XMM and x87 state travel in the XSAVE state, and the APIC registers stay
-the VMM's until stage B.
+that a triple fault shut down active again. x87 and the other XSAVE features travel in the XSAVE state, which holds
+the XMM registers too, and the APIC registers stay the VMM's until stage B.
 
 ## The run page
 
 Each VP has a run page: two root pages that `CreateVp` registers and `DeleteVp` releases, which hv, hvdrv, and the
-VMM share. They're never hv frames (T2). The VMM can write them at any time, so hv reads each input once, when a
-dispatch starts, and checks its own copy; it writes its outputs when the dispatch ends.
+VMM share. They're never hv frames (T2). The VMM can write them at any time, so hv reads each input once, when the
+call that takes it starts, and checks its own copy; it writes its outputs when the call or the dispatch ends.
 
 **Page 0, control:**
 
@@ -223,15 +235,18 @@ dispatch starts, and checks its own copy; it writes its outputs when the dispatc
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
 | 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
-| 265 | Interrupt window | VMM | hv | 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
+| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
 | 266 | NMI window | VMM | hv | The same for an NMI |
 | 267 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
 XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4, CR8, EFER, DR7, the pending
-interruption, and the interrupt state are read only there. Every register or state call, `TranslateGva`, and
-`DispatchVp` first apply the dirty fields, as `SetVpRegisters` would, and clear the dirty bits.
+interruption, and the interrupt state are read only there. The calls that read registers or state, and
+`TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
+state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
+dirty bits when they succeed. A reserved dirty bit fails these calls with `INVALID_PARAMETER`, and so does a window
+field above 1 or a malformed injection for `DispatchVp`.
 
 ## Exit messages
 
@@ -253,8 +268,9 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
-interrupts, its own injection windows, and VMX instructions (#UD) without an exit for the VMM. An intercept that
-interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
+interrupts, its own injection windows, VMX instructions (#UD), and MONITOR and MWAIT, which the VP's CPUID hides
+under nested VMX and which raise #UD there, without an exit for the VMM. An intercept that interrupted an event
+delivery can't be emulated, and OpenVMM treats it as fatal.
 
 ## The run loop
 
