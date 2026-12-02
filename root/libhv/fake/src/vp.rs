@@ -11,6 +11,7 @@ use std::ptr::{self, NonNull};
 use std::slice;
 
 use libhv::RunPage;
+use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{Message, MessageHeader, MessageType, PAYLOAD_SIZE};
 use libhv::uapi;
@@ -28,6 +29,10 @@ pub(crate) struct Vp {
     pub(crate) dispatches: u64,
     /// The registers that libhv set, by name.
     pub(crate) registers: BTreeMap<u32, u128>,
+    /// The CPUID table, by leaf, subleaf, and flags: EAX, EBX, ECX, and EDX.
+    pub(crate) cpuid: BTreeMap<(u32, u32, u32), [u32; 4]>,
+    /// The events asserted, in order.
+    pub(crate) interrupts: Vec<(InterruptType, u32)>,
     /// The state that libhv set, by type.
     states: BTreeMap<u32, Vec<u8>>,
 }
@@ -39,6 +44,8 @@ impl Vp {
             runs: VecDeque::new(),
             dispatches: 0,
             registers: BTreeMap::new(),
+            cpuid: BTreeMap::new(),
+            interrupts: Vec::new(),
             states: BTreeMap::new(),
         }
     }

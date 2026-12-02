@@ -15,7 +15,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
@@ -42,6 +44,8 @@ struct State {
     log: Vec<u8>,
     /// The position of the oldest byte that hv's ring keeps.
     log_oldest: u64,
+    /// What `GET_SUPPORTED_CPUID` answers, by leaf and subleaf, or zeros.
+    supported_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
 }
 
 impl FakeHv {
@@ -63,6 +67,7 @@ impl FakeHv {
             mapped_run_pages: 0,
             log: Vec::new(),
             log_oldest: 0,
+            supported_cpuid: BTreeMap::new(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -114,6 +119,40 @@ impl FakeHv {
     /// Makes hv's ring overwrite the log's oldest `bytes`.
     pub fn overwrite_log(&self, bytes: u64) {
         self.state().log_oldest += bytes;
+    }
+
+    /// Makes `GET_SUPPORTED_CPUID` answer `registers` (EAX, EBX, ECX, EDX) for the leaf and
+    /// subleaf.
+    pub fn set_supported_cpuid(&self, leaf: u32, subleaf: u32, registers: [u32; 4]) {
+        self.state()
+            .supported_cpuid
+            .insert((leaf, subleaf), registers);
+    }
+
+    /// The VP's CPUID table, by leaf, subleaf, and flags.
+    pub fn cpuid(&self, partition: u64, vp: u32) -> Vec<CpuidEntry> {
+        let state = self.state();
+        let table = &state.partitions[&partition].vps[&vp].cpuid;
+        let entry = |(&(leaf, subleaf, flags), &[eax, ebx, ecx, edx]): (_, &[u32; 4])| CpuidEntry {
+            leaf,
+            subleaf,
+            flags,
+            result: CpuidResult { eax, ebx, ecx, edx },
+            reserved: 0,
+        };
+        table.iter().map(entry).collect()
+    }
+
+    /// The partition's MSR policy.
+    pub fn msr_policy(&self, partition: u64) -> Vec<MsrRange> {
+        self.state().partitions[&partition].msr_policy.clone()
+    }
+
+    /// The events asserted for the VP, in order: their types and vectors.
+    pub fn interrupts(&self, partition: u64, vp: u32) -> Vec<(InterruptType, u32)> {
+        self.state().partitions[&partition].vps[&vp]
+            .interrupts
+            .clone()
     }
 
     /// A register of the VP's, as libhv last set it, or zero.

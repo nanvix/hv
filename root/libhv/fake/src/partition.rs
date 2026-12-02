@@ -8,6 +8,7 @@ use std::io;
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
+use libhv::hv_abi::policy::MsrRange;
 use libhv::uapi;
 
 use crate::fail;
@@ -17,6 +18,7 @@ use crate::vp::{RunPagePtr, Vp};
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
     pub(crate) tsc_offset: u64,
+    pub(crate) msr_policy: Vec<MsrRange>,
     pub(crate) mappings: Vec<Mapping>,
     pub(crate) vps: BTreeMap<u32, Vp>,
 }
