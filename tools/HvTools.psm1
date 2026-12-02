@@ -99,6 +99,50 @@ function Save-HvDownload {
     throw "Could not download $FileName with the pinned $Algorithm from: $($Url -join ', ')"
 }
 
+function Format-HvExitCode {
+    # A process exit code for a message. Negative codes are NTSTATUS values, shown in hex and, for
+    # the ones that a broken install causes, with their meaning.
+    param([Parameter(Mandatory)] [int] $Code)
+    if ($Code -ge 0) {
+        return "$Code"
+    }
+    $hex = '0x{0:X8}' -f $Code
+    $meaning = @{
+        '0xC0000005' = 'an access violation'
+        '0xC0000135' = 'a DLL is missing'
+        '0xC0000139' = 'a DLL lacks an entry point'
+        '0xC0000142' = "a DLL couldn't initialize"
+    }[$hex]
+    if ($meaning) { "$hex ($meaning)" } else { $hex }
+}
+
+function Invoke-HvProbe {
+    # Runs a tool to check an install. Returns its exit code ($null if it can't start), its output
+    # (stdout and stderr, as text), and a Problem, which is $null unless the tool can't start or exits
+    # with an error. Checks report the problem instead of throwing, so -Force can still reinstall a
+    # broken tool. Windows PowerShell 5.1 turns each stderr line into an error, which 'Stop' would make
+    # terminating.
+    param(
+        [Parameter(Mandatory)] [string] $Exe,
+        [string[]] $Arguments = @()
+    )
+    $ErrorActionPreference = 'Continue'
+    $command = (@(Split-Path -Leaf $Exe) + $Arguments) -join ' '
+    try {
+        $output = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String
+    } catch {
+        # The launch error itself, without PowerShell's position information.
+        $reason = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        return [pscustomobject]@{ ExitCode = $null; Output = ''; Problem = "$command can't run: $reason" }
+    }
+    $code = $LASTEXITCODE
+    $problem = $null
+    if ($code -ne 0) {
+        $problem = "$command exits with $(Format-HvExitCode $code): $($output.Trim())"
+    }
+    [pscustomobject]@{ ExitCode = $code; Output = $output; Problem = $problem }
+}
+
 function Install-HvTool {
     # Installs <ToolsRoot>\<Tool>\<version> unless it's already valid, and returns that directory.
     # GetProblem returns $null for a valid install directory, or else why it's invalid. Populate fills
@@ -155,4 +199,4 @@ function Install-HvTool {
     $dir
 }
 
-Export-ModuleMember -Function Get-HvRoot, Read-HvVersions, Get-HvPin, Get-HvToolDir, Save-HvDownload, Install-HvTool
+Export-ModuleMember -Function Get-HvRoot, Read-HvVersions, Get-HvPin, Get-HvToolDir, Save-HvDownload, Format-HvExitCode, Invoke-HvProbe, Install-HvTool
