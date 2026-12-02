@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! COM1 output, which QEMU's `-serial` option captures, and QEMU's `isa-debug-exit` device.
 
 use core::arch::asm;
