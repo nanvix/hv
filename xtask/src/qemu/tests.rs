@@ -1,4 +1,4 @@
-use super::{check_exit, first_missing, printable};
+use super::{check_exit, first_missing, printable, version};
 
 #[test]
 fn exit_codes_map_to_outcomes() {
@@ -12,6 +12,12 @@ fn exit_codes_map_to_outcomes() {
     assert!(error(Some(0)).contains("without writing"));
     assert!(error(Some(1)).contains("QEMU failed"));
     assert!(error(None).contains("QEMU failed"));
+    // STATUS_ACCESS_VIOLATION is odd too, but it's QEMU crashing, not the guest's isa-debug-exit.
+    let crash = error(Some(0xc000_0005_u32.cast_signed()));
+    assert!(
+        crash.contains("QEMU failed (exit code 0xc0000005)"),
+        "{crash}"
+    );
 }
 
 #[test]
@@ -23,6 +29,21 @@ fn markers_must_appear_in_order() {
     assert_eq!(first_missing(reversed, &markers), Some("hv: BootInfo"));
     assert_eq!(first_missing("", &markers[..1]), Some("hvloader: started"));
     assert_eq!(first_missing("", &[]), None);
+}
+
+#[test]
+fn release_candidates_count_as_their_release() {
+    let release = "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)\nCopyright";
+    assert_eq!(version(release), Some((11, 1)));
+    assert_eq!(
+        version("QEMU emulator version 11.1.90 (v11.2.0-rc0)"),
+        Some((11, 2))
+    );
+    assert_eq!(
+        version("QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1)"),
+        Some((10, 2))
+    );
+    assert_eq!(version("qemu: unknown option"), None);
 }
 
 #[test]
