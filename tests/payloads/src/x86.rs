@@ -1,0 +1,107 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Wrappers over the x86 instructions that the payload uses.
+
+use core::arch::asm;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
+
+/// The CPUID leaf `leaf`, subleaf `subleaf`.
+pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
+    __cpuid_count(leaf, subleaf)
+}
+
+/// Writes `value` to the I/O port `port`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outb(port: u16, value: u8) {
+    // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
+    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack)) };
+}
+
+/// Reads the I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inb(port: u16) -> u8 {
+    let value: u8;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe { asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
+/// Reads the 32-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
+/// Halts the processor until the next interrupt.
+pub fn hlt() {
+    // SAFETY: `hlt` only pauses the processor; it touches no memory.
+    unsafe { asm!("hlt", options(nomem, nostack)) };
+}
+
+/// CR2: the linear address of the last #PF.
+pub fn cr2() -> u64 {
+    let value;
+    // SAFETY: reading CR2 has no side effects.
+    unsafe { asm!("mov {}, cr2", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// CR0.
+pub fn cr0() -> u64 {
+    let value;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// Writes `value` to CR0.
+///
+/// # Safety
+///
+/// The new CR0 must keep the payload running: protected mode and paging stay on.
+pub unsafe fn write_cr0(value: u64) {
+    // SAFETY: the caller guarantees the new CR0 is harmless.
+    unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) };
+}
+
+/// Writes back and invalidates the caches.
+pub fn wbinvd() {
+    // SAFETY: WBINVD keeps memory as it is; it only empties the caches.
+    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// Flushes the TLBs, by reloading CR3. The payload maps no global pages.
+pub fn flush_tlb() {
+    // SAFETY: reloading CR3 keeps the same page tables.
+    unsafe {
+        asm!(
+            "mov {0}, cr3",
+            "mov cr3, {0}",
+            out(reg) _,
+            options(nostack, preserves_flags)
+        )
+    };
+}
+
+/// The time-stamp counter.
+pub fn rdtsc() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: RDTSC only reads the time-stamp counter.
+    unsafe {
+        asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags))
+    };
+    u64::from(high) << 32 | u64::from(low)
+}
