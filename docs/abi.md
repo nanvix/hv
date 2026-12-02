@@ -150,14 +150,16 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
-and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
+and its VPs; `FinalizePartition` ends setup, fixes the properties and the policy, stops VP creation, and lets the
+VPs run (teardown still deletes them).
 `DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
-the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `OBJECT_IN_USE` if the child isn't
 empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
 `UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
 and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
 may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
-host's plus the offset; it defaults to 0, and the root's is always 0.
+host's plus the offset; it defaults to 0, and the root's is always 0. Writing any of a child's VPs' TSC register sets
+the offset too, at any time, as in Hyper-V: all the child's VPs share it, and `GetPartitionProperty` reads it.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
@@ -190,8 +192,9 @@ the checks that tie registers together, as VM entry's do, wait for `DispatchVp`,
 (`FEATURE_UNAVAILABLE` in v0).
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
-would (read, write, execute, privilege exempt, set the accessed and dirty bits), and returns the TLFS result code
-(0 to 6) and the guest-physical page; a failed walk is a successful call. `AssertInterrupt` makes an NMI or a fixed
+would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
+page; a failed walk is a successful call. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
+and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
 interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first, then
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
@@ -227,11 +230,14 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
-| Events | Internal activity state, pending interruption, interrupt state, pending event 0 |
+| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1 |
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
-internal activity state and `TSC_DEADLINE` read as zero and take only zero. Writing the activity state makes a VP
-that a triple fault shut down active again. x87 and the other XSAVE features travel in the XSAVE state, which holds
+internal activity state and `TSC_DEADLINE` read as zero and take only zero; so does pending event 1, since an
+exception's event fits in pending event 0. Writing the activity state makes a VP that a triple fault shut down
+active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
+interrupt or exception. VMX's unusable segments read as not present, and a segment set with P clear becomes
+unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds
 the XMM registers too, and the APIC registers stay the VMM's until stage B.
 
 ## The run page
@@ -283,9 +289,10 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
-interrupts, its own injection windows, VMX instructions (#UD), and MONITOR and MWAIT, which the VP's CPUID hides
-under nested VMX and which raise #UD there, without an exit for the VMM. An intercept that interrupted an event
-delivery can't be emulated, and OpenVMM treats it as fatal.
+interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
+under nested VMX and which raise #UD there, and #AC and #DB, which hv intercepts for every child and reflects into
+it, so that a guest can't hang a CPU in a loop of their deliveries (CVE-2015-5307, CVE-2015-8104), all without an
+exit for the VMM. An intercept that interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
 
 ## The run loop
 
