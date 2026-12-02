@@ -1,4 +1,4 @@
-use super::{check_exit, first_missing, version};
+use super::{check_exit, first_missing, printable, version};
 
 #[test]
 fn exit_codes_map_to_outcomes() {
@@ -38,4 +38,20 @@ fn release_candidates_count_as_their_release() {
         Some((10, 2))
     );
     assert_eq!(version("qemu: unknown option"), None);
+}
+
+#[test]
+fn printable_drops_escape_sequences_and_controls() {
+    let cases = [
+        ("\x1b[0m\x1b[1;37;40mBdsDxe\x1b[2J: ok", "BdsDxe: ok"),
+        ("before\x1b(Bafter", "beforeafter"),
+        ("\x1b]0;OVMF\x07title, \x1b]2;OVMF\x1b\\gone", "title, gone"),
+        ("\x1bPq#0;2;0;0;0\x1b\\dcs", "dcs"),
+        ("\x1b7saved\x1b8\t\r", "saved"),
+        ("unterminated \x1b]0;title", "unterminated "),
+        ("trailing \x1b", "trailing "),
+    ];
+    for (line, text) in cases {
+        assert_eq!(printable(line), text, "{line:?}");
+    }
 }
