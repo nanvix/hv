@@ -513,8 +513,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
-  - Unmapping never fails, even over pages that were never mapped, so hv needs no memory to unmap: it may use a
-    large page only within one map call.
+  - Unmapping a range that covers whole earlier mappings never fails, even when the range also covers pages
+    that were never mapped, so hv needs no memory to unmap: it may use a large page only within one map call.
   - Only `hvdrv` reads the run page's `immediate_exit`, and it returns `-EINTR`; hv needs no kick call.
   - Stage A forwards APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT.
   - OpenVMM's user-mode APIC has no TSC-deadline mode, so `virt_hv` hides it in CPUID.
