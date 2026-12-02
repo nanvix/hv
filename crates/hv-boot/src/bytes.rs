@@ -103,4 +103,34 @@ pub fn write_u64(b: &mut [u8], off: usize, v: u64)
     }
 }
 
+/// Copies `src` to `b[off..off + src.len()]`, and leaves the other bytes alone.
+pub fn write_bytes(b: &mut [u8], off: usize, src: &[u8])
+    requires
+        off + src.len() <= old(b).len(),
+    ensures
+        final(b)@.subrange(off as int, off + src.len()) == src@,
+        unchanged(old(b)@, final(b)@, off as int, src.len() as int),
+{
+    let ghost start = b@;
+    let mut i = 0;
+    while i < src.len()
+        invariant
+            i <= src.len(),
+            off + src.len() <= b.len(),
+            unchanged(start, b@, off as int, i as int),
+            forall|k: int| 0 <= k < i ==> #[trigger] b@[off + k] == src@[k],
+        decreases src.len() - i,
+    {
+        b[off + i] = src[i];
+        i += 1;
+    }
+    proof {
+        assert forall|k: int| 0 <= k < src.len() implies b@.subrange(off as int, off + src.len())[k]
+            == src@[k] by {
+            assert(b@[off + k] == src@[k]);
+        }
+        assert(b@.subrange(off as int, off + src.len()) =~= src@);
+    }
+}
+
 } // verus!
