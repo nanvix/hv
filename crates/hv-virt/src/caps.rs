@@ -147,7 +147,8 @@ pub enum TimeBound {
 pub struct Native {
     pub rdtscp: bool,
     pub invpcid: bool,
-    /// XSAVES and XRSTORS.
+    /// XSAVES and XRSTORS. A child runs with its own IA32_XSS, which hv switches at every world
+    /// switch (0 in v0), so they reach only the child's own state components.
     pub xsaves: bool,
     /// TPAUSE, UMONITOR, and UMWAIT, in the root's blocks only: they raise #UD in a child's, since
     /// hv doesn't switch IA32_UMWAIT_CONTROL, whose time limit ends their waits and shows in their
