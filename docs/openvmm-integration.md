@@ -477,10 +477,11 @@ that isn't mapped; ROM and the monitor page are mapped read-only.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
-- For non-nested guests, `virt_mshv` and `virt_kvm` implement it in user mode with
+- For non-nested guests, `virt_mshv` and `virt_whp` implement it in user mode with
   `emulate_translate_gva`: a page-table walk over `GuestMemory`, with CR0, CR3, CR4, EFER, RFLAGS,
   and SS from the register page, that also sets the accessed and dirty bits. `virt_hv` does the
-  same, so emulation needs no hypercall.
+  same, so emulation needs no hypercall. `virt_kvm` doesn't walk: KVM emulates the MMIO
+  instruction in the kernel and hands OpenVMM a decoded `KVM_EXIT_MMIO`.
 - The memory intercept's GVA and GPA seed the emulator's translation cache, so most emulations
   don't walk at all.
 - `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
