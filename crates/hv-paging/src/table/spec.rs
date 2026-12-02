@@ -37,6 +37,43 @@ pub open spec fn walk<F: Format>(
     }
 }
 
+/// The page that `entry` maps at `level`, if it maps one.
+pub open spec fn leaf_of<F: Format>(entry: u64, level: nat) -> Option<Leaf<F::Attrs>> {
+    match F::interp(entry, level) {
+        Entry::Page { addr, attrs } => Some(Leaf { addr, level: level as u64, attrs }),
+        _ => None,
+    }
+}
+
+/// Whether `v` and `va` select the same entries at `level` and at every level above it, up to
+/// `levels`: whether a page that an entry at `level` maps contains both or neither.
+pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
+    forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
+}
+
+/// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
+/// at `target`.
+pub open spec fn visits<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    target: u64,
+) -> bool
+    decreases level,
+{
+    if level == 0 {
+        false
+    } else if table == target {
+        true
+    } else {
+        match F::interp(mem[table][table_index(va, level) as int], level) {
+            Entry::Table { addr } => visits::<F>(mem, addr, (level - 1) as nat, va, target),
+            _ => false,
+        }
+    }
+}
+
 impl<F: Format, M: TableMem> View for PageTable<F, M> {
     type V = spec_fn(u64) -> Option<Leaf<F::Attrs>>;
 
@@ -73,9 +110,38 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         self.contents().dom()
     }
 
+    /// `self` has the same root, levels, and bounds as `other`.
+    pub open spec fn same_shape(&self, other: &Self) -> bool {
+        &&& self.spec_root() == other.spec_root()
+        &&& self.spec_levels() == other.spec_levels()
+        &&& self.spec_max_leaf() == other.spec_max_leaf()
+        &&& self.spec_max_phys() == other.spec_max_phys()
+    }
+
     /// `t` is a table of the tree, at `level`.
     pub open(super) spec fn has_node(&self, t: u64, level: nat) -> bool {
         self.nodes@.contains_key(t) && self.nodes@[t].level == level
+    }
+
+    /// The walk of `va` from the root uses entry `i` of table `t`.
+    pub open(super) spec fn uses(&self, va: u64, t: u64, i: int) -> bool {
+        &&& visits::<F>(self.contents(), self.root, self.levels as nat, va, t)
+        &&& table_index(va, self.nodes@[t].level) == i
+    }
+
+    /// `entry` may be an entry at `level` that references no table: it's well formed and
+    /// encodable, and if it maps a page, the page lies below `max_phys`, at a level that may hold
+    /// pages.
+    pub open(super) spec fn leaf_ok(&self, entry: u64, level: nat) -> bool {
+        &&& F::wf(entry, level)
+        &&& encodable::<F>(F::interp(entry, level), level)
+        &&& match F::interp(entry, level) {
+            Entry::Absent => true,
+            Entry::Table { .. } => false,
+            Entry::Page { addr, .. } => {
+                level <= self.max_leaf && addr + page_size(level) <= self.max_phys
+            },
+        }
     }
 
     /// Table `t` is in the memory, at an aligned address below `max_phys`, and it is the root or

@@ -3,17 +3,19 @@
 
 //! What the boot parameters that hv writes hold.
 
-use hv_abi_verus::boot::Framebuffer;
+use hv_abi_verus::boot::{Framebuffer, memory_descriptor};
 use vstd::prelude::*;
 
 use super::{
-    ACPI_RSDP_ADDR, CMD_LINE_PTR, EXT_CMD_LINE_PTR, EXT_RAMDISK_IMAGE, EXT_RAMDISK_SIZE,
-    NORMAL_VGA, Pointers, RAMDISK_IMAGE, RAMDISK_SIZE, SETUP_DATA, SIZE, TYPE_OF_LOADER,
-    UNDEFINED_LOADER, VID_MODE,
+    ACPI_RSDP_ADDR, CMD_LINE_PTR, EFI_LOADER_SIGNATURE, EFI_MEMDESC_SIZE, EFI_MEMDESC_VERSION,
+    EFI_MEMMAP, EFI_MEMMAP_HI, EFI_MEMMAP_SIZE, EFI_SYSTAB, EFI_SYSTAB_HI, EL64, EXT_CMD_LINE_PTR,
+    EXT_RAMDISK_IMAGE, EXT_RAMDISK_SIZE, NORMAL_VGA, Pointers, RAMDISK_IMAGE, RAMDISK_SIZE,
+    SETUP_DATA, SIZE, TYPE_OF_LOADER, UNDEFINED_LOADER, VID_MODE,
 };
 use crate::bytes::spec::{le_u16, le_u32, le_u64};
 use crate::linux::e820::spec::entry;
 use crate::linux::e820::{ENTRY_SIZE, Region, ZEROPAGE_COUNT, ZEROPAGE_ENTRIES, ZEROPAGE_TABLE};
+use crate::linux::efi::{self, Info};
 use crate::linux::header::{SETUP_SECTS, SetupHeader};
 use crate::linux::screen;
 
@@ -46,13 +48,29 @@ pub open spec fn loader_field(i: int) -> bool {
     ||| SETUP_DATA <= i < SETUP_DATA + 8
 }
 
+/// `bp`'s `efi_info` points at the system table and the memory map of `info`, their 64-bit
+/// addresses split into their low and high halves, with descriptors of `efi_memory_desc_t`'s size
+/// and version, for a 64-bit EFI boot.
+pub open spec fn efi_info(bp: Seq<u8>, info: Info) -> bool {
+    &&& le_u32(bp, EFI_LOADER_SIGNATURE as int) == EL64
+    &&& le_u32(bp, EFI_SYSTAB as int) == info.systab as u32
+    &&& le_u32(bp, EFI_SYSTAB_HI as int) == (info.systab >> 32) as u32
+    &&& le_u32(bp, EFI_MEMDESC_SIZE as int) == efi::DESC_SIZE
+    &&& le_u32(bp, EFI_MEMDESC_VERSION as int) == memory_descriptor::VERSION
+    &&& le_u32(bp, EFI_MEMMAP as int) == info.memmap as u32
+    &&& le_u32(bp, EFI_MEMMAP_HI as int) == (info.memmap >> 32) as u32
+    &&& le_u32(bp, EFI_MEMMAP_SIZE as int) == info.memmap_size
+}
+
 /// The bytes that hv writes: `screen_info`, the setup header, the RSDP's address, the high halves
-/// of the loader's pointers, and the e820 map's first `count` entries and their number.
+/// of the loader's pointers, `efi_info`, and the e820 map's first `count` entries and their
+/// number.
 pub open spec fn written(i: int, header_end: int, count: int) -> bool {
     ||| 0 <= i < screen::SIZE
     ||| SETUP_SECTS <= i < header_end
     ||| ACPI_RSDP_ADDR <= i < ACPI_RSDP_ADDR + 8
     ||| EXT_RAMDISK_IMAGE <= i < EXT_CMD_LINE_PTR + 4
+    ||| EFI_LOADER_SIGNATURE <= i < EFI_MEMMAP_HI + 4
     ||| i == ZEROPAGE_COUNT
     ||| ZEROPAGE_TABLE <= i < ZEROPAGE_TABLE + count * ENTRY_SIZE
 }
@@ -60,7 +78,7 @@ pub open spec fn written(i: int, header_end: int, count: int) -> bool {
 /// `bp` holds the boot parameters for the kernel `image` with the setup header `header`: the
 /// image's own header bytes except for the loader's fields, which point at `ptrs` (the 64-bit
 /// pointers split into their low and high halves), the `screen_info` of `fb`, the RSDP's address,
-/// the first entries of `map`, and zeros everywhere else.
+/// `efi_info`, the first entries of `map`, and zeros everywhere else.
 pub open spec fn valid(
     bp: Seq<u8>,
     image: Seq<u8>,
@@ -72,6 +90,7 @@ pub open spec fn valid(
     let (initrd, size) = initrd(ptrs);
     &&& bp.len() == SIZE
     &&& screen::spec::valid(bp, fb)
+    &&& efi_info(bp, ptrs.efi)
     &&& forall|i: int|
         SETUP_SECTS <= i < header.header_end && !loader_field(i) ==> #[trigger] bp[i] == image[i]
     &&& le_u16(bp, VID_MODE as int) == NORMAL_VGA
