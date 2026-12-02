@@ -89,9 +89,10 @@ pub fn run(h: &mut Harness) {
         efer.is_ok_and(|efer| efer & LONG_MODE == LONG_MODE),
     );
     let apic = catch::rdmsr(IA32_APIC_BASE);
+    let bsp = h.bsp();
     h.check(
-        "IA32_APIC_BASE has the BSP flag",
-        apic.is_ok_and(|apic| apic & APIC_BSP != 0),
+        "IA32_APIC_BASE has the BSP flag on the BSP only",
+        apic.is_ok_and(|apic| (apic & APIC_BSP != 0) == bsp),
     );
     h.check("IA32_PAT keeps a value", keeps(IA32_PAT, other_pat));
     h.check("IA32_LSTAR keeps a value", keeps(IA32_LSTAR, |_| CANONICAL));

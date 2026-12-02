@@ -31,7 +31,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 1;
+pub const BOOT_INFO_VERSION: u32 = 2;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -206,8 +206,8 @@ impl PixelFormat {
     pub const BITMASK: Self = Self(2);
 }
 
-/// Memory that hvloader reserved for hv: hv keeps it for good, and the root never gets it. Every
-/// range is page aligned.
+/// Memory that hvloader reserved for hv, which hv keeps for good and the root never gets, and how
+/// much the root may give hv later. Every range is page aligned.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HvMemory {
@@ -221,6 +221,9 @@ pub struct HvMemory {
     /// start on: the trampoline loads CR3 in 32-bit mode, so the PML4 must be below 4 GiB, and it
     /// maps the trampoline and hv's image. Its lower-level tables can be anywhere.
     pub ap_trampoline: PhysRange,
+    /// The most memory, in bytes, that the root may deposit into hv's pool for hv's metadata
+    /// (`deposit_mib` in `hv.toml`), or 0 for hv's default: 1/64 of the root's RAM.
+    pub deposit_limit: u64,
 }
 
 /// The address space and stack at hv's entry. Their frames stay in use until hv runs on its own
@@ -258,9 +261,9 @@ const _: () = {
     assert!(size_of::<MemoryDescriptor>() == 40);
     assert!(size_of::<FirmwareTables>() == 24);
     assert!(size_of::<Framebuffer>() == 48);
-    assert!(size_of::<HvMemory>() == 48);
+    assert!(size_of::<HvMemory>() == 56);
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
-    assert!(size_of::<BootInfo>() == 264);
+    assert!(size_of::<BootInfo>() == 272);
     assert!(align_of::<BootInfo>() == 8);
 };
