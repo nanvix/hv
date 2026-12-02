@@ -85,8 +85,11 @@ chunks whose frames are contiguous and aligned (out of 2):
   pages are reserved (`vm.nr_hugepages`). THP can fail under fragmentation; hugetlb can't, once
   reserved.
 - hvdrv should check contiguity and alignment of the pinned frames, as the spike does, rather than
-  folio orders, and use a large-page entry for each 2 MiB chunk that passes, 4 KiB entries otherwise.
-  `openvmm-virt-hv` must align guest RAM to 2 MiB and back it with THP-eligible or hugetlb memory;
+  folio orders. A large-page entry of `MapGpaPages` also needs a 2 MiB-aligned guest address, and
+  the whole 2 MiB inside the one map call's range, because a large page is one whole mapping that
+  unmaps without splitting (`docs/openvmm-integration.md`). hvdrv uses one for each 2 MiB chunk that
+  meets all three, and 4 KiB entries otherwise. `openvmm-virt-hv` must align guest RAM to 2 MiB, in
+  the VMM's address space and in the guest's, and back it with THP-eligible or hugetlb memory;
   which kind OpenVMM allocates on Linux is still to be checked there.
 - Guest RAM can't be a shared mapping of a regular file: `FOLL_LONGTERM` with `FOLL_WRITE` refuses
   it (`EFAULT`, checked on ext4), as the kernel refuses every shared file mapping that needs dirty
@@ -129,12 +132,14 @@ This is the owner's decision (PLAN §4.9, §7.3, §10). The options:
    - Against: every hvdrv change rebuilds `kernel-hv` (about 1 h 40 min at 5 CPUs); a source patch
      to carry across Azure Linux's monthly kernel updates; hv-abi copied into the kernel tree at
      build time. Its helpers are C too.
-3. **A C shim as hvdrv**: hvdrv in C, as Linux's `mshv_root` does the same job for Microsoft's
-   hypervisor, or a C module that exports helpers to a Rust module.
-   - For: the kernel's complete C APIs; `mshv_root` as a model.
-   - Against: drops Rust from the kernel side; hv-abi must be mirrored in a C header that can
-     drift (PLAN §4.8 shares one crate); a separate helper module adds a second module and
-     exported symbols for what a file inside the module does.
+3. **A C shim**, in one of two forms:
+   - **hvdrv in C**, as Linux's `mshv_root` does the same job for Microsoft's hypervisor.
+     For: the kernel's complete C APIs; `mshv_root` as a model. Against: drops Rust from the kernel
+     side; hv-abi must be mirrored in a C header that can drift (PLAN §4.8 shares one crate).
+   - **A separate C module that exports the helpers to a Rust hvdrv.** It keeps hvdrv's logic in
+     Rust and hv-abi through `#[path]`, as option 1 does. Against: a second module, with exported
+     symbols, a load-order dependency, and its own packaging and signing, for what a C file inside
+     hvdrv does in option 1.
 
 **Recommendation: option 1.** It has no blocker: every gap above has a small, contained
 workaround, and the C stays a few wrappers. Keep option 2 as the contingency if a future
