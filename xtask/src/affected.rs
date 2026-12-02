@@ -60,9 +60,11 @@ fn changed(root: &Path, base: &str) -> Result<Vec<String>> {
         Ok(String::from_utf8(output)?)
     };
     let merge_base = git(&["merge-base", base, "HEAD"])?;
-    let mut files = git(&["diff", "--name-only", "--no-renames", merge_base.trim()])?;
-    files.push_str(&git(&["ls-files", "--others", "--exclude-standard"])?);
-    Ok(files.lines().map(str::to_owned).collect())
+    let diff = git(&["diff", "--name-only", "--no-renames", merge_base.trim()])?;
+    let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
+    Ok((diff.lines().chain(untracked.lines()))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The packages in `workspace` (rooted at `root`) that changes to `files` can affect, or `None` if
