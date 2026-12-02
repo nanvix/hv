@@ -83,6 +83,9 @@ the regions, and `linux::overlay` gives a range one type over the others.
   (`e820::write_zeropage` and `e820::write_ext`).
 - The root needs RAM below 1 MiB outside hv's AP trampoline: Linux allocates its real-mode trampoline there, and it
   panics without one. hv doesn't check this yet (*glue*).
+- The root reads the top 1 KiB of the 640 KiB of base memory, `0x9FC00` to `0xA0000`, whatever the map says:
+  Linux looks for an MP table there. hvloader keeps hv's AP trampoline below `0x9F000`, so those bytes are never
+  hv's, which the root's EPT doesn't map.
 
 ## The boot parameters
 
@@ -141,7 +144,7 @@ view.
 |---|---|
 | The system table (`efi_system_table_64_t`) | Signature `IBI SYST`, revision 2.10, header size `0x78`, and no CRC. Its firmware vendor is `hv`, and its `tables` field points at the configuration table. Every other field is zero: there's no console, and there are no runtime or boot services |
 | The configuration table | `ACPI_20_TABLE_GUID` with the root's RSDP. `SMBIOS3_TABLE_GUID` with the firmware's `_SM3_` entry point, and `SMBIOS_TABLE_GUID` with its `_SM_` entry point, each only if BootInfo has it |
-| The memory map | A mirror of the e820 map: one 40-byte descriptor of version 1 per entry, with the UEFI type and attributes that the EFI stub maps back to the entry's type: write-back for RAM, and write-back with `EFI_MEMORY_SP` for soft-reserved memory, whose type is conventional. Linux's KASLR reads it instead of the e820 map |
+| The memory map | A mirror of the e820 map: one 40-byte descriptor of version 1 per entry, with the UEFI type and attributes that the EFI stub maps back to the entry's type: write-back for RAM, and write-back with `EFI_MEMORY_SP` for soft-reserved memory, whose type is conventional. Linux's KASLR reads it instead of the e820 map. It has at most 6,548 descriptors (`linux::efi::MAX_DESCRIPTORS`): Linux maps it with `early_memremap`, which maps at most 64 pages, and it starts `0xc8` bytes into its first page |
 
 hv doesn't copy the SMBIOS anchor to the legacy F-segment, which depends on the chipset's PAM and ROM shadowing.
 
