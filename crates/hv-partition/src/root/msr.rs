@@ -250,7 +250,8 @@ pub struct Env {
     /// IA32_CORE_CAPABILITIES, or `None` if the CPU doesn't enumerate it (CPUID.(EAX=07H,ECX=0):
     /// EDX[30]).
     pub core_capabilities: Option<u64>,
-    /// IA32_MISC_ENABLE.
+    /// IA32_MISC_ENABLE as hv found it at boot: the baseline for the bits that the root can't
+    /// change (`MISC_ENABLE_FIXED`), which stays the same after the root's accepted writes.
     pub misc_enable: u64,
     /// IA32_APIC_BASE, with the x2APIC enabled.
     pub apic_base: u64,
@@ -303,7 +304,7 @@ pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
         (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (MicrocodeUpdate, _) => Outcome::Done,
         (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
-        (MiscEnable, Some(v)) if (env.misc_enable ^ v) & MISC_ENABLE_FIXED
+        (MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),
         (Xss, Some(v)) if matches!(env.xss, Some(states) if v & !states == 0) => Outcome::WriteMsr(
             v,

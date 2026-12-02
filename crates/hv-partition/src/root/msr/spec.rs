@@ -78,7 +78,7 @@ pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
         (Kind::ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (Kind::MicrocodeUpdate, _) => Outcome::Done,
         (Kind::DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
-        (Kind::MiscEnable, Some(v)) if (env.misc_enable ^ v) & MISC_ENABLE_FIXED
+        (Kind::MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),
         (Kind::Xss, Some(v)) if env.xss is Some && v & !env.xss->0 == 0 => Outcome::WriteMsr(v),
         (Kind::Mtrr, _) => Outcome::Mtrr,
