@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::partition::{default_msrs, default_props};
+use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
 use hv_spec::state::{Cpu, Partition, Policy, State};
 use vstd::prelude::*;
@@ -29,6 +29,24 @@ pub open spec fn v0(s: State) -> bool {
     &&& s.routes.is_empty()
     &&& s.partitions.contains_key(ROOT) ==> forall|i: VpIndex| #[trigger]
         s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
+}
+
+/// A partition's properties, with TSC offset `tsc_offset` if it's set.
+pub open spec fn props(tsc_offset: Option<u64>) -> Map<nat, int> {
+    match tsc_offset {
+        Some(value) => default_props().insert(TSC_OFFSET as nat, value as int),
+        None => default_props(),
+    }
+}
+
+/// What hv-abi fixes about the partitions' properties: v0 has one property, the TSC offset, which
+/// takes any 64-bit value and is 0 by default. hv-spec's ABI definitions imply it, so the calls
+/// that need it take it as a precondition, which their caller discharges.
+pub open spec fn abi_properties() -> bool {
+    &&& default_props() == Map::<nat, int>::empty().insert(TSC_OFFSET as nat, 0)
+    &&& forall|prop: nat, value: int| #[trigger]
+        property_valid(prop, value) == (prop == TSC_OFFSET as nat && 0 <= value
+            < 0x1_0000_0000_0000_0000)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -77,13 +95,14 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         &&& forall|p: PartitionId| #[trigger] pool_of(self.frames@, p) == self.metadata(p)
     }
 
-    /// Child `p` as hv-spec sees it. Its properties and MSR policy are the defaults until hv
-    /// implements the calls that change them, and it has no VPs until hv implements CreateVp.
+    /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
+    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy, and it
+    /// has no VPs until hv implements CreateVp.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
             phase: c.phase@,
-            props: default_props(),
+            props: props(c.tsc_offset),
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
             large: Set::empty(),
@@ -128,12 +147,14 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         self.pending is None
     }
 
-    /// The table's frames, children, and last generation are `s`'s, and `s` has v0's shape. The
-    /// root's address space, VPs, and properties are other components'.
+    /// The table's frames, children, and last generation are `s`'s, the root has the default
+    /// properties, and `s` has v0's shape. The root's address space and VPs are other
+    /// components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.generation as nat
         &&& s.partitions.contains_key(ROOT)
+        &&& s.partitions[ROOT].props == default_props()
         &&& forall|p: PartitionId|
             p != ROOT ==> (#[trigger] s.partitions.contains_key(p) <==> self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.live(p) ==> s.partitions[p] == self.child_view(p)

@@ -19,7 +19,7 @@ use crate::ports::{AddressSpace, Shootdown};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{create, delete, finalize};
+use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
@@ -28,7 +28,7 @@ use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::pool_moves;
+use spec::{abi_properties, pool_moves};
 
 pub mod memory;
 #[cfg(verus_keep_ghost)]
@@ -40,13 +40,19 @@ mod tests;
 
 verus! {
 
+/// The TSC offset property (hv-abi's `Property::TSC_OFFSET`), v0's only property.
+pub const TSC_OFFSET: u32 = 1;
+
 /// The precondition of a call that the state doesn't meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// The partition isn't a child.
+    /// The partition isn't a child, or for GetPartitionProperty and QueryGpaPages, isn't a
+    /// partition.
     Partition,
     /// The child's phase doesn't allow the call.
     State,
+    /// The partition has no such property, or the call can't set it.
+    Property,
     /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
     /// address width, or an unmapped guest frame to protect.
     Parameter,
@@ -82,6 +88,8 @@ pub struct Child<A> {
     space: A,
     /// The EPT generation, renewed whenever a translation of the child is removed or narrowed.
     generation: u64,
+    /// The TSC offset that the VMM set, if any; it's 0 until then.
+    tsc_offset: Option<u64>,
 }
 
 /// The partition table, with hv's frames and the CPUs' view of the address spaces, which the
@@ -253,12 +261,121 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             },
         };
         self.generation = next(self.generation);
-        self.children[id] = Some(Child { phase: Phase::Setup, space, generation: self.generation });
+        self.children[id] = Some(
+            Child { phase: Phase::Setup, space, generation: self.generation, tsc_offset: None },
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
+    }
+
+    /// GetPartitionProperty: the value of property `prop` of partition `p`. The root's TSC offset
+    /// is always 0.
+    pub fn get_property(&self, p: u64, prop: u32) -> (r: Result<u64, Error>)
+        requires
+            self.wf(),
+            abi_properties(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> {
+                    let call = Call::GetProperty { partition: p as nat, prop: prop as nat };
+                    match r {
+                        Ok(value) => {
+                            &&& valid(s, call)
+                            &&& output(s, call, Output::Value { value: value as int })
+                        },
+                        Err(e) => {
+                            &&& !valid(s, call)
+                            &&& match e {
+                                Error::Invalid(Reason::Partition) => !s.partitions.contains_key(
+                                    p as nat,
+                                ),
+                                Error::Invalid(Reason::Property) => s.partitions.contains_key(
+                                    p as nat,
+                                ),
+                                _ => false,
+                            }
+                        },
+                    }
+                },
+    {
+        let tsc_offset = if p == 0 {
+            None
+        } else {
+            match self.slot(p) {
+                Some(i) => self.child_at(i).tsc_offset,
+                None => return Err(Error::Invalid(Reason::Partition)),
+            }
+        };
+        if prop != TSC_OFFSET {
+            return Err(Error::Invalid(Reason::Property));
+        }
+        match tsc_offset {
+            Some(value) => Ok(value),
+            None => Ok(0),
+        }
+    }
+
+    /// SetPartitionProperty: property `prop` of child `p`, which is in setup, becomes `value`.
+    /// Every 64-bit value is a valid TSC offset.
+    pub fn set_property(&mut self, p: u64, prop: u32, value: u64, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            abi_properties(),
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let call = Call::SetProperty {
+                    partition: p as nat,
+                    prop: prop as nat,
+                    value: value as int,
+                };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& r.1@ == set_property(pre@, p as nat, prop as nat, value as int)
+                    },
+                    Err(e) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::State) => pre@.is_child(p as nat)
+                                && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Property) => in_setup(pre@, p as nat) && prop
+                                != TSC_OFFSET,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        if prop != TSC_OFFSET {
+            return (Err(Error::Invalid(Reason::Property)), pre);
+        }
+        let ghost before = *self;
+        let child = self.children[i].take().unwrap();
+        self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        proof {
+            assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
+        }
+        (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
 
     /// FinalizePartition: child `p`'s setup ends.

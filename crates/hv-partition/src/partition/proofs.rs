@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_mm::table::PARTITIONS;
-use hv_spec::hypercall::partition::{create, delete, finalize};
+use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, set_property};
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -92,6 +92,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown>(
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).generation == after.generation,
+        after.child(id).tsc_offset is None,
         after.child(id).space.wf(),
         after.child(id).space.view().is_empty(),
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
@@ -151,11 +152,64 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown>(
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).generation == before.child(p).generation,
+        after.child(p).tsc_offset == before.child(p).tsc_offset,
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
+    assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+}
+
+/// Setting the TSC offset of child `p`, which is in setup, makes the table refine the state after
+/// SetPartitionProperty.
+pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+    value: int,
+)
+    requires
+        before.refines(pre),
+        abi_properties(),
+        before.live(p),
+        before.child(p).phase == Phase::Setup,
+        after.frames == before.frames,
+        after.cpus == before.cpus,
+        after.pending == before.pending,
+        after.generation == before.generation,
+        after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        after.live(p),
+        after.child(p).phase == before.child(p).phase,
+        after.child(p).space == before.child(p).space,
+        after.child(p).generation == before.child(p).generation,
+        after.child(p).tsc_offset == Some(value as u64),
+        0 <= value < 0x1_0000_0000_0000_0000,
+    ensures
+        valid(pre, Call::SetProperty { partition: p, prop: TSC_OFFSET as nat, value }),
+        after.refines(set_property(pre, p, TSC_OFFSET as nat, value)),
+{
+    let post = set_property(pre, p, TSC_OFFSET as nat, value);
+    assert(property_valid(TSC_OFFSET as nat, value));
+    assert(post.partitions[p].props =~= props(Some(value as u64)));
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
