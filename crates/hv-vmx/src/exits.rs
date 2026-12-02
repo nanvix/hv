@@ -28,26 +28,43 @@ verus! {
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
 /// exit saved in `block`: the exit, the length of the instruction that caused it, and the event
 /// whose delivery it interrupted (§30.2.4).
+///
+/// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
+/// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
+/// makes the exit `Exit::Unsupported`, so the event is never lost.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
+        raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
+            || info.exit is Unsupported,
 {
     let length = raw.instruction_length;
+    let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
     ExitInfo {
-        exit: exit(raw, block),
+        exit: if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
+            Exit::Unsupported { reason: raw.reason }
+        } else {
+            exit(raw, block)
+        },
         insn_len: if length <= 15 {
             length as u8
         } else {
             0
         },
-        interrupted: event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length),
+        interrupted,
     }
 }
 
 /// The event that interruption information `info` describes (§30.2.2, §30.2.4), with error code
-/// `error_code` and, for a software interrupt or exception, instruction length `length`.
-fn event(info: u32, error_code: u32, length: u32) -> Option<Injection> {
+/// `error_code` and, for a software interrupt or exception, instruction length `length`; `None`
+/// if `info` isn't valid, or has an interruption type that IDT-vectoring information doesn't use
+/// (1 and 7).
+fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
+    ensures
+        r is Some ==> info & 0x8000_0000 != 0,
+{
     if info & 0x8000_0000 == 0 {
         return None;
     }
