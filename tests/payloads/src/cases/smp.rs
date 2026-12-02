@@ -32,7 +32,10 @@ pub fn run(h: &mut Harness) {
         return;
     }
     let Some(trampoline) = Trampoline::new(h.env(), h.boot()) else {
-        h.check("a page below 1 MiB takes the AP trampoline", false);
+        h.check(
+            "the AP trampoline gets a page below 1 MiB, and the page tables lie below 4 GiB",
+            false,
+        );
         return;
     };
     for (index, &id) in aps.by_ref().take(smp::APS).enumerate() {

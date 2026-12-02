@@ -34,9 +34,15 @@ const STACK_SIZE: usize = 16 * 1024;
 /// The ICR's INIT (level-triggered, asserted), and its SIPI, whose vector is the page number.
 const INIT: u32 = 0xc500;
 const SIPI: u32 = 0x0600;
-/// Where the trampoline may go: conventional memory, below the EBDA.
+/// Where the trampoline may go: conventional memory, from its second page up to the EBDA, which
+/// starts at 0x9F000 at most.
 const LOW_START: u64 = 0x1000;
 const LOW_END: u64 = 0x9_f000;
+/// The BIOS data area's EBDA segment, and its conventional memory size in KiB. Linux trusts either
+/// only from 128 KiB up (reserve_bios_regions()).
+const BDA_EBDA_SEGMENT: u64 = 0x40e;
+const BDA_LOW_KIB: u64 = 0x413;
+const BDA_MIN: u64 = 0x2_0000;
 const PAGE: u64 = 0x1000;
 
 /// The trampoline's parameters, at `ap_trampoline_params` in its page, which the BSP writes. The
@@ -49,7 +55,8 @@ struct Params {
     far32: [u16; 3],
     far64: [u16; 3],
     _padding: u16,
-    /// The BSP's CR3.
+    /// The BSP's CR3, which the trampoline loads in 32-bit mode, so the page tables must lie below
+    /// 4 GiB.
     cr3: u32,
     /// The AP's mailbox, the top of its stack, and its entry in the image.
     index: u32,
@@ -90,6 +97,21 @@ fn offset(label: *const u8) -> u64 {
     label as u64 - &raw const ap_trampoline as u64
 }
 
+/// The end of the conventional memory that the trampoline may use: the EBDA's start, or else the
+/// end of conventional memory, as the BIOS data area gives them, with Linux's bounds. Under UEFI,
+/// the BIOS data area may hold anything, which the bounds catch, and the memory map still decides
+/// which pages are RAM.
+fn low_end() -> u64 {
+    // SAFETY: the BIOS data area lies in the first page, in RAM that the boot page tables map.
+    let read = |address: u64| u64::from(unsafe { ptr::read_unaligned(address as *const u16) });
+    let ends = [read(BDA_EBDA_SEGMENT) << 4, read(BDA_LOW_KIB) << 10];
+    let end = ends
+        .into_iter()
+        .filter(|&end| end >= BDA_MIN)
+        .fold(LOW_END, u64::min);
+    end & !(PAGE - 1)
+}
+
 /// The trampoline, in its page.
 pub struct Trampoline {
     page: u64,
@@ -97,8 +119,12 @@ pub struct Trampoline {
 
 impl Trampoline {
     /// Copies the trampoline to the highest page below the EBDA that the memory map says is RAM,
-    /// away from the boot information, for APs that run in `env` with `boot`.
+    /// away from the boot information, for APs that run in `env` with `boot`. Fails if no page is
+    /// free, or if the page tables lie above 4 GiB, out of the trampoline's reach: the payload's
+    /// don't, since they lie in its image, which loaders put below 4 GiB (its setup header lacks
+    /// XLF_CAN_BE_LOADED_ABOVE_4G).
     pub fn new(env: Env, boot: &'static Info) -> Option<Self> {
+        let cr3 = u32::try_from(x86::cr3()).ok()?;
         let cmdline = (boot.cmdline.as_ptr() as u64, boot.cmdline.len() as u64 + 1);
         let used = [(boot.address, boot.size), cmdline];
         let free = |page: u64| {
@@ -108,7 +134,7 @@ impl Trampoline {
                     .iter()
                     .all(|&(base, size)| base + size <= page || page + PAGE <= base)
         };
-        let page = (LOW_START / PAGE..LOW_END / PAGE)
+        let page = (LOW_START / PAGE..low_end() / PAGE)
             .rev()
             .map(|number| number * PAGE)
             .find(|&page| free(page))?;
@@ -132,7 +158,7 @@ impl Trampoline {
             (*params).gdtr = [31, gdt as u16, (gdt >> 16) as u16];
             (*params).far32 = far(&raw const ap_trampoline32, 0x08);
             (*params).far64 = far(&raw const ap_trampoline64, 0x18);
-            (*params).cr3 = x86::cr3() as u32;
+            (*params).cr3 = cr3;
             (*params).entry = &raw const ap_virt64 as u64;
         }
         Some(trampoline)
