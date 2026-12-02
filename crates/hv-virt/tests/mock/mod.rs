@@ -73,6 +73,8 @@ pub struct Block {
     /// The CPU on which the block is active.
     pub cpu: Option<u32>,
     pub launched: bool,
+    /// The block holds a child's VP.
+    child: bool,
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     shadow: bool,
@@ -94,14 +96,15 @@ pub struct Block {
 }
 
 impl Block {
-    /// A block at `id` for a VP with tag 1, active and with IF set, which runs with `intercepts`.
-    /// Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
+    /// A root VP's block at `id`, for a VP with tag 1, active and with IF set, which runs with
+    /// `intercepts`. Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
     pub fn new(id: u64, intercepts: Intercepts) -> Self {
         let unowned = Owned { mask: 0, shadow: 0 };
         Self {
             id,
             cpu: None,
             launched: false,
+            child: false,
             regs: vec![(Reg::Rflags, IF | 2)],
             activity: Activity::Active,
             shadow: false,
@@ -118,6 +121,14 @@ impl Block {
             vp_tag: 1,
             entered: Vec::new(),
             injected: Vec::new(),
+        }
+    }
+
+    /// A child VP's block, otherwise as `new`.
+    pub fn for_child(id: u64, intercepts: Intercepts) -> Self {
+        Self {
+            child: true,
+            ..Self::new(id, intercepts)
         }
     }
 
@@ -142,6 +153,7 @@ impl Block {
             Exit::Monitor => x.monitor,
             Exit::Pause => x.pause,
             Exit::Wbinvd => x.wbinvd,
+            Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
@@ -308,6 +320,10 @@ impl Processor for Cpu {
         assert!(block.valid(), "enter an invalid block");
         assert!(block.activity.enterable(self.caps));
         assert!(self.caps.allows(block.intercepts));
+        assert!(
+            !block.child || block.intercepts.child_safe(),
+            "enter a child's block without the child's intercepts"
+        );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
             block.allows(run.exit.exit),
