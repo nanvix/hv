@@ -71,9 +71,12 @@ fn changed(root: &Path, base: &str) -> Result<Vec<String>> {
 /// one of them is a shared input.
 fn packages(root: &Path, workspace: &[Package], files: &[String]) -> Option<BTreeSet<String>> {
     let shared = |file: &str| {
-        (SHARED.iter()).any(|&shared| match shared.strip_suffix('/') {
-            Some(dir) => file.starts_with(&format!("{dir}/")),
-            None => file == shared,
+        (SHARED.iter()).any(|&shared| {
+            if shared.ends_with('/') {
+                file.starts_with(shared)
+            } else {
+                file == shared
+            }
         })
     };
     if files.iter().any(|file| shared(file)) {
