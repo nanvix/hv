@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use super::*;
 use crate::Parts;
+use crate::cpu::{Closed, Dispatcher, Tlb};
 
 /// Counts its kicks.
 struct Kicks(Cell<usize>);
@@ -12,6 +13,30 @@ struct Kicks(Cell<usize>);
 impl Kick for Kicks {
     fn kick(&self, _cpu: usize) {
         self.0.set(self.0.get() + 1);
+    }
+}
+
+/// A TLB whose flushes have nothing to do.
+struct Empty;
+
+impl Tlb for Empty {
+    fn flush(&mut self, _p: u16) {}
+
+    fn flush_all(&mut self) {}
+}
+
+/// A purge round in which each CPU purges at once, as its mailbox's service would.
+struct Purges<'a> {
+    shootdown: &'a Shootdown,
+    words: &'a [Words],
+    dispatchers: RefCell<&'a mut [Dispatcher]>,
+    requests: Cell<usize>,
+}
+
+impl Purge for Purges<'_> {
+    fn purge(&self, cpu: usize) {
+        self.requests.set(self.requests.get() + 1);
+        self.dispatchers.borrow_mut()[cpu].purge(self.shootdown, &self.words[cpu], &mut Empty);
     }
 }
 
@@ -82,4 +107,45 @@ fn the_counter_stops_at_the_last_generation() {
     );
     assert_eq!(generations[0].load(), (1, false));
     assert_eq!(generations[1].load(), (0, true));
+}
+
+#[test]
+fn a_retired_identifier_is_closed_until_created_again() {
+    let Parts {
+        shootdown,
+        mut counter,
+        words,
+        mut dispatchers,
+        mut slots,
+        generations,
+    } = crate::new(2, 2);
+    counter.create(&mut slots[0], &generations[0]).unwrap();
+    counter.create(&mut slots[1], &generations[1]).unwrap();
+    let cpu = &mut dispatchers[0];
+    assert_eq!(
+        cpu.dispatch(&words[0], 1, &generations[1], &mut Empty),
+        Ok(())
+    );
+    assert_eq!(
+        cpu.dispatch(&words[0], 0, &generations[0], &mut Empty),
+        Ok(())
+    );
+    let kicks = Kicks(Cell::new(0));
+    let requests = {
+        let purges = Purges {
+            shootdown: &shootdown,
+            words: &words,
+            dispatchers: RefCell::new(&mut dispatchers),
+            requests: Cell::new(0),
+        };
+        slots[1].retire(&generations[1], &shootdown, &words, &kicks, &purges);
+        purges.requests.get()
+    };
+    assert_eq!(kicks.0.get(), 0);
+    assert_eq!(requests, 2);
+    assert_eq!(generations[1].load(), (2, true));
+    let refused = dispatchers[1].dispatch(&words[1], 1, &generations[1], &mut Empty);
+    assert_eq!(refused, Err(Closed));
+    assert_eq!(counter.create(&mut slots[1], &generations[1]), Ok(3));
+    assert_eq!(generations[1].load(), (3, false));
 }

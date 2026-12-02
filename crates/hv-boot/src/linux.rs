@@ -11,7 +11,10 @@
 
 pub mod cmdline;
 pub mod e820;
+pub mod efi;
 pub mod header;
 pub mod layout;
 pub mod memmap;
+pub mod params;
 pub mod place;
+pub mod screen;
