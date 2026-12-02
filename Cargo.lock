@@ -160,6 +160,14 @@ name = "hv-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [

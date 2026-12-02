@@ -1,0 +1,25 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's guest page-table walker: verified translation of a child's linear addresses to
+//! guest-physical addresses, in every paging mode, as hv-hwspec models it.
+//!
+//! - **Guest memory** is read through a [`memory::GpaReader`]. hv's implementation translates
+//!   each guest-physical address through the child's EPT, so the walker reads only memory that
+//!   the child can read itself.
+//! - **The walker never writes guest memory.** It doesn't set accessed or dirty flags: the
+//!   processor sets them when the child's own accesses go through a translation, and hv-hwspec
+//!   proves that such updates never change a translation. `TranslateGva` sets them only on request
+//!   (as the TLFS's `SET_PAGE_TABLE_BITS` flag does), which the VMM can do itself, since it walks
+//!   guest page tables in user mode.
+//! - **Results are the model's**: every walk returns what hv-hwspec's model of its paging mode
+//!   gives, unless an entry that the walk reads can't be read, which a hardware walk would turn
+//!   into an EPT violation.
+
+#![cfg_attr(not(test), no_std)]
+
+pub mod memory;
+
+mod bits;
+#[cfg(test)]
+mod testing;
