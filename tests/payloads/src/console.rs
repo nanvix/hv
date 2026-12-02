@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! The console: a 16550 UART. Under hv, COM1 is hv's, and the root's console is on COM2
-//! (docs/PLAN.md section 4.7).
+//! (docs/PLAN.md section 4.7), so the payload prints there unless its command line says otherwise.
 
 use core::fmt::{self, Write};
 use core::hint;
@@ -10,8 +10,10 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use crate::x86;
 
-/// COM2's I/O ports.
-pub const DEFAULT: u16 = 0x2f8;
+/// The I/O ports of COM1 to COM4, which Linux names ttyS0 to ttyS3.
+pub const PORTS: [u16; 4] = [0x3f8, 0x2f8, 0x3e8, 0x2e8];
+/// COM2.
+pub const DEFAULT: u16 = PORTS[1];
 
 const DATA: u16 = 0;
 const INTERRUPT_ENABLE: u16 = 1;
