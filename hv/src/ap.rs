@@ -10,7 +10,7 @@
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
 //! wins: either the AP runs, or it gets INIT, which stops it before the next AP reuses the
-//! trampoline.
+//! trampoline. An AP enters VMX root operation before it comes online.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -19,7 +19,9 @@ use hv_smp::x2apic::Icr;
 
 use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::trampoline::Trampoline;
-use crate::{apic, idt, tsc};
+#[cfg(feature = "test-vmx")]
+use crate::vmx_smoke;
+use crate::{apic, idt, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -94,6 +96,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu) -> ! {
     unsafe { idt::load() };
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
+        // SAFETY: this is the CPU's own data, it isn't online yet, and the bootstrap processor
+        // entered VMX operation before it started the APs.
+        unsafe { vmx::start(cpu) };
+        #[cfg(feature = "test-vmx")]
+        vmx_smoke::run(cpu);
         cpu.online.store(true, Ordering::Release);
     }
     park()

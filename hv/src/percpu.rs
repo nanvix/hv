@@ -50,12 +50,16 @@ pub struct PerCpu {
     pub online: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
+    /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
+    /// once, before it comes online.
+    vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
-// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, and through
-// its tables, which only that CPU uses.
+// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
+// tables, which only that CPU uses, and through its VMX state, which it sets once before it comes
+// online.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -67,19 +71,35 @@ impl PerCpu {
             role: Role::Root,
             online: AtomicBool::new(false),
             mailbox: Mailbox::new(),
+            vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
 
+    /// The CPU in VMX root operation, if it entered it. Another CPU reads this only once it has
+    /// seen the CPU online.
+    pub fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: the CPU sets its VMX state before it comes online, and never again.
+        unsafe { (*self.vmx.get()).as_ref() }
+    }
+
+    /// Records that the CPU is in VMX root operation as `vmx`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online.
+    pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state before this CPU comes online.
+        unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
     /// The linear address of the CPU's GDT.
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn gdt_base(&self) -> u64 {
         // SAFETY: only the address is taken; the tables stay in place for good.
         unsafe { (*self.tables.get()).gdt_base() }
     }
 
     /// The linear address of the CPU's TSS.
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn tss_base(&self) -> u64 {
         // SAFETY: as above.
         unsafe { (*self.tables.get()).tss_base() }

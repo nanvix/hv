@@ -14,11 +14,17 @@ hv-acpi = { path = "../crates/hv-acpi" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-smp = { path = "../crates/hv-smp" }
+hv-vmx = { path = "../crates/hv-vmx" }
 
 [[bin]]
 name = "hv"
 test = false
 bench = false
+
+# Test hooks for the scenarios (tests/scenarios/): with test-vmx, every CPU runs a trivial guest once
+# it's in VMX operation.
+[features]
+test-vmx = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
