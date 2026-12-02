@@ -3,8 +3,9 @@
 
 //! The invalidation protocol, as a VerusSync tokenized state machine.
 //!
-//! `last` is the last generation issued, and `gens` the generation of each live partition, which
-//! `closed` marks once it's retiring. `rounds` is the last purge round issued. `word` is each
+//! `last` is the last generation issued, and `gens` the generation of each partition identifier,
+//! which `closed` marks while it's retiring or free: a free identifier keeps its last
+//! generation, closed. `rounds` is the last purge round issued. `word` is each
 //! CPU's published word, and `purged` the round that each CPU read before it last purged its
 //! whole TLB. `local` is each CPU's own state: what it dispatches, the generation that it last
 //! flushed for each partition, its TLB, and the round that it read for a purge in progress. The
@@ -35,7 +36,8 @@ pub enum Phase {
     Published { p: nat },
     /// It has read generation `g` of partition `p`.
     Checked { p: nat, g: nat },
-    /// It runs partition `p`, so it may use and cache p's translations.
+    /// It runs partition `p`, so it may use and cache p's translations, which its TLB holds
+    /// under the generation that it flushed for `p`.
     Inside { p: nat },
 }
 
@@ -62,10 +64,8 @@ pub struct Word {
 pub enum Op {
     /// No partition holds the identifier.
     Free,
-    /// Its partition is live, and no unmap of it is in progress.
-    Live,
-    /// An unmap took generation `generation`, which it hasn't yet given to the partition.
-    Issued { generation: nat },
+    /// Its partition is live, with generation `generation`, and no unmap of it is in progress.
+    Live { generation: nat },
     /// An unmap gave generation `generation` to the partition, and waits for the CPUs `waiting`.
     Unmap { generation: nat, waiting: Set<nat> },
     /// The partition is closed, and its retirement waits for the CPUs `waiting` to dispatch
@@ -93,11 +93,11 @@ tokenized_state_machine! {
             #[sharding(variable)]
             pub rounds: nat,
 
-            /// The generation of each live partition.
+            /// The generation of each partition identifier.
             #[sharding(map)]
             pub gens: Map<nat, nat>,
 
-            /// Whether each live partition is closed.
+            /// Whether each partition identifier is closed.
             #[sharding(map)]
             pub closed: Map<nat, bool>,
 
@@ -123,8 +123,8 @@ tokenized_state_machine! {
                 init cpus = cpus;
                 init last = 0;
                 init rounds = 0;
-                init gens = Map::empty();
-                init closed = Map::empty();
+                init gens = Map::new(ids, |p: nat| 0nat);
+                init closed = Map::new(ids, |p: nat| true);
                 init word = Map::new(cpus, |c: nat| Word { partition: None, flushed: 0 });
                 init purged = Map::new(cpus, |c: nat| 0nat);
                 init local = Map::new(
@@ -140,14 +140,16 @@ tokenized_state_machine! {
             }
         }
 
-        // Partition `p` is created, with the next generation.
+        // Partition `p` is created, with the next generation, and opens.
         transition! {
             create(p: nat) {
                 remove ops -= [p => Op::Free];
                 update last = pre.last + 1;
+                remove gens -= [p => let _g];
                 add gens += [p => pre.last + 1];
+                remove closed -= [p => let _c];
                 add closed += [p => false];
-                add ops += [p => Op::Live];
+                add ops += [p => Op::Live { generation: pre.last + 1 }];
             }
         }
 
@@ -185,42 +187,32 @@ tokenized_state_machine! {
             }
         }
 
-        // CPU `c` enters partition `p`, having flushed it at the generation that it read.
+        // CPU `c` enters partition `p`, having flushed it at the generation that it read. From
+        // then on, it may cache p's translations, under the generation that it flushed.
         transition! {
             enter(c: nat, p: nat, g: nat) {
                 remove local -= [c => let l];
                 require l.phase == (Phase::Checked { p, g });
                 require l.flushed_gen(p) >= g;
-                add local += [c => Local { phase: Phase::Inside { p }, ..l }];
+                add local += [c => Local {
+                    phase: Phase::Inside { p },
+                    tlb: l.tlb.insert((p, l.flushed_gen(p))),
+                    ..l
+                }];
             }
         }
 
-        // CPU `c` caches translations of the partition that it runs.
-        transition! {
-            fill(c: nat, p: nat) {
-                remove local -= [c => let l];
-                require l.phase == (Phase::Inside { p });
-                add local += [c => Local { tlb: l.tlb.insert((p, l.flushed_gen(p))), ..l }];
-            }
-        }
-
-        // An unmap of partition `p`, done with its EPT, takes the next generation.
-        transition! {
-            issue(p: nat) {
-                remove ops -= [p => Op::Live];
-                update last = pre.last + 1;
-                add ops += [p => Op::Issued { generation: pre.last + 1 }];
-            }
-        }
-
-        // The unmap gives its generation to partition `p`, and waits for every CPU.
+        // An unmap of partition `p`, done with its EPT, gives the partition the next generation,
+        // and waits for every CPU. An unmap in progress may take a newer one, as each rep of a
+        // call does, and then waits for every CPU again.
         transition! {
             bump(p: nat) {
                 remove ops -= [p => let op];
-                require op is Issued;
+                require op is Live || op is Unmap;
+                update last = pre.last + 1;
                 remove gens -= [p => let _g];
-                add gens += [p => op.generation()];
-                add ops += [p => Op::Unmap { generation: op.generation(), waiting: pre.cpus }];
+                add gens += [p => pre.last + 1];
+                add ops += [p => Op::Unmap { generation: pre.last + 1, waiting: pre.cpus }];
             }
         }
 
@@ -244,7 +236,7 @@ tokenized_state_machine! {
             finish(p: nat) {
                 remove ops -= [p => let op];
                 require op is Unmap && op.waiting().is_empty();
-                add ops += [p => Op::Live];
+                add ops += [p => Op::Live { generation: op.generation() }];
             }
         }
 
@@ -252,7 +244,8 @@ tokenized_state_machine! {
         // and waits for every CPU to dispatch another partition.
         transition! {
             close(p: nat) {
-                remove ops -= [p => Op::Live];
+                remove ops -= [p => let op];
+                require op is Live;
                 remove closed -= [p => false];
                 add closed += [p => true];
                 add ops += [p => Op::Closing { waiting: pre.cpus }];
@@ -289,14 +282,15 @@ tokenized_state_machine! {
             }
         }
 
-        // CPU `c` purges its whole TLB, and shows the round that it read before.
+        // CPU `c` purges its whole TLB, and shows the round that it read before. If it runs a
+        // partition, it caches the partition's translations again as it goes on running it.
         transition! {
             purge(c: nat) {
                 remove local -= [c => let l];
                 require l.purging is Some;
                 remove purged -= [c => let _r];
                 add purged += [c => l.purging->0];
-                add local += [c => Local { tlb: Set::empty(), purging: None, ..l }];
+                add local += [c => Local { tlb: l.purged(), purging: None, ..l }];
             }
         }
 
@@ -312,37 +306,44 @@ tokenized_state_machine! {
             }
         }
 
-        // The retirement of partition `p` has seen every CPU purge, so its identifier is free.
+        // The retirement of partition `p` has seen every CPU purge, so its identifier is free. It
+        // keeps its last generation, closed.
         transition! {
             free(p: nat) {
                 remove ops -= [p => let op];
                 require op is Purging && op.waiting().is_empty();
-                remove gens -= [p => let _g];
-                remove closed -= [p => let _c];
                 add ops += [p => Op::Free];
             }
         }
 
-        /// The CPUs have words, purges, and states, and the identifiers that aren't free have
+        // A partition that's live or in an unmap isn't closed.
+        property! {
+            open(p: nat) {
+                have ops >= [p => let op];
+                require op is Live || op is Unmap;
+                have closed >= [p => let c];
+                assert(!c);
+            }
+        }
+
+        /// The CPUs have words, purges, and states, and the partition identifiers have
         /// generations and closed marks.
         #[invariant]
         pub fn shapes(&self) -> bool {
             &&& self.word.dom() == self.cpus
             &&& self.purged.dom() == self.cpus
             &&& self.local.dom() == self.cpus
-            &&& self.closed.dom() == self.gens.dom()
-            &&& forall|p: nat| #[trigger] self.gens.contains_key(p) ==> self.ops.contains_key(p)
-            &&& forall|p: nat| #[trigger]
-                self.ops.contains_key(p) ==> (self.gens.contains_key(p) <==> !(self.ops[p] is Free))
+            &&& self.gens.dom() == self.ops.dom()
+            &&& self.closed.dom() == self.ops.dom()
         }
 
-        /// No generation or purge round is newer than the last one issued, and an unmap's
-        /// generation is newer than its partition's until the unmap gives it to the partition.
+        /// No generation or purge round is newer than the last one issued, and a partition's
+        /// live or unmap state holds its generation.
         #[invariant]
         pub fn generations(&self) -> bool {
             &&& forall|p: nat| #[trigger] self.gens.contains_key(p) ==> self.gens[p] <= self.last
             &&& forall|p: nat| #[trigger]
-                self.ops.contains_key(p) ==> self.ops[p].ok(self.gens[p], self.last)
+                self.ops.contains_key(p) ==> self.ops[p].ok(self.gens[p])
                     && self.ops[p].round() <= self.rounds
             &&& forall|c: nat| #[trigger]
                 self.purged.contains_key(c) ==> self.purged[c] <= self.rounds
@@ -351,12 +352,12 @@ tokenized_state_machine! {
                     ==> self.local[c].purging->0 <= self.rounds
         }
 
-        /// A live partition is closed exactly while it's retiring.
+        /// A partition identifier is closed exactly while it's retiring or free.
         #[invariant]
         pub fn closing(&self) -> bool {
             forall|p: nat| #[trigger]
                 self.closed.contains_key(p) ==> (self.closed[p] <==> (self.ops[p] is Closing
-                    || self.ops[p] is Purging))
+                    || self.ops[p] is Purging || self.ops[p] is Free))
         }
 
         /// Each CPU's state is well formed, and its word is the one that it publishes.
@@ -385,7 +386,7 @@ tokenized_state_machine! {
         /// Once the retirement of a partition has seen a CPU dispatch another partition, the CPU
         /// doesn't run the partition, and once it has seen a purge of the CPU in the
         /// retirement's round or a later one, the CPU caches none of the partition's
-        /// translations.
+        /// translations. No CPU runs a free identifier's partition or caches its translations.
         #[invariant]
         pub fn retirement(&self) -> bool {
             forall|c: nat, p: nat|
@@ -397,6 +398,7 @@ tokenized_state_machine! {
                         &&& (!waiting.contains(c) || self.purged[c] >= round)
                             ==> self.local[c].clean(p)
                     },
+                    Op::Free => !self.local[c].runs(p) && self.local[c].clean(p),
                     _ => true,
                 }
         }
@@ -418,12 +420,6 @@ tokenized_state_machine! {
 
         #[inductive(enter)]
         fn enter_inductive(pre: Self, post: Self, c: nat, p: nat, g: nat) {}
-
-        #[inductive(fill)]
-        fn fill_inductive(pre: Self, post: Self, c: nat, p: nat) {}
-
-        #[inductive(issue)]
-        fn issue_inductive(pre: Self, post: Self, p: nat) {}
 
         #[inductive(bump)]
         fn bump_inductive(pre: Self, post: Self, p: nat) {}
