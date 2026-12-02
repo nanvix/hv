@@ -5,9 +5,12 @@
 //! registers and state.
 //!
 //! Each VP has a run page, two root pages that `CREATE_VP` registers: a control page and a
-//! register page (`run_page`). The register page caches the VP's registers, and hv's copy is the
-//! authoritative one: every call on a VP's registers or state, and `DISPATCH_VP`, first applies the
-//! register page's dirty fields as `SET_VP_REGISTERS` would, and hv rewrites the register page
+//! register page (`run_page`). The register page caches the VP's registers, and the VMM marks the
+//! fields that it changes there dirty. The calls that read a VP's registers or state see the
+//! dirty fields in place of hv's copy, and leave them dirty. The calls that set registers or
+//! state, and `DISPATCH_VP`, take the dirty fields as values to set, below the ones that the call
+//! names, and clear the dirty bits when they succeed. A reserved dirty bit fails these calls with
+//! `INVALID_PARAMETER`, as a reserved bit of their input does. hv rewrites the register page
 //! whenever a call changes the VP's state.
 //!
 //! The calls that set registers or state check each value on its own: its reserved bits, and the
@@ -41,12 +44,11 @@ impl CallCode {
     /// [`VpRegistersHeader`], then `count` register names (4 bytes each); the output holds their
     /// values (16 bytes each), in order. Fails with `INVALID_PARAMETER` (reserved bits, or
     /// `count` above [`GET_REGISTERS_MAX`]), `INVALID_PARTITION_ID` (not a child),
-    /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), `UNKNOWN_REGISTER_NAME`, or
-    /// `INVALID_REGISTER_VALUE` (an invalid dirty register).
+    /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), or `UNKNOWN_REGISTER_NAME`.
     pub const GET_VP_REGISTERS: Self = Self(0x0204);
     /// [`VpRegistersHeader`], then `count` [`RegisterAssoc`]s. Sets all of them, in order, or
     /// none. Fails as `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
-    /// `INVALID_REGISTER_VALUE` (a value that is invalid on its own).
+    /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own).
     pub const SET_VP_REGISTERS: Self = Self(0x0205);
     /// [`VpStateHeader`], then `count` root page numbers, which get the state; the output is a
     /// [`VpStateOutput`]. Fails with `INVALID_PARAMETER` (reserved bits, an unknown state, or
@@ -56,8 +58,9 @@ impl CallCode {
     /// pages).
     pub const GET_VP_STATE: Self = Self(0x0206);
     /// [`VpStateHeader`], then `count` root page numbers, which hold the state. Fails as
-    /// `GET_VP_STATE` does, or with `INVALID_PARAMETER` (the state is malformed, or enables
-    /// features that the VP's CPUID table doesn't).
+    /// `GET_VP_STATE` does, with `INVALID_PARAMETER` (the state is malformed, or enables features
+    /// that the VP's CPUID table doesn't), or with `INVALID_REGISTER_VALUE` (a dirty field that is
+    /// invalid on its own).
     pub const SET_VP_STATE: Self = Self(0x0207);
 }
 
