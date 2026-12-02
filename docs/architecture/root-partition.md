@@ -69,13 +69,16 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
 
 hv's cross-CPU requests use **generation-numbered mailboxes with acks and retries**. The **kick** is an NMI, sent
 only to CPUs that must act *now*:
-- for a child unmap, the CPUs currently running that child;
+- for a child unmap, or a narrowing of a child page's rights, the CPUs currently running that child;
 - for a deposit, which removes pages from the root's EPT, the CPUs that run the root; a CPU that runs a child
   flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
-- for an MTRR update, every CPU, in a rendezvous ([below](#memory-types-and-mtrr-virtualization)).
+- for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
+  tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
+- for an MTRR update, every CPU, in a rendezvous ([below](#memory-types-and-mtrr-virtualization));
+- for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
-These changes are rare and batched. Everything else is invalidated lazily: each CPU compares EPT generations at
-dispatch.
+These events are rare, and the invalidations among them are batched. Every other invalidation is lazy: each CPU
+compares EPT generations at dispatch.
 
 ```mermaid
 sequenceDiagram
