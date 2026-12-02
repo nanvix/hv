@@ -1,0 +1,131 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VP hypercalls (§4.4, §4.8): create and delete VPs, DispatchVp, VP state and CPUID tables,
+//! and asserted interrupts.
+use vstd::prelude::*;
+
+use crate::prim::*;
+use crate::state::*;
+
+pub mod proofs;
+
+verus! {
+
+/// Whether hv can enter a VP with `regs` and `activity`: the VM-entry checks pass (T8). DispatchVp
+/// requires it. hv-abi-v0 and world-switch define it.
+#[verifier::opaque]
+pub open spec fn state_valid(regs: Regs, activity: Activity) -> bool {
+    arbitrary::<spec_fn(Regs, Activity) -> bool>()(regs, activity)
+}
+
+/// Whether hv accepts each value in `regs` for VP `v` on its own: no reserved bits set, and only
+/// features that its CPUID table reports. SetVpState sets all of `regs` or none; the checks across
+/// registers wait for DispatchVp (`state_valid`), since the VMM may restore a VP's state in
+/// several calls. hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn values_valid(v: Vp, regs: Regs) -> bool {
+    arbitrary::<spec_fn(Vp, Regs) -> bool>()(v, regs)
+}
+
+/// The most VPs a partition can have: VP indices are below it. hv reports it in a discovery leaf;
+/// hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn max_vps() -> nat {
+    // Tag 1, apart from `memory::max_gfn`, which has the same type (crate docs).
+    arbitrary::<spec_fn(nat) -> nat>()(1)
+}
+
+/// Whether hv accepts `result` for `key` in a child VP's CPUID table: it reports only what hv can
+/// virtualize, such as the XSAVE components that hv switches. hv-abi-v0 defines it, accepting any
+/// results for the hypervisor leaves that the VMM emulates.
+#[verifier::opaque]
+pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
+}
+
+/// `v` is an idle VP of a child.
+pub open spec fn idle_child_vp(s: State, v: VpRef) -> bool {
+    s.is_child(v.partition) && s.has_vp(v) && s.vp(v).run is Idle
+}
+
+/// The frames of `run_page` can be a new VP's run page: they're root-owned RAM, and no VP's run
+/// page yet.
+pub open spec fn run_page_valid(s: State, run_page: Set<Frame>) -> bool {
+    forall|f: Frame| #[trigger]
+        run_page.contains(f) ==> s.frames.contains_key(f) && s.frames[f] is Root && !s.in_run_page(
+            f,
+        )
+}
+
+/// Creating VP `v` of a child, with run page `run_page`: idle, active, in its reset state, with
+/// an empty CPUID table, and with nothing pending.
+pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
+    s.with_vp(
+        v,
+        Vp {
+            run: RunState::Idle,
+            activity: Activity::Active,
+            regs: Map::empty(),
+            events: Set::empty(),
+            cpuid: Map::empty(),
+            run_page,
+        },
+    )
+}
+
+/// Deleting an idle VP, and the routes to it.
+pub open spec fn delete(s: State, v: VpRef) -> State {
+    let part = s.partitions[v.partition];
+    State {
+        routes: s.routes.filter(|r: IrqRoute| r.target != v),
+        ..s.with_partition(v.partition, Partition { vps: part.vps.remove(v.index), ..part })
+    }
+}
+
+/// DispatchVp (§4.4): the root VP on `cpu` hands the CPU to child VP `v`, which runs there
+/// until an exit returns the CPU to the root. Entering, the CPU flushes `v`'s partition if its
+/// flushed generation is behind (§4.5).
+pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef) -> State {
+    let entered = Cpu { mode: CpuMode::Child { vp: v }, ..s.cpus[cpu] };
+    State {
+        cpus: s.cpus.insert(cpu, entered.catch_up(v.partition, s.partitions[v.partition].ept_gen)),
+        ..s.with_vp(v, Vp { run: RunState::Running { cpu }, ..s.vp(v) })
+    }
+}
+
+/// VP `v` once DispatchVp takes the VMM's inputs from its run page: the register-page fields
+/// that the VMM changed, `dirty`, and the event that the VMM asks hv to inject, if any, which
+/// becomes pending with the VMM as its source.
+pub open spec fn take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>) -> State {
+    let events = match event {
+        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
+        None => s.vp(v).events,
+    };
+    s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) })
+}
+
+/// The VMM sets the state of an idle VP.
+pub open spec fn set_state(s: State, v: VpRef, regs: Regs, activity: Activity) -> State {
+    s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(regs), activity, ..s.vp(v) })
+}
+
+/// The VMM sets CPUID results of VP `v`, merged into its table.
+pub open spec fn set_cpuid(
+    s: State,
+    v: VpRef,
+    entries: Map<CpuidKey, (nat, nat, nat, nat)>,
+) -> State {
+    s.with_vp(v, Vp { cpuid: s.vp(v).cpuid.union_prefer_right(entries), ..s.vp(v) })
+}
+
+/// The VMM asserts an interrupt for a child's VP, or injects an event such as an NMI (stage A,
+/// §4.6): it becomes pending, with the VMM as its source.
+pub open spec fn assert_interrupt(s: State, v: VpRef, vector: nat) -> State {
+    s.with_vp(
+        v,
+        Vp { events: s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }), ..s.vp(v) },
+    )
+}
+
+} // verus!
