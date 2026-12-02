@@ -209,7 +209,9 @@ flowchart LR
   own ESP with Azure Linux's normal boot path, for recovery boots without hv. It's a GPT disk with that ESP and an
   ext4 root filesystem. hv boots the disk's kernel and initramfs with the disk's own command line, which names the
   root filesystem by partition UUID. The root's console is COM2, because hv owns COM1, and its initramfs is
-  generic, so the same disk boots under QEMU and on the test machine.
+  generic, so the same disk boots under QEMU and on the test machine. `hvdrv` loads at every boot and creates
+  `/dev/hv` only under hv, so the disk boots cleanly without hv too. SELinux is off on the disk, so `hvdrv-kmod`
+  needs no SELinux policy.
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
@@ -245,7 +247,6 @@ Upstreaming `virt_hv` will be decided later.
 
 ## Open points
 
-- The SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
