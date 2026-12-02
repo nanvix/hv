@@ -7,8 +7,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
-  layout, and the components listed below.
+  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
+  hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -32,10 +32,19 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
-it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
+of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
+drivers.
 
 ### Assembly entry, exit, and trampolines
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+
+### hv wiring
+
+Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
+exception dispatch, and the boot sequence that composes the verified components.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -51,6 +60,7 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review, and `hvloader-core`'s host tests |
 
 ### Output-only console drivers
 

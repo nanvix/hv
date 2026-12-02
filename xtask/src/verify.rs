@@ -2,15 +2,20 @@
 //! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
 use std::env::{self, consts::EXE_SUFFIX};
+use std::ffi::OsString;
 use std::iter;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::workspace::Workspace;
 use crate::{process, tools, trust};
 
 /// The target that verified crates are verified and linted for: hv's.
 pub const TARGET: &str = "x86_64-unknown-none";
+
+/// The environment variable behind `--threads`'s default, so that runs on a shared machine can
+/// leave CPUs to each other.
+const THREADS_VAR: &str = "HV_VERUS_THREADS";
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -29,6 +34,13 @@ pub struct Args {
     /// SMT resource limit per query, instead of each crate's `[package.metadata.hv] rlimit`
     #[arg(long)]
     rlimit: Option<u64>,
+    /// Solver threads per crate (Verus --num-threads), instead of $HV_VERUS_THREADS. Without
+    /// either, Verus uses one per CPU
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    threads: Option<u32>,
+    /// More options for Verus, after `--`: for example `-- -V spinoff-all`
+    #[arg(last = true, value_name = "VERUS_OPTIONS")]
+    verus_options: Vec<String>,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -51,6 +63,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let path = env::join_paths(iter::once(verus).chain(env::split_paths(&path)))?;
     // Verifying one module or function needs focus mode.
     let focus = args.focus || args.verify_module.is_some();
+    let threads = threads(args.threads, env::var_os(THREADS_VAR))?.map(|n| n.to_string());
     let mut commands = Vec::new();
     for package in crates {
         let mut cargo = workspace.cargo();
@@ -74,6 +87,9 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         if let Some(rlimit) = args.rlimit.or(package.rlimit) {
             cargo.args(["--rlimit", &rlimit.to_string()]);
         }
+        if let Some(threads) = &threads {
+            cargo.args(["--num-threads", threads]);
+        }
         // A crate that trusts nothing must keep it that way. Verus refuses partial verification
         // with --no-cheating.
         if args.verify_module.is_none() && trust::findings(workspace, package)?.is_empty() {
@@ -89,7 +105,26 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
             (Some(module), None) => cargo.args(["--verify-module", module]),
             (None, _) => &mut cargo,
         };
+        cargo.args(&args.verus_options);
         commands.push(cargo);
     }
     process::run_all(commands)
 }
+
+/// Verus's thread count: `flag` (`--threads`), else `var` ($HV_VERUS_THREADS) unless it's empty,
+/// else none, which leaves Verus's default.
+fn threads(flag: Option<u32>, var: Option<OsString>) -> Result<Option<u32>> {
+    match (flag, var) {
+        (Some(threads), _) => Ok(Some(threads)),
+        (None, Some(var)) if !var.is_empty() => {
+            let threads = var.to_str().and_then(|var| var.parse::<u32>().ok());
+            let threads = threads.filter(|&threads| threads > 0);
+            let message = || format!("{THREADS_VAR} must be a positive integer, not {var:?}");
+            threads.map(Some).with_context(message)
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests;
