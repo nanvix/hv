@@ -4,3 +4,4 @@
 //! The root partition's policies (docs/architecture/root-partition.md).
 
 pub mod cpuid;
+pub mod cpus;
