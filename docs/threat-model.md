@@ -102,13 +102,14 @@ flowchart LR
 | Register state leaks across a world switch | Switch obligations from the allowlist; features masked until fully switched | T6 |
 | Malformed hypercall or exit inputs | Verified dispatcher and handlers; inputs copied in once | T7, T9; fuzzing; `isolation-negative` |
 | Crafted state breaks VM entry | A typed VMCS shadow, checked against the modeled entry checks | T8 |
-| A child crashes or stalls hv | Panic freedom; any physical interrupt ends a child's dispatch | T9; `child-tests` |
-| A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv | Verified exit handlers |
+| A child crashes or stalls hv | Panic freedom; a child's dispatch ends at any physical interrupt, and after 64 exits in a row that hv handled itself | T9; `child-tests` |
+| A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv. After reflecting an exception whose exit interrupted another event's delivery, hv returns the CPU to the root instead of re-entering the child, so the loop can't keep the CPU in hv either | Verified exit handlers |
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions | IBPB, VERW where needed, RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
+| A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
 | SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
-| A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions | Verified exit handler; `hvdrv` |
+| A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator | Verified exit handler; `hvdrv` |
 | The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; every sleep state but S5 (soft-off) refused; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept | Verified exit handlers |
 
 ## Residual risks and known limitations
@@ -117,6 +118,8 @@ flowchart LR
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
+- **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
+  could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
