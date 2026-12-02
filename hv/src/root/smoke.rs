@@ -4,15 +4,15 @@
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX and
-//! shows hv's discovery leaves. Then it starts every root AP as Linux does, with INIT, INIT
-//! de-assert, SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's
-//! vCPU starts at the program's page, notes its x2APIC ID, counts itself in, and halts with
-//! interrupts off, as Linux leaves a CPU that it took offline. Once all have, the bootstrap
-//! processor's vCPU brings each AP back as Linux's CPU hotplug does, with INIT, INIT de-assert,
-//! SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart page, the page below
-//! the program's. Each AP's vCPU restarts there, checks that INIT reset its registers, and counts
-//! itself in again. Once all have, the bootstrap processor's vCPU ends the run through QEMU's
-//! isa-debug-exit with 0x20, or with 0x21 if a check failed.
+//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. Then it starts
+//! every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI to all but itself through
+//! the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the program's page, notes its x2APIC
+//! ID, counts itself in, and halts with interrupts off, as Linux leaves a CPU that it took offline.
+//! Once all have, the bootstrap processor's vCPU brings each AP back as Linux's CPU hotplug does,
+//! with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the
+//! restart page, the page below the program's. Each AP's vCPU restarts there, checks that INIT
+//! reset its registers, and counts itself in again. Once all have, the bootstrap processor's vCPU
+//! ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -85,6 +85,17 @@ global_asm!(
     "cpuid",
     "test ecx, {hidden}",
     "jnz 4f",
+    // Where CPUID enumerates XSAVE, it loads XCR0 with x87 and SSE state, through hv.
+    "test ecx, {xsave}",
+    "jz 1f",
+    "mov eax, cr4",
+    "or eax, {osxsave}",
+    "mov cr4, eax",
+    "xor ecx, ecx",
+    "xor edx, edx",
+    "mov eax, 3",
+    "xsetbv",
+    "1:",
     "mov eax, {vendor}",
     "cpuid",
     "cmp ebx, {signature}",
@@ -180,6 +191,9 @@ global_asm!(
     page = const PAGE_SIZE >> 4,
     // CPUID.01H:ECX's hypervisor (bit 31) and VMX (bit 5) bits, which hv hides.
     hidden = const (1u32 << 31) | (1 << 5),
+    // CPUID.01H:ECX's XSAVE (bit 26), and CR4.OSXSAVE.
+    xsave = const 1u32 << 26,
+    osxsave = const 1u32 << 18,
     vendor = const hv_abi::discovery::LEAF_VENDOR,
     signature = const SIGNATURE[0],
     x2apic_id = const 0x802,
