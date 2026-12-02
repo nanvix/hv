@@ -49,10 +49,17 @@ flowchart TB
 root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
 `Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.
 
-**The boot precondition.** hv establishes the global invariant at boot, and only on a locked platform: it refuses
-to start while a chipset or firmware lock bit is open, because the root could then remap memory or move the IOMMU's
-registers underneath the hardware models. If QEMU's q35 machine leaves those bits open, a documented dev-only
-override lets hv start there, without that guarantee.
+**The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
+models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
+memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
+and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume. If QEMU's q35 machine leaves the lock bits
+open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+
+**Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so T8 rests on one narrow trusted
+assumption: state that a VM exit saved passes the entry checks again, under the same controls. Wherever hv changes
+guest state, for example to emulate an instruction or inject an event, it checks the result against an executable
+refinement of the entry checks, and never enters with state that fails them. hv leaves every VMX control that the
+models don't cover turned off.
 
 ## Verified and trusted
 
@@ -78,6 +85,7 @@ flowchart LR
         R6["Linker layout"]
         R7["Root-side software, trusted by children"]
         R8["Library specifications for core and alloc"]
+        R9["hv wiring: unverified glue in hv"]
     end
     subgraph ASM["Assumed, see the threat model"]
         A1["CPU, chipset, firmware, SMM, microcode"]
@@ -88,7 +96,9 @@ flowchart LR
 ```
 
 Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
-that says why it's trusted and how it's validated.
+that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
+`hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
+constants, which a compile-time check keeps equal to the originals.
 
 ## Concurrency proofs
 
@@ -134,7 +144,6 @@ page-table work.
 ## Open points
 
 - The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
-- How verified code uses the plain-Rust ABI types (`verus-toolchain-spike`, `hv-abi-v0`).
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
 [threat model](../threat-model.md).
