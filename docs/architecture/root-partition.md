@@ -131,7 +131,9 @@ sequenceDiagram
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
   - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
     Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
-    HRESET, PPIN, and Key Locker's IWKey backup, whose leaves read as zero;
+    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
+    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
+    1BH): the leaves they share with other features keep the rest of their enumeration;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
 - XSAVE states come from an allowlist, because hv's model of XSETBV's checks goes only up to AMX. XCR0 offers x87,
   SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states and HWP, and only when XSAVES is enabled.
