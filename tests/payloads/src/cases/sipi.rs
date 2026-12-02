@@ -52,7 +52,10 @@ pub fn run(h: &mut Harness) {
     let (env, boot) = (h.env(), h.boot());
     let pages = Trampoline::new(env, boot).and_then(|first| Some((first.next(env, boot)?, first)));
     let Some((second, first)) = pages else {
-        h.check("two pages below 1 MiB take AP trampolines", false);
+        h.check(
+            "two AP trampolines get pages below 1 MiB, and the page tables lie below 4 GiB",
+            false,
+        );
         return;
     };
     let mut probed = false;
