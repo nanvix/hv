@@ -12,7 +12,6 @@ ARG BINDGEN_CLI
 ARG RUSTUP
 ARG RUSTUP_INIT_SHA256
 ARG RUST_TOOLCHAIN
-ARG OPENVMM_RUST_TOOLCHAIN
 
 # The kernel's Rust toolchain (version-locked: kernel-hv and out-of-tree Rust
 # modules must use the identical rustc and bindgen), the kernel-hv
@@ -45,7 +44,7 @@ RUN curl -fsSLo /tmp/rustup-init \
     && rm /tmp/rustup-init \
     && rustup toolchain link system /usr \
     && rustup default system \
-    && rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal \
+    && rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal --no-self-update \
         --component rustfmt,clippy,llvm-tools \
         --target x86_64-unknown-none,x86_64-unknown-uefi \
     && rustc --version | grep -F "rustc ${KERNEL_RUST} " \
@@ -55,6 +54,8 @@ RUN curl -fsSLo /tmp/rustup-init \
 # OpenVMM pins its own toolchain ([openvmm] in tools/versions.toml), and it builds
 # with the distribution's protoc and OpenSSL, as upstream's distribution build does.
 ENV PROTOC=/usr/bin/protoc OPENSSL_NO_VENDOR=1
-RUN rustup toolchain install "${OPENVMM_RUST_TOOLCHAIN}" --profile minimal \
+# Declared here, so that bumping it doesn't invalidate the layers above.
+ARG OPENVMM_RUST_TOOLCHAIN
+RUN rustup toolchain install "${OPENVMM_RUST_TOOLCHAIN}" --profile minimal --no-self-update \
     && rustup run "${OPENVMM_RUST_TOOLCHAIN}" rustc --version \
         | grep -F "rustc ${OPENVMM_RUST_TOOLCHAIN} "
