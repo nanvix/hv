@@ -212,10 +212,11 @@ unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
         write_segment(5, &g.gs)?;
         write_segment(6, &g.ldtr)?;
         write_segment(7, &g.tr)?;
-        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS run natively for an empty
-        // XSS-exiting bitmap (§27.6.20). The field exists only where that control can be 1.
+        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
+        // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
+        // control can be 1.
         if c.proc2 & 0x10_0000 != 0 {
-            vmx::vmwrite(field::XSS_EXIT_BITMAP, 0)?;
+            vmx::vmwrite(field::XSS_EXIT_BITMAP, u.xss_exiting)?;
         }
         Ok(())
     }
@@ -252,6 +253,7 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
     &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
     &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
+    &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
 }
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
