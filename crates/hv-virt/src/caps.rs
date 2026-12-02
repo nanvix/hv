@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! What a backend offers: the exits it can turn on or off, how hv bounds the time a guest runs,
-//! and the optional features. Nested VMX under QEMU/WHPX (docs/nested-probe.md) has no preemption
-//! timer, APIC virtualization, VMCS shadowing, or PML, and it forces HLT, MWAIT, and MONITOR
-//! exiting: hv runs there on the fallbacks that these types describe.
+//! the instructions that guests run natively, and the optional features. Nested VMX under
+//! QEMU/WHPX (docs/nested-probe.md) has no preemption timer, APIC virtualization, VMCS shadowing,
+//! or PML, and it forces HLT, MWAIT, and MONITOR exiting: hv runs there on the fallbacks that
+//! these types describe.
 
 use vstd::prelude::*;
 
@@ -67,6 +68,19 @@ pub enum TimeBound {
     ExternalInterrupt,
 }
 
+/// The instructions that a guest executes natively where the backend lets it, in every control
+/// block (VMX: the secondary controls that enable them, without which they raise #UD in a guest;
+/// SVM: unless intercepted). hv hides the others from guests' CPUID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Native {
+    pub rdtscp: bool,
+    pub invpcid: bool,
+    /// XSAVES and XRSTORS.
+    pub xsaves: bool,
+    /// TPAUSE, UMONITOR, and UMWAIT.
+    pub user_wait: bool,
+}
+
 /// A backend's capabilities, the same on every CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
@@ -78,6 +92,8 @@ pub struct Caps {
     /// A guest can be entered halted (VMX: the HLT activity state), so that hv resumes a guest
     /// halted after a forced HLT exit, rather than waiting for its next interrupt itself.
     pub halt_state: bool,
+    /// The instructions that guests execute natively.
+    pub native: Native,
     /// APIC virtualization (VMX: APICv; SVM: AVIC).
     pub apic_virtualization: bool,
     /// Posted interrupts (VMX: posted-interrupt processing; SVM: AVIC doorbells).
