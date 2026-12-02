@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Extended System Description Table (ACPI 6.5 §5.2.8): the 64-bit physical addresses of the
 //! other tables.
 #[cfg(verus_keep_ghost)]
