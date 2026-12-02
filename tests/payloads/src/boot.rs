@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The entry points.
+//! The entry points and the boot information they pass on.
 //!
 //! The payload runs at a fixed virtual address in the top 2 GiB, as the target's kernel code model
 //! expects, wherever its loader put it in physical memory (`payloads.ld`). QEMU's `-kernel` loads
@@ -15,9 +15,76 @@
 //! the boot stack.
 
 use core::arch::global_asm;
+use core::{ptr, slice};
 
 /// The boot protocols, as the entry code passes them to [`crate::start`].
 const PVH: u32 = 1;
+
+/// The PVH start info's magic number.
+const PVH_MAGIC: u32 = 0x336e_c578;
+/// The longest command line that the payload reads.
+const CMDLINE_MAX: usize = 4096;
+
+/// What the loader passed to the payload.
+pub struct Info {
+    /// The command line, without its terminating NUL.
+    pub cmdline: &'static [u8],
+    /// The boot protocol's name.
+    pub protocol: &'static str,
+}
+
+/// Xen's `hvm_start_info`, the PVH start info, up to the fields that the payload reads.
+#[repr(C)]
+struct StartInfo {
+    magic: u32,
+    _version: u32,
+    _flags: u32,
+    _nr_modules: u32,
+    _modlist_paddr: u64,
+    cmdline_paddr: u64,
+}
+
+impl Info {
+    /// Reads the boot information that `protocol`'s loader left at `info`.
+    pub fn parse(protocol: u32, info: usize) -> Result<Self, &'static str> {
+        match protocol {
+            PVH => {
+                // SAFETY: the PVH loader passed the address of its start info, which the boot page
+                // tables identity-map.
+                let start = unsafe { ptr::read_unaligned(info as *const StartInfo) };
+                if start.magic != PVH_MAGIC {
+                    return Err("the PVH start info has a bad magic number");
+                }
+                Ok(Self {
+                    // SAFETY: the start info has no command line, or points at a NUL-terminated
+                    // one that the boot page tables identity-map.
+                    cmdline: unsafe { c_string(start.cmdline_paddr as usize) },
+                    protocol: "PVH",
+                })
+            }
+            _ => Err("unknown boot protocol"),
+        }
+    }
+}
+
+/// The NUL-terminated string at `address`, or an empty one if `address` is 0.
+///
+/// # Safety
+///
+/// `address` is 0 or points at a NUL-terminated string that stays mapped and unchanged.
+unsafe fn c_string(address: usize) -> &'static [u8] {
+    if address == 0 {
+        return &[];
+    }
+    // SAFETY: the caller guarantees the string is mapped up to its NUL, and the scan stops there.
+    unsafe {
+        let start = address as *const u8;
+        let len = (0..CMDLINE_MAX)
+            .find(|&i| ptr::read(start.add(i)) == 0)
+            .unwrap_or(CMDLINE_MAX);
+        slice::from_raw_parts(start, len)
+    }
+}
 
 global_asm!(
     r#"
