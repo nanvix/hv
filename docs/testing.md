@@ -1,0 +1,83 @@
+# Testing
+
+How hv is tested: the test layers, the QEMU scenarios, fixtures, and fuzzing. It follows PLAN.md §8. The
+architecture of the build and test system (the nesting levels, the scenario framework, and CI) is on the
+[build and test](architecture/build-and-test.md) page.
+
+## Test layers
+
+| Layer | What it covers | Where it runs |
+|---|---|---|
+| Verification | Every verified crate passes Verus within its rlimit budget, and the trusted base doesn't grow without review | CI, every PR; locally with `cargo xtask verify` |
+| Unit and property tests | The pure-logic crates, on the host | CI, every PR; locally with `cargo xtask test` |
+| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Locally; campaigns move into CI with `perf-hardening` |
+| Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
+| Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
+| QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
+| Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
+| Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
+
+`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
+`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
+to compare against [TRUSTED.md](TRUSTED.md).
+
+## QEMU scenarios
+
+Each scenario is defined in `tests/scenarios/<name>.toml`: the QEMU arguments, the serial markers to expect, a
+timeout, and the expected exit code. `cargo xtask qemu <name>` builds the ESP image, attaches the root disk, runs
+QEMU (with WHPX, or with TCG for a scenario that doesn't need VT-x), captures both serial ports (hv on COM1, the
+root on COM2), and maps the result to pass or fail. A test ends a run by writing a value to the `isa-debug-exit`
+port, and QEMU exits with `(value << 1) | 1`.
+
+CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
+OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
+because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
+
+| Scenario | Introduced by | Passes when |
+|---|---|---|
+| `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
+| `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
+| `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
+| `root-azurelinux` | `root-linux-boot` | Azure Linux 4 reaches `multi-user.target` under hv with all CPUs online; from M4 on, `hvdrv` also loads |
+| `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
+| `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
+| `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM |
+| `child-linux-smp` | `linux-child` | An SMP minimal child brings up all its vCPUs |
+| `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target` |
+| `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
+| `lifecycle-churn` | `child-tests` | Repeated create/start/stop/destroy cycles leak no frames, per the ownership table |
+| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy |
+| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
+
+`child-tests` also covers a child triple fault that stays isolated to that child, and a root reboot while children
+run.
+
+## Fixtures
+
+- **ACPI tables** from QEMU's q35 machine with `intel-iommu`, and from real hardware: the bare-metal test machine
+  once it's available, and the development host's tables captured on Windows with ACPICA's `acpidump`, which needs
+  administrator rights and may not show DMAR while Hyper-V runs.
+- **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
+- Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
+  public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
+  fixed. Raw dumps stay local and are never committed.
+- Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
+
+## Fuzzing
+
+- `cargo-fuzz` targets cover ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling.
+- The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
+- `perf-hardening` adds fuzzing of the guest-visible surfaces and runs the campaigns in CI.
+- Every finding becomes a regression test next to the unit tests.
+
+## Windows guest images
+
+The owner supplies a Windows Server 2025 evaluation ISO; it's never committed. The shortcut is to install it in a
+local Hyper-V Gen2 VM: OpenVMM uses the same UEFI firmware (`mu_msvm`) and the same VMBus devices, so the installed
+disk boots under OpenVMM. Convert the disk to raw or VHD1, and enable EMS/SAC on the serial port for headless checks.
+
+## Rules
+
+- Every todo adds or updates the tests and scenarios its change affects ("Done when" in PLAN.md §9.4).
+- Unit tests live in `foo/tests.rs`, integration and property tests in `<crate>/tests/`, scenarios in
+  `tests/scenarios/`, payloads in `tests/payloads/`, and throwaway probes in `tests/probes/`.
