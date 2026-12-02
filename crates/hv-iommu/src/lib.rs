@@ -21,6 +21,7 @@ pub mod context;
 pub mod descriptor;
 pub mod dma;
 pub mod domain;
+pub mod drhd;
 pub mod fault;
 pub mod iommu;
 pub mod mem;
