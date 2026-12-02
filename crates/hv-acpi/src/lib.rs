@@ -48,6 +48,10 @@ pub enum Error {
     Checksum,
     /// An entry's length is out of range, or the entries don't exactly cover their part of the table.
     Entry,
+    /// An address that a table holds lies outside the firmware's ACPI memory.
+    Address,
+    /// A table that hv needs isn't listed.
+    Missing,
     /// The memory for the root's copies is too small to hold them.
     Space,
 }
