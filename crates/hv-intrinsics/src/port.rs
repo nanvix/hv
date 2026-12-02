@@ -15,7 +15,8 @@ verus! {
 ///
 /// # Safety
 ///
-/// Reading the port has no side effect that can break memory safety.
+/// Reading the port must have no side effect that can break memory safety: some devices act on a
+/// read, for example by starting a DMA transfer into memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn read_u8(port: u16) -> u8
     opens_invariants none
@@ -31,8 +32,8 @@ pub unsafe fn read_u8(port: u16) -> u8
 ///
 /// # Safety
 ///
-/// The write has no side effect that can break memory safety, such as a DMA transfer into memory
-/// that hv uses.
+/// The write must have no side effect that can break memory safety, such as a DMA transfer into
+/// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_u8(port: u16, value: u8)
     opens_invariants none
