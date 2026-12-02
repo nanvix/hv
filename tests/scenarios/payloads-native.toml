@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The root test payloads (tests/payloads) run natively, without hv, for their baseline: QEMU boots
+# them through their PVH note, and every check expects what a native run gives (docs/PLAN.md
+# section 8.2). vmx-root-payloads runs the same checks with hv's expectations.
+timeout-secs = 120
+debug-exit = 0x20
+smp = 4
+
+[kernel]
+package = "payloads"
+cmdline = "env=native"
+
+[serial]
+com2 = [
+    "payloads: booted through PVH",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "payloads: passed",
+]

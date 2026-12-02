@@ -32,9 +32,9 @@
 //!   executes the same `VMCALL` again.
 //!
 //! A simple call returns its status with zero reps completed. A malformed control word fails with
-//! [`Status::INVALID_HYPERCALL_INPUT`]: a reserved bit set, a fast flag that doesn't match the
-//! call, a rep field set in a simple call, a rep start index above the rep count, or a rep count
-//! above the call's limit.
+//! [`Status::INVALID_HYPERCALL_INPUT`], as in the TLFS: a reserved bit set, a fast flag that
+//! doesn't match the call, a rep field set in a simple call, a rep call whose rep count isn't above
+//! its rep start index (so a rep count of zero, too), or a rep count above the call's limit.
 
 /// The size of an input or output page.
 pub const PAGE_SIZE: usize = 4096;
@@ -71,13 +71,26 @@ impl Control {
         Self(code.0 as u64 | Self::FAST)
     }
 
-    /// A rep call of `count` reps from rep 0, or `None` if `count` is above [`Self::MAX_REPS`].
+    /// A rep call of `count` reps from rep 0, or `None` if `count` is zero or above
+    /// [`Self::MAX_REPS`].
     pub const fn rep(code: CallCode, count: u16) -> Option<Self> {
-        if count > Self::MAX_REPS {
+        if count == 0 || count > Self::MAX_REPS {
             return None;
         }
         Some(Self(
             code.0 as u64 | (count as u64) << Self::REP_COUNT_SHIFT,
+        ))
+    }
+
+    /// This rep call from rep `start` on, as hvdrv continues a call from its first rep that didn't
+    /// complete, or `None` if `start` isn't below the rep count.
+    pub const fn with_rep_start(self, start: u16) -> Option<Self> {
+        if start >= self.rep_count() {
+            return None;
+        }
+        let field = (Self::MAX_REPS as u64) << Self::REP_START_SHIFT;
+        Some(Self(
+            self.0 & !field | (start as u64) << Self::REP_START_SHIFT,
         ))
     }
 
@@ -149,8 +162,12 @@ impl Status {
     pub const UNKNOWN_PROPERTY: Self = Self(0x0009);
     /// The value is invalid for the property.
     pub const PROPERTY_VALUE_OUT_OF_RANGE: Self = Self(0x000a);
-    /// hv's pool can't hold the metadata that the call needs: the root deposits more memory and
-    /// calls again.
+    /// hv's pool can't hold the metadata that the call needs. The root deposits memory and calls
+    /// again, from the first rep that didn't complete. A deposit that fails with this status can't
+    /// succeed by depositing more, so the root fails the request (hvdrv returns `ENOMEM`). Either
+    /// the pool is at the capacity that hv fixed at boot, until deletions free metadata, or
+    /// removing the page from the root's mappings needs a page-table split for which hv's
+    /// boot-time memory has no table left, which nothing frees.
     pub const INSUFFICIENT_MEMORY: Self = Self(0x000b);
     /// The partition doesn't exist, or the call doesn't apply to it (such as the root for a
     /// child-only call).
