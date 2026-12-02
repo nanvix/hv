@@ -5,8 +5,9 @@
 //!
 //! The model covers requests without PASID with the Root Table Address Register in legacy mode
 //! (RTADDR_REG.TTM = 00b), second-stage I/O read/write bits disabled (RTADDR_REG.SSIRWE = 0),
-//! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0). Scalable mode, first-stage
-//! and nested translation, interrupt remapping, and page requests are not modeled.
+//! and hardware that doesn't cache faulting entries (CAP_REG.CM = 0) and sees table updates
+//! without write-buffer flushing (CAP_REG.RWBF = 0, §6.8). Scalable mode, first-stage and nested
+//! translation, interrupt remapping, and page requests are not modeled.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -40,6 +41,11 @@ pub struct VtdCaps {
     pub device_tlb: bool,
     /// ECAP_REG.SC: bit 11 of a second-stage leaf is the snoop control (SNP) rather than reserved.
     pub snoop_control: bool,
+    /// CAP_REG.PSI (bit 39): page-selective-within-domain IOTLB invalidation.
+    pub psi: bool,
+    /// CAP_REG.MAMV (bits 53:48): the largest address mask that page-selective invalidation
+    /// supports.
+    pub mamv: u64,
 }
 
 /// A context entry: the low and high 64 bits of a 128-bit entry (§9.3).
