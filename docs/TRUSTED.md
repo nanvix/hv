@@ -54,7 +54,7 @@ which no hardware model covers. Entries name modules, not items.
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
-| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring | Every scenario checks hv's serial log |
+| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring and the GOP console | Every scenario checks hv's serial log |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
 
 ### Instruction wrappers
@@ -97,6 +97,7 @@ in every QEMU scenario.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; every QEMU scenario logs through it |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | Every QEMU scenario checks hv's serial log |
+| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
 
 ### Hardware models
 

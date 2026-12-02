@@ -31,6 +31,14 @@ After the hand-over, hv draws only on panic. After a panic, hv resets the platfo
 triple fault of hv itself would hang the VM instead of resetting it. Under a hypervisor, where hv runs only in
 tests, it ends the run through QEMU's isa-debug-exit device instead, with a failure status.
 
+## The GOP text console
+
+Until it starts the root, hv draws every record on the GOP framebuffer, in the mode that the firmware left
+active: the 8x8 glyphs of the public-domain font8x8, at twice their size, white on black. Text wraps at the right
+edge, the screen scrolls up at the bottom, and bytes that aren't printable ASCII show as `?`. The console checks
+that the framebuffer's scan lines fit in the memory that GOP reported before it draws anything; if they don't,
+or if the mode has no linear framebuffer, hv runs without it.
+
 ## Log flow
 
 ```mermaid

@@ -35,7 +35,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
     }
-    log::init(&boot.console);
+    log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
     summarize(&boot);
     stop::done()
