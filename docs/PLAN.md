@@ -766,7 +766,8 @@ the source of truth.
   `cargo install bindgen-cli --locked`. *2026-12-01:* the Azure Linux 4 repositories have them all, and the build
   image version-locks them (`docker/Dockerfile`).
 - **Additional rustup toolchains:** 1.100.0 (`x86_64-unknown-linux-gnu`) for `libhv`/`hvctl`/`hv-testvmm`, and
-  OpenVMM's 1.97.1 (§7.2).
+  OpenVMM's 1.97.1 (§7.2), which builds `virt_hv` and the `libhv` it links: `libhv` builds with both
+  (decided 2026-12-01).
 - **Outputs:** the `kernel-hv` / `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv` RPMs go into a
   local repo.
 - **`kernel-hv` packaging:** rebuild the Azure Linux 4 kernel source RPM with the config overlay. Either rename
