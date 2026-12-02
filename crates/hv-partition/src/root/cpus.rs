@@ -17,8 +17,12 @@ use spec::*;
 
 verus! {
 
+/// The x2APIC ID that addresses every processor rather than one (SDM Vol. 3A §13.12.9), which no
+/// root vCPU has.
+pub const BROADCAST: u32 = 0xffff_ffff;
+
 /// The root's vCPUs by CPU index: the x2APIC ID of the root vCPU that runs on each CPU, or `None`
-/// for a CPU without one. The IDs are distinct, and none is FFFF_FFFFH, which is never an x2APIC
+/// for a CPU without one. The IDs are distinct, and none is `BROADCAST`, which is never an x2APIC
 /// ID.
 pub struct RootCpus<'a> {
     ids: &'a [Option<u32>],
@@ -39,20 +43,20 @@ impl<'a> RootCpus<'a> {
     }
 
     /// The table `ids`, or `None` if two of its root vCPUs share an x2APIC ID or one has
-    /// FFFF_FFFFH.
+    /// `BROADCAST`. Any number of CPUs may lack a root vCPU (`None`), and an empty table is valid.
     pub fn new(ids: &'a [Option<u32>]) -> (r: Option<Self>)
         ensures
             r is Some == wf(ids@),
             r matches Some(c) ==> c@ == ids@,
     {
+        // Each entry is checked against every other one, which is quadratic: hv builds the table
+        // once, at boot, from its CPU list of at most 64 CPUs, and has no allocator for a set of
+        // the IDs seen so far.
         let mut i = 0;
         while i < ids.len()
             invariant
                 i <= ids.len(),
-                forall|a: int| 0 <= a < i ==> ids@[a] != Some(0xffff_ffffu32),
-                forall|a: int, b: int|
-                    0 <= a < i && 0 <= b < ids.len() && a != b && ids@[a] is Some ==> ids@[a]
-                        != ids@[b],
+                wf_prefix(ids@, i as int),
             decreases ids.len() - i,
         {
             if clashes(ids, i) {
@@ -76,12 +80,12 @@ impl<'a> RootCpus<'a> {
     }
 }
 
-/// Whether CPU `cpu` has a root vCPU whose x2APIC ID is FFFF_FFFFH or another CPU's root vCPU's.
+/// Whether CPU `cpu` has a root vCPU whose x2APIC ID is `BROADCAST` or another CPU's root vCPU's.
 fn clashes(ids: &[Option<u32>], cpu: usize) -> (r: bool)
     requires
         cpu < ids.len(),
     ensures
-        !r == (ids@[cpu as int] != Some(0xffff_ffffu32) && forall|b: int|
+        !r == (ids@[cpu as int] != Some(BROADCAST) && forall|b: int|
             0 <= b < ids.len() && b != cpu as int && ids@[cpu as int] is Some ==> ids@[cpu as int]
                 != ids@[b]),
 {
@@ -89,7 +93,7 @@ fn clashes(ids: &[Option<u32>], cpu: usize) -> (r: bool)
         Some(id) => id,
         None => return false,
     };
-    if id == 0xffff_ffff {
+    if id == BROADCAST {
         return true;
     }
     let mut j = 0;

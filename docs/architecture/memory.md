@@ -118,7 +118,8 @@ RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 
 the first 4 GiB, or up to the end of the memory map if that's higher, holes included. Every frame above the
 span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
-root would reach them as `Reserved`.
+root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
+or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
 
 ```mermaid
 stateDiagram-v2
@@ -169,6 +170,15 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
+  [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
+  contiguous range of root frames at a 2 MiB-aligned GPA, as one 2 MiB page of the child's EPT. `hvdrv` sets the
+  flag where its pinned memory is 2 MiB contiguous, and maps the rest with 4 KiB reps.
+- hv maps, protects, and unmaps a large page whole, so it never splits one, and unmapping never needs memory. With
+  the flag, each unmap or protect rep covers a whole 2 MiB page, and an unmap clears it however it was mapped. An
+  unmap or protect rep without the flag on a page inside a large mapping fails with `INVALID_PARAMETER`, since it
+  would split it.
+
 ## Unmap and TLB shootdown
 
 Unmapping (verified, T4) follows a protocol after which no CPU or IOTLB can use a stale translation:
@@ -183,7 +193,7 @@ sequenceDiagram
     D->>H: unmap a GPA range of P (a rep call)
     Note over H: take the lock that serializes<br/>the partition and memory calls
     loop each rep of this VMCALL execution
-        Note over H: clear the EPT entry, bump P's EPT generation,<br/>the frame returns to Root,<br/>emptied tables return to the pool
+        Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
     H->>R: mailbox request and NMI kick
     Note over R: leave the child, INVEPT for P
@@ -206,9 +216,10 @@ EPT and can't be used outside P, and EPT and VPID tags are reused only after eve
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
-  before it releases the lock. A frame is the root's again as soon as its rep completes, but no call can map or
-  deposit it, or take a table that a rep freed, until the invalidation is done, because every such call holds the
-  lock.
+  before it releases the lock. In v0 that lock is the one that serializes every partition and memory call
+  ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come later. A
+  frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a table that a
+  rep freed, until the invalidation is done, because every such call holds the lock.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
@@ -254,7 +265,7 @@ sequenceDiagram
 - Removing a page from the identity EPT or the root domain may split a large page that holds it (on VT-d, down to
   4 KiB pages). The new tables come from hv's boot-time pool, never from deposits, because the root and its devices
   may still reach the pages it deposited until the invalidation and the drain. When the boot-time pool has no table
-  left, the rep fails with an insufficient-memory status and has no effect. Unlike a full deposit pool, that
+  left, the rep fails with `INSUFFICIENT_MEMORY` and has no effect. Unlike a full deposit pool, that
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
 - hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
@@ -293,7 +304,7 @@ sequenceDiagram
 ## Open points
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
-- The boot-time pool's share for split tables, and how hv picks it at boot (`smp-bringup`, `hypercall-core`).
+- The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
 - Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
   between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped

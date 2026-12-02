@@ -187,7 +187,7 @@ pub fn kind(msr: u32, write: bool) -> (k: Kind)
             };
         }
         proof {
-            assert(TABLE@.skip(i + 1) =~= TABLE@.skip(i as int).drop_first());
+            assert(TABLE@.skip(i as int + 1) =~= TABLE@.skip(i as int).drop_first());
         }
         i += 1;
     }
