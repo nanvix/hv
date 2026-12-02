@@ -18,7 +18,8 @@ pub const PRIVILEGE_EXEMPT: TranslateFlags = TranslateFlags(1 << 3);
 
 pub const SET_PAGE_TABLE_BITS: TranslateFlags = TranslateFlags(1 << 4);
 
-pub const RESERVED: u64 = !0b1_1111;
+pub const RESERVED: u64 = !(VALIDATE_READ.0 | VALIDATE_WRITE.0 | VALIDATE_EXECUTE.0
+    | PRIVILEGE_EXEMPT.0 | SET_PAGE_TABLE_BITS.0);
 
 } // verus!
 
