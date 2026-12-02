@@ -59,3 +59,89 @@ hvdrv: hv isn't running, so there's no /dev/hv: the hypervisor signature is "Mic
 ```
 
 hv starts before the root, so it can't appear later.
+
+## The `/dev/hv` interface
+
+> **Status: proposed, not frozen.** The owner decides the interface before `libhv` builds on it.
+
+The `hvdrv-uapi` crate (`root/hvdrv/uapi`) defines the interface in plain Rust, as `hv-abi` defines hv's: hvdrv
+includes it through `#[path]`, and `libhv` depends on it. Its fields that carry hv's values use `hv-abi`'s encodings.
+
+**Files own partitions.** `/dev/hv` is root's only: its mode is 0600, and opening it needs `CAP_SYS_ADMIN`. An open
+file manages only the partitions that it created, which it names by hv's partition IDs, and their VPs; another file's
+partitions don't exist for it (`ENOENT`). When the file closes, after its last descriptor and its last mapping of a
+run page go, hvdrv tears its partitions down. A VMM opens `/dev/hv` once, and its VP threads share the file;
+`hvctl` opens its own to read hv's log and counters. A file's ioctls can run concurrently, but a VP runs on one thread
+at a time.
+
+| ioctl | Argument | Effect | hv's calls |
+|---|---|---|---|
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report | None |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup | `CreatePartition` |
+| `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
+| `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
+| `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
+| `UNMAP_GPA` | `UnmapGpa` | Unmaps the mappings inside a range, and unpins their memory | `UnmapGpaPages` |
+| `CREATE_VP` | `CreateVp` | Creates a VP and its run page, and returns the run page's `mmap` offset | `CreateVp` |
+| `DELETE_VP` | `Vp` | Deletes a VP that isn't running | `DeleteVp` |
+| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it | `DispatchVp` |
+| `GET_VP_STATE`, `SET_VP_STATE` | `VpState` | Copies a VP's state, such as its XSAVE state, from or to the caller's buffer | `GetVpState`, `SetVpState` |
+| `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
+
+Every argument is a `repr(C)` struct whose size the ioctl number encodes (type `0xB9`, which Linux's registry leaves
+unused). Its reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. A later
+version of the interface adds ioctls, and `GET_INFO` reports the version.
+
+**Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
+pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
+A deposit that fails with `INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. Teardown withdraws as many
+pages as hvdrv deposited for the partition; the pool is hv's, so hv picks which.
+
+**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
+the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
+mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
+page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
+memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
+and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). `UNMAP_GPA` takes a range that covers whole
+mappings, and holes, as OpenVMM unmaps: it unmaps the range's aligned 2 MiB pieces as large pages, which clears them
+however they're mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
+call (`EINVAL`) before it changes anything. Unmapping returns after hv's acknowledged shootdown, and hvdrv unpins the
+memory then. There's no ioctl to protect or query pages: OpenVMM changes rights by mapping again, and a query would
+show host frame numbers.
+
+**VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
+returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+run_page_offset)`. The mapping can't be executable, and it keeps the pages after the VP is deleted. `RUN_VP` runs the
+VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks
+`immediate_exit`, pending signals, and rescheduling, marks the CPU as running a child, and dispatches the VP. When hv
+returns, it re-enables interrupts, which takes the interrupt that ended the run, and preemption. It returns 0 when an
+exit needs the VMM, with the message in the run page, and `EINTR` for `immediate_exit` or a pending signal; never
+`ERESTARTSYS`, so `SA_RESTART` doesn't restart a run. hv's `interrupted` outcome, which includes its own time bounds,
+loops without returning.
+
+**`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
+hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
+hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
+the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
+call, and copies the start of its output page back. The calls that pass root frames, or that hvdrv must track
+(deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own ioctls, and hv's
+`QueryGpaPages` and `ProtectGpaPages` aren't available.
+
+**Errors.** An ioctl that makes hypercalls writes the status of the one that failed to its argument's `status`, and
+zero otherwise, so the errno is only a summary:
+
+| errno | Cause |
+|---|---|
+| `EPERM` | `open` without `CAP_SYS_ADMIN` |
+| `ENOTTY` | An unknown ioctl, including a known one with another size |
+| `EINVAL` | A malformed argument (a reserved field, alignment, a size), a call outside `HVCALLS`, or `INVALID_PARAMETER`, `UNKNOWN_PROPERTY`, `PROPERTY_VALUE_OUT_OF_RANGE`, `INVALID_VP_INDEX`, `INVALID_REGISTER_VALUE`, `UNKNOWN_REGISTER_NAME`, and the CPUID validation errors |
+| `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
+| `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
+| `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
+| `ENOMEM` | No kernel memory, a deposit that hv refused (`INSUFFICIENT_MEMORY`), or `NO_RESOURCES` |
+| `EFAULT` | A bad user pointer, or memory that Linux can't pin |
+| `EACCES` | `ACCESS_DENIED` |
+| `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
+| `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`) |
+| `EOPNOTSUPP` | `FEATURE_UNAVAILABLE`, or a call code that hv doesn't know |
+| `EIO` | Any other status: a call that hv answered in a way that its ABI doesn't allow |
