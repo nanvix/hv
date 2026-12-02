@@ -4,7 +4,7 @@
 //! The partitions' systemd services, `hv-partition@<name>.service`, and their journal.
 
 use std::collections::BTreeMap;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
 
@@ -45,6 +45,8 @@ pub fn states(names: &[String]) -> Result<Vec<State>> {
     let mut show = Command::new("systemctl");
     show.args(["show", "--property", PROPERTIES]);
     show.args(names.iter().map(|name| unit(name)));
+    // Only the properties are captured: systemctl's diagnostics go to hvctl's stderr.
+    show.stderr(Stdio::inherit());
     let output = show.output().context("failed to run systemctl show")?;
     ensure!(
         output.status.success(),
