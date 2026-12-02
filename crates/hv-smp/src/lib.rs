@@ -10,4 +10,5 @@
 #![no_std]
 
 pub mod lock;
+pub mod mailbox;
 pub mod x2apic;
