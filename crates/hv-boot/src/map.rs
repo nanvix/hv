@@ -65,13 +65,14 @@ pub enum Error {
     Format,
     /// Descriptor `index` isn't page-aligned, is empty, or ends above the frame limit.
     Descriptor(usize),
-    /// Descriptor `index` starts before the previous one ends: the map isn't sorted and disjoint.
-    Order(usize),
+    /// Descriptors `first` and `second` overlap.
+    Overlap(usize, usize),
 }
 
 /// Checks the memory map `map`, of `descriptor_size`-byte descriptors in `descriptor_version`'s
 /// layout: every descriptor is page-aligned, nonempty, and ends at or below the frame `limit`,
-/// and the descriptors are sorted by address and disjoint. Returns the number of descriptors.
+/// and no two descriptors overlap. The firmware needn't sort them: OVMF lists the MMIO below 4 GiB
+/// after the RAM above it. Returns the number of descriptors.
 pub fn check(map: &[u8], descriptor_size: u32, descriptor_version: u32, limit: u64) -> (result:
     Result<usize, Error>)
     ensures
@@ -87,8 +88,6 @@ pub fn check(map: &[u8], descriptor_size: u32, descriptor_version: u32, limit: u
         return Err(Error::Format);
     }
     let n = map.len() / size;
-    // The frame after the previous descriptor's last.
-    let mut end: u64 = 0;
     let mut i: usize = 0;
     while i < n
         invariant
@@ -97,20 +96,13 @@ pub fn check(map: &[u8], descriptor_size: u32, descriptor_version: u32, limit: u
             size == descriptor_size,
             n == count(map@, size as nat),
             i <= n,
-            end <= limit,
             forall|j: int|
                 0 <= j < i ==> #[trigger] spec::descriptor(map@, size as nat, j).fits(limit as nat),
             forall|j: int, k: int|
                 #![trigger spec::descriptor(map@, size as nat, j), spec::descriptor(map@, size as nat, k)]
-                0 <= j < k < i ==> spec::descriptor(map@, size as nat, j).end() <= spec::descriptor(
-                    map@,
-                    size as nat,
-                    k,
-                ).first(),
-            forall|j: int|
-                0 <= j < i ==> #[trigger] spec::descriptor(map@, size as nat, j).end() <= end,
-            i == 0 ==> end == 0,
-            i > 0 ==> end == spec::descriptor(map@, size as nat, i - 1).end(),
+                0 <= j < k < i ==> spec::descriptor(map@, size as nat, j).disjoint(
+                    spec::descriptor(map@, size as nat, k),
+                ),
         decreases n - i,
     {
         let d = descriptor(map, descriptor_size, i);
@@ -122,14 +114,39 @@ pub fn check(map: &[u8], descriptor_size: u32, descriptor_version: u32, limit: u
             }
             return Err(Error::Descriptor(i));
         }
-        if first < end {
+        let end = first + d.pages;
+        let mut j: usize = 0;
+        while j < i
+            invariant
+                shaped(map@, size as nat),
+                size == descriptor_size,
+                n == count(map@, size as nat),
+                i < n,
+                j <= i,
+                d == spec::descriptor(map@, size as nat, i as int),
+                first == d.first(),
+                end == d.end(),
+                forall|k: int|
+                    0 <= k < i ==> #[trigger] spec::descriptor(map@, size as nat, k).fits(
+                        limit as nat,
+                    ),
+                forall|k: int|
+                    0 <= k < j ==> (#[trigger] spec::descriptor(map@, size as nat, k)).disjoint(d),
+            decreases i - j,
+        {
+            let other = descriptor(map, descriptor_size, j);
+            let other_first = other.physical_start / hv_abi_verus::boot::PAGE_SIZE;
             proof {
-                let previous = spec::descriptor(map@, size as nat, i - 1);
-                assert(previous.end() > spec::descriptor(map@, size as nat, i as int).first());
+                assert(other.fits(limit as nat));
             }
-            return Err(Error::Order(i));
+            if other_first < end && first < other_first + other.pages {
+                proof {
+                    assert(!spec::descriptor(map@, size as nat, j as int).disjoint(d));
+                }
+                return Err(Error::Overlap(j, i));
+            }
+            j += 1;
         }
-        end = first + d.pages;
         i += 1;
     }
     Ok(n)
