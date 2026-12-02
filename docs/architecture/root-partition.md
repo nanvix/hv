@@ -10,8 +10,10 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is in its children's trusted base, as in Hyper-V and Xen's dom0. It allocates their memory, runs their
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
-  every hypercall it makes is checked against the ABI (T2, T3, T7, T9).
-- A root failure is a platform failure. When the root triple-faults, hv panics and resets the platform.
+  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start while a chipset or
+  firmware lock bit is open, so the root can't reprogram the platform to remap memory or move the IOMMU's registers.
+- A root failure is a platform failure. When the root triple-faults, hv panics and resets the platform explicitly:
+  under QEMU/WHPX, a triple fault of hv itself would hang the VM.
 
 ## What the root sees
 
@@ -21,7 +23,7 @@ flowchart LR
     EPT["Identity EPT"]
     RAM["All RAM except hv's frames"]
     MMIO["Device MMIO, except the IOMMU registers"]
-    LAPIC["Physical LAPIC, direct"]
+    LAPIC["Physical LAPIC in x2APIC mode,<br/>direct except the ICR"]
     HV["hv exit handlers"]
     DEV["Root's devices"]
     DOM["VT-d root identity domain"]
@@ -41,10 +43,13 @@ withdrawals, and MTRR updates; those changes are batched and invalidated on ever
 
 ## The LAPIC contract
 
-The root uses the physical LAPIC directly. External-interrupt exiting is off while the root runs, so interrupts
-reach its IDT natively.
-- Allowed: xAPIC → x2APIC transitions and the architectural disable and enable sequences.
-- `IA32_APIC_BASE` writes are checked, and relocation is refused. Physical APIC IDs and the MADT are exposed as-is.
+The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively.
+- The root stays in x2APIC mode. `IA32_APIC_BASE` writes that would leave it, or relocate the APIC, are refused.
+  Physical APIC IDs are exposed as-is.
+- hv intercepts only the x2APIC ICR. It handles INIT and SIPI itself ([boot](boot.md#ap-start-the-initsipi-state-machine)),
+  drops them for threads that aren't root vCPUs, and sends every other IPI as the root wrote it. There's no xAPIC
+  MMIO trapping.
 - The root owns the physical LAPIC timer, the LVTs, and the TPR.
 - Children never touch the physical LAPIC: their APIC is virtual, with a TPR shadow or CR8 exiting. So the root's
   LAPIC state survives child execution.
@@ -110,6 +115,7 @@ sequenceDiagram
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.
+- Under nested VMX, MONITOR and MWAIT are hidden too, because HLT, MWAIT, and MONITOR exiting are forced there.
 
 ## Intercepts
 
@@ -123,15 +129,18 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | CR accesses | Bits that hv owns, such as CR4.VMXE | Shadowed |
 | XSETBV | XSAVE features must be supported and switched | Checked |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized and folded into EPT memory types |
-| `IA32_APIC_BASE` writes | The LAPIC contract | Mode changes allowed, relocation refused |
+| `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode and relocation refused |
+| x2APIC ICR writes | No CPU may start outside hv's control | INIT and SIPI handled by hv; other IPIs sent as written |
+| VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
 | ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
 | GETSEC | TXT/SMX state affects VMX | Handled per policy |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
-| INIT and SIPI | AP start | The [INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine) |
+| INIT and SIPI exits | AP start, where the CPU offers wait-for-SIPI | The [INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine) |
+| HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
-| Triple fault | A root failure | hv panics and resets the platform |
+| Triple fault | A root failure | hv panics and resets the platform explicitly |
 
 ## Design rationale
 
@@ -140,7 +149,10 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
   cost is the root in the children's trusted base, as with Xen's dom0.
 - **Identity mapping:** devices and drivers work unchanged, because DMA addresses are physical addresses, and hv
   can use the root's hypercall arguments directly, because GPA = HPA.
-- **A direct LAPIC:** the root keeps native interrupt, timer, and IPI performance, and hv emulates no APIC for it.
+- **A direct LAPIC:** the root keeps native interrupt and timer performance, and hv emulates no APIC for it. Only
+  IPIs pay an exit, for the ICR intercept.
+- **x2APIC before the root:** the ICR is then a single MSR, so hv intercepts it without trapping and decoding MMIO
+  accesses.
 - **Minimal intercepts** keep exit overhead low and the verified exit surface small.
 
 ## Open points
