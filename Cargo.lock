@@ -165,6 +165,14 @@ name = "hv-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hv-abi-verus"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "vstd",
+]
+
+[[package]]
 name = "hv-console"
 version = "0.1.0"
 dependencies = [
@@ -180,8 +188,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
+name = "hv-spec"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
+
+[[package]]
+name = "hvloader-core"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "indexmap"
@@ -224,6 +254,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "payloads"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -248,6 +282,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -482,6 +517,8 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
+ "serde",
  "serde_json",
  "toml",
 ]

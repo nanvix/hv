@@ -1,0 +1,8 @@
+//! hvloader's host-testable logic. The `hvloader` UEFI application is thin glue around it.
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+pub mod config;
+pub mod toml;
