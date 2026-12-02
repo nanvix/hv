@@ -86,18 +86,25 @@ impl Pm1 {
     }
 
     /// Whether a request for S3 through `width` is dropped: the payload runs on, and PM1a control
-    /// keeps its value.
+    /// keeps the sleep type that it had before, another one than S3's, so that a policy that only
+    /// drops SLP_EN shows too. PM1a control then gets its value back.
     fn drops(&self, width: Width) -> bool {
-        // SAFETY: only runs under hv make the request, which hv drops; if it didn't, the machine
-        // would suspend, and the payload wouldn't run on to break anything.
+        // SAFETY: without SLP_EN, the first write only sets a sleep type, which no request uses.
+        // Only runs under hv make the request, which hv drops; if it didn't, the machine would
+        // suspend, and the payload wouldn't run on to break anything. The last write restores
+        // PM1a control.
         unsafe {
             let before = x86::inw(self.port) & !SLP_EN;
-            let request = (before & !SLP_TYP) | (self.s3 << SLP_TYP_SHIFT) | SLP_EN;
+            let seeded = (before & !SLP_TYP) | ((self.s3 ^ 1) << SLP_TYP_SHIFT);
+            x86::outw(self.port, seeded);
+            let request = (seeded & !SLP_TYP) | (self.s3 << SLP_TYP_SHIFT) | SLP_EN;
             match width {
                 Width::Word => x86::outw(self.port, request),
                 Width::HighByte => x86::outb(self.port + 1, request.to_le_bytes()[1]),
             }
-            x86::inw(self.port) == before
+            let after = x86::inw(self.port);
+            x86::outw(self.port, before);
+            after == seeded
         }
     }
 }
