@@ -67,7 +67,8 @@ A command runs as `bash /src/docker/scripts/<command>.sh [arguments]` in a throw
 
 `HV_JOBS` sets the build parallelism (default 8, because the build machine is shared); xtask passes
 on the caller's `HV_JOBS`. `<checkout>` is the checkout directory's name and 8 hex digits of its
-path's SHA-256. A command exits non-zero on failure.
+path's SHA-256. xtask also holds the checkout's `target/docker.lock` for the whole command, because
+`images` runs several containers in a row. A command exits non-zero on failure.
 
 ```powershell
 docker run --rm --name hv-build-<checkout> -e HV_JOBS=8 `
