@@ -15,6 +15,13 @@
 //! cache such translations, but their flushed generation is behind, so they flush before they
 //! run it again.
 //!
+//! Deleting a partition retires it. The retirement closes the partition, so that no dispatch
+//! reads its generation again, and waits until every CPU dispatches another partition. It then
+//! takes a new purge round from a second counter, and has every CPU purge its whole TLB, each
+//! showing the last round that it read before its purge. Once every CPU shows the retirement's
+//! round or a later one, no CPU caches the partition's translations, so its identifier, and the
+//! hardware tags that stand for it, can be reused.
+//!
 //! The protocol is a VerusSync tokenized state machine ([`protocol`]), whose invariants give T4.
 
 #![no_std]
