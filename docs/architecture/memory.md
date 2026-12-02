@@ -161,7 +161,7 @@ sequenceDiagram
     D->>H: deposit pages (a rep call)
     Note over H: take the lock that serializes<br/>the partition and memory calls
     loop each rep of this VMCALL execution
-        Note over H: the page must be Root RAM, not shared:<br/>remove it from the identity EPT, then the root domain,<br/>and it becomes a free HvPool page.<br/>Bump the root's EPT generation
+        Note over H: the page must be Root RAM, not shared,<br/>and not a VP's run page: remove it from the identity EPT,<br/>then the root domain, and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end
     H->>O: mailbox request and NMI kick
     O-->>H: ack after INVEPT
