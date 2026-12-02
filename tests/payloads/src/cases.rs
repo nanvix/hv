@@ -7,6 +7,7 @@
 mod acpi;
 mod boot;
 mod cpuid;
+mod exceptions;
 
 use crate::harness::Case;
 
@@ -15,4 +16,5 @@ pub const ALL: &[Case] = &[
     ("boot", boot::run),
     ("acpi", acpi::run),
     ("cpuid", cpuid::run),
+    ("exceptions", exceptions::run),
 ];
