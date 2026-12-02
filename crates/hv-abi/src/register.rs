@@ -46,6 +46,10 @@ impl RegisterName {
     pub const RIP: Self = Self(0x0002_0010);
     pub const RFLAGS: Self = Self(0x0002_0011);
 
+    /// `XMM0 + n` for XMM register `n`, up to 15, so that an emulator reaches all of them. The
+    /// register page holds XMM0 to XMM5 too, and the XSAVE state all 16.
+    pub const XMM0: Self = Self(0x0003_0000);
+
     pub const CR0: Self = Self(0x0004_0000);
     pub const CR2: Self = Self(0x0004_0001);
     pub const CR3: Self = Self(0x0004_0002);
