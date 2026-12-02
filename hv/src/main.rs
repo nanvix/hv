@@ -44,10 +44,12 @@ use crate::trampoline::Trampoline;
 const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
-/// and calibrates the TSC from the ACPI tables, builds its frame table, brings VT-d up, moves to
-/// its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI
-/// kicks reach every CPU, logs the DMA faults that VT-d recorded, and then stops.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
+/// table, brings VT-d up, moves to its own page tables, logs a summary of the BootInfo, starts the
+/// other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and
+/// then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -73,6 +75,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
