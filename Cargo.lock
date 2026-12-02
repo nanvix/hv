@@ -98,6 +98,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "child-payload"
+version = "0.1.0"
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -257,6 +261,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-ept"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -306,6 +318,7 @@ dependencies = [
 name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
+ "hv-spec",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -327,6 +340,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
 name = "hvctl"
 version = "0.1.0"
 dependencies = [
@@ -336,6 +358,10 @@ dependencies = [
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "hvdrv-uapi"
+version = "0.1.0"
 
 [[package]]
 name = "hvloader"
@@ -761,6 +787,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hvloader-core",
  "proc-macro2",
  "serde",
  "serde_json",
