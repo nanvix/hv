@@ -5,3 +5,4 @@
 
 pub mod cpuid;
 pub mod cpus;
+pub mod mtrr;
