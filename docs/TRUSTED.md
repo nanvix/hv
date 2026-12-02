@@ -94,7 +94,8 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 hv-abi is plain Rust, so `hv-abi-verus` specifies its types for Verus (see that crate's docs). The specifications are
 transparent: Verus sees a type's fields, and accepts such a specification only if they're all public, so it assumes
-nothing about the type beyond what safe Rust allows on it.
+nothing about the type beyond what safe Rust allows on it. They live in private `spec` modules that exist only in
+Verus builds (`cfg(verus_keep_ghost)`): Verus applies them to the types that they specify, so no code names them.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
