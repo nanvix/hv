@@ -20,12 +20,18 @@ impl RegisterName {
     /// down active again, as a reset does.
     pub const INTERNAL_ACTIVITY_STATE: Self = Self(0x0000_0004);
     /// The [`PendingInterruption`] that hv delivers at the VP's next entry, such as one whose
-    /// delivery an exit interrupted.
+    /// delivery an exit interrupted. Its type can be any of the TLFS's, 0 to 6: an exit can
+    /// interrupt the delivery of a software interrupt or exception (types 4 to 6), so the VMM
+    /// must accept those too, which `virt_mshv`'s conversion doesn't.
     pub const PENDING_INTERRUPTION: Self = Self(0x0001_0002);
     /// The [`InterruptState`].
     pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
     /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
     pub const PENDING_EVENT0: Self = Self(0x0001_0004);
+    /// The second half of a TLFS pending event, which an emulator writes along with
+    /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this
+    /// register reads as zero and takes only zero.
+    pub const PENDING_EVENT1: Self = Self(0x0001_0005);
 
     pub const RAX: Self = Self(0x0002_0000);
     pub const RCX: Self = Self(0x0002_0001);
@@ -76,6 +82,10 @@ impl RegisterName {
     pub const IDTR: Self = Self(0x0007_0000);
     pub const GDTR: Self = Self(0x0007_0001);
 
+    /// The VP's TSC, as the child reads it: the host's TSC plus the partition's `TSC_OFFSET`.
+    /// Writing it sets that offset, which every VP of the partition shares, as in Hyper-V, so
+    /// that this VP's TSC reads as the value written; the VMM reads the new offset with
+    /// `GET_PARTITION_PROPERTY`.
     pub const TSC: Self = Self(0x0008_0000);
     pub const EFER: Self = Self(0x0008_0001);
     pub const KERNEL_GS_BASE: Self = Self(0x0008_0002);
@@ -116,7 +126,9 @@ pub struct RegisterAssoc {
 }
 
 /// A segment register's value: TLFS `HV_X64_SEGMENT_REGISTER`. The attributes are those of
-/// the descriptor (bits 8:15 and 20:23 of its high doubleword), as VMX keeps them.
+/// the descriptor (bits 8:15 and 20:23 of its high doubleword), as VMX keeps them. VMX's
+/// "unusable" bit has no TLFS attribute: as KVM does, hv reports an unusable segment as not
+/// present (P clear), and makes a segment that is set with P clear unusable.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SegmentRegister {
