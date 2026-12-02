@@ -4,8 +4,8 @@
 Sets up or checks the hv development environment on Windows (docs/dev-setup.md).
 
 .DESCRIPTION
-Without -Check, installs whatever is missing (the Rust toolchain and targets, and Verus and
-verusfmt) and then runs the checks. With -Check, only runs the checks. Either way it prints a table
+Without -Check, installs whatever is missing (the Rust toolchain and targets, Verus and verusfmt,
+and QEMU) and then runs the checks. With -Check, only runs the checks. Either way it prints a table
 of the checks and exits non-zero if any of them fails. Nothing here needs admin rights; a failing
 check names the action to take.
 
@@ -150,6 +150,56 @@ function Test-Verusfmt {
     "$version; accepts the hello-world proof"
 }
 
+function Test-Qemu {
+    $exe = Get-ToolExe qemu 'qemu-system-x86_64.exe'
+    $expected = "version $(Get-HvPin qemu version -Versions $versions) ($(Get-HvPin qemu build -Versions $versions))"
+    if (-not (Invoke-Native $exe '--version').Output.Contains($expected)) {
+        throw "qemu-system-x86_64 --version doesn't report $expected"
+    }
+    $accelerators = (Invoke-Native $exe '-accel', 'help').Output -split '\r?\n' | ForEach-Object { $_.Trim() }
+    $missing = 'whpx', 'tcg' | Where-Object { $accelerators -notcontains $_ }
+    if ($missing) {
+        throw "-accel help doesn't list $($missing -join ', ')"
+    }
+    "$expected; -accel help lists whpx and tcg"
+}
+
+function Test-Ovmf {
+    $exe = Get-ToolExe qemu 'qemu-system-x86_64.exe'
+    $share = Join-Path (Split-Path -Parent $exe) 'share'
+    $vars = Join-Path $work 'ovmf-vars.fd'
+    $serial = Join-Path $work 'ovmf-serial.log'
+    $stderr = Join-Path $work 'ovmf-stderr.log'
+    Copy-Item -Force -LiteralPath (Join-Path $share 'edk2-i386-vars.fd') -Destination $vars
+    Remove-Item -Force -LiteralPath $serial -ErrorAction SilentlyContinue
+    # QEMU splits -drive values at commas, so commas in the paths are doubled.
+    $code = (Join-Path $share 'edk2-x86_64-code.fd') -replace ',', ',,'
+    $arguments = '-accel', 'whpx', '-machine', 'q35', '-m', '512', '-nic', 'none', '-display', 'none',
+        '-monitor', 'none', '-no-reboot', '-serial', "file:$serial",
+        '-drive', "if=pflash,format=raw,readonly=on,file=$code",
+        '-drive', "if=pflash,format=raw,file=$($vars -replace ',', ',,')"
+    $quoted = ($arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    $qemu = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardError $stderr
+    # Reading the handle now keeps ExitCode available after the process exits.
+    $null = $qemu.Handle
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        while ($timer.Elapsed.TotalSeconds -lt 120 -and -not $qemu.HasExited) {
+            if ((Test-Path -LiteralPath $serial) -and (Get-Content -Raw -LiteralPath $serial) -match 'Shell>') {
+                return "OVMF reaches the UEFI shell under WHPX in $([int] $timer.Elapsed.TotalSeconds) s"
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $why = if ($qemu.HasExited) { "QEMU exited with code $($qemu.ExitCode)" } else { 'no shell prompt in 120 s' }
+    } finally {
+        if (-not $qemu.HasExited) {
+            Stop-Process -Id $qemu.Id -Force
+        }
+        $qemu.WaitForExit()
+    }
+    throw "OVMF didn't reach the UEFI shell under WHPX ($why): $((Get-Content -Raw -LiteralPath $stderr) -replace '\s+', ' ')"
+}
+
 function Install-Missing {
     $toolchain = Get-RustToolchain
     if ($null -eq $toolchain) {
@@ -174,6 +224,7 @@ function Install-Missing {
         }
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
+    & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
 }
 
 if (-not $Check) {
@@ -213,6 +264,8 @@ $checks = [ordered]@{
     'Rust toolchain' = ${function:Test-Rust}
     'Verus' = ${function:Test-Verus}
     'verusfmt' = ${function:Test-Verusfmt}
+    'QEMU' = ${function:Test-Qemu}
+    'OVMF boot (WHPX)' = ${function:Test-Ovmf}
 }
 $failed = 0
 foreach ($name in $checks.Keys) {
