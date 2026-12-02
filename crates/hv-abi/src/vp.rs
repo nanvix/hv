@@ -36,7 +36,8 @@ impl CallCode {
     pub const DELETE_VP: Self = Self(0x0202);
     /// Fast: `RDX` holds the [`PartitionId`] and `R8` the [`VpIndex`]; returns a
     /// [`DispatchOutcome`] in `RDX`. Runs the VP on the calling CPU, after it takes the run page's
-    /// inputs, until an exit needs the VMM or a physical interrupt arrives. Fails with
+    /// inputs, until an exit needs the VMM or hv returns the CPU with nothing for the VMM
+    /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `INVALID_PARAMETER` (an
     /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, or
@@ -87,8 +88,11 @@ pub struct CreateVpInput {
 pub struct DispatchOutcome(pub u64);
 
 impl DispatchOutcome {
-    /// A physical interrupt ended the run, and there's nothing for the VMM: hvdrv takes the
-    /// interrupt, and dispatches again unless it has reasons to return to the VMM.
+    /// The run ended with nothing for the VMM: a physical interrupt arrived, or hv reached one of
+    /// the bounds that keep a child from holding a CPU in hv. It reflected an exception whose exit
+    /// interrupted another event's delivery, which stays pending for the next dispatch, or it
+    /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
+    /// unless it has reasons to return to the VMM.
     pub const INTERRUPTED: Self = Self(0);
     /// An exit needs the VMM: its message is in the control page.
     pub const EXIT: Self = Self(1);
