@@ -54,15 +54,19 @@ pub proof fn lemma_virtualized(msr: u32, write: bool)
     ensures
         kind(0x3a, false) == FeatureControl && kind(0x3a, true) == Gp,
         kind(0x10a, false) == ArchCapabilities && kind(0x10a, true) == Gp,
+        kind(0xcf, false) == CoreCapabilities && kind(0xcf, true) == Gp,
         kind(0xbd, false) == XapicDisableStatus && kind(0xbd, true) == Gp,
         kind(0x1b, true) == ApicBase && kind(0x79, true) == MicrocodeUpdate,
         kind(0x1d9, true) == DebugCtl && kind(0xda0, true) == Xss && kind(0x830, true) == Icr,
+        kind(0x1a0, true) == MiscEnable,
         kind(0x982, true) == Gp && kind(0xfe, false) == Mtrr && kind(0xfe, true) == Gp,
         0x200 <= msr <= 0x21f || msr == 0x250 || msr == 0x258 || msr == 0x259 || 0x268 <= msr
             <= 0x26f || msr == 0x2ff ==> kind(msr, write) == Mtrr,
 {
     assert(kind(0x3a, false) == FeatureControl && kind(0x3a, true) == Gp) by (compute);
     assert(kind(0x10a, false) == ArchCapabilities && kind(0x10a, true) == Gp) by (compute);
+    assert(kind(0xcf, false) == CoreCapabilities && kind(0xcf, true) == Gp) by (compute);
+    assert(kind(0x1a0, true) == MiscEnable) by (compute);
     assert(kind(0xbd, false) == XapicDisableStatus && kind(0xbd, true) == Gp) by (compute);
     assert(kind(0x1b, true) == ApicBase && kind(0x79, true) == MicrocodeUpdate) by (compute);
     assert(kind(0x1d9, true) == DebugCtl && kind(0xda0, true) == Xss) by (compute);

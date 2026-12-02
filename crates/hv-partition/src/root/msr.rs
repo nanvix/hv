@@ -11,8 +11,8 @@
 use vstd::prelude::*;
 
 use Kind::{
-    ApicBase, ArchCapabilities, DebugCtl, FeatureControl, Gp, Icr, MicrocodeUpdate, Mtrr, Native,
-    XapicDisableStatus, Xss,
+    ApicBase, ArchCapabilities, CoreCapabilities, DebugCtl, FeatureControl, Gp, Icr,
+    MicrocodeUpdate, MiscEnable, Mtrr, Native, XapicDisableStatus, Xss,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -31,8 +31,11 @@ pub enum Kind {
     Gp,
     /// IA32_FEATURE_CONTROL reads: locked, without the VMX, SENTER, and SGX enables.
     FeatureControl,
-    /// IA32_ARCH_CAPABILITIES reads: the CPU's value, with IA32_XAPIC_DISABLE_STATUS enumerated.
+    /// IA32_ARCH_CAPABILITIES reads: the CPU's value, with IA32_XAPIC_DISABLE_STATUS enumerated,
+    /// and without the MSRs that the root can't use.
     ArchCapabilities,
+    /// IA32_CORE_CAPABILITIES reads: the CPU's value, without the MSRs that the root can't use.
+    CoreCapabilities,
     /// IA32_XAPIC_DISABLE_STATUS reads: the legacy xAPIC mode is disabled.
     XapicDisableStatus,
     /// IA32_APIC_BASE writes: the x2APIC is locked and the APIC doesn't move, so only writes that
@@ -42,6 +45,9 @@ pub enum Kind {
     MicrocodeUpdate,
     /// IA32_DEBUGCTL writes: LBR and BTF only, into the guest's IA32_DEBUGCTL.
     DebugCtl,
+    /// IA32_MISC_ENABLE writes: written by hv, if they keep the bits that hv depends on. Reads stay
+    /// native.
+    MiscEnable,
     /// IA32_XSS writes: the states that the root's CPUID reports only, written by hv. Reads stay
     /// native.
     Xss,
@@ -53,7 +59,7 @@ pub enum Kind {
 
 /// The MSRs that the table lists, as ranges `first..=last` in increasing order, with what hv does
 /// with reads and writes.
-pub const TABLE: [(u32, u32, Kind, Kind); 70] = [
+pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
 // The TSC, the platform ID, and the APIC base.
 
     (0x10, 0x10, Native, Native),
@@ -71,7 +77,8 @@ pub const TABLE: [(u32, u32, Kind, Kind); 70] = [
     // Performance counters, platform information, core capabilities, UMWAIT and package C-state
     // control, and the APERF and MPERF counters.
     (0xc1, 0xc8, Native, Native),
-    (0xce, 0xcf, Native, Native),
+    (0xce, 0xce, Native, Native),
+    (0xcf, 0xcf, CoreCapabilities, Gp),
     (0xe1, 0xe2, Native, Native),
     (0xe7, 0xe8, Native, Native),
     (0xfe, 0xfe, Mtrr, Gp),
@@ -81,12 +88,13 @@ pub const TABLE: [(u32, u32, Kind, Kind); 70] = [
     (0x10b, 0x10b, Native, Native),
     (0x122, 0x123, Native, Native),
     (0x140, 0x140, Native, Native),
-    // SYSENTER, machine-check globals, event selects, performance and thermal control.
+    // SYSENTER, machine-check globals, event selects, performance and thermal control, and the
+    // miscellaneous enables.
     (0x174, 0x176, Native, Native),
     (0x179, 0x17b, Native, Native),
     (0x186, 0x18d, Native, Native),
     (0x198, 0x19c, Native, Native),
-    (0x1a0, 0x1a0, Native, Native),
+    (0x1a0, 0x1a0, Native, MiscEnable),
     (0x1a2, 0x1a2, Native, Native),
     (0x1a4, 0x1a4, Native, Native),
     (0x1a6, 0x1a7, Native, Native),
@@ -208,6 +216,22 @@ pub const FEATURE_CONTROL_HIDDEN: u64 = 0x6_ff06;
 /// IA32_ARCH_CAPABILITIES[21], XAPIC_DISABLE: IA32_XAPIC_DISABLE_STATUS is enumerated.
 pub const XAPIC_DISABLE: u64 = 1 << 21;
 
+/// The IA32_ARCH_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
+/// see them: MCU_CONTROL (bit 9, IA32_MCU_CONTROL), MISC_PACKAGE_CTLS and ENERGY_FILTERING_CTL
+/// (bits 10 and 11, IA32_MISC_PACKAGE_CTLS), MCU_ENUMERATION (bit 16, IA32_MCU_ENUMERATION and
+/// the microcode staging MSRs), and OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS).
+pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x81_0e00;
+
+/// The IA32_CORE_CAPABILITIES bit that the root doesn't see: INTEGRITY_CAPABILITIES (bit 2), which
+/// enumerates IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs.
+pub const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+
+/// The IA32_MISC_ENABLE bits that the root can't change, since hv depends on them too: ENABLE
+/// MONITOR FSM (bit 18) and Limit CPUID Maxval (bit 22), which change the CPUID results that hv
+/// reads, and XD Bit Disable (bit 34), which would make hv's execute-disable page-table bits
+/// reserved.
+pub const MISC_ENABLE_FIXED: u64 = 0x4_0044_0000;
+
 /// IA32_XAPIC_DISABLE_STATUS[0], LEGACY_XAPIC_DISABLED: the x2APIC is locked.
 pub const LEGACY_XAPIC_DISABLED: u64 = 1;
 
@@ -223,6 +247,11 @@ pub struct Env {
     pub feature_control: u64,
     /// IA32_ARCH_CAPABILITIES, or 0 if the CPU doesn't enumerate it.
     pub arch_capabilities: u64,
+    /// IA32_CORE_CAPABILITIES, or `None` if the CPU doesn't enumerate it (CPUID.(EAX=07H,ECX=0):
+    /// EDX[30]).
+    pub core_capabilities: Option<u64>,
+    /// IA32_MISC_ENABLE.
+    pub misc_enable: u64,
     /// IA32_APIC_BASE, with the x2APIC enabled.
     pub apic_base: u64,
     /// The IA32_XSS states that the root's CPUID view reports (CPUID.(EAX=0DH,ECX=1):EDX:ECX), or
@@ -240,7 +269,8 @@ pub enum Outcome {
     Done,
     /// WRMSR completes once hv writes this value to the guest's IA32_DEBUGCTL.
     DebugCtl(u64),
-    /// WRMSR completes once hv writes this value to the MSR.
+    /// WRMSR completes once hv writes this value to the MSR. If the CPU refuses that write with
+    /// #GP, as for a bit that it doesn't let software change, the root gets the #GP.
     WriteMsr(u64),
     /// The root's shadow MTRRs answer.
     Mtrr,
@@ -262,11 +292,19 @@ pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
         (FeatureControl, _) => Outcome::Value(
             (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
         ),
-        (ArchCapabilities, _) => Outcome::Value(env.arch_capabilities | XAPIC_DISABLE),
+        (ArchCapabilities, _) => Outcome::Value(
+            (env.arch_capabilities & !ARCH_CAPABILITIES_HIDDEN) | XAPIC_DISABLE,
+        ),
+        (CoreCapabilities, _) => match env.core_capabilities {
+            Some(v) => Outcome::Value(v & !CORE_CAPABILITIES_HIDDEN),
+            None => Outcome::Gp,
+        },
         (XapicDisableStatus, _) => Outcome::Value(LEGACY_XAPIC_DISABLED),
         (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (MicrocodeUpdate, _) => Outcome::Done,
         (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (MiscEnable, Some(v)) if (env.misc_enable ^ v) & MISC_ENABLE_FIXED
+            == 0 => Outcome::WriteMsr(v),
         (Xss, Some(v)) if matches!(env.xss, Some(states) if v & !states == 0) => Outcome::WriteMsr(
             v,
         ),
