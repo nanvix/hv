@@ -321,8 +321,8 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 
 | Call | Inputs | Outputs | Used by |
 |---|---|---|---|
-| `MapGpaPages` | partition, start GPA, access (read, write, execute), root page frames (rep); with the large-page flag, each rep entry is one 2 MiB-aligned, physically contiguous range | none | `PartitionMemoryMap::map_range` |
-| `UnmapGpaPages` | partition, start GPA, page count (rep); with the large-page flag, the count is of 2 MiB pages | none | `PartitionMemoryMap::unmap_range` |
+| `MapGpaPages` | partition, start GPA, access (read, write, execute), the large-page flag, and one root page frame per rep: without the flag, the frame that the rep's 4 KiB GPA maps to; with it, the first of 512 contiguous frames, 2 MiB-aligned, that the rep's 2 MiB GPA range maps to | none | `PartitionMemoryMap::map_range` |
+| `UnmapGpaPages` | partition, start GPA, the large-page flag, and the rep count: without the flag, each rep unmaps one 4 KiB page; with it, one whole 2 MiB large mapping | none | `PartitionMemoryMap::unmap_range` |
 
 - `map_range` passes a VMM virtual range. hvdrv pins it (`pin_user_pages` with `FOLL_LONGTERM`)
   and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
@@ -331,10 +331,11 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 - `UnmapGpaPages` returns only after the acked TLB shootdown (T4); hvdrv unpins afterwards.
   OpenVMM's `unmap_range` may cover zero, one, or many earlier mappings, each wholly inside the
   range, and must not fail. So `UnmapGpaPages` skips pages that aren't mapped, and hv must not
-  need memory to unmap. Unmap takes the large-page flag too, one 2 MiB page per rep, so a rep
-  and any continuation boundary fall between whole large mappings; a 4 KiB rep on a page inside
-  a large mapping fails with `INVALID_PARAMETER` (#471). hvdrv knows which of its mappings are
-  large and unmaps them with the flag, so hv never splits a large mapping.
+  need memory to unmap. With the large-page flag, each unmap rep removes one whole 2 MiB large
+  mapping, so every rep, and every point where a time-bounded call continues, falls between whole
+  large mappings. An unmap without the flag that reaches a page inside a large mapping fails with
+  `INVALID_PARAMETER` (#471). hvdrv knows which of its mappings are large and unmaps them with the
+  flag, so hv never splits a large mapping.
 - OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
   it needs no `ProtectGpaPages`.
 
@@ -521,12 +522,13 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   Monitor-page writes reach the emulator as memory intercepts on a read-only page.
 - Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
   the host TSC plus a per-partition offset. In hv-abi, that offset is the partition's `TSC_OFFSET`
-  property, which `GetPartitionProperty` reads; the `Tsc` state element is the guest TSC's value
-  (the TLFS TSC register), not the offset. Writing any VP's TSC register sets the partition's
-  offset, at any time, as in Hyper-V (owner decision, 2026-12-02): all VPs share it, so `virt_hv`
-  reads the offset again after every `Tsc` write or restore. With the offset and the TSC frequency
-  (hv's CPUID leaf `4000_0005h`, §6), `virt_hv` derives reference time from `RDTSC` in user mode,
-  and `hv1_emulator` publishes a TSC-backed page. Without it, guests fall back to the reference
+  property, which the VMM may set with `SetPartitionProperty` during setup and reads with
+  `GetPartitionProperty`; the `Tsc` state element is the guest TSC's value (the TLFS TSC
+  register), not the offset. Writing any VP's TSC register also sets the partition's offset, at
+  any time, as in Hyper-V (owner decision, 2026-12-02): all VPs share it, so `virt_hv` reads the
+  offset again after every `Tsc` write or restore. With the offset and the TSC frequency (hv's
+  CPUID leaf `4000_0005h`, §6), `virt_hv` derives reference time from `RDTSC` in user mode, and
+  `hv1_emulator` publishes a TSC-backed page. Without it, guests fall back to the reference
   counter MSR, which exits on every read.
 
 In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
@@ -557,10 +559,10 @@ ROM and the monitor page are mapped read-only.
 - When the memory intercept says that its GPA is the GVA's translation (`gva_gpa_valid`, §8), the
   GVA and GPA seed the emulator's translation cache, so most emulations don't walk at all.
 - `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
-  verified walker (`guest-pt-walker`). In v0 it only reads (owner decision, 2026-12-02): its option
-  that sets the accessed and dirty bits fails with `INVALID_PARAMETER`. So it can't replace the
-  user-mode walk, which sets those bits as the emulated access would, but it shows where the two
-  disagree.
+  verified walker (`guest-pt-walker`). In v0 it only reads (owner decision, 2026-12-02): the TLFS
+  flag that would set the accessed and dirty bits isn't one of its checks (§6), and a call that
+  sets it fails with `INVALID_PARAMETER`. So it can't replace the user-mode walk, which sets
+  those bits as the emulated access would, but it shows where the two disagree.
 
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
