@@ -7,7 +7,7 @@ use hv_spec::prim::CpuId;
 
 verus! {
 
-/// Where a control block stands with the CPUs.
+/// Where a control block stands with the CPUs, and whose VP it holds.
 pub struct Placement {
     /// The physical address that names the block to the hardware.
     pub id: u64,
@@ -18,6 +18,10 @@ pub struct Placement {
     /// An entry ran since the block was last cleared (VMX: its launch state is launched, so the
     /// next entry is VMRESUME).
     pub launched: bool,
+    /// The block holds a child's VP, as the backend fixed when it created the block. Every entry
+    /// of a child's block needs the intercepts that a child can't turn off
+    /// (`Intercepts::child_safe`).
+    pub child: bool,
 }
 
 } // verus!
