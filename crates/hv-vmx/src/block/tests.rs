@@ -238,3 +238,32 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
     assert!(block.vmcs.check(&caps));
 }
+
+#[test]
+fn a_child_exits_on_cr8_and_rdpmc_whatever_its_intercepts() {
+    let (caps, mut child) = block_of(true);
+    let (_, root) = translated();
+    let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
+    assert_eq!(proc1(&child) & CHILD_EXITS, CHILD_EXITS);
+    assert_eq!(proc1(&root) & CHILD_EXITS, 0);
+    // Both use TSC offsetting (bit 3), with no offset until one is set.
+    assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
+    child.set_tsc_offset(0x1000);
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0x1000);
+    child.set_translation(0x20_0000, 2);
+    // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
+    let fewest = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        exceptions: 0,
+    };
+    child.set_intercepts(fewest.for_child());
+    assert_eq!(proc1(&child) & CHILD_EXITS, CHILD_EXITS);
+    assert!(child.vmcs.check(&caps));
+}

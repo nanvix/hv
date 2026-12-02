@@ -52,7 +52,7 @@ type Case = (fn(&mut Raw), Missing);
 
 #[test]
 fn every_requirement_is_checked() {
-    let cases: [Case; 19] = [
+    let cases: [Case; 20] = [
         (|r| r.cpuid_1_ecx &= !(1 << 5), Missing::Vmx),
         (|r| r.basic &= !(0xf << 50), Missing::Vmcs),
         (|r| r.basic |= 1 << 48, Missing::Vmcs),
@@ -67,6 +67,11 @@ fn every_requirement_is_checked() {
         ),
         (
             |r| r.true_controls.procbased |= 1 << 2,
+            Missing::ProcControls,
+        ),
+        // CR8-load exiting (bit 19), which every child's VMCS sets.
+        (
+            |r| r.true_controls.procbased &= !(1 << 51),
             Missing::ProcControls,
         ),
         (|r| r.basic &= !(1 << 55), Missing::ProcControls),

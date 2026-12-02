@@ -39,6 +39,9 @@ pub struct Unchecked {
     pub cr0_read_shadow: u64,
     pub cr4_mask: u64,
     pub cr4_read_shadow: u64,
+    /// What the guest's reads of the time-stamp counter add to it: "use TSC offsetting" is always
+    /// on (§27.6.5).
+    pub tsc_offset: u64,
 }
 
 /// hv's copy of a VMCS.
@@ -95,13 +98,13 @@ pub struct Choice {
     pub msr_bitmap: u64,
 }
 
-/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; the
-/// I/O and MSR bitmaps and the secondary controls; EPT, VPID, and unrestricted guest; saving debug
-/// controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at exits; and loading
-/// debug controls, IA32_PAT, and IA32_EFER at entries.
+/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; TSC
+/// offsetting, the I/O and MSR bitmaps, and the secondary controls; EPT, VPID, and unrestricted
+/// guest; saving debug controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at
+/// exits; and loading debug controls, IA32_PAT, and IA32_EFER at entries.
 const PIN_ALWAYS: u64 = 0x28;
 
-const PROC_ALWAYS: u64 = 0x9200_0000;
+const PROC_ALWAYS: u64 = 0x9200_0008;
 
 const PROC2_ALWAYS: u64 = 0xa2;
 
