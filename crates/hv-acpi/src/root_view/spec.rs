@@ -3,7 +3,10 @@
 
 //! The root's view of the ACPI tables.
 use super::AcpiMemory;
+use crate::bytes::spec::{spec_u32, spec_u64};
+use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::{spec_checksum, table_at};
+use crate::write::spec::{le32, le64};
 use vstd::prelude::*;
 
 verus! {
@@ -22,6 +25,123 @@ pub open spec fn table<M: AcpiMemory>(mem: &M, address: u64) -> Option<Seq<u8>> 
         },
         None => None,
     }
+}
+
+/// The signature of the table at `address`.
+pub open spec fn signature<M: AcpiMemory>(mem: &M, address: u64) -> Seq<u8> {
+    match table(mem, address) {
+        Some(t) => t.subrange(0, 4),
+        None => seq![],
+    }
+}
+
+/// The root table at `address`: the XSDT if `wide`, and the RSDT otherwise.
+pub open spec fn root_table<M: AcpiMemory>(mem: &M, address: u64, wide: bool) -> Option<Seq<u8>> {
+    let expected = if wide {
+        crate::xsdt::SIGNATURE@
+    } else {
+        crate::rsdt::SIGNATURE@
+    };
+    match table(mem, address) {
+        Some(t) => if t.subrange(0, 4) == expected {
+            Some(t)
+        } else {
+            None
+        },
+        None => None,
+    }
+}
+
+/// Whether the root doesn't see the tables with this signature: hv owns the IOMMU that the DMAR
+/// describes.
+pub open spec fn hidden(signature: Seq<u8>) -> bool {
+    signature == crate::dmar::SIGNATURE@
+}
+
+/// Every address in `addresses` holds a valid table.
+pub open spec fn all_valid<M: AcpiMemory>(mem: &M, addresses: Seq<u64>) -> bool {
+    forall|i: int| 0 <= i < addresses.len() ==> (#[trigger] table(mem, addresses[i])) is Some
+}
+
+/// The size of a root table entry: 8 bytes in the XSDT, 4 in the RSDT.
+pub open spec fn width(wide: bool) -> int {
+    if wide {
+        8
+    } else {
+        4
+    }
+}
+
+/// The address in the root table entry at `t[pos]`.
+pub open spec fn entry_at(t: Seq<u8>, pos: int, wide: bool) -> u64 {
+    if wide {
+        spec_u64(t, pos)
+    } else {
+        spec_u32(t, pos) as u64
+    }
+}
+
+/// The addresses in the entries of the root table `t` from `pos` on, ignoring a trailing partial
+/// entry as the parsers do.
+pub open spec fn listed(t: Seq<u8>, pos: int, wide: bool) -> Seq<u64>
+    decreases t.len() - pos,
+{
+    if 0 <= pos && pos + width(wide) <= t.len() {
+        seq![entry_at(t, pos, wide)] + listed(t, pos + width(wide), wide)
+    } else {
+        seq![]
+    }
+}
+
+/// The bytes of a root table entry that holds `address`.
+pub open spec fn encoded(address: u64, wide: bool) -> Seq<u8> {
+    if wide {
+        le64(address)
+    } else {
+        le32(address as u32)
+    }
+}
+
+/// The entries that the root's copy of the root table `t` has for the entries of `t` from `pos` on:
+/// none for a table that the root doesn't see, `madt` for the MADT, and the same entry for any
+/// other table.
+pub open spec fn kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wide: bool) -> Seq<
+    u8,
+>
+    decreases t.len() - pos,
+{
+    if 0 <= pos && pos + width(wide) <= t.len() {
+        let signature = signature(mem, entry_at(t, pos, wide));
+        let rest = kept(mem, madt, t, pos + width(wide), wide);
+        if hidden(signature) {
+            rest
+        } else if signature == crate::madt::SIGNATURE@ {
+            encoded(madt, wide) + rest
+        } else {
+            t.subrange(pos, pos + width(wide)) + rest
+        }
+    } else {
+        seq![]
+    }
+}
+
+/// `c` is the root's copy of the root table `t`: the header of `t`, with the copy's length and a
+/// checksum that makes it sum to zero, followed by the entries that the root's copy keeps.
+pub open spec fn is_root_copy<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    t: Seq<u8>,
+    wide: bool,
+    c: Seq<u8>,
+) -> bool {
+    let entries = kept(mem, madt, t, HEADER_LEN as int, wide);
+    &&& c.len() == HEADER_LEN + entries.len()
+    &&& c.subrange(0, 4) == t.subrange(0, 4)
+    &&& spec_u32(c, 4) == c.len()
+    &&& c[8] == t[8]
+    &&& c.subrange(10, HEADER_LEN as int) == t.subrange(10, HEADER_LEN as int)
+    &&& spec_checksum(c) == 0
+    &&& c.subrange(HEADER_LEN as int, c.len() as int) == entries
 }
 
 } // verus!
