@@ -5,16 +5,21 @@
 //! SDM Vol. 3D Appendix A, and the CPUID facts that VM-entry checks depend on), and whether hv can
 //! run on it.
 //!
-//! hv requires what its VMCSs use and treats every other feature as optional. Nested VMX under
-//! QEMU/WHPX (docs/nested-probe.md) passes: it has no VMX-preemption timer, no wait-for-SIPI
-//! activity state, no APIC virtualization, VMCS shadowing, PML, or WBINVD exiting, and only
-//! write-back EPT paging structures, and none of these stops hv.
+//! hv requires what its VMCSs use and treats every other feature as optional. It accepts a
+//! processor that forces controls on, as long as hv's VMCSs can carry them. Nested VMX under
+//! QEMU/WHPX (docs/nested-probe.md) passes: it forces HLT, MWAIT, and MONITOR exiting on, and it has
+//! no VMX-preemption timer, no wait-for-SIPI activity state, no APIC virtualization, VMCS
+//! shadowing, PML, or WBINVD exiting, and only write-back EPT paging structures. A processor
+//! without the TRUE capability MSRs (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on,
+//! which hv doesn't handle, so hv refuses it.
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use vstd::prelude::*;
 
 use crate::bits::bit;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -68,6 +73,49 @@ pub struct Controls {
     pub entry: u64,
 }
 
+/// The pin-based VM-execution controls that hv's VMCSs may set (Table 27-5): external-interrupt
+/// exiting (bit 0), NMI exiting (3), and virtual NMIs (5).
+pub const PIN_USED: u64 = 0x29;
+
+/// The pin-based controls that a processor may force on: the ones hv may set, and the reserved
+/// bits 1, 2, and 4, which are 1 by default (A.2).
+pub const PIN_FORCEABLE: u64 = 0x3f;
+
+/// The primary processor-based VM-execution controls that hv's VMCSs may set (Table 27-6):
+/// interrupt-window exiting (bit 2), HLT exiting (7), MWAIT exiting (10), NMI-window exiting
+/// (22), use I/O bitmaps (25), use MSR bitmaps (28), MONITOR exiting (29), and activate secondary
+/// controls (31).
+pub const PROC_USED: u64 = 0xb240_0484;
+
+/// The primary controls that a processor may force on: the reserved bits 1, 4 to 6, 8, 13, 14,
+/// and 26, which are 1 by default; the exits that hv handles in every VMCS (HLT, MWAIT, MONITOR,
+/// and PAUSE exiting, bit 30); and the bitmaps and secondary controls, which hv always sets. The
+/// window exits aren't: hv turns them on only while an event waits.
+pub const PROC_FORCEABLE: u64 = 0xf600_65f2;
+
+/// The secondary processor-based VM-execution controls that hv's VMCSs set (Table 27-7): enable
+/// EPT (bit 1), enable VPID (5), and unrestricted guest (7). A processor may force only these on.
+pub const PROC2_USED: u64 = 0xa2;
+
+/// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
+/// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
+/// 21).
+pub const EXIT_USED: u64 = 0x3c_0204;
+
+/// The VM-exit controls that a processor may force on: the ones hv sets, and the reserved bits 0,
+/// 1, 3 to 8, 10, 11, 13, 14, 16, and 17, which are 1 by default (A.2). Acknowledge interrupt on
+/// exit (bit 15) isn't: physical interrupts stay pending at the CPU, for the root to take.
+pub const EXIT_FORCEABLE: u64 = 0x3f_6fff;
+
+/// The VM-entry controls that hv's VMCSs may set (Table 27-17): load debug controls (bit 2),
+/// IA-32e mode guest (9), load IA32_PAT (14), and load IA32_EFER (15).
+pub const ENTRY_USED: u64 = 0xc204;
+
+/// The VM-entry controls that a processor may force on: the ones hv always sets, and the reserved
+/// bits 0, 1, 3 to 8, and 12, which are 1 by default (A.2). IA-32e mode guest isn't: hv also enters
+/// guests outside IA-32e mode, such as an AP at its SIPI vector.
+pub const ENTRY_FORCEABLE: u64 = 0xd1ff;
+
 /// The EPT and VPID capabilities that hv uses (A.10): a page-walk length of 4 (bit 6), write-back
 /// paging structures (14), INVEPT (20) with its single-context (25) and all-context (26) types,
 /// and INVVPID (32) with its single-context (41) and all-context (42) types.
@@ -86,6 +134,14 @@ pub enum Missing {
     /// IA32_VMX_BASIC reports VMCS regions that hv can't use: larger than a 4-KByte frame,
     /// limited to 32-bit physical addresses, or not write-back.
     Vmcs,
+    /// A control that hv sets isn't allowed, or the processor forces one on that hv's VMCSs can't
+    /// carry: in the pin-based, the primary or secondary processor-based, the VM-exit, or the
+    /// VM-entry controls.
+    PinControls,
+    ProcControls,
+    SecondaryControls,
+    ExitControls,
+    EntryControls,
     /// An EPT or VPID capability in `EPT_VPID_USED`.
     EptVpid,
     /// VM exits don't save IA32_EFER.LMA in the "IA-32e mode guest" VM-entry control
@@ -109,6 +165,18 @@ impl Caps {
             *vmx == self@,
     {
         &self.vmx
+    }
+
+    /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
+    /// VMCS start with (A.1).
+    pub fn revision(&self) -> (r: u32)
+        ensures
+            r as u64 == self@.basic & 0x7fff_ffff,
+    {
+        proof {
+            proofs::lemma_revision(self.vmx.basic);
+        }
+        (self.vmx.basic & 0x7fff_ffff) as u32
     }
 }
 
@@ -152,6 +220,16 @@ fn vmx_caps(raw: &Raw) -> (vmx: VmxCaps)
     }
 }
 
+/// `spec::controls_ok`.
+fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
+    ensures
+        r == spec::controls_ok(msr, used, forceable),
+{
+    let forced = msr & 0xffff_ffff;
+    let allowed = msr >> 32;
+    used & !allowed == 0 && forced & !allowed == 0 && forced & !forceable == 0
+}
+
 /// Discovers the VMX capabilities of the processor that `raw` was read on, or what it lacks that hv
 /// needs.
 pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
@@ -165,6 +243,21 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     }
     if (vmx.basic >> 32) & 0x1fff > 0x1000 || bit(vmx.basic, 48) || (vmx.basic >> 50) & 0xf != 6 {
         return Err(Missing::Vmcs);
+    }
+    if !controls_ok(vmx.pinbased, PIN_USED, PIN_FORCEABLE) {
+        return Err(Missing::PinControls);
+    }
+    if !controls_ok(vmx.procbased, PROC_USED, PROC_FORCEABLE) {
+        return Err(Missing::ProcControls);
+    }
+    if !controls_ok(vmx.procbased2, PROC2_USED, PROC2_USED) {
+        return Err(Missing::SecondaryControls);
+    }
+    if !controls_ok(vmx.exit, EXIT_USED, EXIT_FORCEABLE) {
+        return Err(Missing::ExitControls);
+    }
+    if !controls_ok(vmx.entry, ENTRY_USED, ENTRY_FORCEABLE) {
+        return Err(Missing::EntryControls);
     }
     if vmx.ept_vpid_cap & EPT_VPID_USED != EPT_VPID_USED {
         return Err(Missing::EptVpid);

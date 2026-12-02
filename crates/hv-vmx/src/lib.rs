@@ -15,3 +15,7 @@
 
 mod bits;
 pub mod caps;
+mod checks;
+#[cfg(test)]
+mod fixtures;
+pub mod vmxon;
