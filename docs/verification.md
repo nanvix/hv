@@ -98,6 +98,25 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
   whose proofs need it.
 
+### hv-abi in verified code
+
+`hv-abi` is plain Rust, so Verus knows none of its items. Verified crates use it through `hv-abi-verus`,
+which re-exports each hv-abi module under the same name, and depend on that crate only:
+
+- **Types:** `hv-abi-verus` gives each hv-abi type a transparent external type specification, in the
+  module's ghost-only `spec.rs`. Verus then sees the type's fields, which must all be public, and assumes
+  nothing else. Verus accepts one specification per type in a build, so no other crate specifies hv-abi
+  types: a second one fails with "duplicate specification".
+- **Constants:** Verus can't evaluate hv-abi's constants, so `hv-abi-verus` defines them again as verified
+  constants with the same names, next to a compile-time assertion that checks each against hv-abi. An
+  associated constant becomes a constant in a module named after its type:
+  `hv_abi_verus::boot::memory_type::CONVENTIONAL` for `MemoryType::CONVENTIONAL`.
+- **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
+  its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
+- **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
+  `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
+
 ## Commands
 
 | Task | Command |
@@ -126,6 +145,13 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
 - **Diagnosis:** `--expand-errors` narrows a failing assertion down; `--time` and `--time-expanded`
   break the verification time down; `--profile` reports quantifier instantiations when a query hits its
   rlimit.
+- **xtask's environment:** `cargo xtask verify` and `cargo xtask lint` take Verus and verusfmt from
+  `HV_VERUS_DIR` and `HV_VERUSFMT_DIR` when they're set, and otherwise from
+  `%LOCALAPPDATA%\hv\tools\<tool>\<version>\`. Verus runs one solver thread per CPU unless it gets
+  `--num-threads`, so concurrent runs on a shared machine oversubscribe it. `cargo xtask verify` passes
+  `--num-threads <n>` from its `--threads <n>`, or else from `HV_VERUS_THREADS`; with neither, as in CI,
+  Verus keeps its default. A different thread count is a different set of Verus options, so the crates
+  that get it are verified again.
 
 ## Build pipeline
 
@@ -161,6 +187,8 @@ only direct `verus <file>` runs use them.
   needs more gets `#[verifier::rlimit(<n>)]` and a comment that says why.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
   `assume`, `admit`, `external_body`, and `assume_specification`.
-- **Stability:** a proof must not depend on luck. Nightly CI re-verifies every crate with other Z3 seeds
-  (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with one solver instance per function
-  (`-V spinoff-all`). A proof that fails any of these is fixed before more code builds on it.
+- **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
+  re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
+  one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
+  passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
+  builds on it.
