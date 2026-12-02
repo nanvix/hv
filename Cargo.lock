@@ -283,6 +283,8 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
+ "hv-hypercall",
  "hv-mm",
  "hv-spec",
  "vstd",

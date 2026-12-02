@@ -1,0 +1,57 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_abi_verus::hypercall::{Status, status as code};
+use hv_spec::hypercall::Call;
+use hv_spec::hypercall::partition::in_setup;
+use hv_spec::state::State;
+use vstd::prelude::*;
+
+use crate::partition::{Error, Reason, TSC_OFFSET};
+
+verus! {
+
+/// The ABI status of failure `e`: the status of the precondition that failed, or a lack of hv
+/// memory.
+pub open spec fn status(e: Error) -> Status {
+    match e {
+        Error::Invalid(Reason::Partition) => code::INVALID_PARTITION_ID,
+        Error::Invalid(Reason::State) => code::INVALID_PARTITION_STATE,
+        Error::Invalid(Reason::Property) => code::UNKNOWN_PROPERTY,
+        Error::Invalid(Reason::Parameter) => code::INVALID_PARAMETER,
+        Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
+        Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
+        Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
+        Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
+    }
+}
+
+/// What `reason` says about `s` when the table refuses partition call `call`.
+pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
+    match call {
+        Call::DeletePartition { partition } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::InUse => s.is_child(partition),
+            _ => false,
+        },
+        Call::GetProperty { partition, prop: _ } => match reason {
+            Reason::Partition => !s.partitions.contains_key(partition),
+            Reason::Property => s.partitions.contains_key(partition),
+            _ => false,
+        },
+        Call::SetProperty { partition, prop, value: _ } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Property => in_setup(s, partition) && prop != TSC_OFFSET as nat,
+            _ => false,
+        },
+        Call::FinalizePartition { partition } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+} // verus!
