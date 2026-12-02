@@ -1,28 +1,40 @@
-//! `cargo xtask verify`: Verus verification, one `cargo verus` run per verified crate
-//! (`[package.metadata.verus] verify = true`).
+//! `cargo xtask verify`: Verus verification, one `cargo verus focus` run per verified crate
+//! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
-use std::env;
+use std::env::{self, consts::EXE_SUFFIX};
+use std::ffi::OsString;
 use std::iter;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-use crate::workspace::Workspace;
-use crate::{process, tools};
+use crate::workspace::{VERIFIED_TARGET, Workspace};
+use crate::{process, tools, trust};
+
+/// The environment variable behind `--threads`'s default, so that runs on a shared machine can
+/// leave CPUs to each other.
+const THREADS_VAR: &str = "HV_VERUS_THREADS";
 
 #[derive(clap::Args)]
 pub struct Args {
     /// Verify only this crate
     #[arg(long = "crate", value_name = "CRATE")]
     krate: Option<String>,
-    /// Verify only this module and its submodules (Verus --verify-module)
+    /// Verify only this module and its submodules
     #[arg(long, value_name = "MODULE", requires = "krate")]
     verify_module: Option<String>,
-    /// Don't verify the crate's dependencies (cargo verus focus)
+    /// Verify only this function of the module (not its submodules)
+    #[arg(long, value_name = "FUNCTION", requires = "verify_module")]
+    verify_function: Option<String>,
+    /// SMT resource limit per query, instead of each crate's `[package.metadata.hv] rlimit`
     #[arg(long)]
-    focus: bool,
-    /// SMT resource limit per query, roughly in seconds (Verus --rlimit; docs/PLAN.md section 6.5)
-    #[arg(long, default_value_t = 60)]
-    rlimit: u32,
+    rlimit: Option<u64>,
+    /// Solver threads per crate (Verus --num-threads), instead of $HV_VERUS_THREADS. Without
+    /// either, Verus uses one per CPU
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    threads: Option<u32>,
+    /// More options for Verus, after `--`: for example `-- -V spinoff-all`
+    #[arg(last = true, value_name = "VERUS_OPTIONS")]
+    verus_options: Vec<String>,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -40,19 +52,82 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         return Ok(());
     }
     let verus = tools::dir(workspace, "verus", Some("verus-x86-win"))?;
+    let z3 = verus.join(format!("z3{EXE_SUFFIX}"));
+    ensure!(
+        z3.is_file(),
+        "z3 isn't in {}: install Verus with tools/setup-windows.ps1, or set HV_VERUS_DIR",
+        verus.display()
+    );
     let path = env::var_os("PATH").unwrap_or_default();
     let path = env::join_paths(iter::once(verus).chain(env::split_paths(&path)))?;
-    let mode = if args.focus { "focus" } else { "verify" };
-    let rlimit = args.rlimit.to_string();
-    let commands = crates.iter().map(|package| {
+    let threads = threads(args.threads, env::var_os(THREADS_VAR))?;
+    let mut commands = Vec::new();
+    for package in crates {
+        // A crate that trusts nothing must keep it that way, unless it uses VerusSync, whose
+        // generated code fails --no-cheating.
+        let no_cheating = !package.verus_sync && trust::findings(workspace, package)?.is_empty();
         let mut cargo = workspace.cargo();
-        cargo.env("PATH", &path);
-        cargo.args(["verus", mode, "--package", &package.name]);
-        cargo.args(["--", "--expand-errors", "--rlimit", &rlimit]);
-        if let Some(module) = &args.verify_module {
-            cargo.args(["--verify-module", module]);
-        }
-        cargo
-    });
-    process::run_all(commands.collect())
+        // Unset, the verus driver sets VERUS_Z3_PATH for its children only, and then cargo
+        // re-verifies everything on every run.
+        cargo.env("PATH", &path).env("VERUS_Z3_PATH", &z3);
+        // focus verifies this crate alone, with these options: it builds the dependencies without
+        // verifying them, and each verified one has its own run, under its own budget.
+        cargo.args(["verus", "focus", "--package", &package.name]);
+        cargo.args(["--check-toolchain", "--target", VERIFIED_TARGET, "--"]);
+        cargo.args(verus_args(args, package.rlimit, threads, no_cheating));
+        commands.push(cargo);
+    }
+    process::run_all(commands)
 }
+
+/// The Verus options of one crate's run, given the crate's budget (`rlimit`) and whether it can
+/// take `--no-cheating`.
+fn verus_args(
+    args: &Args,
+    rlimit: Option<u64>,
+    threads: Option<u32>,
+    no_cheating: bool,
+) -> Vec<String> {
+    let mut verus = vec!["--expand-errors".to_owned()];
+    if let Some(rlimit) = args.rlimit.or(rlimit) {
+        verus.extend(["--rlimit".to_owned(), rlimit.to_string()]);
+    }
+    if let Some(threads) = threads {
+        verus.extend(["--num-threads".to_owned(), threads.to_string()]);
+    }
+    // Verus refuses --no-cheating with partial verification.
+    if let Some(module) = &args.verify_module {
+        let only = match &args.verify_function {
+            Some(function) => vec![
+                "--verify-only-module",
+                module.as_str(),
+                "--verify-function",
+                function.as_str(),
+            ],
+            None => vec!["--verify-module", module.as_str()],
+        };
+        verus.extend(only.into_iter().map(str::to_owned));
+    } else if no_cheating {
+        verus.push("--no-cheating".to_owned());
+    }
+    verus.extend(args.verus_options.iter().cloned());
+    verus
+}
+
+/// Verus's thread count: `flag` (`--threads`), else `var` ($HV_VERUS_THREADS) unless it's empty,
+/// else none, which leaves Verus's default.
+fn threads(flag: Option<u32>, var: Option<OsString>) -> Result<Option<u32>> {
+    match (flag, var) {
+        (Some(threads), _) => Ok(Some(threads)),
+        (None, Some(var)) if !var.is_empty() => {
+            let threads = var.to_str().and_then(|var| var.parse::<u32>().ok());
+            let threads = threads.filter(|&threads| threads > 0);
+            let message = || format!("{THREADS_VAR} must be a positive integer, not {var:?}");
+            threads.map(Some).with_context(message)
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests;
