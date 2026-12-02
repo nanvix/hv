@@ -14,6 +14,7 @@ mod nmi;
 mod percpu;
 mod smp;
 mod stop;
+mod tsc;
 
 use core::panic::PanicInfo;
 use core::{slice, str};
@@ -73,6 +74,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     info!(
         "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
          DMAR of {dmar} bytes"
+    );
+    let Some((tsc_hz, source)) = tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref()) else {
+        stop::fatal(|| error!("no way to calibrate the TSC"));
+    };
+    info!(
+        "TSC: {}.{:03} MHz, from {source:?}",
+        tsc_hz / 1_000_000,
+        tsc_hz / 1_000 % 1_000
     );
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
