@@ -14,20 +14,28 @@
 pub mod bytes;
 pub mod dmar;
 pub mod entries;
+pub mod fadt;
+pub mod gas;
+pub mod hpet;
+pub mod madt;
+pub mod mcfg;
 pub mod records;
+pub mod root_view;
 pub mod rsdp;
 pub mod rsdt;
 pub mod sdt;
 pub mod sleep;
+pub mod srat;
 #[cfg(test)]
 mod testing;
+mod write;
 pub mod xsdt;
 
 use vstd::prelude::*;
 
 verus! {
 
-/// Why a table or structure was rejected.
+/// Why a table or structure was rejected, or why hv couldn't build the root's copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The bytes end before the structure does.
@@ -40,6 +48,12 @@ pub enum Error {
     Checksum,
     /// An entry's length is out of range, or the entries don't exactly cover their part of the table.
     Entry,
+    /// An address that a table holds lies outside the firmware's ACPI memory.
+    Address,
+    /// A table that hv needs isn't listed.
+    Missing,
+    /// The memory for the root's copies is too small to hold them.
+    Space,
 }
 
 } // verus!
