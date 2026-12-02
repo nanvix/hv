@@ -6,7 +6,7 @@ use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
 use hv_spec::hypercall::vp::max_vps;
-use hv_spec::hypercall::{Call, Rep};
+use hv_spec::hypercall::{Call, Rep, StatsScope};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
 use hv_spec::state::State;
 use vstd::prelude::*;
@@ -81,6 +81,17 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Partition => !s.is_child(v.partition),
             Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
             _ => false,
+        },
+        Call::Stats { scope } => match scope {
+            StatsScope::Hv => false,
+            StatsScope::Partition { partition } => reason == Reason::Partition && !s.is_child(
+                partition,
+            ),
+            StatsScope::Vp { vp: v } => match reason {
+                Reason::Partition => !s.is_child(v.partition),
+                Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
+                _ => false,
+            },
         },
         _ => false,
     }
