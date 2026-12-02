@@ -54,11 +54,12 @@ flowchart TB
 
 - hv runs at L1 and reads the VMX capabilities that Hyper-V exposes, not QEMU's. The root and the children both run
   at L2. WHPX supports nested virtualization on the development host.
-- The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host (`docs/nested-probe.md`).
-  Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and `intel-iommu` DMA remapping. It has no
-  VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that run a partition), and no APICv, VMCS
-  shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR exiting. So hv's fallbacks are mandatory
-  there: parked APs with the x2APIC ICR intercept, no preemption timer, and no APICv.
+- The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host
+  ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
+  `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
+  run a partition), and no APICv, VMCS shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR
+  exiting. So hv's fallbacks are mandatory there: parked APs with the x2APIC ICR intercept, no preemption timer, and
+  no APICv.
 - An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
   and xtask keeps its timeouts.
 - Nested VMX needs QEMU 11.2. QEMU 11.1.0 can't boot OVMF while CPUID shows VMX, and runs only with
