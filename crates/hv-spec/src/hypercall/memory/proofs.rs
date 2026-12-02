@@ -121,4 +121,42 @@ pub proof fn lemma_unmap(s: State, p: PartitionId, g: Gfn)
     }
 }
 
+pub proof fn lemma_protect(s: State, p: PartitionId, g: Gfn, perms: Perms)
+    requires
+        inv(s),
+        unmap_valid(s, p, g),
+        perms.wf(),
+    ensures
+        inv(protect(s, p, g, perms)),
+{
+    let t = protect(s, p, g, perms);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    assert(t.cpus.dom() =~= s.cpus.dom());
+    assert forall|f: Frame| #[trigger]
+        t.frames.contains_key(f) && t.frames[f] is Shared implies t.cpu_reaches(
+        t.frames[f]->child,
+        f,
+    ) by {
+        let child = s.frames[f]->child;
+        let k = choose|k: Gfn| #[trigger]
+            s.aspace(child).contains_key(k) && s.aspace(child)[k].frame == f;
+        assert(t.aspace(child).contains_key(k) && t.aspace(child)[k].frame == f);
+    }
+    assert(t.domains.dom() =~= s.domains.dom());
+    assert forall|v: VpRef, e: Event|
+        t.has_vp(v) && #[trigger] t.vp(v).events.contains(e) implies t.permitted_source(
+        v,
+        e.source,
+    ) by {
+        assert(s.vp(v).events.contains(e));
+        if let IrqSource::Device { device } = e.source {
+            assert(t.domains[t.devices[device]].owner == s.domains[s.devices[device]].owner);
+        }
+    }
+    assert forall|c: CpuId, q: PartitionId|
+        t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
+        assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
+    }
+}
+
 } // verus!
