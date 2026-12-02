@@ -33,6 +33,10 @@ flowchart LR
 - **Container builds:** `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build only inside the
   pinned container, locally and in CI alike. Sources are mounted read-only, build trees stay in named Docker
   volumes, and only the outputs cross over to Windows, because bind mounts from NTFS are slow.
+- **Image builds:** the Image Customizer runs in a privileged container of its own, because it attaches loop
+  devices, and it sees only the build cache. Steps in the build container stage its inputs (the digest-checked
+  base image, the image definitions, and the local RPM repository), then check its outputs and extract the root's
+  kernel, initramfs, and command line for the hv boot medium.
 - **Pins:** every external version is pinned in one place.
 
 ## Nesting levels
@@ -119,6 +123,7 @@ flowchart LR
             VER["verify: Verus"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
+        STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
     subgraph LOCAL["Development host"]
         SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
@@ -126,6 +131,7 @@ flowchart LR
     PR --> PRW
     CHG --> LA
     NIGHT --> LA
+    NIGHT --> STAB
     SC -. "results reported<br/>in the PR body" .-> PR
 ```
 
@@ -133,10 +139,11 @@ flowchart LR
   requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each runs one
   `cargo xtask` command, so CI and the development host share their entry points.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
-- `main` is protected: it requires resolved review conversations and the `lint`, `build`, and `test` checks, and
-  `verify`, `boot-smoke`, and `trust-report` become required once their jobs are on `main`.
+- `main` is protected: it requires resolved review conversations and every check of the PR workflow.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
+- Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
+  instance per function, so that a proof that passes by luck shows up.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
   on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How

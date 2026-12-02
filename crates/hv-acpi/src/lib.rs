@@ -19,6 +19,7 @@ pub mod records;
 pub mod rsdp;
 pub mod rsdt;
 pub mod sdt;
+pub mod sleep;
 #[cfg(test)]
 mod testing;
 pub mod xsdt;
