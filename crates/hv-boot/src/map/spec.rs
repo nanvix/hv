@@ -57,22 +57,24 @@ impl Descriptor {
         &&& self.pages > 0
         &&& self.end() <= limit
     }
+
+    /// The descriptors share no frame.
+    pub open spec fn disjoint(self, other: Descriptor) -> bool {
+        self.end() <= other.first() || other.end() <= self.first()
+    }
 }
 
 /// Whether `map` is a valid memory map of `size`-byte descriptors in `version`'s layout: every
-/// descriptor fits below the frame `limit`, and the descriptors are sorted by address and
-/// disjoint.
+/// descriptor fits below the frame `limit`, and no two descriptors overlap.
 pub open spec fn valid(map: Seq<u8>, size: nat, version: u32, limit: nat) -> bool {
     &&& version == memory_descriptor::VERSION
     &&& shaped(map, size)
     &&& forall|i: int| 0 <= i < count(map, size) ==> #[trigger] descriptor(map, size, i).fits(limit)
     &&& forall|i: int, j: int|
         #![trigger descriptor(map, size, i), descriptor(map, size, j)]
-        0 <= i < j < count(map, size) ==> descriptor(map, size, i).end() <= descriptor(
-            map,
-            size,
-            j,
-        ).first()
+        0 <= i < j < count(map, size) ==> descriptor(map, size, i).disjoint(
+            descriptor(map, size, j),
+        )
 }
 
 /// The kind of memory that a descriptor of `memory_type` describes: Linux's EFI stub classes
