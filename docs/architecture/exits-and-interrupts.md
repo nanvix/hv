@@ -187,8 +187,9 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 - **A fetch that stops early isn't a fault.** If the child couldn't fetch a byte (a not-present or reserved-bit entry,
   denied rights, the segment limit, or memory that its EPT doesn't map readably), hv reports the bytes before it,
   possibly none, and injects nothing. The exit message carries the byte count, and the VMM fetches more itself if it
-  needs them. The hardware fetched the whole instruction before the exit, so unless another VP or the VMM changed the
-  mappings since, the bytes that hv reports hold the whole instruction.
+  needs them. The bytes are a best-effort copy of the instruction that exited: hv walks the child's current paging
+  structures, while the hardware may have fetched through cached translations, and another VP or a device can change
+  the code or the paging structures after the exit.
 - **The walker only reads.** A hardware walk sets accessed and dirty flags, but hv's walks serve the VMM and the
   debugger, and the flags don't change any translation, so the walker sets none.
 - **Stage A first** reuses OpenVMM's APIC emulation and gets children running early. Stage B then moves timers,
