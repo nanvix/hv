@@ -93,7 +93,8 @@ each rep covers a 2 MiB page instead of a 4 KiB one ([memory](memory.md#child-ra
 - Only the root partition may call hv, and hv checks the caller on every call.
 - Within the root, only the kernel may: a VMCALL from root user mode (CPL 3) gets #UD, so every hypercall goes
   through `hvdrv`.
-- `/dev/hv` is root-only, and each open file manages only the partitions it created.
+- `/dev/hv` is root-only, and each open file manages only the partitions it created. Root frames never come from
+  user space: `hvdrv` names them itself ([root-side software](root-software.md#the-devhv-interface)).
 - A child's VMCALL is forwarded to its VMM; OpenVMM's `hv1` emulator handles Hyper-V-style hypercalls.
 
 ## Calls and their guarantees
