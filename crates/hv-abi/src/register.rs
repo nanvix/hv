@@ -82,6 +82,10 @@ impl RegisterName {
     pub const IDTR: Self = Self(0x0007_0000);
     pub const GDTR: Self = Self(0x0007_0001);
 
+    /// The VP's TSC, as the child reads it: the host's TSC plus the partition's `TSC_OFFSET`.
+    /// Writing it sets that offset, which every VP of the partition shares, as in Hyper-V, so
+    /// that this VP's TSC reads as the value written; the VMM reads the new offset with
+    /// `GET_PARTITION_PROPERTY`.
     pub const TSC: Self = Self(0x0008_0000);
     pub const EFER: Self = Self(0x0008_0001);
     pub const KERNEL_GS_BASE: Self = Self(0x0008_0002);
