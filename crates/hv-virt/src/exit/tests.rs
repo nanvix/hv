@@ -24,11 +24,24 @@ const MMIO: Exit = Exit::NestedFault {
 };
 
 fn child(exit: Exit) -> Disposition {
-    route(exit, false, false)
+    route(exit, false, false, false)
 }
 
 fn root(exit: Exit) -> Disposition {
-    route(exit, true, false)
+    route(exit, true, false, false)
+}
+
+#[test]
+fn a_window_that_the_vmm_asked_for_goes_to_the_vmm() {
+    for exit in [Exit::InterruptWindow, Exit::NmiWindow] {
+        assert_eq!(route(exit, false, false, true), Disposition::ToRoot);
+        assert_eq!(child(exit), Disposition::Deliver);
+        assert_eq!(route(exit, true, false, true), Disposition::Deliver);
+    }
+    assert_eq!(
+        route(Exit::TimerExpired, false, false, true),
+        Disposition::Deliver
+    );
 }
 
 #[test]
@@ -48,7 +61,7 @@ fn msr_exits_follow_the_policy() {
         write: true,
     };
     assert_eq!(child(msr), Disposition::ToRoot);
-    assert_eq!(route(msr, false, true), Disposition::Handle);
+    assert_eq!(route(msr, false, true, false), Disposition::Handle);
     assert_eq!(root(msr), Disposition::Handle);
 }
 
