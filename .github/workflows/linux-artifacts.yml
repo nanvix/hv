@@ -1,6 +1,6 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
-# and 7.3): when their inputs change, and nightly. Draft pull requests skip the job until they're
-# marked ready for review.
+# and 7.3): when their inputs change, and nightly. The same image tests hv-abi with the kernel's
+# Rust. Draft pull requests skip the job until they're marked ready for review.
 name: Linux artifacts
 
 on:
@@ -10,6 +10,7 @@ on:
       - docker/**
       - packaging/**
       - images/**
+      - crates/hv-abi/**
       - tools/versions.toml
       - .github/workflows/linux-artifacts.yml
   schedule:
@@ -48,6 +49,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its first parent, the base branch, for the diff below.
+          fetch-depth: 2
       - uses: $/.github/actions/setup-rust
 
       # xtask maps tools/versions.toml to the build arguments (docker/README.md), and prints the tag.
@@ -66,6 +69,20 @@ jobs:
           docker run --rm "$TAG" bash -c \
             'rpm -qa | sort && rustc --version && bindgen --version && rustup toolchain list' \
             > target/images/build-image-packages.txt
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
+      # hvdrv builds hv-abi's modules into the kernel with the kernel's rustc, in edition 2021 and with
+      # warnings as errors (docs/r4l-notes.md), so hv-abi's tests build that way too. In the
+      # repository, rustup would select rust-toolchain.toml's toolchain; RUSTUP_TOOLCHAIN=system
+      # selects the kernel's.
+      - name: Test hv-abi with the kernel's Rust
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src -e RUSTUP_TOOLCHAIN=system "$TAG" bash -c \
+            'rustc --version &&
+              rustc --edition 2021 --crate-name hv_abi --test -Dwarnings crates/hv-abi/src/lib.rs \
+                -o /tmp/hv-abi-tests &&
+              /tmp/hv-abi-tests'
         env:
           TAG: ${{ steps.image.outputs.tag }}
 
@@ -91,13 +108,34 @@ jobs:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
           key: ${{ steps.key.outputs.key }}
 
+      # An hv-abi change runs this job for the test above. If the cache has no kernel-hv, a pull request
+      # that changes no other path that this workflow watches skips the RPMs, rather than spend an hour
+      # rebuilding kernel-hv, which hv-abi doesn't change.
+      - name: Decide whether to build the RPMs
+        id: scope
+        run: |
+          rpms=true
+          # on.pull_request.paths without crates/hv-abi/**. git diff --quiet exits with 0 only when none
+          # of them changed; when it can't diff, it fails, and the RPMs get built.
+          others=(docker packaging images tools/versions.toml .github/workflows/linux-artifacts.yml)
+          if [[ $EVENT == pull_request && $HIT != true ]] &&
+            git diff --quiet HEAD^1 HEAD -- "${others[@]}"; then
+            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi here, so it skips the RPMs."
+            rpms=false
+          fi
+          echo "rpms=$rpms" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+
       - name: Build the RPMs
+        if: steps.scope.outputs.rpms == 'true'
         run: cargo xtask rpms
         env:
           HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
 
       - name: Save kernel-hv
-        if: steps.restore.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.rpms == 'true' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
