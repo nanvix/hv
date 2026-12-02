@@ -208,9 +208,16 @@ impl VpCalls for Hv {
         regs: VmcallRegs,
         _input: &Page,
         _output: &mut Page,
-    ) -> (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>) {
+    ) -> (
+        Status,
+        usize,
+        Ghost<State>,
+        Ghost<Output>,
+        Ghost<State>,
+        Ghost<State>,
+    ) {
         self.call(C(regs.rcx as u16));
-        (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre)
+        (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
     }
 }
 
