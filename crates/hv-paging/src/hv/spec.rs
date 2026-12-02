@@ -5,10 +5,13 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::paging::{Translation, WalkResult};
+
 use super::*;
 use crate::table::Leaf;
 use crate::table::spec::{low, translates};
 use crate::x64::Attrs;
+use crate::x64::spec::rights;
 
 verus! {
 
@@ -60,9 +63,22 @@ pub open spec fn sorted(r: Range, next: Range) -> bool {
     r.phys + size(r.pages) <= next.phys
 }
 
+/// Whether segment `w`, if it's writable, leaves the frames of segment `s` alone, if `s` is
+/// executable: no executable frame has a writable alias.
+pub open spec fn no_writable_alias(s: Segment, w: Segment) -> bool {
+    s.access is ReadExecute && w.access is ReadWrite ==> apart(s.phys, s.pages, w.phys, w.pages)
+}
+
+/// Whether the direct map's range `r`, which is writable, leaves the frames of segment `s`
+/// alone, if `s` is executable.
+pub open spec fn no_direct_alias(s: Segment, r: Range) -> bool {
+    s.access is ReadExecute ==> apart(s.phys, s.pages, r.phys, r.pages)
+}
+
 /// Whether hv's tables can map a layout with `segments` and the direct map's ranges `direct` on a
-/// processor with `caps`: every segment and range can be mapped, no two segments overlap, and the
-/// ranges are sorted and disjoint.
+/// processor with `caps`: every segment and range can be mapped, no two segments overlap, the
+/// ranges are sorted and disjoint, and no frame that an executable segment maps is writable
+/// through another segment or the direct map, so W^X holds across aliases too.
 pub open spec fn valid(segments: Seq<Segment>, direct: Seq<Range>, caps: Caps) -> bool {
     &&& caps_ok(caps)
     &&& forall|i: int|
@@ -75,8 +91,17 @@ pub open spec fn valid(segments: Seq<Segment>, direct: Seq<Range>, caps: Caps) -
             segments[j].virt,
             segments[j].pages,
         )
+    &&& forall|i: int, j: int|
+        #![trigger segments[i], segments[j]]
+        0 <= i < segments.len() && 0 <= j < segments.len() ==> no_writable_alias(
+            segments[i],
+            segments[j],
+        )
     &&& forall|k: int| 0 <= k < direct.len() ==> range_ok(#[trigger] direct[k], max_phys(caps))
     &&& forall|k: int| 0 < k < direct.len() ==> sorted(direct[k - 1], #[trigger] direct[k])
+    &&& forall|i: int, k: int|
+        #![trigger segments[i], direct[k]]
+        0 <= i < segments.len() && 0 <= k < direct.len() ==> no_direct_alias(segments[i], direct[k])
 }
 
 /// The attributes of hv's entries for pages with `access` and `cache`, global if `global`:
@@ -160,6 +185,52 @@ pub open spec fn maps(
 /// Whether the walked bits of `x` fall in those of the `pages` pages from `virt`.
 pub open spec fn in_low(virt: u64, pages: u64, x: u64) -> bool {
     low(virt) <= low(x) < low(virt) + size(pages)
+}
+
+/// Whether hardware's translation `tr` of `va` reaches physical address `pa` with the rights, the
+/// PAT entry, and the global flag of hv's entries with `attrs`.
+pub open spec fn hw_translates(tr: Translation, va: u64, pa: int, attrs: Attrs) -> bool {
+    &&& tr.page + tr.size.offset(va) == pa
+    &&& tr.rights == rights(attrs)
+    &&& tr.pat_index == attrs.pat as u64
+    &&& tr.global == attrs.global
+}
+
+/// Whether `result`, what hardware's walk of hv's tables finds at the canonical address `va`, is
+/// what the layout with `segments` and the direct map's ranges `direct` says: a translation onto
+/// the frame of the segment or range that `va` lies in, with the attributes of hv's entries for
+/// it, or no translation if it lies in none.
+pub open spec fn hw_maps(
+    result: WalkResult,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    va: u64,
+) -> bool {
+    match result {
+        WalkResult::Translated(tr) => {
+            ||| exists|i: int|
+                #![trigger segments[i]]
+                0 <= i < segments.len() && in_segment(segments[i], va) && hw_translates(
+                    tr,
+                    va,
+                    segments[i].phys + (va - segments[i].virt),
+                    segment_attrs(segments[i]),
+                )
+            ||| exists|k: int|
+                #![trigger direct[k]]
+                0 <= k < direct.len() && in_range(direct[k], va) && hw_translates(
+                    tr,
+                    va,
+                    va - DIRECT_BASE,
+                    range_attrs(direct[k]),
+                )
+        },
+        WalkResult::NotPresent => {
+            &&& forall|i: int| 0 <= i < segments.len() ==> !in_segment(#[trigger] segments[i], va)
+            &&& forall|k: int| 0 <= k < direct.len() ==> !in_range(#[trigger] direct[k], va)
+        },
+        _ => false,
+    }
 }
 
 /// Whether the walked bits of `x` fall in those of one of the first `i` segments, or of the
