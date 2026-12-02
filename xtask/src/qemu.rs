@@ -181,7 +181,7 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
 fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
-    let images = build::build(workspace, release)?;
+    let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
     for (path, source) in &scenario.esp.files {

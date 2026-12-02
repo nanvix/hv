@@ -19,6 +19,9 @@ pub struct Scenario {
     pub debug_exit: u8,
     pub smp: Option<u32>,
     pub memory_mib: Option<u32>,
+    /// Cargo features to build hv with, such as a test hook.
+    #[serde(default)]
+    pub hv_features: Vec<String>,
     #[serde(default)]
     pub qemu_args: Vec<String>,
     #[serde(default)]
