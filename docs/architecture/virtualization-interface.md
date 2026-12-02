@@ -58,6 +58,8 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
 - **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
   VP in the guest. Otherwise the VP waits in hv.
+- **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
+  backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
@@ -65,8 +67,11 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
 ## Control blocks and processors
 
 A control block holds one VP's registers, activity, event blocking, pending injection, windows, intercepts, guest
-timer, and translation tags. hv reads and writes it only through typed accessors. A processor loads, clears, and
-enters blocks on its CPU.
+timer, and translation tags, plus two controls that the partition's policy sets: an **intercept filter** (which MSR
+accesses and which ports exit; VMX's MSR and I/O bitmaps), which blocks share, and **CR0/CR4 ownership** (the bits
+hv owns and what the guest reads for them). An access that the filter intercepts never runs natively, and an MSR
+outside the filter's ranges always exits. hv reads and writes a block only through typed accessors. A processor
+loads, clears, and enters blocks on its CPU.
 
 ```mermaid
 stateDiagram-v2
@@ -112,7 +117,8 @@ delivery that the exit interrupted. hv routes it by partition:
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls) |
-| Interrupt and NMI windows, the guest timer | inject what waits | inject what waits |
+| Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
+| Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
 | Native INIT | dropped | dropped |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
 | Malformed nested tables | platform reset | platform reset |
@@ -134,6 +140,12 @@ flowchart LR
 Each entry injects at most one event: first a delivery that the last exit interrupted, then a pending NMI, then the
 pending interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an
 interrupt or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+
+Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
+or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's
+interrupts and NMIs belong to its VMM, which injects only what the VP can take now and otherwise asks for a window
+([exits and interrupts](exits-and-interrupts.md)). Such a window returns to the VMM with an interruption-deliverable
+message, since only the VMM knows the event.
 
 ## Nested paging and invalidation
 
