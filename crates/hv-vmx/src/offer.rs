@@ -41,6 +41,7 @@ impl Caps {
             pause: bit(v.procbased, 30),
             wbinvd: bit(v.procbased2, 6),
             rdpmc: bit(v.procbased, 11),
+            cr8: bit(v.procbased, 19) || bit(v.procbased, 20),
             exceptions: 0,
         };
         let available = Intercepts {
@@ -52,6 +53,7 @@ impl Caps {
             pause: bit(v.procbased, 62),
             wbinvd: bit(v.procbased, 63) && bit(v.procbased2, 38),
             rdpmc: bit(v.procbased, 43),
+            cr8: bit(v.procbased, 51) && bit(v.procbased, 52),
             exceptions: 0xffff_ffff,
         };
         virt::Caps {
@@ -91,6 +93,7 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         pause: x.pause || y.pause,
         wbinvd: x.wbinvd || y.wbinvd,
         rdpmc: x.rdpmc || y.rdpmc,
+        cr8: x.cr8 || y.cr8,
         exceptions: x.exceptions | y.exceptions,
     };
     let (x, y) = (&a.available, &b.available);
@@ -103,6 +106,7 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         pause: x.pause && y.pause,
         wbinvd: x.wbinvd && y.wbinvd,
         rdpmc: x.rdpmc && y.rdpmc,
+        cr8: x.cr8 && y.cr8,
         exceptions: x.exceptions & y.exceptions,
     };
     let timer = matches!(a.time_bound, TimeBound::GuestTimer)
