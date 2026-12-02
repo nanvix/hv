@@ -59,13 +59,17 @@ pub fn read_cr3() -> u64
     value
 }
 
-/// Writes `value` to CR3, which switches to the paging structures that it locates and invalidates
-/// the TLB entries that aren't global (SDM Vol. 3A §5.10.4.1).
+/// Writes `value` to CR3, which switches to the paging structures that it locates. Which TLB
+/// entries the write invalidates depends on CR4.PCIDE (SDM Vol. 3A §5.10.4.1): with PCIDE = 0,
+/// those of PCID 0 that aren't global; with PCIDE = 1, those of the PCID in bits 11:0 that aren't
+/// global, unless bit 63 is set, in which case none.
 ///
 /// # Safety
 ///
 /// The paging structures stay in place while CR3 locates them, and they map the code, stack, and
-/// data that run and are used afterwards at the addresses that the code expects.
+/// data that run and are used afterwards at the addresses that the code expects. Any translation
+/// that the write leaves in the TLB still holds for the code that runs afterwards, or the caller
+/// invalidates it.
 #[verifier::external_body]
 pub unsafe fn write_cr3(value: u64)
     opens_invariants none
