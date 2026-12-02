@@ -12,6 +12,7 @@
 #![no_std]
 #![no_main]
 
+mod acpi;
 mod boot;
 mod cases;
 mod catch;
@@ -20,6 +21,7 @@ mod console;
 mod exit;
 mod harness;
 mod idt;
+mod time;
 mod x86;
 
 use core::panic::PanicInfo;
@@ -43,10 +45,12 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
         exit::exit(false)
     });
     println!(
-        "payloads: booted through {}, env {}",
-        boot.protocol, options.env
+        "payloads: booted through {} at {:#x}, env {}",
+        boot.protocol,
+        boot::image_base(),
+        options.env
     );
-    let passed = harness::run(options.env, cases::ALL);
+    let passed = harness::run(options.env, &boot, cases::ALL);
     println!("payloads: {}", if passed { "passed" } else { "failed" });
     exit::exit(passed)
 }

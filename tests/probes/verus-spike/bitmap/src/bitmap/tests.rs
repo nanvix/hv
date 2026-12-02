@@ -8,6 +8,7 @@ fn new_bitmap_has_every_frame_free() {
     for frames in [0, 1, 63, 64, 65, 200] {
         let bitmap = FrameBitmap::new(frames);
         assert_eq!(bitmap.frames(), frames);
+        assert_eq!(bitmap.free_count(), frames);
         assert!((0..frames).all(|frame| !bitmap.is_allocated(frame)));
     }
 }
@@ -20,6 +21,7 @@ fn alloc_hands_out_each_frame_once() {
         assert!(bitmap.is_allocated(frame));
     }
     assert_eq!(bitmap.alloc(), None);
+    assert_eq!(bitmap.free_count(), 0);
 }
 
 #[test]
@@ -28,6 +30,7 @@ fn free_returns_the_frame_to_the_pool() {
     while bitmap.alloc().is_some() {}
     bitmap.free(77);
     assert!(!bitmap.is_allocated(77));
+    assert_eq!(bitmap.free_count(), 1);
     assert_eq!(bitmap.alloc(), Some(77));
     assert_eq!(bitmap.alloc(), None);
 }

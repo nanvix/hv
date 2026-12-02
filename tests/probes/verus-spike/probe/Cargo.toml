@@ -1,0 +1,29 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Its own workspace: the probe builds only for the bare-metal targets, so it stays out of the hv
+# workspace's host builds and checks.
+[workspace]
+
+[package]
+name = "verus-spike-probe"
+description = "Verus toolchain spike: runs the verified bitmap allocator under QEMU (throwaway)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "verus-spike-probe"
+test = false
+bench = false
+
+[dependencies]
+verus-spike-bitmap = { path = "../bitmap" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
