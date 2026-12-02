@@ -1,11 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The layouts that hv's tables can map.
+//! The layouts that hv's tables can map, and what the tables map.
 
 use vstd::prelude::*;
 
 use super::*;
+use crate::table::Leaf;
+use crate::table::spec::{low, translates};
+use crate::x64::Attrs;
 
 verus! {
 
@@ -74,6 +77,134 @@ pub open spec fn valid(segments: Seq<Segment>, direct: Seq<Range>, caps: Caps) -
         )
     &&& forall|k: int| 0 <= k < direct.len() ==> range_ok(#[trigger] direct[k], max_phys(caps))
     &&& forall|k: int| 0 < k < direct.len() ==> sorted(direct[k - 1], #[trigger] direct[k])
+}
+
+/// The attributes of hv's entries for pages with `access` and `cache`, global if `global`:
+/// supervisor-only, writable only if `access` says so, and executable only if it says so.
+pub open spec fn attrs(access: Access, cache: Cache, global: bool) -> Attrs {
+    Attrs {
+        writable: access is ReadWrite,
+        user: false,
+        no_execute: !(access is ReadExecute),
+        global,
+        pat: if cache is WriteBack {
+            0
+        } else {
+            3
+        },
+    }
+}
+
+/// The attributes of hv's entries for the pages of `s`.
+pub open spec fn segment_attrs(s: Segment) -> Attrs {
+    attrs(s.access, s.cache, s.global)
+}
+
+/// The attributes of hv's entries for the direct map's pages of `r`: read-write, not global.
+pub open spec fn range_attrs(r: Range) -> Attrs {
+    attrs(Access::ReadWrite, r.cache, false)
+}
+
+/// Where the direct map has the frames of `r`.
+pub open spec fn window(r: Range) -> u64 {
+    (DIRECT_BASE + r.phys) as u64
+}
+
+/// Whether `va` is canonical with 4-level paging: bits 63:47 are all equal.
+pub open spec fn canonical(va: u64) -> bool {
+    va < 0x8000_0000_0000 || va >= 0xffff_8000_0000_0000
+}
+
+/// Whether `va` is one of the addresses of `s`.
+pub open spec fn in_segment(s: Segment, va: u64) -> bool {
+    s.virt <= va < s.virt + size(s.pages)
+}
+
+/// Whether `va` is where the direct map has a frame of `r`.
+pub open spec fn in_range(r: Range, va: u64) -> bool {
+    window(r) <= va < window(r) + size(r.pages)
+}
+
+/// Whether `view`, a view of hv's tables, maps what the layout with `segments` and the direct
+/// map's ranges `direct` says, by address: each segment's pages onto its frames, the direct map's
+/// pages onto the frames of its ranges, each with the attributes of hv's entries for them, and
+/// no other canonical address.
+pub open spec fn maps(
+    view: spec_fn(u64) -> Option<Leaf<Attrs>>,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+) -> bool {
+    &&& forall|i: int, va: u64|
+        #![trigger segments[i], view(va)]
+        0 <= i < segments.len() && in_segment(segments[i], va) ==> translates(
+            view(va),
+            va,
+            segments[i].phys + (va - segments[i].virt),
+            segment_attrs(segments[i]),
+        )
+    &&& forall|k: int, va: u64|
+        #![trigger direct[k], view(va)]
+        0 <= k < direct.len() && in_range(direct[k], va) ==> translates(
+            view(va),
+            va,
+            va - DIRECT_BASE,
+            range_attrs(direct[k]),
+        )
+    &&& forall|va: u64|
+        #![trigger view(va)]
+        canonical(va) && (forall|i: int|
+            0 <= i < segments.len() ==> !in_segment(#[trigger] segments[i], va)) && (forall|k: int|
+            0 <= k < direct.len() ==> !in_range(#[trigger] direct[k], va)) ==> view(va) is None
+}
+
+/// Whether the walked bits of `x` fall in those of the `pages` pages from `virt`.
+pub open spec fn in_low(virt: u64, pages: u64, x: u64) -> bool {
+    low(virt) <= low(x) < low(virt) + size(pages)
+}
+
+/// Whether the walked bits of `x` fall in those of one of the first `i` segments, or of the
+/// direct map's pages of one of the first `k` ranges.
+pub open spec fn covered(
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    i: int,
+    k: int,
+    x: u64,
+) -> bool {
+    ||| exists|a: int|
+        #![trigger segments[a]]
+        0 <= a < i && in_low(segments[a].virt, segments[a].pages, x)
+    ||| exists|c: int|
+        #![trigger direct[c]]
+        0 <= c < k && in_low(window(direct[c]), direct[c].pages, x)
+}
+
+/// `maps` for the first `i` segments and the first `k` ranges, in terms of the walked bits of
+/// addresses: what `build` keeps as it maps them one after the other.
+pub open spec fn mapped(
+    view: spec_fn(u64) -> Option<Leaf<Attrs>>,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    i: int,
+    k: int,
+) -> bool {
+    &&& forall|a: int, x: u64|
+        #![trigger segments[a], view(x)]
+        0 <= a < i && in_low(segments[a].virt, segments[a].pages, x) ==> translates(
+            view(x),
+            x,
+            segments[a].phys + (low(x) - low(segments[a].virt)),
+            segment_attrs(segments[a]),
+        )
+    &&& forall|c: int, x: u64|
+        #![trigger direct[c], view(x)]
+        0 <= c < k && in_low(window(direct[c]), direct[c].pages, x) ==> translates(
+            view(x),
+            x,
+            direct[c].phys + (low(x) - low(window(direct[c]))),
+            range_attrs(direct[c]),
+        )
+    &&& forall|x: u64| #![trigger view(x)] !covered(segments, direct, i, k, x) ==> view(x) is None
 }
 
 /// An address is 4 KiB aligned when its low 12 bits are clear.
