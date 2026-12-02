@@ -32,9 +32,9 @@
 //!   executes the same `VMCALL` again.
 //!
 //! A simple call returns its status with zero reps completed. A malformed control word fails with
-//! [`Status::INVALID_HYPERCALL_INPUT`]: a reserved bit set, a fast flag that doesn't match the
-//! call, a rep field set in a simple call, a rep start index above the rep count, or a rep count
-//! above the call's limit.
+//! [`Status::INVALID_HYPERCALL_INPUT`], as in the TLFS: a reserved bit set, a fast flag that
+//! doesn't match the call, a rep field set in a simple call, a rep call whose rep count isn't above
+//! its rep start index (so a rep count of zero, too), or a rep count above the call's limit.
 
 /// The size of an input or output page.
 pub const PAGE_SIZE: usize = 4096;
@@ -71,13 +71,26 @@ impl Control {
         Self(code.0 as u64 | Self::FAST)
     }
 
-    /// A rep call of `count` reps from rep 0, or `None` if `count` is above [`Self::MAX_REPS`].
+    /// A rep call of `count` reps from rep 0, or `None` if `count` is zero or above
+    /// [`Self::MAX_REPS`].
     pub const fn rep(code: CallCode, count: u16) -> Option<Self> {
-        if count > Self::MAX_REPS {
+        if count == 0 || count > Self::MAX_REPS {
             return None;
         }
         Some(Self(
             code.0 as u64 | (count as u64) << Self::REP_COUNT_SHIFT,
+        ))
+    }
+
+    /// This rep call from rep `start` on, as hvdrv continues a call from its first rep that didn't
+    /// complete, or `None` if `start` isn't below the rep count.
+    pub const fn with_rep_start(self, start: u16) -> Option<Self> {
+        if start >= self.rep_count() {
+            return None;
+        }
+        let field = (Self::MAX_REPS as u64) << Self::REP_START_SHIFT;
+        Some(Self(
+            self.0 & !field | (start as u64) << Self::REP_START_SHIFT,
         ))
     }
 
