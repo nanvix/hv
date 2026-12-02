@@ -126,9 +126,11 @@ sequenceDiagram
 
 Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths:
 - x2APIC and xAPIC modes, using the APIC-access page and APIC-write exits, with a verified MOV decoder as fallback;
-- TSC-deadline timers on the VMX preemption timer;
+- TSC-deadline timers on the VMX preemption timer where the CPU offers it, and on another path under nested VMX,
+  which doesn't;
 - IPIs, including INIT and SIPI; priorities, the TPR, and EOIs;
-- APICv and posted interrupts when the CPU has them;
+- APICv and posted interrupts when the CPU has them; nested VMX offers neither, so the verified fallback carries
+  stage B there;
 - wake-ups to the root through a virtual **hv-ctl** PCI device with MSI-X, which hv presents to the root by
   trapping configuration-space accesses; `hvdrv` handles halts with a kernel timer plus a wake-up.
 
@@ -159,10 +161,11 @@ in stage B, the vLAPIC delivers IPIs only within a partition.
 
 ## Open points
 
-- The exit-message formats, and how the VMM hands back instruction completions (`openvmm-backend-spike`,
-  `hv-abi-v0`).
+- The exit-message layout, TLFS-style or native, which is still open with the owner, and how the VMM hands back
+  instruction completions (`openvmm-backend-spike`, `hv-abi-v0`).
 - Whether the VMM ever sees interrupt-window or NMI-window exits (`openvmm-backend-spike`).
 - What hv reports when the instruction fetch itself faults (`guest-pt-walker`, `hv-abi-v0`).
+- Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 
 Related: [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md),
