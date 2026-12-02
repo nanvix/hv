@@ -31,9 +31,10 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 ## Discovery
 
 CPUID leaves from `4000_0000h` describe hv. Only the root sees them, even though its hypervisor bit (CPUID.1:ECX
-bit 31) stays hidden. A child's hypervisor leaves, `4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them
-from the child's CPUID table, such as with the HV#1 leaves of OpenVMM's emulator. The leaves ignore the subleaf, and
-registers or leaves not listed read as zero.
+bit 31) stays hidden, so hvdrv probes `4000_0000h` directly and checks the signature. A child's hypervisor leaves,
+`4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them from the child's CPUID table, such as with the HV#1
+leaves of OpenVMM's emulator. For the root, the leaves ignore the subleaf, and registers or leaves not listed read as
+zero.
 
 | Leaf | Contents |
 |---|---|
@@ -108,9 +109,11 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
-that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
-retrying, until deletions free metadata.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` can't succeed by depositing more, so
+hvdrv fails the request (with `ENOMEM`) instead of retrying. Either hv's pool is at the capacity that hv fixed at
+boot, which deletions free again, or removing the page from the root's mappings needs a page-table split for which
+hv's boot-time memory has no table left. Nothing frees that, since split tables stay, so hv sizes its boot-time
+memory for the splits that it allows.
 
 ## Calls
 
@@ -195,8 +198,9 @@ The MSR policy is the partition's: hv handles the MSRs in it and forwards the ot
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
-position counts the bytes logged before it: `LogRead` returns bytes from the position, or from the oldest kept byte
-if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call. `Stats`
+position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
+kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
+until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).
