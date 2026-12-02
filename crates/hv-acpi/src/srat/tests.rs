@@ -5,9 +5,15 @@ use super::*;
 use crate::testing::table;
 
 fn srat(entries: &[&[u8]]) -> Vec<u8> {
+    srat_revision(3, entries)
+}
+
+fn srat_revision(revision: u8, entries: &[&[u8]]) -> Vec<u8> {
     let mut body = vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    entries.iter().for_each(|e| body.extend_from_slice(e));
-    table(b"SRAT", 3, &body)
+    for e in entries {
+        body.extend_from_slice(e);
+    }
+    table(b"SRAT", revision, &body)
 }
 
 #[test]
@@ -51,6 +57,32 @@ fn decodes_each_structure_type() {
                 clock_domain: 0,
             },
             SratEntry::Other { kind: 5 },
+        ]
+    );
+}
+
+#[test]
+fn reads_8_bit_domains_from_a_revision_1_table() {
+    // The bytes that hold bits 31:8 in later revisions are reserved in revision 1.
+    let lapic = [0, 16, 0x34, 2, 1, 0, 0, 0, 0, 0x12, 0, 0, 5, 0, 0, 0];
+    let memory = [&[1, 40, 1, 0xff, 0, 0, 0, 0][..], &[0; 32]].concat();
+    let bytes = srat_revision(1, &[&lapic, &memory]);
+    assert_eq!(
+        Srat::parse(&bytes).unwrap().entries().collect::<Vec<_>>(),
+        [
+            SratEntry::LocalApicAffinity {
+                proximity_domain: 0x34,
+                apic_id: 2,
+                flags: ENABLED,
+                sapic_eid: 0,
+                clock_domain: 5,
+            },
+            SratEntry::MemoryAffinity {
+                proximity_domain: 1,
+                base: 0,
+                length: 0,
+                flags: 0,
+            },
         ]
     );
 }
