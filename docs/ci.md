@@ -39,6 +39,12 @@ share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools
 `cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
 `main` and the nightly stability runs check everything.
 
+A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
+since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each
+job's first step after the checkout finds that out from the same diff, before any setup, and the job then reports
+success within seconds, so the required checks still appear. Nothing in `lint` applies to documentation today.
+`trust-report` always runs, because it reads `docs/TRUSTED.md`.
+
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
 group would drop the runs of merges that land close together.
