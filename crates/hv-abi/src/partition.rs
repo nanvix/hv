@@ -52,7 +52,9 @@ pub struct Property(pub u32);
 
 impl Property {
     /// The TSC offset: the child's TSC reads as the host's plus this value, modulo 2^64. The
-    /// default is 0. The root's is always 0, and only a child's can be written.
+    /// default is 0. The root's is always 0, and only a child's can be written: with
+    /// `SET_PARTITION_PROPERTY` in setup, or at any time by writing any of its VPs' `TSC`
+    /// register, which sets the one offset that all its VPs share, as in Hyper-V.
     pub const TSC_OFFSET: Self = Self(0x0001);
 }
 
