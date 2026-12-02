@@ -7,7 +7,16 @@
 //! fills it while the child is in setup.
 
 use super::*;
+#[cfg(verus_only)]
+use crate::ports::spec::cpuid_of;
+use crate::ports::vps::CpuidEntry;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{cpuid_allowed, set_cpuid};
+#[cfg(verus_only)]
+use hv_spec::state::CpuidKey;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +60,131 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             let (leaf, subleaf) = queries[k];
             results[k] = self.vps.supported_cpuid(leaf, subleaf);
             k += 1;
+        }
+    }
+
+    /// SetVpCpuid: merges `entries`, whose keys are distinct, into the CPUID table of VP `index` of
+    /// child `p`, which is in setup; an entry replaces the table's for its key. hv must accept each
+    /// entry: any results in the hypervisor leaves, which the VMM emulates, and elsewhere only
+    /// features that hv can virtualize. The table is in pool frames, so the call may fail with
+    /// InsufficientMemory, and the root then deposits more and calls again.
+    pub fn set_vp_cpuid(
+        &mut self,
+        p: u64,
+        index: u32,
+        entries: &[CpuidEntry],
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
+            forall|a: int, b: int|
+                #![trigger entries@[a], entries@[b]]
+                0 <= a < b < entries@.len() ==> entries@[a]@.0 != entries@[b]@.0,
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let table = cpuid_of(entries@);
+                let call = Call::SetVpCpuid { vp: v, entries: table };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& pool_moves(set_cpuid(pre@, v, table), r.1@)
+                    },
+                    Err(Error::InsufficientMemory) => valid(pre@, call) && r.1@ == pre@,
+                    Err(Error::Invalid(reason)) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match reason {
+                            Reason::Partition => !pre@.is_child(p as nat),
+                            Reason::State => pre@.is_child(p as nat)
+                                && pre@.partitions[p as nat].phase is Finalized,
+                            Reason::VpIndex => in_setup(pre@, p as nat) && !pre@.has_vp(v),
+                            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
+                                table.contains_key(key) && !cpuid_allowed(key, table[key])
+                                    && key.leaf != 0xd,
+                            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
+                                table.contains_key(key) && !cpuid_allowed(key, table[key])
+                                    && key.leaf == 0xd,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost table = cpuid_of(entries@);
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(i as u16, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+        }
+        let mut k: usize = 0;
+        while k < entries.len()
+            invariant
+                k <= entries@.len(),
+                self.refines(pre@),
+                v == (VpRef { partition: p as nat, index: index as nat }),
+                table == cpuid_of(entries@),
+                forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                    cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
+                forall|a: int, b: int|
+                    #![trigger entries@[a], entries@[b]]
+                    0 <= a < b < entries@.len() ==> entries@[a]@.0 != entries@[b]@.0,
+                forall|j: int|
+                    #![trigger entries@[j]]
+                    0 <= j < k ==> V::cpuid_allowed(entries@[j]@.0, entries@[j]@.1),
+            decreases entries@.len() - k,
+        {
+            let entry = entries[k];
+            if !self.vps.allowed(entry) {
+                proof {
+                    proofs::lemma_cpuid_of_entry(entries@, k as int);
+                    let key = entries@[k as int]@.0;
+                    assert(entry == entries@[k as int]);
+                    proofs::lemma_cpuid_refused(pre@, v, table, key);
+                }
+                if entry.leaf == 0xd {
+                    return (Err(Error::Invalid(Reason::CpuidXsave)), pre);
+                }
+                return (Err(Error::Invalid(Reason::Cpuid)), pre);
+            }
+            k += 1;
+        }
+        proof {
+            assert forall|key: CpuidKey| #[trigger] table.contains_key(key) implies cpuid_allowed(
+                key,
+                table[key],
+            ) by {
+                let j = proofs::lemma_cpuid_of_key(entries@, key);
+            }
+        }
+        let ghost before = *self;
+        match self.vps.set_cpuid(&mut self.frames, i as u16, index, entries) {
+            Ok(()) => {
+                proof {
+                    proofs::lemma_cpuid(before, *self, pre@, v, table);
+                }
+                (Ok(()), Ghost(State { frames: self.frames@, ..set_cpuid(pre@, v, table) }))
+            },
+            Err(_) => {
+                proof {
+                    super::proofs::lemma_kept(before, *self, pre@);
+                }
+                (Err(Error::InsufficientMemory), pre)
+            },
         }
     }
 }

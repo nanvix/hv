@@ -82,6 +82,10 @@ pub enum Reason {
     VpState,
     /// A register can't hold the value that the call gives it.
     RegisterValue,
+    /// A CPUID entry sets a feature that hv can't virtualize.
+    Cpuid,
+    /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
+    CpuidXsave,
 }
 
 /// Why a call failed.
