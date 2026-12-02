@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! Steps outside hv's hypercall and exit handlers: guest execution, TLB and IOTLB caching,
-//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes and the
-//! use of its pool. Also the relations that T7 allows after a hypercall step: pool moves, and
-//! the caches settling while the other CPUs run.
+//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes,
+//! invalidations, and the use of its pool. Also the relations that T7 allows after a hypercall
+//! step: pool moves, and the caches settling while the other CPUs run.
 use vstd::prelude::*;
 
 use crate::invariant::inv_tlbs;
@@ -114,6 +114,14 @@ pub open spec fn pool_release(pre: State, post: State, f: Frame) -> bool {
     &&& pre.frames.contains_key(f)
     &&& pre.frames[f] is HvPool
     &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: None }), ..pre }
+}
+
+/// hv gives partition `p` its next generation and has the CPUs running it flush, as after it
+/// retypes the root's identity EPT on the root's MTRR writes. Nothing else changes, so the
+/// invalidation is superfluous but harmless when no translation changed.
+pub open spec fn invalidate(pre: State, post: State, p: PartitionId) -> bool {
+    &&& pre.partitions.contains_key(p)
+    &&& post == pre.shrunk(p, pre.aspace(p))
 }
 
 /// `post` is `pre` once hv has taken pool frames for metadata and returned some, as its handlers

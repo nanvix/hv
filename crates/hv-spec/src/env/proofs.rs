@@ -176,6 +176,26 @@ pub proof fn lemma_pool_release(pre: State, post: State, f: Frame)
     lemma_pool_update(pre, post.frames);
 }
 
+/// Invalidating a partition preserves the invariant: its translations stay, the CPUs that run it
+/// flush to its new generation, and the others are behind it.
+pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
+    requires
+        inv(pre),
+        invalidate(pre, post, p),
+    ensures
+        inv(post),
+{
+    assert(post.partitions.dom() =~= pre.partitions.dom());
+    assert(post.cpus.dom() =~= pre.cpus.dom());
+    lemma_shared_kept(pre, post);
+    crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    assert forall|c: CpuId, q: PartitionId|
+        post.cpus.contains_key(c) implies #[trigger] post.cpus[c].flushed_gen(q)
+        <= post.last_gen by {
+        assert(pre.cpus[c].flushed_gen(q) <= pre.last_gen);
+    }
+}
+
 /// Pool moves preserve the invariant.
 pub proof fn lemma_pool_moves_inv(pre: State, post: State)
     requires
