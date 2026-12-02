@@ -215,15 +215,18 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
  "hv-mm",
  "hv-paging",
  "hv-partition",
  "hv-smp",
+ "hv-spec",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
+ "vstd",
 ]
 
 [[package]]

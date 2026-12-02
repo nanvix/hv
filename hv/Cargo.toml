@@ -14,15 +14,18 @@ hv-acpi = { path = "../crates/hv-acpi" }
 hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-ept = { path = "../crates/hv-ept" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 hv-smp = { path = "../crates/hv-smp" }
+hv-spec = { path = "../crates/hv-spec" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }
+vstd = { workspace = true }
 
 [[bin]]
 name = "hv"

@@ -14,6 +14,11 @@ mod frames;
 mod gdt;
 #[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
 mod hooks;
+#[allow(
+    dead_code,
+    reason = "the hypercall hookup, next on world-switch/integration, uses it"
+)]
+mod hypercall;
 mod idt;
 mod log;
 mod memory;

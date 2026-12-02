@@ -56,7 +56,7 @@ use crate::{apic, sipi, stop, vmx};
 const VPID: u64 = 1;
 
 /// The exceptions that hv raises in the root.
-const UD: Injection = Injection::Exception {
+pub(crate) const UD: Injection = Injection::Exception {
     vector: 6,
     error_code: None,
 };
