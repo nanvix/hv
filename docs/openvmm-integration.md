@@ -324,6 +324,10 @@ the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) us
 | `MapGpaPages` | partition, start GPA, access (read, write, execute), the large-page flag, and one root page frame per rep: without the flag, the frame that the rep's 4 KiB GPA maps to; with it, the first of 512 contiguous frames, 2 MiB-aligned, that the rep's 2 MiB GPA range maps to | none | `PartitionMemoryMap::map_range` |
 | `UnmapGpaPages` | partition, start GPA, the large-page flag, and the rep count: without the flag, each rep unmaps one 4 KiB page; with it, each rep clears one aligned 2 MiB range, however it was mapped, and skips it if nothing is mapped there | none | `PartitionMemoryMap::unmap_range` |
 
+With the large-page flag, both calls count reps in 2 MiB pages, and the start GPA (and, for a
+map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails with
+`INVALID_PARAMETER` (#471).
+
 - `map_range` passes a VMM virtual range. hvdrv pins it (`pin_user_pages` with `FOLL_LONGTERM`)
   and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
   that overlaps an existing one fails. Where the pinned memory is 2 MiB contiguous and the GPA
@@ -524,7 +528,7 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   Monitor-page writes reach the emulator as memory intercepts on a read-only page.
 - Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
   the host TSC plus a per-partition offset. In hv-abi, that offset is the partition's `TSC_OFFSET`
-  property, which the VMM may set with `SetPartitionProperty` during setup and reads with
+  property, which the VMM may set with `SetPartitionProperty` during setup and read with
   `GetPartitionProperty`; the `Tsc` state element is the guest TSC's value (the TLFS TSC
   register), not the offset. Writing any VP's TSC register also sets the partition's offset, at
   any time, as in Hyper-V (owner decision, 2026-12-02): all VPs share it, so `virt_hv` reads the
@@ -561,10 +565,11 @@ ROM and the monitor page are mapped read-only.
 - When the memory intercept says that its GPA is the GVA's translation (`gva_gpa_valid`, §8), the
   GVA and GPA seed the emulator's translation cache, so most emulations don't walk at all.
 - `TranslateGva` stays in ABI v0 for the debugger and as a differential-testing oracle for hv's
-  verified walker (`guest-pt-walker`). In v0 it only reads (owner decision, 2026-12-02): the TLFS
-  flag that would set the accessed and dirty bits isn't one of its checks (§6), and a call that
-  sets it fails with `INVALID_PARAMETER`. So it can't replace the user-mode walk, which sets
-  those bits as the emulated access would, but it shows where the two disagree.
+  verified walker (`guest-pt-walker`). In v0 it only reads (owner decision, 2026-12-02): bit 4 of
+  its TLFS control flags (`set_page_table_bits` in `hvdef`'s `TranslateGvaControlFlagsX64`), which
+  would set the accessed and dirty bits, is reserved, so it isn't one of the checks in §6, and a
+  call with it set fails with `INVALID_PARAMETER`. So it can't replace the user-mode walk, which
+  sets those bits as the emulated access would, but it shows where the two disagree.
 
 **APIC state transfer.**
 - Stage A: the VMM owns the APIC. `AccessVpState::apic` and `set_apic` save and restore the
