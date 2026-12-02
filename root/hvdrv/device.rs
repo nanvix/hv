@@ -10,12 +10,24 @@ use kernel::{
     fs::File,
     ioctl::_IOC_SIZE,
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
+    new_mutex,
     prelude::*,
+    sync::{Arc, Mutex},
+    transmute::AsBytes,
     types::Opaque,
-    uaccess::{UserSlice, UserSliceWriter},
+    uaccess::{UserSlice, UserSliceReader, UserSliceWriter},
 };
 
-use crate::{discovery::Hv, uapi};
+use crate::{
+    discovery::Hv,
+    hv_abi::{
+        hypercall::{CallCode, Status},
+        partition::{CreatePartitionInput, CreatePartitionOutput},
+    },
+    hypercall::{self, Pages},
+    partition::Partition,
+    uapi,
+};
 
 /// `/dev/hv`, and what its files share.
 #[pin_data(PinnedDrop)]
@@ -72,16 +84,19 @@ impl PinnedDrop for Device {
     }
 }
 
-/// An open `/dev/hv`.
+/// An open `/dev/hv`, and the partitions that it created.
+#[pin_data]
 pub(crate) struct HvFile {
     device: &'static Device,
+    #[pin]
+    partitions: Mutex<KVec<Arc<Partition>>>,
 }
 
 #[vtable]
 impl MiscDevice for HvFile {
-    type Ptr = KBox<Self>;
+    type Ptr = Pin<KBox<Self>>;
 
-    fn open(_file: &File, misc: &MiscDeviceRegistration<Self>) -> Result<KBox<Self>> {
+    fn open(_file: &File, misc: &MiscDeviceRegistration<Self>) -> Result<Pin<KBox<Self>>> {
         // SAFETY: `capable` only reads the current task's credentials.
         if !unsafe { bindings::capable(bindings::CAP_SYS_ADMIN as c_int) } {
             return Err(EPERM);
@@ -91,20 +106,30 @@ impl MiscDevice for HvFile {
         // kernel crate's registration is a transparent wrapper of it. The file holds a reference
         // to the module, which drops its `Device` only when it's unloaded, after every file closes.
         let device = unsafe { &*container_of!(misc, Device, misc) };
-        Ok(KBox::new(Self { device }, GFP_KERNEL)?)
+        KBox::try_pin_init(
+            try_pin_init!(Self {
+                device,
+                partitions <- new_mutex!(KVec::new()),
+            }),
+            GFP_KERNEL,
+        )
     }
 
-    fn ioctl(me: &Self, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+    fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
         let user = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
         match cmd {
             uapi::GET_INFO => me.info(user.writer()),
+            uapi::CREATE_PARTITION => me.create_partition(user),
+            uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
+            uapi::FINALIZE_PARTITION => me.finalize_partition(user),
             _ => Err(ENOTTY),
-        }
+        }?;
+        Ok(0)
     }
 }
 
 impl HvFile {
-    fn info(&self, mut writer: UserSliceWriter) -> Result<isize> {
+    fn info(&self, mut writer: UserSliceWriter) -> Result {
         let hv = &self.device.hv;
         writer.write(&uapi::Info {
             version: uapi::VERSION,
@@ -114,7 +139,72 @@ impl HvFile {
             gpa_width: hv.gpa_width,
             reserved: 0,
             tsc_frequency: hv.tsc_frequency,
-        })?;
-        Ok(0)
+        })
+    }
+
+    fn create_partition(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::CreatePartition = reader.read()?;
+        if arg.flags != 0 || arg.reserved != [0; 3] {
+            return Err(EINVAL);
+        }
+        let pages = Pages::new()?;
+        pages.write(0, &CreatePartitionInput { flags: 0 })?;
+        let status = pages.simple(CallCode::CREATE_PARTITION);
+        arg.partition = 0;
+        arg.status = status.0;
+        if status != Status::SUCCESS {
+            return reply(writer, &arg, status);
+        }
+        let output: CreatePartitionOutput = pages.read(0)?;
+        // From here on, dropping the partition deletes it again.
+        let partition = Arc::new(
+            Partition {
+                id: output.partition,
+            },
+            GFP_KERNEL,
+        )?;
+        arg.partition = partition.id.0;
+        reply(writer, &arg, status)?;
+        Ok(self.partitions.lock().push(partition, GFP_KERNEL)?)
+    }
+
+    fn delete_partition(&self, mut reader: UserSliceReader) -> Result {
+        let id: u64 = reader.read()?;
+        let mut partitions = self.partitions.lock();
+        let index = partitions.iter().position(|p| p.id.0 == id).ok_or(ENOENT)?;
+        // The partition is out of the file's reach, and its teardown runs once the last call that
+        // uses it returns: maybe this one, when it drops its reference.
+        drop(partitions.remove(index)?);
+        Ok(())
+    }
+
+    fn finalize_partition(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::Partition = reader.read()?;
+        if arg.reserved != [0; 3] {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
+        arg.status = status.0;
+        reply(writer, &arg, status)
+    }
+
+    /// One of the file's partitions, which the caller holds until its call returns.
+    fn partition(&self, id: u64) -> Result<Arc<Partition>> {
+        let partitions = self.partitions.lock();
+        let partition = partitions.iter().find(|p| p.id.0 == id).ok_or(ENOENT)?;
+        Ok(partition.clone())
+    }
+}
+
+/// Writes an ioctl's argument back, with the `status` of the hypercall that it made, and fails as
+/// that status does.
+fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, status: Status) -> Result {
+    writer.write(arg)?;
+    match status {
+        Status::SUCCESS => Ok(()),
+        status => Err(hypercall::errno(status)),
     }
 }

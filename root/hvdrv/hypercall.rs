@@ -1,0 +1,99 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Hypercalls (docs/abi.md, "Calling convention"): the pages that hvdrv lends hv for a call's input
+//! and output, and the errnos that the calls' statuses map to (docs/hvdrv.md, "Errors").
+
+use core::mem::MaybeUninit;
+
+use kernel::{
+    bindings,
+    page::Page,
+    prelude::*,
+    transmute::{AsBytes, FromBytes},
+};
+
+use crate::{
+    cpu, helpers,
+    hv_abi::hypercall::{CallCode, CallResult, Control, Status},
+};
+
+/// A call's input and output pages: root RAM that only the call uses.
+pub(crate) struct Pages {
+    input: Page,
+    output: Page,
+}
+
+impl Pages {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self {
+            input: Page::alloc_page(GFP_KERNEL | __GFP_ZERO)?,
+            output: Page::alloc_page(GFP_KERNEL | __GFP_ZERO)?,
+        })
+    }
+
+    /// Writes `value` at byte `offset` of the input page.
+    pub(crate) fn write<T: AsBytes>(&self, offset: usize, value: &T) -> Result {
+        let bytes = value.as_bytes();
+        // SAFETY: `bytes` is valid for reads of its length, and nothing else uses the input page.
+        unsafe { self.input.write_raw(bytes.as_ptr(), offset, bytes.len()) }
+    }
+
+    /// Reads a `T` at byte `offset` of the output page.
+    pub(crate) fn read<T: FromBytes>(&self, offset: usize) -> Result<T> {
+        let mut value = MaybeUninit::<T>::uninit();
+        // SAFETY: `value` is valid for writes of a `T`, and nothing else uses the output page.
+        unsafe {
+            self.output
+                .read_raw(value.as_mut_ptr().cast(), offset, size_of::<T>())?
+        };
+        // SAFETY: `read_raw` wrote every byte of `value`, and any bytes are a valid `T`.
+        Ok(unsafe { value.assume_init() })
+    }
+
+    /// Makes the simple call `code`, whose input is in the input page.
+    pub(crate) fn simple(&self, code: CallCode) -> Status {
+        // SAFETY: `self` owns both pages, which are root RAM, and nothing else uses them.
+        let (result, ..) =
+            unsafe { cpu::hypercall(Control::simple(code).0, gpa(&self.input), gpa(&self.output)) };
+        CallResult(result).status()
+    }
+}
+
+/// Makes the fast call `code` with `rdx` and `r8`, and returns its status and its output in RDX.
+pub(crate) fn fast(code: CallCode, rdx: u64, r8: u64) -> (Status, u64) {
+    // SAFETY: A fast call names no pages.
+    let (result, rdx, _) = unsafe { cpu::hypercall(Control::fast(code).0, rdx, r8) };
+    (CallResult(result).status(), rdx)
+}
+
+/// The errno that a failed call's `status` maps to (docs/hvdrv.md, "Errors").
+pub(crate) fn errno(status: Status) -> Error {
+    match status {
+        Status::INVALID_PARAMETER
+        | Status::UNKNOWN_PROPERTY
+        | Status::PROPERTY_VALUE_OUT_OF_RANGE
+        | Status::INVALID_VP_INDEX
+        | Status::INVALID_REGISTER_VALUE
+        | Status::UNKNOWN_REGISTER_NAME
+        | Status::CPUID_FEATURE_VALIDATION_ERROR
+        | Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR => EINVAL,
+        Status::INVALID_PARTITION_ID => ENOENT,
+        Status::OBJECT_IN_USE => EEXIST,
+        Status::INVALID_PARTITION_STATE | Status::INVALID_VP_STATE => EBUSY,
+        Status::INSUFFICIENT_MEMORY | Status::NO_RESOURCES => ENOMEM,
+        Status::ACCESS_DENIED => EACCES,
+        Status::INSUFFICIENT_BUFFER => ENOSPC,
+        Status::FEATURE_UNAVAILABLE | Status::INVALID_HYPERCALL_CODE => {
+            Error::from_errno(-(bindings::EOPNOTSUPP as c_int))
+        }
+        _ => EIO,
+    }
+}
+
+/// A page's guest-physical address, which is its physical address for the root.
+fn gpa(page: &Page) -> u64 {
+    // SAFETY: `page` is a valid page.
+    let pfn = unsafe { helpers::hvdrv_page_to_pfn(page.as_ptr()) };
+    (pfn as u64) << bindings::PAGE_SHIFT
+}

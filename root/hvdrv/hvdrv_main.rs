@@ -8,7 +8,6 @@
 use kernel::{
     ioctl::{_IOR, _IOW, _IOWR},
     prelude::*,
-    transmute::AsBytes,
 };
 
 // hvdrv builds hv-abi with the kernel's rustc (docs/PLAN.md §4.8): its crate root becomes a module,
@@ -25,8 +24,13 @@ mod uapi;
 // "Testing").
 #[cfg_attr(hvdrv_fake, path = "tests/fake_hv.rs")]
 mod cpu;
+
+mod bytes;
 mod device;
 mod discovery;
+mod helpers;
+mod hypercall;
+mod partition;
 
 module! {
     type: HvDrv,
@@ -72,7 +76,3 @@ const _: () = {
     assert!(uapi::SET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x0a));
     assert!(uapi::HVCALL == _IOWR::<uapi::Hvcall>(ty, 0x0b));
 };
-
-// SAFETY: `Info` is `repr(C)`, with only integer fields and no padding (its size is checked), so
-// every byte of a value is initialized.
-unsafe impl AsBytes for uapi::Info {}

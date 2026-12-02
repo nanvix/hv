@@ -24,7 +24,18 @@ unsafe extern "C" {
 }
 
 const EPERM: i32 = 1;
+const ENOENT: i32 = 2;
+const ENOMEM: i32 = 12;
+const EBUSY: i32 = 16;
+const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
+
+/// hv's `INVALID_PARTITION_STATE` and `INSUFFICIENT_MEMORY` statuses.
+const INVALID_PARTITION_STATE: u16 = 0x0007;
+const INSUFFICIENT_MEMORY: u16 = 0x000b;
+
+/// The most partitions that the fake hv holds.
+const FAKE_PARTITIONS: usize = 8;
 
 /// What `GET_INFO` reports for the fake hv.
 const FAKE_INFO: uapi::Info = uapi::Info {
@@ -43,8 +54,15 @@ type Outcome = Result<(), String>;
 /// A case's name, and its test.
 type Case = (&'static str, fn(&File) -> Outcome);
 
-/// The cases, in the order they run.
-const CASES: [Case; 2] = [("info", info), ("unknown-ioctls", unknown_ioctls)];
+/// The cases, in the order they run. Each leaves no partition behind.
+const CASES: [Case; 6] = [
+    ("info", info),
+    ("unknown-ioctls", unknown_ioctls),
+    ("partitions", partitions),
+    ("partition-arguments", partition_arguments),
+    ("partition-ownership", partition_ownership),
+    ("partition-teardown", partition_teardown),
+];
 
 fn open() -> io::Result<File> {
     OpenOptions::new().read(true).write(true).open(uapi::DEVICE)
@@ -87,6 +105,100 @@ fn unknown_ioctls(file: &File) -> Outcome {
         ENOTTY,
         "GET_INFO with 8 bytes",
     )
+}
+
+/// Creates a partition, and returns its ID.
+fn create(file: &File) -> Result<u64, String> {
+    let mut arg = uapi::CreatePartition::default();
+    call(file, uapi::CREATE_PARTITION, &mut arg).map_err(|e| format!("CREATE_PARTITION: {e}"))?;
+    if arg.partition == 0 || arg.status != 0 {
+        return Err(format!("CREATE_PARTITION: {arg:?}"));
+    }
+    Ok(arg.partition)
+}
+
+fn delete(file: &File, partition: u64) -> io::Result<()> {
+    call(file, uapi::DELETE_PARTITION, &mut { partition })
+}
+
+/// Finalizes a partition, and returns the result and the hypercall's status.
+fn finalize(file: &File, partition: u64) -> (io::Result<()>, u16) {
+    let mut arg = uapi::Partition {
+        partition,
+        ..Default::default()
+    };
+    (call(file, uapi::FINALIZE_PARTITION, &mut arg), arg.status)
+}
+
+fn partitions(file: &File) -> Outcome {
+    let id = create(file)?;
+    finalize(file, id)
+        .0
+        .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;
+    let (again, status) = finalize(file, id);
+    fails(again, EBUSY, "finalizing twice")?;
+    if status != INVALID_PARTITION_STATE {
+        return Err(format!("finalizing twice: status {status:#x}"));
+    }
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
+    fails(
+        finalize(file, id).0,
+        ENOENT,
+        "finalizing a deleted partition",
+    )?;
+    fails(delete(file, id), ENOENT, "deleting twice")
+}
+
+fn partition_arguments(file: &File) -> Outcome {
+    let mut flags = uapi::CreatePartition {
+        flags: 1,
+        ..Default::default()
+    };
+    fails(
+        call(file, uapi::CREATE_PARTITION, &mut flags),
+        EINVAL,
+        "flags",
+    )?;
+    let mut reserved = uapi::CreatePartition {
+        reserved: [0, 1, 0],
+        ..Default::default()
+    };
+    let result = call(file, uapi::CREATE_PARTITION, &mut reserved);
+    fails(result, EINVAL, "a reserved field")?;
+    let id = create(file)?;
+    let mut reserved = uapi::Partition {
+        partition: id,
+        reserved: [1, 0, 0],
+        ..Default::default()
+    };
+    let result = call(file, uapi::FINALIZE_PARTITION, &mut reserved);
+    fails(result, EINVAL, "finalizing with a reserved field")?;
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+fn partition_ownership(file: &File) -> Outcome {
+    let id = create(file)?;
+    let other = open().map_err(|e| format!("open: {e}"))?;
+    fails(finalize(&other, id).0, ENOENT, "another file's finalize")?;
+    fails(delete(&other, id), ENOENT, "another file's delete")?;
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+/// Closing a file deletes its partitions: the fake hv's capacity is free again.
+fn partition_teardown(_: &File) -> Outcome {
+    for round in 0..2 {
+        let file = open().map_err(|e| format!("open: {e}"))?;
+        for _ in 0..FAKE_PARTITIONS {
+            create(&file).map_err(|e| format!("round {round}: {e}"))?;
+        }
+        let mut arg = uapi::CreatePartition::default();
+        let result = call(&file, uapi::CREATE_PARTITION, &mut arg);
+        fails(result, ENOMEM, "a partition beyond the fake hv's capacity")?;
+        if arg.status != INSUFFICIENT_MEMORY {
+            return Err(format!("beyond the capacity: status {:#x}", arg.status));
+        }
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
