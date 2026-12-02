@@ -35,7 +35,11 @@ pub const IO_BITMAP_B: u32 = 0x2002;
 
 pub const MSR_BITMAP: u32 = 0x2004;
 
+pub const TSC_OFFSET: u32 = 0x2010;
+
 pub const EPT_POINTER: u32 = 0x201a;
+
+pub const XSS_EXIT_BITMAP: u32 = 0x202c;
 
 pub const TSC_MULTIPLIER: u32 = 0x2032;
 
