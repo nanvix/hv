@@ -1,0 +1,248 @@
+# OpenVMM integration
+
+How OpenVMM runs child partitions on hv through a new `virt_hv` backend, and what that requires
+from hv. These are the findings of `openvmm-backend-spike` (PLAN §9.4) and the input to
+`hv-abi-v0`. Requirements are stated at the semantic level; `hv-abi-v0` fixes the encodings in
+`docs/abi.md`.
+
+OpenVMM paths below are relative to the OpenVMM tree at the pinned upstream commit (§1).
+
+## 1. The fork
+
+| Item | Value |
+|---|---|
+| Fork | [`nanvix/openvmm`](https://github.com/nanvix/openvmm) (public), branch `hv/main` |
+| Upstream base | `microsoft/openvmm` `main` at `0f1f0f08d3010e83a1e102f59b67dc032dde3088` (2026-12-01) |
+| Submodule | `third_party/openvmm` in hv, pinned to a commit on `hv/main` |
+| Pins | `[openvmm]` in `tools/versions.toml`: the submodule commit and the upstream base |
+
+`hv/main` starts at the upstream commit, not at `nanvix/openvmm`'s `main`. That `main` has diverged
+from upstream (319 commits ahead and 339 behind; merge base from 2026-10-16) and carries
+Nanvix's microVM, snapshot, and time-ABI work, which changes the `virt` traits that `virt_hv`
+implements. hv needs none of it, and an upstream base keeps `hv/main` equal to "upstream plus hv's
+commits", which is what a future upstreaming proposal needs.
+
+**Working in the fork:**
+- hv's work happens on `hv/<topic>` branches, through pull requests against `hv/main` that the
+  owner reviews and merges with merge commits. Nothing in hv's work touches `nanvix/openvmm`'s
+  `main` or other branches.
+- hv's code stays in new crates (`vm/libhv` while it's a stub, then hv's `root/libhv`;
+  `vmm_core/virt_hv`) plus small registration hunks in `openvmm/hypervisor_resources`,
+  `openvmm/openvmm_hypervisors`, `openvmm/openvmm_resources`, and `openvmm/openvmm`'s features.
+  This keeps upstream syncs free of conflicts.
+- New Rust files carry the Nanvix copyright header (`Copyright(c) The Maintainers of Nanvix.` and
+  `Licensed under the MIT License.`), which OpenVMM's `xtask fmt` license check leaves alone. New
+  `Cargo.toml` files carry Microsoft's header, because that check requires it in every manifest
+  (owner decision, 2026-12-01).
+- Upstream's pull-request workflows run only for `main` and `release/*`, so pull requests against
+  `hv/main` don't start OpenVMM's CI. hv's CI builds the submodule (the fork is public, so the
+  checkout needs no token).
+
+**Syncing with upstream:**
+- Never rewrite `hv/main`: hv commits reference its commits through the submodule, so a rewrite
+  would orphan old pins. Syncs are merges.
+- A sync is a pull request from `hv/sync-<date>` that merges an upstream commit into `hv/main`,
+  fixes `virt_hv` for any `virt` trait changes, and builds OpenVMM in hv's build image. The
+  matching hv pull request bumps the submodule and both `[openvmm]` pins.
+- Sync monthly, and also when hv needs an upstream fix. Each sync also adopts upstream's Rust
+  toolchain (§3).
+
+## 2. How OpenVMM drives a backend
+
+A backend implements the `virt` traits (`vmm_core/virt/src/generic.rs`,
+`vmm_core/virt/src/x86/`). OpenVMM selects it through a probe and a resource resolver, and its
+worker then drives the traits in this order:
+
+| Step | Trait (method) | What `virt_hv` does | hv mechanism |
+|---|---|---|---|
+| 1 | `Hypervisor::new_partition` | Rejects isolation and VTL2; reads the CPUID that hv supports; creates the partition | `GetSupportedCpuid`, `CreatePartition` |
+| 2 | `ProtoPartition::build` | Merges hv's CPUID, the VMM's overrides, and the topology leaves; derives `PartitionCapabilities`; pushes each VP's CPUID; creates the VPs and their run pages; finalizes | `SetVpCpuid`, `CreateVp`, `FinalizePartition` |
+| 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
+| 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
+| 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
+| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC | a signal to the VP's thread |
+| 7 | `AccessVpState`, `AccessVmState` | Save, restore, reset, INIT, the debugger | `Get/SetVpRegisters`, `Get/SetVpState` |
+| 8 | `Hv1` | Reference time and the synic, for VMBus | forwarded VMCALLs and synthetic MSRs |
+
+`openvmm/openvmm_core/src/partition.rs` (`HvlitePartition`) is the full set of bounds a backend's
+partition must meet: `Partition + X86Partition + PartitionMemoryMapper + PartitionAccessState`,
+plus `Inspect + Send + Sync`.
+
+### What `virt_hv` borrows from each backend
+
+| Concern | `virt_kvm` | `virt_mshv` | `virt_whp` (user-mode APIC mode) | `virt_hv` |
+|---|---|---|---|---|
+| Run call | `KVM_RUN` on a `kvm_run` page | `MSHV_RUN_VP`, returns a TLFS message | `WHvRunVirtualProcessor` | `DispatchVp` through hvdrv, with a run page |
+| Exit format | `kvm_run` union | TLFS `HV_MESSAGE` | WHP exit context | TLFS `HV_MESSAGE` in the run page |
+| Registers on exit | `KVM_GET_REGS` | register page with dirty bits | `WHvGetVirtualProcessorRegisters` | register page with dirty bits |
+| Kick | `SIGRTMIN` and `immediate_exit` | `SIGRTMIN` only | `WHvCancelRunVirtualProcessor` | `SIGRTMIN` and `immediate_exit` |
+| Local APIC | in the kernel | in the hypervisor | `virt_support_apic` in the VMM | `virt_support_apic` in the VMM, then hv's vLAPIC |
+| HV#1 interface | in the kernel | in the hypervisor | `hv1_emulator` in the VMM | `hv1_emulator` in the VMM, then fast paths in hv |
+| VP state | KVM ioctls | TLFS register names | WHP register names | TLFS register names |
+
+So `virt_hv` takes the run page and the kick from `virt_kvm`, the message and register-page
+formats from `virt_mshv`, and the user-mode APIC and HV#1 emulation from `virt_whp`. hv's exit
+messages, register page, and register names use the TLFS layouts (owner decision, 2026-12-01),
+so `virt_hv` reuses `virt_mshv`'s exit decoding and `virt`'s `HvRegisterState` conversions
+unchanged. Only the formats are shared: hv's call codes and semantics are its own, and hv doesn't
+implement the Microsoft Hypervisor's ABI (PLAN §2.2).
+
+### The skeleton
+
+The spike's skeleton is on the fork's
+[`hv/virt-hv-spike`](https://github.com/nanvix/openvmm/tree/hv/virt-hv-spike) branch: a `libhv`
+stub (`vm/libhv`) with the API that this document proposes, a `virt_hv` crate
+(`vmm_core/virt_hv`), and the registration hunks (an `openvmm` feature `virt_hv`, and a probe and
+resource named `hv`). OpenVMM builds with it for `x86_64-unknown-linux-gnu` in an Azure Linux 4
+container (§3), so `virt_hv` meets `openvmm_core`'s backend bounds, and `openvmm --hypervisor hv`
+selects it (and fails cleanly without `/dev/hv`). It's spike code, and it stays on that branch as
+a reference (owner decision, 2026-12-01): `openvmm-virt-hv` (M5) rebuilds `virt_hv` on hv's real
+`libhv` and lands it on `hv/main` in reviewed pull requests.
+
+## 3. Build requirements
+
+| Requirement | At the pinned commit |
+|---|---|
+| Rust | 1.97.1, pinned in `flowey/flowey_lib_hvlite/src/cfg_rustup_version.rs` (OpenVMM has no `rust-toolchain.toml`); workspace `rust-version` 1.97, edition 2024 |
+| Packages (Azure Linux 4) | `gcc`, `glibc-devel`, `binutils`, `kernel-headers`, `openssl-devel`, `pkgconf-pkg-config`, `protobuf-compiler`, `protobuf-devel`, `perl`, `make`, `git` |
+| `protoc` | Needed by every `virt` crate (`pci_core` pulls in `tdisp_proto`), and `mesh_rpc` also needs the well-known types from `protobuf-devel`. `.cargo/config.toml` points `PROTOC` at `.packages/`, which `cargo xflowey restore-packages` fills; set `PROTOC=/usr/bin/protoc` to use the distribution's 3.19.6 instead |
+| OpenSSL | The system one: `OPENSSL_NO_VENDOR=1`, as upstream's distribution build does (`flowey/flowey_lib_hvlite/src/_jobs/check_distro_build.rs`) |
+| Target | `x86_64-unknown-linux-gnu` (glibc 2.42 on Azure Linux 4) |
+
+hv's build image (`docker/Dockerfile`) has `protobuf-compiler`, `protobuf-devel`, and OpenVMM's
+toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `docker/scripts/openvmm.sh`, behind
+`cargo xtask openvmm`, builds OpenVMM there (`docker/README.md`).
+
+The spike built in a container of `mcr.microsoft.com/azurelinux/core:4-2026113001` with rustup,
+named volumes for `CARGO_HOME`, `RUSTUP_HOME`, and the target directory, and `-j 8`. A cold
+build of `openvmm` took about six minutes:
+
+```sh
+export PROTOC=/usr/bin/protoc OPENSSL_NO_VENDOR=1
+cargo +1.97.1 build -j 8 --target x86_64-unknown-linux-gnu -p virt_hv
+cargo +1.97.1 build -j 8 --target x86_64-unknown-linux-gnu -p openvmm \
+  --no-default-features --features virt_hv,virt_kvm
+```
+
+## 4. Threads, dispatch, and kicks
+
+**OpenVMM's threading model:**
+- Each VP has its own OS thread, `vp-<index>` (`openvmm/openvmm_core/src/worker/dispatch.rs`). The
+  thread calls `BindProcessor::bind`, then runs `Processor::run_vp` under `block_on_vp`, a
+  single-threaded executor (`vmm_core/src/partition_unit/vp_set.rs`).
+- `run_vp` is async, but it blocks the thread while the VP runs. Port I/O and MMIO exits are
+  handled inline on the VP thread through `CpuIo`, and a device may make the VP await.
+- `block_on_vp` wraps the task's waker in a `VpWaker`: waking it calls
+  `Partition::request_yield(vp)` and then wakes the executor. Every wakeup of a VP's task
+  (an interrupt, a timer, a stop or state request) therefore also kicks the VP.
+- The thread may move between physical CPUs between dispatches. hv's VMCS migration
+  (PLAN §4.4) covers this, and hv's run-owner state machine rejects a second concurrent dispatch.
+
+**The kick contract.** `request_yield(vp)` may be called from any thread at any time. Afterwards,
+the VP's current dispatch must end soon, and if the VP isn't dispatching, its next dispatch must
+return without running the guest. `virt_hv` uses `virt_kvm`'s protocol (`vm/kvm/src/lib.rs`):
+
+1. The kicker first sets the state that the VP loop checks (the yield flag, the APIC's IRR), then
+   sends `SIGRTMIN` to the VP thread (unless it is the VP thread).
+2. The signal handler reads a thread-local dispatch state. If the thread is dispatching, it sets
+   the run page's `immediate_exit`. Otherwise it records the kick, and the next dispatch sets
+   `immediate_exit` itself before it calls hvdrv.
+3. The VP thread clears `immediate_exit` before it publishes the run page to the handler. A kick
+   lost to that clear is still seen through the state set in step 1.
+
+`virt_mshv` has no `immediate_exit`, so it can lose a kick that arrives just before
+`MSHV_RUN_VP`. hv's run page must have the flag.
+
+```mermaid
+sequenceDiagram
+    participant D as Device thread
+    participant V as VP thread
+    participant K as hvdrv
+    participant H as hv
+    D->>D: set IRR or yield flag
+    D->>V: SIGRTMIN
+    alt VP thread is dispatching
+        V->>V: handler sets immediate_exit
+        Note over K,H: the signal's IPI forces a child exit
+        H-->>K: interrupted
+        K-->>V: -EINTR
+    else VP thread is not dispatching
+        V->>V: handler records the kick
+        V->>K: dispatch with immediate_exit set
+        K-->>V: -EINTR without DispatchVp
+    end
+    V->>V: scan the APIC, inject, dispatch again
+```
+
+**What hvdrv must do** (the run loop of PLAN §4.4):
+- With preemption and interrupts disabled, right before `DispatchVp`: return `-EINTR` if
+  `immediate_exit` is set or a signal is pending, and reschedule if `need_resched` is set.
+- A signal that arrives while the child runs makes Linux send a reschedule IPI to that CPU. The
+  IPI is a physical interrupt, so the child exits, and hvdrv sees the signal once it re-enables
+  interrupts.
+- Return `-EINTR`, never `-ERESTARTSYS`, so that `SA_RESTART` doesn't restart the dispatch.
+- After an exit caused only by a physical interrupt, loop without returning to user space.
+
+hv itself doesn't read `immediate_exit` and needs no kick hypercall. `DispatchVp` returns either
+an exit for the VMM (with the exit message in the run page) or "interrupted", for hvdrv.
+
+## 5. Interrupts, HLT, and VP startup
+
+In stage A (PLAN §4.6), the local APIC is OpenVMM's user-mode one (`vmm_core/virt_support_apic`),
+as in `virt_whp`'s user-mode APIC mode. hv keeps no APIC state for children: it injects the
+events that the VMM selects.
+
+**Cross-thread interrupt assertion** needs no hypercall:
+- Devices raise interrupts through `Partition::request_msi`, `IoApicRouting::assert_irq` (IOAPIC
+  routes), and `X86Partition::pulse_lint` (LINT0 for the PIC's ExtINT, LINT1 for NMIs). The synic
+  raises SINTs, and guest IPIs come from ICR writes, which reach the sender's VP thread.
+- `LocalApicSet::request_interrupt` sets the target's IRR bits with atomics and, on the first
+  pending transition, calls `wake(vp)`. `virt_hv`'s `wake` sets the VP's scan flag and wakes the
+  VP's task, whose `VpWaker` kicks the VP (§4).
+- Before each dispatch, the VP thread scans its APIC (`LocalApic::scan`, which also runs the APIC
+  timer against `VmTimeAccess`) and gets INIT, SIPI, NMI, ExtINT, or a fixed vector to deliver.
+
+**Injection:**
+- The VMM decides whether the VP can take the event from the register page, without a
+  hypercall: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending interruption, and CR8
+  against the vector's priority class; for NMIs, NMI blocking.
+- If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
+  ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
+  `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
+  take the event.
+- hv re-checks the event against the live guest state when it dispatches, because VM entry
+  requires `RFLAGS.IF = 1` and no STI or MOV SS blocking for an external interrupt. If the event
+  isn't deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
+  without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
+  its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
+  as the register page's pending interruption.
+- The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
+  (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
+- EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
+  EOIs to the IOAPIC (`CpuIo::handle_eoi`). hv needs no EOI-exit bitmap in stage A.
+- The APIC page at `0xFEE00000` is unmapped in the child, so its accesses arrive as memory
+  intercepts, which the instruction emulator hands to the APIC. hv forwards `IA32_APIC_BASE` and
+  the x2APIC MSRs (`0x800`–`0x8FF`). The APIC reads and writes the TPR as CR8: from the register
+  page, and through `SetVpRegisters`.
+- The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides the feature in CPUID.
+
+**HLT wakeup:**
+- hv completes HLT (it advances RIP and clears STI blocking) and exits with a halt message. The
+  VMM marks the VP halted and doesn't dispatch it: `run_vp` stays pending until the APIC has work
+  or a timer (APIC or synic) expires, and the wakeup from §4 makes it poll again.
+- `VpWaker` also signals the parked thread, so the first dispatch after a wakeup returns
+  `-EINTR` once. That spurious round trip is the price of reusing `vmm_core`'s waker, as with
+  `virt_kvm`.
+- The VMM owns the halted and wait-for-SIPI states, so it reports them in `Activity::mp_state`
+  when the VP state is saved, as `virt_whp` does.
+
+**INIT and SIPI** arrive as APIC work too. On INIT, the VMM resets the VP with
+`virt::vp::x86_init` (registers through `SetVpRegisters`) and keeps the VP undispatched in
+wait-for-SIPI. On SIPI, it sets CS to the start-up page (base `vector << 12`) and RIP to 0 in the
+register page, and dispatches the VP in real mode. hv needs unrestricted guest for this, but no
+wait-for-SIPI activity state for children. APs start in wait-for-SIPI.
+
+**Stage B** (`vlapic-hv`) moves the APIC into hv. Device threads then assert interrupts with a
+hypercall from any thread, hv delivers them (posted interrupts, or an IPI to the CPU that runs
+the VP), halted VPs wait in hvdrv instead of the VMM, the APIC exits stop, and the APIC state
+moves into `GetVpState`. `virt_hv` picks the stage with a partition creation flag.
