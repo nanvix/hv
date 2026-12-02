@@ -15,8 +15,12 @@ publish.workspace = true
 anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 libc = "0.2"
+libhv = { path = "../libhv" }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "1.2.3"
+
+[dev-dependencies]
+libhv-fake = { path = "../libhv/fake" }
 
 # A tool of the root partition's, which builds on Linux only: in CI, and in the build container.
 [package.metadata.hv]

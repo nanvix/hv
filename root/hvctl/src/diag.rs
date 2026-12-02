@@ -1,0 +1,65 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's log and counters, which `hvctl log` and `hvctl stats` read through `/dev/hv`.
+
+use std::io::{self, Write};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use libhv::hv_abi::diag::HvStats;
+use libhv::{Hv, LogChunk};
+
+/// How long `hvctl log --follow` waits at the log's end before it reads again.
+const POLL: Duration = Duration::from_millis(250);
+
+/// Writes hv's log to `out`, from the oldest byte that hv keeps, up to its end; with `follow`,
+/// keeps writing what hv logs next. A closed pipe ends it quietly.
+pub fn log(hv: &Hv, out: &mut impl Write, follow: bool) -> Result<()> {
+    let mut position = 0;
+    loop {
+        let chunk = hv.read_log(position)?;
+        position = chunk.next;
+        match write(out, &chunk) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            result => result.context("failed to write hv's log")?,
+        }
+        if chunk.bytes.is_empty() {
+            if !follow {
+                return Ok(());
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
+fn write(out: &mut impl Write, chunk: &LogChunk) -> io::Result<()> {
+    if chunk.lost != 0 {
+        writeln!(
+            out,
+            "[hvctl: hv overwrote {} bytes of its log here]",
+            chunk.lost
+        )?;
+    }
+    out.write_all(&chunk.bytes)?;
+    out.flush()
+}
+
+/// Writes hv's counters to `out`, a `name value` line each.
+pub fn stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
+    let HvStats {
+        partitions,
+        pool_frames,
+        pool_free,
+        log_bytes,
+    } = hv.stats()?;
+    writeln!(out, "partitions  {partitions}")?;
+    writeln!(out, "pool_frames {pool_frames}")?;
+    writeln!(out, "pool_free   {pool_free}")?;
+    writeln!(out, "log_bytes   {log_bytes}")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
