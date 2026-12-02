@@ -1,0 +1,66 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+
+/// `Name (_S5_, Package (4) { 0, 0, 0, 0 })`, as QEMU builds it, between other AML.
+const QEMU: [u8; 14] = [
+    0xa3, // Noop
+    0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, // \_S5_
+    0xa3,
+];
+
+#[test]
+fn qemus_s5() {
+    assert_eq!(s5(&QEMU), S5::Types { a: 0, b: 0 });
+}
+
+#[test]
+fn byte_constants_and_the_root_prefix() {
+    let aml = [
+        0x08, 0x5c, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x08, 0x04, 0x0a, 0x07, 0x0a, 0x05, 0x00, 0x01,
+    ];
+    assert_eq!(s5(&aml), S5::Types { a: 7, b: 5 });
+}
+
+/// A PkgLength with a byte after its lead byte.
+#[test]
+fn two_byte_package_length() {
+    let aml = [
+        0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x46, 0x00, 0x02, 0x0a, 0x07, 0x01,
+    ];
+    assert_eq!(s5(&aml), S5::Types { a: 7, b: 1 });
+}
+
+#[test]
+fn without_s5() {
+    assert_eq!(s5(&QEMU[..1]), S5::Absent);
+    assert_eq!(s5(&[]), S5::Absent);
+    assert_eq!(s5(&[0x5f, 0x53, 0x35]), S5::Absent);
+}
+
+#[test]
+fn twice_is_unusable() {
+    let mut aml = QEMU.to_vec();
+    aml.extend_from_slice(&QEMU);
+    assert_eq!(s5(&aml), S5::Unusable);
+}
+
+/// A method named `_S5_`, an element that isn't a constant that `s5` takes, a type that doesn't
+/// fit SLP_TYP, a package with one element, and packages that end too soon.
+#[test]
+fn other_forms_are_unusable() {
+    let method = [0x14, 0x07, 0x5f, 0x53, 0x35, 0x5f, 0x00, 0xa4, 0x00];
+    let word = [
+        0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x06, 0x02, 0x0b, 0x07, 0x00, 0x00,
+    ];
+    let wide = [
+        0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x05, 0x02, 0x0a, 0x08, 0x00,
+    ];
+    let single = [0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x04, 0x01, 0x00, 0x00];
+    let short = [0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x03, 0x02, 0x00, 0x00];
+    let beyond = [0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x06, 0x02, 0x00, 0x00];
+    for aml in [&method[..], &word, &wide, &single, &short, &beyond] {
+        assert_eq!(s5(aml), S5::Unusable, "{aml:x?}");
+    }
+}
