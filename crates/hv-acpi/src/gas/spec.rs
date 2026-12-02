@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Generic Address Structure layout (ACPI 6.5 Table 5.1).
 use super::GenericAddress;
 use crate::bytes::spec::*;
