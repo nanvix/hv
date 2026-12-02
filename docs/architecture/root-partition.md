@@ -67,9 +67,10 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   neither that path nor xAPIC mode, and crashes while it sets up the I/O APIC. So `kernel-hv` carries one small
   patch, bound for upstream: a locked x2APIC without remapping falls back to physical mode with APIC IDs of at most
   255 ([root-side software](root-software.md)). hv also appends `x2apic_phys` to the command line that it builds for
-  the root ([boot](boot.md#the-linux-boot-protocol-contract)). Until `kernel-hv` carries the patch, test boots add
-  `noapic`, which costs the I/O APIC's pins above 15. Showing the root a hypervisor that Linux recognizes, and giving
-  it a virtual interrupt-remapping unit, were rejected; the second may come later.
+  the root ([boot](boot.md#the-linux-boot-protocol-contract)). `kernel-hv` carries the patch from its `.hv1` build
+  on; an older build boots only with `noapic`, which costs the I/O APIC's pins above 15. Showing the root a
+  hypervisor that Linux recognizes, and giving it a virtual interrupt-remapping unit, were rejected; the second may
+  come later.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
