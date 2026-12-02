@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Drives the allocator through a pseudo-random sequence of allocations and frees, and checks it
 //! against a model.
 use verus_spike_bitmap::bitmap::FrameBitmap;
