@@ -30,7 +30,7 @@ const R11: usize = 4;
 /// The NMI's vector.
 const NMI: u64 = 2;
 
-/// An IDT gate descriptor (SDM Vol. 3A, section 6.14.1), as its two quadwords.
+/// An IDT gate descriptor (SDM Vol. 3A, section 7.14.1), as its two quadwords.
 type Gate = [u64; 2];
 
 /// The IDT, which [`init`] fills.
