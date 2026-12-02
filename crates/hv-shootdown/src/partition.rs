@@ -161,8 +161,9 @@ impl Counter {
     }
 
     /// Gives the partition of slot `slot`, whose generation word is `generation`, the next
-    /// generation, once an unmap or a narrowing of rights has changed its EPT. The slot then
-    /// waits for every CPU, through [`Slot::wait`], before the call returns.
+    /// generation, once an unmap or a narrowing of rights has changed its EPT. It doesn't wait:
+    /// the slot is left in an unmap that waits for every CPU, and the call that bumped it must
+    /// have it wait for them before the call returns to its caller's partition.
     pub fn bump(&mut self, slot: &mut Slot, generation: &Generation) -> (r: Result<u64, Exhausted>)
         requires
             old(self).wf(),
