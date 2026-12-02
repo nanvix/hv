@@ -3,9 +3,9 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
-describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
-[root-side software](architecture/root-software.md) its place in the root.
+ioctls, `MAP_GPA` with 4 KiB pages, and `HVCALL`: the rest of its interface comes with the next steps of
+`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
+that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 

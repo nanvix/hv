@@ -26,6 +26,7 @@ use crate::{
     discovery::Hv,
     hv_abi::{
         hypercall::{CallCode, Status},
+        memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
     },
     hypercall::{self, Pages},
@@ -129,6 +130,7 @@ impl MiscDevice for HvFile {
             uapi::CREATE_PARTITION => me.create_partition(user),
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => me.finalize_partition(user),
+            uapi::MAP_GPA => me.map_gpa(user),
             uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
@@ -158,6 +160,8 @@ impl HvFile {
         }
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
+        // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
+        let regions = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
         let deposits = &self.device.deposits;
         let deposited = AtomicUsize::new(0);
         let status = deposits.call(&deposited, || pages.simple(CallCode::CREATE_PARTITION));
@@ -165,7 +169,7 @@ impl HvFile {
         arg.status = status.0;
         if status != Status::SUCCESS {
             deposits.reclaim(deposited.into_inner());
-            return reply(writer, &arg, status);
+            return reply(writer, &arg, Ok(status));
         }
         let output: CreatePartitionOutput = pages.read(0)?;
         // From here on, dropping the partition deletes it again.
@@ -174,11 +178,12 @@ impl HvFile {
                 id: output.partition,
                 deposited,
                 deposits: deposits.clone(),
+                regions,
             },
             GFP_KERNEL,
         )?;
         arg.partition = partition.id.0;
-        reply(writer, &arg, status)?;
+        reply(writer, &arg, Ok(status))?;
         Ok(self.partitions.lock().push(partition, GFP_KERNEL)?)
     }
 
@@ -203,7 +208,24 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
         arg.status = status.0;
-        reply(writer, &arg, status)
+        reply(writer, &arg, Ok(status))
+    }
+
+    fn map_gpa(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::MapGpa = reader.read()?;
+        let (first, count) = pages(arg.guest_address, arg.size)?;
+        let access = Access(arg.access.into());
+        let address = usize::try_from(arg.user_address)?;
+        let aligned =
+            address.is_multiple_of(PAGE_SIZE) && address.checked_add(count * PAGE_SIZE).is_some();
+        if arg.reserved != 0 || !access.is_valid() || !aligned {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let result = partition.map(first, address, count, access);
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
     }
 
     fn hvcall(&self, user: UserSlice) -> Result {
@@ -240,7 +262,7 @@ impl HvFile {
             let output = UserSlice::new(UserPtr::from_addr(arg.output as usize), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;
         }
-        reply(writer, &arg, status)
+        reply(writer, &arg, Ok(status))
     }
 
     /// One of the file's partitions, which the caller holds until its call returns.
@@ -251,11 +273,24 @@ impl HvFile {
     }
 }
 
-/// Writes an ioctl's argument back, with the `status` of the hypercall that it made, and fails as
-/// that status does.
-fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, status: Status) -> Result {
+/// The guest pages of the `size` bytes from guest-physical `address`: the first, and how many.
+fn pages(address: u64, size: u64) -> Result<(u64, usize)> {
+    let page = PAGE_SIZE as u64;
+    if !address.is_multiple_of(page)
+        || !size.is_multiple_of(page)
+        || size == 0
+        || address.checked_add(size).is_none()
+    {
+        return Err(EINVAL);
+    }
+    Ok((address / page, usize::try_from(size / page)?))
+}
+
+/// Writes an ioctl's argument back, and fails as `result` does: with the errno of the status of the
+/// hypercall that failed, or with the error that stopped the ioctl first.
+fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, result: Result<Status>) -> Result {
     writer.write(arg)?;
-    match status {
+    match result? {
         Status::SUCCESS => Ok(()),
         status => Err(hypercall::errno(status)),
     }

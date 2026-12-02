@@ -6,7 +6,10 @@
 
 use core::sync::atomic::AtomicUsize;
 
-use kernel::{prelude::*, sync::Arc};
+use kernel::{
+    prelude::*,
+    sync::{Arc, Mutex},
+};
 
 use crate::{
     deposits::Deposits,
@@ -15,6 +18,7 @@ use crate::{
         partition::PartitionId,
     },
     hypercall,
+    memory::Region,
 };
 
 /// A child partition that an open file created. Dropping the last reference tears it down: a
@@ -24,10 +28,17 @@ pub(crate) struct Partition {
     /// The pages deposited for the partition's metadata, which its teardown withdraws.
     pub(crate) deposited: AtomicUsize,
     pub(crate) deposits: Arc<Deposits>,
+    /// The guest memory that `MAP_GPA` mapped, in no order.
+    pub(crate) regions: Pin<KBox<Mutex<KVec<Region>>>>,
 }
 
 impl Drop for Partition {
     fn drop(&mut self) {
+        // hv deletes only an empty partition, and memory that it may still map stays pinned.
+        if !self.unmap_all() {
+            pr_err!("partition {} keeps memory, so it stays\n", self.id.0);
+            return;
+        }
         let (status, _) = hypercall::fast(CallCode::DELETE_PARTITION, self.id.0, 0);
         if status != Status::SUCCESS {
             // hv may still use the partition's metadata, so its deposits stay in the pool.

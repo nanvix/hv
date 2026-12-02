@@ -10,4 +10,6 @@ use kernel::{bindings, prelude::*};
 unsafe extern "C" {
     /// `page_to_pfn`.
     pub(crate) fn hvdrv_page_to_pfn(page: *mut bindings::page) -> c_ulong;
+    /// `fatal_signal_pending(current)`.
+    pub(crate) fn hvdrv_fatal_signal_pending() -> bool;
 }
