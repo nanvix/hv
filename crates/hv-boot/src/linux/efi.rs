@@ -81,6 +81,9 @@ pub const DESC_SIZE: usize = 40;
 /// `EFI_MEMORY_WB`: the memory can be cached write-back.
 pub const MEMORY_WB: u64 = 0x8;
 
+/// `EFI_MEMORY_SP`: the memory is for specific uses, and the kernel's allocator leaves it alone.
+pub const MEMORY_SP: u64 = 0x4_0000;
+
 /// A GUID, as the two little-endian `u64`s of its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Guid {
@@ -143,6 +146,7 @@ fn efi_type(kind: Kind) -> (r: u32)
         Kind::Nvs => memory_type::ACPI_NVS.0,
         Kind::Unusable => memory_type::UNUSABLE.0,
         Kind::Pmem => memory_type::PERSISTENT.0,
+        Kind::SoftReserved => memory_type::CONVENTIONAL.0,
     }
 }
 
@@ -245,6 +249,7 @@ fn write_memmap(b: &mut [u8], map: &[Region])
             at + 32,
             match region.kind {
                 Kind::Ram => MEMORY_WB,
+                Kind::SoftReserved => MEMORY_WB | MEMORY_SP,
                 _ => 0,
             },
         );

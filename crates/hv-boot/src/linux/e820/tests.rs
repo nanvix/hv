@@ -87,6 +87,7 @@ fn numbers_the_kinds_as_the_kernel_does() {
         (Kind::Nvs, 4),
         (Kind::Unusable, 5),
         (Kind::Pmem, 7),
+        (Kind::SoftReserved, 0xefff_ffff),
     ];
     for (kind, code) in codes {
         assert_eq!(kind.code(), code);
