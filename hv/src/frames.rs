@@ -28,6 +28,7 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
             pages: region.pages,
             kind: match region.kind {
                 Kind::Ram => RegionKind::Ram,
+                // hv-boot's regions are only RAM or firmware memory: hv's ranges come below.
                 Kind::Hv => RegionKind::Hv,
                 Kind::Firmware(_) => RegionKind::Reserved,
             },
@@ -74,8 +75,8 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
     }
 }
 
-/// The frames that the `size` bytes at `base` touch, which mustn't pass the end of the address
-/// space.
+/// The frames that the `size` bytes at `base` touch. The DMAR's ranges, which this takes, are
+/// nonempty, and they don't pass the end of the address space.
 fn touched(base: u64, size: u64) -> Range {
     let start = base / PAGE_SIZE;
     Range {
