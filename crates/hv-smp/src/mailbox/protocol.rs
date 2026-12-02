@@ -7,8 +7,9 @@
 //! yet, `taken` the generation of the target's latest round, and `acked` the generation of the
 //! latest round that the target finished. `round` holds the kinds of the round in progress, if
 //! any. Each request's token records its generation and kinds, so the invariants can say where
-//! its kinds are until the target acks it. Plain builds compile this module too, with its ghost
-//! code erased, because the mailbox's fields name the tokens.
+//! its kinds are until the target acks it. An ack only records that a round finished: the
+//! machine doesn't model what the target does with the round's kinds. Plain builds compile this
+//! module too, with its ghost code erased, because the mailbox's fields name the tokens.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]

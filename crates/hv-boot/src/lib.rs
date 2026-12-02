@@ -8,4 +8,7 @@
 
 pub mod bump;
 pub mod bytes;
+pub mod info;
 pub mod map;
+#[cfg(test)]
+mod testing;

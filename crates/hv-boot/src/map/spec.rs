@@ -66,6 +66,11 @@ impl Descriptor {
     pub open spec fn disjoint(self, other: Descriptor) -> bool {
         self.end() <= other.first() || other.end() <= self.first()
     }
+
+    /// The kind of memory that the descriptor describes.
+    pub open spec fn kind(self) -> Kind {
+        kind(self.memory_type, self.attribute)
+    }
 }
 
 /// Whether `map` is a valid memory map of `size`-byte descriptors in `version`'s layout: every
