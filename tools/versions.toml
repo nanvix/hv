@@ -35,3 +35,16 @@ base-image = "mcr.microsoft.com/azurelinux/catalog/minimal-os:4-2026113001"
 image-customizer = "mcr.microsoft.com/azurelinux/imagecustomizer:1.7.0-3"
 # The exact kernel version comes from the Azure Linux 4 repository at build time.
 kernel-series = "6.18"
+
+[openvmm]
+# The third_party/openvmm submodule: the nanvix/openvmm fork, where hv's work lands on hv/main
+# (docs/openvmm-integration.md). Bump `commit` together with the submodule.
+repository = "https://github.com/nanvix/openvmm.git"
+branch = "hv/main"
+commit = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
+# The microsoft/openvmm main commit that hv/main is based on, or last merged from.
+upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
+upstream-date = "2026-12-01"
+# OpenVMM's own Rust toolchain at the upstream base, from
+# flowey/flowey_lib_hvlite/src/cfg_rustup_version.rs.
+rust-toolchain = "1.97.1"
