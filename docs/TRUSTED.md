@@ -79,8 +79,9 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
-I/O, control-register, segmentation, and XSAVE instructions.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -122,6 +123,10 @@ check.
 | `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME | The scenario's trivial guest resumes after its first exit |
 | `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
 | `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
+| `hv_paging::mem::direct::DirectMem::new` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that each frame the memory adopts is RAM that hv uses for nothing else meanwhile, mapped read-write at its address plus the offset. Assumes that the memory starts out holding no table | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a memory with an offset reaches each frame that it adopts at the frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: reads return what writes stored, in the first and the last entry of a frame, and an entry that nothing wrote reads as the buffer holds it |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a raw view of the buffer shows each stored entry at its frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 
 ### hvloader (the UEFI phase)
 
