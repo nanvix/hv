@@ -1,4 +1,18 @@
 //! Builders for the tables that unit tests parse.
+use crate::root_view::AcpiMemory;
+
+/// Tables at their physical addresses, each in an ACPI region of its own.
+pub struct Memory(pub Vec<(u64, Vec<u8>)>);
+
+impl AcpiMemory for Memory {
+    fn bytes_at(&self, address: u64) -> Option<&[u8]> {
+        self.0.iter().find_map(|(base, bytes)| {
+            let off = usize::try_from(address.checked_sub(*base)?).ok()?;
+            (off < bytes.len()).then(|| &bytes[off..])
+        })
+    }
+}
+
 /// A table with this signature, revision, and body, and with a correct length and checksum.
 pub fn table(signature: &[u8; 4], revision: u8, body: &[u8]) -> Vec<u8> {
     let mut t = Vec::new();
