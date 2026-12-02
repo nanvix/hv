@@ -1,0 +1,98 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The memory map's meaning: its descriptors, when it's valid, and the memory that each
+//! descriptor describes.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::boot::{PAGE_SIZE, memory_descriptor, memory_type};
+
+use super::{DESCRIPTOR_FIELDS, Descriptor, FirmwareKind, Kind};
+use crate::bytes::spec::{le_u32, le_u64};
+
+verus! {
+
+/// Whether `map` is a whole number of `size`-byte descriptors, each long enough for the fields
+/// that hv reads, and 8-byte aligned, as UEFI lays them out.
+pub open spec fn shaped(map: Seq<u8>, size: nat) -> bool {
+    &&& size >= DESCRIPTOR_FIELDS
+    &&& size % 8 == 0
+    &&& map.len() % size == 0
+}
+
+/// The number of descriptors in `map`.
+pub open spec fn count(map: Seq<u8>, size: nat) -> nat {
+    map.len() / size
+}
+
+/// Descriptor `i` of `map`.
+pub open spec fn descriptor(map: Seq<u8>, size: nat, i: int) -> Descriptor {
+    Descriptor {
+        memory_type: le_u32(map, i * size),
+        physical_start: le_u64(map, i * size + 8),
+        pages: le_u64(map, i * size + 24),
+    }
+}
+
+impl Descriptor {
+    /// The first frame.
+    pub open spec fn first(self) -> nat {
+        self.physical_start as nat / PAGE_SIZE as nat
+    }
+
+    /// The frame after the last one.
+    pub open spec fn end(self) -> nat {
+        (self.first() + self.pages) as nat
+    }
+
+    /// The descriptor holds frame `frame`.
+    pub open spec fn contains(self, frame: nat) -> bool {
+        self.first() <= frame < self.end()
+    }
+
+    /// The descriptor is page-aligned and nonempty, and it ends at or below the frame `limit`.
+    pub open spec fn fits(self, limit: nat) -> bool {
+        &&& self.physical_start as nat % PAGE_SIZE as nat == 0
+        &&& self.pages > 0
+        &&& self.end() <= limit
+    }
+}
+
+/// Whether `map` is a valid memory map of `size`-byte descriptors in `version`'s layout: every
+/// descriptor fits below the frame `limit`, and the descriptors are sorted by address and
+/// disjoint.
+pub open spec fn valid(map: Seq<u8>, size: nat, version: u32, limit: nat) -> bool {
+    &&& version == memory_descriptor::VERSION
+    &&& shaped(map, size)
+    &&& forall|i: int| 0 <= i < count(map, size) ==> #[trigger] descriptor(map, size, i).fits(limit)
+    &&& forall|i: int, j: int|
+        #![trigger descriptor(map, size, i), descriptor(map, size, j)]
+        0 <= i < j < count(map, size) ==> descriptor(map, size, i).end() <= descriptor(
+            map,
+            size,
+            j,
+        ).first()
+}
+
+/// The kind of memory that a descriptor of `memory_type` describes: Linux's EFI stub classes
+/// (`setup_e820`), with the memory types it skips reserved.
+pub open spec fn kind(memory_type: u32) -> Kind {
+    if memory_type == memory_type::LOADER_CODE.0 || memory_type == memory_type::LOADER_DATA.0
+        || memory_type == memory_type::BOOT_SERVICES_CODE.0 || memory_type
+        == memory_type::BOOT_SERVICES_DATA.0 || memory_type == memory_type::CONVENTIONAL.0 {
+        Kind::Ram
+    } else if memory_type == memory_type::ACPI_RECLAIM.0 {
+        Kind::Firmware(FirmwareKind::AcpiReclaim)
+    } else if memory_type == memory_type::ACPI_NVS.0 {
+        Kind::Firmware(FirmwareKind::AcpiNvs)
+    } else if memory_type == memory_type::UNUSABLE.0 {
+        Kind::Firmware(FirmwareKind::Unusable)
+    } else if memory_type == memory_type::PERSISTENT.0 {
+        Kind::Firmware(FirmwareKind::Persistent)
+    } else {
+        Kind::Firmware(FirmwareKind::Reserved)
+    }
+}
+
+} // verus!
