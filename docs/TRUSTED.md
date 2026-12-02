@@ -6,12 +6,13 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
-- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
-  layout, and the components listed below.
+- Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
+  specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
+  unverified wiring, hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
-  entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
-  that its module still exists.
+  entry here, when an entry for a Rust item no longer matches the code, when an entry appears twice, or when two
+  trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
+  hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description, and the owner approves it explicitly.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
@@ -22,7 +23,7 @@ Each entry is one row in its category's table:
 
 | Column | Contents |
 |---|---|
-| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
+| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`; for a trait impl's item, `<crate::module::Type as Trait>::item`; for an annotation in a `macro_rules!` body, the macro, `crate::module::name!`; for an inner attribute, the module or function it's in); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
 | Location | The repository-relative file that defines it |
 | Why it's trusted | Why it isn't proven, and what exactly is assumed about it |
 | How it's validated | The tests, reviews, probes, or references that back the assumption |
@@ -32,10 +33,19 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
-it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
+of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
+drivers.
 
 ### Assembly entry, exit, and trampolines
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+
+### hv wiring
+
+Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
+exception dispatch, and the boot sequence that composes the verified components.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -51,6 +61,7 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review; `hvloader-core`'s host tests; and `boot-smoke`, in which hvloader loads the files that `hv.toml` names and enters hv, which gets a BootInfo of the expected version and reads the command line back through it (of the other payloads, it reports only the addresses and sizes) |
 
 ### Output-only console drivers
 
@@ -69,7 +80,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review, and a check of the linked image's ELF headers: an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
