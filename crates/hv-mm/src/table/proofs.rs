@@ -23,4 +23,14 @@ pub(super) proof fn lemma_set(before: FrameTable, after: FrameTable, frame: int,
     assert(after@ =~= before@.insert(frame as nat, state_of(code)));
 }
 
+/// Different valid codes stand for different owners.
+pub(super) proof fn lemma_state_of_injective(code: u16)
+    requires
+        valid_code(code),
+    ensures
+        forall|other: u16|
+            valid_code(other) && #[trigger] state_of(other) == state_of(code) ==> other == code,
+{
+}
+
 } // verus!
