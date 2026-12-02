@@ -296,6 +296,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
 name = "hvloader"
 version = "0.1.0"
 dependencies = [
