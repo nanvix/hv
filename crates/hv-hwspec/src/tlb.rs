@@ -20,6 +20,9 @@ use crate::ept::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// A guest-physical mapping (§31.4.1): the state of a walk of the EPT paging structures tagged
@@ -143,6 +146,172 @@ pub open spec fn ept_may_cache(
                     c,
                 )
         }
+}
+
+/// A combined mapping (§31.4.1), reduced to what accesses through it can reach: linear accesses
+/// tagged with `vpid` and `eptrta` may reach the frame at `frame` with at most `perms`. It stands
+/// for a combined translation, or for a combined paging-structure-cache entry, through which the
+/// processor reads guest paging structures and may write their accessed and dirty flags. The
+/// linear page and the global flag matter only to INVVPID.
+pub struct CombinedCached {
+    pub vpid: u16,
+    pub eptrta: PhysAddr,
+    /// A linear address shifted right by 12.
+    pub linear_page: u64,
+    pub global: bool,
+    pub frame: PhysAddr,
+    pub perms: Perms,
+}
+
+/// The tags that a logical processor in VMX non-root operation uses (§31.1, §31.4.2): its EPTP,
+/// and its VPID, which is 0 when the "enable VPID" VM-execution control is 0.
+pub struct TlbContext {
+    pub eptp: u64,
+    pub vpid: u16,
+}
+
+/// The mappings that a logical processor caches.
+pub struct TlbState {
+    pub guest_phys: Set<GuestPhysCached>,
+    pub combined: Set<CombinedCached>,
+}
+
+/// Whether combined mapping `c` is usable in context `ctx`: its tags are the current ones.
+pub open spec fn combined_usable(c: CombinedCached, ctx: TlbContext) -> bool {
+    c.vpid == ctx.vpid && c.eptrta == eptrta(ctx.eptp)
+}
+
+/// Whether a processor in context `ctx` may cache combined mapping `c` (§31.4.2). Guest paging,
+/// which the guest controls, maps linear addresses only to guest-physical addresses, so `c` must
+/// reach a frame of a page that some guest-physical address may translate to, with at most that
+/// translation's permissions; the guest chooses the rest.
+pub open spec fn combined_may_cache(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+    c: CombinedCached,
+) -> bool {
+    &&& combined_usable(c, ctx)
+    &&& exists|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+        ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+            && frame_number(c.frame) == frame_number(ept_phys_addr(t, gpa)) && c.perms.within(
+            t.perms,
+        )
+}
+
+/// Whether an access of `kind` by a processor in context `ctx` may reach the frame that contains
+/// `pa`: through the translation of a guest-physical address, by a walk or from a usable cached
+/// guest-physical mapping, or through a usable combined mapping. Mappings cached with other tags
+/// are not usable until the processor runs with those tags again.
+pub open spec fn may_access(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+    pa: PhysAddr,
+    kind: AccessKind,
+) -> bool {
+    ||| exists|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+        ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+            && t.perms.allows(kind) && frame_number(ept_phys_addr(t, gpa)) == frame_number(pa)
+    ||| exists|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(kind) && frame_number(
+            c.frame,
+        ) == frame_number(pa)
+}
+
+/// Whether `post` is `pre` with one mapping added that a processor in context `ctx` may cache; it
+/// may do so at any time (§5.10.2.3, §31.4.2).
+pub open spec fn tlb_fill(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+) -> bool {
+    ||| exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }
+    ||| exists|c: CombinedCached| #[trigger]
+        combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+            combined: pre.combined.insert(c),
+            ..pre
+        }
+}
+
+/// Whether `post` keeps only mappings that `pre` caches: a processor may invalidate any cached
+/// mapping at any time (§5.10.2.2, §31.4.3.2).
+pub open spec fn tlb_evicts(pre: TlbState, post: TlbState) -> bool {
+    post.guest_phys.subset_of(pre.guest_phys) && post.combined.subset_of(pre.combined)
+}
+
+/// The INVEPT types (§31.4.3.1).
+pub enum InveptType {
+    SingleContext,
+    AllContext,
+}
+
+/// Whether `post` can follow `pre` through INVEPT of type `kind` for `eptp` (§31.4.3.1). The
+/// single-context type invalidates the guest-physical and combined mappings tagged with the
+/// EPTRTA of `eptp`, for all VPIDs and PCIDs; the all-context type invalidates them for every
+/// EPTRTA. Either may invalidate other mappings too.
+pub open spec fn invept(pre: TlbState, post: TlbState, kind: InveptType, eptp: u64) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& forall|c: GuestPhysCached| #[trigger]
+        post.guest_phys.contains(c) ==> kind is SingleContext && c.eptrta != eptrta(eptp)
+    &&& forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> kind is SingleContext && c.eptrta != eptrta(eptp)
+}
+
+/// The INVVPID types (§31.4.3.1).
+pub enum InvvpidType {
+    IndividualAddress,
+    SingleContext,
+    AllContext,
+    SingleContextRetainingGlobals,
+}
+
+/// Whether INVVPID of type `kind` for `vpid` and linear address `la` invalidates combined mapping
+/// `c` (§31.4.3.1). The all-context type spares VPID 0000H.
+pub open spec fn invvpid_covers(
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+    c: CombinedCached,
+) -> bool {
+    match kind {
+        InvvpidType::IndividualAddress => c.vpid == vpid && c.linear_page == la >> 12,
+        InvvpidType::SingleContext => c.vpid == vpid,
+        InvvpidType::AllContext => c.vpid != 0,
+        InvvpidType::SingleContextRetainingGlobals => c.vpid == vpid && !c.global,
+    }
+}
+
+/// Whether `post` can follow `pre` through INVVPID of type `kind` for `vpid` and `la`
+/// (§31.4.3.1, §31.4.3.2): it invalidates the combined mappings it covers, and need not
+/// invalidate any guest-physical mapping. It may invalidate other mappings too.
+pub open spec fn invvpid(
+    pre: TlbState,
+    post: TlbState,
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> !invvpid_covers(kind, vpid, la, c)
+}
+
+/// Whether `post` can follow `pre` through a VM entry or VM exit (§31.4.3.1, §31.4.3.2). With the
+/// "enable VPID" VM-execution control 0, it invalidates the combined mappings for VPID 0000H,
+/// for all EPTRTAs; otherwise it need not invalidate anything.
+pub open spec fn vmx_transition(pre: TlbState, post: TlbState, enable_vpid: bool) -> bool {
+    &&& tlb_evicts(pre, post)
+    &&& !enable_vpid ==> forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> c.vpid != 0
 }
 
 } // verus!
