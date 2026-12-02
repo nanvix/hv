@@ -6,7 +6,9 @@ use crate::testing::table;
 
 fn madt(entries: &[&[u8]]) -> Vec<u8> {
     let mut body = [0xfee0_0000u32.to_le_bytes(), PCAT_COMPAT.to_le_bytes()].concat();
-    entries.iter().for_each(|e| body.extend_from_slice(e));
+    for e in entries {
+        body.extend_from_slice(e);
+    }
     table(b"APIC", 5, &body)
 }
 
