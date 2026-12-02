@@ -5,6 +5,9 @@
 //! implements libhv's [`Device`] in memory, as hvdrv and hv behave (docs/hvdrv.md, docs/abi.md),
 //! and the tests set what it reports and which request fails.
 
+mod partition;
+
+use std::collections::BTreeMap;
 use std::io;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,6 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use libhv::hv_abi::hypercall::Status;
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
+
+pub use partition::Mapping;
 
 /// The fake device. Its clones share their state, so a test keeps one to look into what libhv
 /// did with another.
@@ -24,6 +29,8 @@ struct State {
     info: uapi::Info,
     /// How the next request fails, if the test asked for that.
     failure: Option<(io::ErrorKind, Status)>,
+    partitions: BTreeMap<u64, partition::Partition>,
+    next_partition: u64,
 }
 
 impl FakeHv {
@@ -39,6 +46,8 @@ impl FakeHv {
         let state = State {
             info,
             failure: None,
+            partitions: BTreeMap::new(),
+            next_partition: 1,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -54,6 +63,20 @@ impl FakeHv {
         self.state().failure = Some((kind, status));
     }
 
+    /// The device's partitions.
+    pub fn partitions(&self) -> Vec<u64> {
+        self.state().partitions.keys().copied().collect()
+    }
+
+    pub fn is_finalized(&self, partition: u64) -> bool {
+        self.state().partitions[&partition].finalized
+    }
+
+    /// The partition's memory, by guest-physical address.
+    pub fn mappings(&self, partition: u64) -> Vec<Mapping> {
+        self.state().partitions[&partition].mappings.clone()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         let poisoned = "a test panicked with the fake's state locked";
         self.state.lock().expect(poisoned)
@@ -64,6 +87,20 @@ impl Default for FakeHv {
     fn default() -> Self {
         Self::new()
     }
+}
+
+impl State {
+    /// The partition, if it's the device's.
+    fn partition(&mut self, partition: u64) -> io::Result<&mut partition::Partition> {
+        let missing = io::ErrorKind::NotFound;
+        self.partitions.get_mut(&partition).ok_or(missing.into())
+    }
+}
+
+/// Fails a request with hv's `status`, and with hvdrv's `kind`.
+fn fail(arg_status: &mut u16, kind: io::ErrorKind, status: Status) -> io::Result<()> {
+    *arg_status = status.0;
+    Err(kind.into())
 }
 
 /// The `status` field of `ioctl`'s argument, if it has one.
@@ -92,6 +129,18 @@ impl Device for FakeHv {
         }
         match ioctl {
             Ioctl::GetInfo(info) => *info = state.info,
+            Ioctl::CreatePartition(arg) => {
+                arg.partition = state.next_partition;
+                state.next_partition += 1;
+                (state.partitions).insert(arg.partition, partition::Partition::default());
+            }
+            Ioctl::DeletePartition(partition) => {
+                state.partition(*partition)?;
+                state.partitions.remove(partition);
+            }
+            Ioctl::FinalizePartition(arg) => state.partition(arg.partition)?.finalize(arg)?,
+            Ioctl::MapGpa(arg) => state.partition(arg.partition)?.map(arg)?,
+            Ioctl::UnmapGpa(arg) => state.partition(arg.partition)?.unmap(arg)?,
             _ => return Err(io::ErrorKind::Unsupported.into()),
         }
         Ok(())

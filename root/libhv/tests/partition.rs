@@ -1,0 +1,115 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Partitions: creating, finalizing, and deleting them, mapping their memory, and the statuses of
+//! hv's failures.
+
+use std::io;
+
+use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::memory::Access;
+use libhv::{Hv, MapFlags};
+use libhv_fake::{FakeHv, Mapping};
+
+/// Page-aligned memory for a guest.
+#[repr(C, align(4096))]
+struct Pages([u8; 4 * 4096]);
+
+#[test]
+fn creates_finalizes_and_deletes_a_partition() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv.create_partition().unwrap();
+    let id = partition.id().0;
+    assert_eq!(fake.partitions(), [id]);
+    assert!(!fake.is_finalized(id));
+    partition.finalize().unwrap();
+    assert!(fake.is_finalized(id));
+    drop(partition);
+    assert!(fake.partitions().is_empty());
+}
+
+#[test]
+fn maps_and_unmaps_memory() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let mut memory = Box::new(Pages([0; 4 * 4096]));
+    let low = memory.0.as_mut_ptr();
+    let high = low.wrapping_add(0x2000);
+    let rw = MapFlags {
+        writable: true,
+        executable: false,
+    };
+    let rx = MapFlags {
+        writable: false,
+        executable: true,
+    };
+    // SAFETY: The fake doesn't access the memory, which outlives the partition.
+    unsafe {
+        partition.map_gpa_range(low, 0x2000, 0x10_0000, rw).unwrap();
+        partition
+            .map_gpa_range(high, 0x2000, 0x20_0000, rx)
+            .unwrap();
+    }
+    let read = Access::READ.0 as u32;
+    let expected = [
+        Mapping {
+            gpa: 0x10_0000,
+            size: 0x2000,
+            user_address: low as u64,
+            access: read | Access::WRITE.0 as u32,
+        },
+        Mapping {
+            gpa: 0x20_0000,
+            size: 0x2000,
+            user_address: high as u64,
+            access: read | Access::EXECUTE.0 as u32,
+        },
+    ];
+    assert_eq!(fake.mappings(id), expected);
+    partition.unmap_gpa_range(0, 0x20_0000).unwrap();
+    assert_eq!(fake.mappings(id), expected[1..]);
+}
+
+#[test]
+fn reports_hvdrvs_errno_without_a_status() {
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    let mut memory = Box::new(Pages([0; 4 * 4096]));
+    let flags = MapFlags::default();
+    let pointer = memory.0.as_mut_ptr();
+    // SAFETY: The fake doesn't access the memory, which outlives the partition.
+    unsafe { partition.map_gpa_range(pointer, 0x2000, 0, flags).unwrap() };
+    // SAFETY: As above.
+    let error = unsafe { partition.map_gpa_range(pointer, 0x2000, 0x1000, flags) }.unwrap_err();
+    assert_eq!(error.request(), "MAP_GPA");
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.status(), None);
+}
+
+#[test]
+fn reports_the_status_of_a_failed_call() {
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    partition.finalize().unwrap();
+    let error = partition.finalize().unwrap_err();
+    assert_eq!(error.request(), "FINALIZE_PARTITION");
+    assert_eq!(error.status(), Some(Status::INVALID_PARTITION_STATE));
+    assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+    assert_eq!(
+        error.to_string(),
+        "FINALIZE_PARTITION failed: hv returned INVALID_PARTITION_STATE (0x0007)"
+    );
+}
+
+#[test]
+fn reports_a_status_that_v0_does_not_define() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    fake.fail_next(io::ErrorKind::Other, Status(0x1234));
+    let error = hv.create_partition().err().unwrap();
+    assert_eq!(error.status(), Some(Status(0x1234)));
+    assert_eq!(
+        error.to_string(),
+        "CREATE_PARTITION failed: hv returned status 0x1234"
+    );
+}
