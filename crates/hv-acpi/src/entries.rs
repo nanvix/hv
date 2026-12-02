@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Lists of variable-length entries that each start with a type and a length: the DMAR remapping
 //! structures (16-bit fields), and the MADT, SRAT, and DMAR device-scope entries (8-bit fields).
 #[cfg(verus_keep_ghost)]

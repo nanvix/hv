@@ -57,7 +57,7 @@ serial numbers, asset tags, and anything else that identifies the machine.
 |---|---|---|
 | hvloader starts from USB | Loader output on the GOP console | |
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
-| VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, VT-d with draining and RWBF = 0 (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over | |
+| VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over | |
 | SMP and VMX | One hardware thread per core online in hv (every thread with the SMT opt-in), and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
 | The root boots | Azure Linux reaches `multi-user.target` with every root vCPU online | |
 | Root devices | Display (or the efifb/simpledrm fallback), USB, and network (or USB Ethernet) | |

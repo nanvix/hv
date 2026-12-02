@@ -51,9 +51,11 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      while that record is pending, so hv's fault handler sees one fault at a time;
    - QEMU's VT-d reports version 1.0, with read and write draining on request (CAP.DRD and DWD),
      and needs no write-buffer flushing (CAP.RWBF = 0). hv refuses to start unless VT-d drains and
-     RWBF = 0 (owner decision). For hv to start under QEMU, that check, and the hardware model
-     behind it ([#123](https://github.com/nanvix/hv/pull/123)), which assumes version 2 or later
-     (where VT-d always drains), must also accept draining on request;
+     RWBF = 0 (owner decision). Settled: hv accepts a unit older than version 2 that drains on
+     request, and always requests the drain, so QEMU's unit passes
+     ([boot](architecture/boot.md#vt-d-first)). The hardware model behind the check
+     ([#123](https://github.com/nanvix/hv/pull/123)), which assumed version 2 or later (where VT-d
+     always drains), gains the drain hints in [#251](https://github.com/nanvix/hv/pull/251);
    - there's no interrupt remapping under WHPX, which has no split irqchip, so the runs use
      `intremap=off`;
    - VT-d reports that its page walks don't snoop the CPU caches (ECAP.C = 0), so hv must flush its
