@@ -1,0 +1,125 @@
+# Linux images
+
+hv's root partition runs Azure Linux 4, and its Linux children run Azure Linux 4 or a minimal
+direct-boot kernel. This page describes how those artifacts are built; `docker/README.md` has the
+exact container commands. Every external input is pinned in `tools/versions.toml`.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    pins["tools/versions.toml"] --> image["Build image<br/>(docker/)"]
+    srpm["Azure Linux kernel<br/>source RPM"] --> rpms
+    image --> rpms["rpms: kernel-hv<br/>(packaging/rpm/)"]
+    rpms --> repo["Local RPM repo"]
+    base["minimal-os base image<br/>(OCI artifact)"] --> stage["images stage"]
+    stage --> ic["Image Customizer<br/>(privileged container)"]
+    repo --> ic
+    ic --> finish["images finish"]
+    srpm --> finish
+    finish --> out["target/images"]
+```
+
+1. **Build image.** One container image, derived from a digest-pinned Azure Linux 4 core image,
+   builds everything. It carries the kernel's Rust toolchain from the Azure Linux repositories
+   (rustc, `rust-src`, bindgen, clang/LLVM), version-locked because the kernel and out-of-tree Rust
+   modules must use identical compilers, and hv's own toolchain through rustup.
+2. **`kernel-hv`.** The pinned Azure Linux kernel source RPM, rebuilt with its own spec and a
+   config overlay (`packaging/rpm/kernel-hv/kernel-hv.config`) that enables Rust-for-Linux, pins
+   the QEMU devices on, and adds bare-metal client drivers. The packages are renamed `kernel-hv`,
+   and their release gains `.hv` (as in `6.18.64-1.1.hv.azl4`), so stock kernel updates never
+   replace them and `uname -r` stays distinct from the stock kernel's.
+   `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
+   and the generated bindings) that `hvdrv` compiles against.
+3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
+   root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
+   container, between two build-container steps that stage its inputs and then extract and check
+   its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, the root disk gets the
+   Intel Wi-Fi firmware and regulatory database that the bare-metal client drivers need, and the
+   libraries that OpenVMM links against (OpenSSL 3, zlib, libgcc).
+4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
+   `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
+
+## Artifacts
+
+| Artifact | Used by |
+|---|---|
+| `rpms/`: `kernel-hv`, `kernel-hv-devel`, … as a local repository | The images; `hvdrv` builds |
+| `root.raw`: GPT disk with an ESP (shim and GRUB) and an ext4 root | The root partition's disk |
+| `root-boot/`: `vmlinuz`, `initramfs.img`, `cmdline`, `config`, `release` | The hv ESP: hvloader boots the root kernel directly |
+| `child.raw` | Azure Linux children (UEFI and VMBus under OpenVMM) |
+| `minimal/`: `vmlinuz`, `initramfs.img` | Minimal direct-boot children for fast tests |
+| `ssh/`: an SSH key pair | Logging in to the root and the Azure Linux child |
+
+## Boot paths
+
+The root disk boots two ways, with the same kernel, initramfs, and command line:
+
+- **Under hv:** hvloader loads `root-boot/vmlinuz` and `root-boot/initramfs.img` from the hv ESP
+  and passes `root-boot/cmdline`, which names the root filesystem by `root=PARTUUID=…`.
+- **Without hv:** the disk's own ESP boots through shim and GRUB, for recovery and for testing the
+  image on its own.
+
+The root's console is COM2 (`console=ttyS1,115200`), because hv owns COM1; root is logged in
+automatically on it. SSH accepts the `ssh/` key for root: Azure Linux disables root logins over
+SSH, and the images re-enable them for keys only. The command line also carries
+`nmi_watchdog=0` and `mem_sleep_default=s2idle`. The Azure Linux child's console is its COM1.
+The minimal child prints `HV_MINIMAL_SHELL_READY` on its console before it starts a shell.
+
+The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
+images, which would carry only the drivers of the machine that built them.
+
+## Image Customizer notes
+
+Image Customizer 1.7.0 needs three workarounds for Azure Linux 4 inputs:
+
+- It treats Azure Linux 4.0 as a preview distro version, so the configurations enable the
+  `preview-distro-version` preview feature.
+- Its bootloader reset reads `/etc/selinux/config`, which `minimal-os` lacks (it has no SELinux),
+  so the configurations add one with `SELINUX=disabled`.
+- Its bootloader reset writes `root=` as the build-time loop device (`root=/dev/loop2p2`) or as
+  the filesystem UUID, adds `console=ttyS0 earlyprintk=ttyS0`, leaves runs of spaces in the
+  command line, and keeps the boot entries of kernels that the configuration removed. A
+  post-customization script points every `root=` at the root partition's `PARTUUID` (as
+  `/etc/fstab` already does), removes stale entries, squeezes the spaces, and, for the root disk,
+  drops the `ttyS0` defaults.
+
+It also indexes the `--rpm-source` directory in place, so the directory must be writable, and the
+build runs it with `--disable-telemetry`.
+
+The `minimal-os` artifact is an ORAS-style OCI artifact: an index whose linux/amd64 manifest (the
+pinned digest) has three layers, the disk (`image.vhdx.xz`), its SPDX SBOM, and the SBOM's
+signature. The build fetches the disk with plain registry requests and checks each digest;
+`oras pull --platform linux/amd64 <reference>` fetches the same files.
+
+## Booting the images in QEMU
+
+Without hv, the images boot in QEMU for Windows (`tools/versions.toml`'s `[qemu]`; with 11.1.0,
+use `-cpu host,-vmx`). The root disk boots through its own ESP with OVMF and a copy of the
+firmware's variable store, and its console is the second serial port:
+
+```powershell
+$q = "$env:LOCALAPPDATA\hv\tools\qemu\<version>"
+Copy-Item $q\share\edk2-i386-vars.fd target\images\vars.fd
+& $q\qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 2 -m 2G `
+  -drive "if=pflash,format=raw,readonly=on,file=$q\share\edk2-x86_64-code.fd" `
+  -drive if=pflash,format=raw,file=target\images\vars.fd `
+  -drive if=none,id=root,format=raw,file=target\images\root.raw,snapshot=on `
+  -device nvme,serial=hvroot,drive=root `
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device e1000e,netdev=net0 `
+  -serial null -serial stdio -display none
+# From another terminal, once the root is up:
+ssh -i target\images\ssh\id_ed25519 -p 2222 root@127.0.0.1
+```
+
+hv's path boots the same disk without firmware: replace the two `pflash` drives with
+`-kernel target\images\root-boot\vmlinuz -initrd target\images\root-boot\initramfs.img -append
+(Get-Content target\images\root-boot\cmdline)`. The minimal child needs no disk:
+`-kernel target\images\minimal\vmlinuz -initrd target\images\minimal\initramfs.img -append
+console=ttyS0 -serial stdio`.
+
+## Updating the pins
+
+Azure Linux publishes a kernel about monthly. To move `kernel-hv` to it, update
+`azurelinux.kernel-srpm` (and usually `base-image` with its digest), then run `cargo xtask rpms`.
+The kernel's config check reports any newly visible option that the overlay must decide.
