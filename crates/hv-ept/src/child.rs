@@ -6,9 +6,12 @@
 
 use vstd::prelude::*;
 
-use hv_paging::ept::Ept;
+use hv_paging::ept::{Attrs, Ept};
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::PageTable;
+
+#[cfg(verus_only)]
+use crate::root::GPA_END;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -48,10 +51,23 @@ pub struct NoMemory;
 /// only its root table. It never invalidates what processors cache.
 pub struct ChildEpt<M: TableMem> {
     table: PageTable<Ept, M>,
-    #[allow(dead_code)]
     guest_pat: bool,
     #[allow(dead_code)]
     pages: Ghost<Map<nat, Page>>,
+}
+
+/// The attributes of a child's page with `rights`.
+fn attrs(rights: Rights, guest_pat: bool) -> (a: Attrs)
+    ensures
+        a == spec::attrs(rights, guest_pat),
+{
+    Attrs {
+        read: rights.read,
+        write: rights.write,
+        execute: rights.execute,
+        memtype: 6,
+        ipat: !guest_pat,
+    }
 }
 
 impl<M: TableMem> ChildEpt<M> {
@@ -141,6 +157,143 @@ impl<M: TableMem> ChildEpt<M> {
             execute: leaf.attrs.execute,
         };
         Some((leaf.addr / 0x1000, rights))
+    }
+
+    /// Maps guest frame `gfn`, which isn't mapped, to host frame `frame` with `rights`, which
+    /// include read. The tables that it adds come from `alloc`; if it runs out, the translations
+    /// are unchanged, and the tables that it added go back.
+    pub fn map<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64, frame: u64, rights: Rights) -> (r:
+        Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+            gfn < MAX_GFN,
+            !old(self).view().contains_key(gfn as nat),
+            frame < old(self).max_frame(),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            r is Ok ==> final(self).view() == old(self).view().insert(
+                gfn as nat,
+                Page { frame: frame as nat, rights },
+            ),
+            r is Err ==> final(self).view() == old(self).view(),
+    {
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat);
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        if self.table.map(alloc, gpa, 1, frame * 0x1000, a).is_err() {
+            self.table.prune(alloc, gpa);
+            return Err(NoMemory);
+        }
+        self.pages = Ghost(self.pages@.insert(gfn as nat, Page { frame: frame as nat, rights }));
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
+        Ok(())
+    }
+
+    /// Unmaps guest frame `gfn`, if it's mapped, and returns the host frame that it translated
+    /// to. It needs no memory, and gives the tables that empty back to `alloc`.
+    pub fn unmap<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64) -> (r: Option<u64>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).tables() <= old(alloc).used(),
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(alloc).inv(),
+            final(self).tables() <= old(self).tables(),
+            final(self).tables() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).tables()) == old(alloc).used().difference(
+                old(self).tables(),
+            ),
+            final(self).view() == old(self).view().remove(gfn as nat),
+            match r {
+                Some(frame) => {
+                    &&& old(self).view().contains_key(gfn as nat)
+                    &&& old(self).view()[gfn as nat].frame == frame as nat
+                },
+                None => !old(self).view().contains_key(gfn as nat),
+            },
+    {
+        proof {
+            assert(!self.pages@.contains_key(gfn as nat) ==> self.pages@.remove(gfn as nat)
+                =~= self.pages@);
+        }
+        if gfn >= MAX_GFN {
+            return None;
+        }
+        let gpa = gfn * 0x1000;
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        let leaf = self.table.lookup(gpa)?;
+        self.table.unmap(gpa, 1);
+        self.table.prune(alloc, gpa);
+        self.pages = Ghost(self.pages@.remove(gfn as nat));
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
+        Some(leaf.addr / 0x1000)
+    }
+
+    /// Gives guest frame `gfn`, which is mapped, the rights `rights`, which include read. It needs
+    /// no memory.
+    pub fn protect(&mut self, gfn: u64, rights: Rights)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(gfn as nat),
+            rights.read,
+        ensures
+            final(self).wf(),
+            final(self).same(old(self)),
+            final(self).tables() == old(self).tables(),
+            final(self).view() == old(self).view().insert(
+                gfn as nat,
+                Page { frame: old(self).view()[gfn as nat].frame, rights },
+            ),
+    {
+        let gpa = gfn * 0x1000;
+        let a = attrs(rights, self.guest_pat);
+        proof {
+            proofs::lemma_gpa(gfn);
+        }
+        self.table.protect(gpa, 1, a);
+        self.pages = Ghost(
+            self.pages@.insert(gfn as nat, Page { frame: self.pages@[gfn as nat].frame, rights }),
+        );
+        proof {
+            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                self.pages@,
+                self.guest_pat,
+                x,
+            ) by {
+                proofs::lemma_same_gfn(x, gfn);
+            }
+        }
     }
 
     /// Gives the root table back to `alloc`: an address space that maps nothing holds no other

@@ -85,6 +85,22 @@ maps the page back into its slot, so it needs no memory and can't fail. Both kee
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
 keeps its slot. Neither invalidates what processors cache; their callers do.
 
+## Children's address spaces
+
+Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, one 4 KiB
+page each, with the rights that the mapping call gives (always including read). Every page is write-back. The
+child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set and every access
+is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay coherent
+([ABI](../abi.md), "Memory").
+
+The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
+unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
+space that maps nothing holds only its root table, which deleting the partition returns, and no call does more
+than a fixed amount of work. What's verified: the address space's view, guest frame to host frame and rights,
+changes exactly as each call says; no table but the root is ever empty between calls; and the pool's accounting
+changes only by the tables that come and go. No call invalidates what processors cache: the partition's
+generation and the shootdown do (below).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.

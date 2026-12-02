@@ -10,6 +10,25 @@ use std::vec::Vec;
 
 const MAXPHYADDR: u64 = 39;
 
+const R: Rights = Rights {
+    read: true,
+    write: false,
+    execute: false,
+};
+const RW: Rights = Rights {
+    read: true,
+    write: true,
+    execute: false,
+};
+const RWX: Rights = Rights {
+    read: true,
+    write: true,
+    execute: true,
+};
+
+/// The guest frame whose walk leaves the root at its second entry.
+const FAR: u64 = 1 << 27;
+
 /// A pool of frames for tables, which hands them out and takes them back: a heap buffer that
 /// stands for the physical frames from `BASE` on.
 struct Pool {
@@ -83,4 +102,78 @@ fn a_new_address_space_maps_nothing() {
 fn an_address_space_needs_a_root_table() {
     let mut pool = Pool::new(0);
     assert_eq!(pool.child(false).err(), Some(NoMemory));
+}
+
+#[test]
+fn map_translates_guest_frames_with_their_rights() {
+    let mut pool = Pool::new(7);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map(&mut pool, 1, 0x5678, R).unwrap();
+    ept.map(&mut pool, MAX_GFN - 1, 9, RWX).unwrap();
+    assert_eq!(pool.used(), 7);
+    assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    assert_eq!(ept.lookup(1), Some((0x5678, R)));
+    assert_eq!(ept.lookup(2), None);
+    assert_eq!(ept.lookup(MAX_GFN - 1), Some((9, RWX)));
+    assert!(!ept.is_empty());
+}
+
+#[test]
+fn the_childs_pat_applies_only_if_the_processor_self_snoops() {
+    for guest_pat in [true, false] {
+        let mut pool = Pool::new(4);
+        let mut ept = pool.child(guest_pat).unwrap();
+        ept.map(&mut pool, 3, 0x42, RW).unwrap();
+        let leaf = ept.table.lookup(0x3fff).unwrap();
+        assert_eq!((leaf.addr, leaf.level), (0x42_000, 1));
+        assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, !guest_pat));
+    }
+}
+
+#[test]
+fn unmap_gives_back_the_tables_that_empty() {
+    let mut pool = Pool::new(7);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map(&mut pool, 1, 0x5678, R).unwrap();
+    ept.map(&mut pool, FAR, 9, RWX).unwrap();
+    assert_eq!(ept.unmap(&mut pool, 0), Some(0x1234));
+    assert_eq!((ept.lookup(0), pool.used()), (None, 7));
+    assert_eq!(ept.unmap(&mut pool, 1), Some(0x5678));
+    assert_eq!(pool.used(), 4);
+    assert_eq!(ept.unmap(&mut pool, 1), None);
+    assert_eq!(ept.unmap(&mut pool, MAX_GFN), None);
+    assert_eq!(ept.lookup(FAR), Some((9, RWX)));
+    assert_eq!(ept.unmap(&mut pool, FAR), Some(9));
+    assert_eq!(pool.used(), 1);
+    assert!(ept.is_empty());
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn map_without_memory_changes_nothing() {
+    let mut pool = Pool::new(6);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    assert_eq!(ept.map(&mut pool, FAR, 9, RW), Err(NoMemory));
+    assert_eq!((ept.lookup(FAR), pool.used()), (None, 4));
+    assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    ept.unmap(&mut pool, 0).unwrap();
+    ept.map(&mut pool, FAR, 9, RW).unwrap();
+    assert_eq!(ept.lookup(FAR), Some((9, RW)));
+}
+
+#[test]
+fn protect_changes_only_the_rights() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(false).unwrap();
+    ept.map(&mut pool, 5, 7, RWX).unwrap();
+    ept.map(&mut pool, 6, 8, RWX).unwrap();
+    ept.protect(5, R);
+    assert_eq!(ept.lookup(5), Some((7, R)));
+    assert_eq!(ept.lookup(6), Some((8, RWX)));
+    let leaf = ept.table.lookup(0x5000).unwrap();
+    assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, true));
 }
