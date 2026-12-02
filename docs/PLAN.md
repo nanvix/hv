@@ -103,7 +103,7 @@ What the requirements mean here:
 | Area | Decision |
 |---|---|
 | System architecture | Hyper-V/Xen style: a privileged Linux root partition from day one owns all hardware and does the device emulation; hv is the small verified isolation core |
-| Root OS | **Azure Linux 4** (GA 2026-11-17; kernel 6.18 LTS, systemd 258, dnf5, glibc 2.42). The stock kernel has `# CONFIG_RUST is not set`, so we rebuild it as **`kernel-hv`**: the same spec and version plus a config overlay (`CONFIG_RUST=y` and the drivers we need). hv's root components ship as RPMs; images are built with the **Azure Linux Image Customizer** |
+| Root OS | **Azure Linux 4** (GA 2026-11-17; kernel 6.18 LTS, systemd 258, dnf5, glibc 2.42). The stock kernel has `# CONFIG_RUST is not set`, so we rebuild it as **`kernel-hv`**: the same spec and version plus a config overlay (`CONFIG_RUST=y` and the drivers we need) and one small, upstream-bound patch (§4.3). hv's root components ship as RPMs; images are built with the **Azure Linux Image Customizer** |
 | Root boot | `hvloader.efi` loads hv plus the Azure Linux `vmlinuz` and dracut initramfs, then calls ExitBootServices. hv takes over all CPUs and **boots the root kernel directly** through the Linux boot protocol, so the root has no UEFI runtime services. The root filesystem is on a disk |
 | VMM | Fork of **OpenVMM** with a new `virt_hv` backend; one OpenVMM process per child |
 | vCPU dispatch | **Root-dispatched**: a VMM thread issues the `DispatchVp` hypercall on its current CPU. Dedicated cores come from `isolcpus` and affinity, overcommit from the Linux scheduler. No scheduler inside hv |
@@ -201,10 +201,14 @@ What the requirements mean here:
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
 | iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 executable entries instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take one pool frame for the table, so it can fail with `INSUFFICIENT_MEMORY`. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
-| `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `kernel-hv` stays a configuration-only change (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
+| `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `hvdrv` needs no change to `kernel-hv` (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
 | Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
 | `/dev/hv` interface (2026-12-02, owner) | One open file per VMM, which names its partitions by hv's IDs. Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in bytes), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`. `RUN_VP` returns `EINTR` on a signal; an ioctl that makes hypercalls reports in its argument the exact `HV_STATUS` of the one that failed, except `DELETE_PARTITION`, whose teardown can finish after the ioctl returns; and the ioctl type is `0xB9` (§4.9, `docs/hvdrv.md`) | Typed ioctls for every call (KVM style, about 22); a descriptor per partition or VP | No root frame ever comes from user space: hv validates every value that `HVCALL` passes, and `hvdrv` checks that the partition is the file's. Descriptors per partition or VP would need an anonymous-inode abstraction, which 6.18's kernel crate lacks |
-| Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. All children share one VPID, and the root keeps its own: a dispatch flushes that VPID on its CPU unless the VP was the last child to run there and, since then, hasn't run elsewhere nor had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP; no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
+| Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. All children share one VPID, and the root keeps its own: a dispatch flushes that VPID on its CPU unless the VP was the last child to run there and, since then, hasn't run elsewhere nor had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP in v0 (`perf-hardening` may revisit it); no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
+| Root IOAPIC without interrupt remapping (2026-12-02, owner) | `kernel-hv` carries one small, upstream-bound source patch: a locked x2APIC without interrupt remapping falls back to physical mode with APIC IDs ≤ 255. `linux-direct-boot` writes it in `git format-patch` form under `packaging/rpm/kernel-hv/`, it's rebased on each pinned-kernel bump, and the owner submits it upstream. Until it ships, tests boot the root with `noapic` (§4.3, §7.3) | Showing the root a recognized hypervisor; a virtual interrupt-remapping unit for the root (possible later); permanent `noapic` | Linux 6.18 crashes in `setup_IO_APIC` on hv's root: its x2APIC-without-remapping path runs only under a recognized hypervisor, and hv hides the hypervisor bit. A recognized hypervisor would break the root's bare-metal behavior, a virtual remapping unit is large, and `noapic` loses the IOAPIC pins above 15, such as GPIO and I2C devices. This one patch relaxes the rule that `kernel-hv` is only a configuration change |
+| Trusted-base approvals (2026-12-02, owner) | The owner delegates routine `docs/TRUSTED.md` additions to the orchestrator, who approves each explicitly: assembly, thin hardware-access wrappers, wiring that only connects verified components, boot glue and the linker layout, external type specifications for plain data, and test-only items. Novel additions still go to the owner: new axioms or library specifications, new or changed hardware models, and trusted code that makes an isolation or security decision by itself. A widened entry is judged by what it adds: routine if the added trust falls in a routine category, the owner's if it adds a new kind of assumption (orchestrator clarification). A PR's "Trusted base" section records the approval, and the owner gets a daily digest of the rows added on `main` (§6.4) | The owner approving every addition | Entries widen as hv's glue grows |
+| Partition-table capacity (2026-12-02) | 256 partitions by default, with an `hv.toml` key to raise it up to `hv-mm`'s limit of 16,384 (§4.5) | | Each slot costs boot-pool memory and shootdown state; reversible |
+| `hvctl stats` in v0 (2026-12-02) | hv-wide counters only. A partition's own counters stay readable only through its VMM's `/dev/hv` file, under the one-file-per-VMM rule (§4.9) | | VMM-served stats, or a read-only `STATS` for any opener, can come later if operators need them. As `libhv-hvctl` recommended; reversible |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -383,6 +387,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     bits, so device interrupts couldn't reach x2APIC IDs of 8 and up. Every root CPU's x2APIC ID must be below
     255, Linux's limit without interrupt remapping. hv's ICR handler still decodes both physical and cluster
     destinations.
+  - Linux 6.18 takes its x2APIC-without-interrupt-remapping path (physical mode, APIC IDs ≤ 255) only under a
+    recognized hypervisor, and hv hides the hypervisor bit, so on hv's root it crashes in `setup_IO_APIC`.
+    `kernel-hv` carries one small, upstream-bound patch that makes a locked x2APIC without interrupt remapping
+    take that path, and tests boot the root with `noapic` until it ships (owner, 2026-12-02; §7.3).
   - hv intercepts only the x2APIC ICR (MSR 0x830), for INIT and SIPI (§4.2); other IPIs go out as written. There's
     no xAPIC MMIO trapping.
   - The root owns the physical LAPIC timer, LVTs, and TPR.
@@ -515,7 +523,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **hv metadata** (EPT tables, VMCS, VP state) comes from a boot-time pool plus **pages the root deposits**.
   Children's metadata comes only from deposits, and free frames sit on a fixed-capacity stack. Its capacity is 1/64
   of the root's RAM frames by default (with 64 GiB of RAM, up to 1 GiB of pool pages), and an `hv.toml` key
-  overrides it (2026-12-02).
+  overrides it (2026-12-02). The partition table holds 256 partitions by default, and another `hv.toml` key
+  raises that up to `hv-mm`'s limit of 16,384, since each slot costs boot-pool memory and shootdown state
+  (2026-12-02).
   - Deposits are accepted only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped and stay
     allocated until they are withdrawn.
   - On deposit, hv removes the pages from the root's EPT, invalidates the root context on all CPUs (lazy
@@ -622,11 +632,13 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     `docs/abi.md`.
 
 ### 4.9 Root-side software (Azure Linux 4)
-- **`kernel-hv`:** the Azure Linux 4 kernel (6.18 LTS) rebuilt with a config overlay:
+- **`kernel-hv`:** the Azure Linux 4 kernel (6.18 LTS) rebuilt with a config overlay and one upstream-bound patch:
   - `CONFIG_RUST=y`. Azure Linux's kernel config already records an available toolchain: rustc 1.94.1
     (`CONFIG_RUSTC_VERSION=109401`) and LLVM 21.1.8 (`CONFIG_RUSTC_LLVM_VERSION=210108`).
   - Drivers for QEMU devices and for the bare-metal test machine. For client hardware like the development
     laptop's, that's i915/xe, iwlwifi, NVMe, USB, and I2C-HID.
+  - One small source patch, bound for upstream: a locked x2APIC without interrupt remapping falls back to physical
+    mode with APIC IDs ≤ 255, so Linux can set up the IOAPIC on hv's root (§4.3; owner, 2026-12-02).
   - It tracks Azure Linux's monthly kernel updates. We plan to propose `CONFIG_RUST=y` upstream so stock kernels
     eventually work.
 - **`hvdrv`:** an out-of-tree **Rust-for-Linux** module, built against `kernel-hv-devel` and packaged as the
@@ -651,6 +663,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **`hvctl`:** the CLI (list, create, start, stop, pause, resume, destroy, console, log, stats).
   - It reads TOML manifests from `/etc/hv/partitions/`, and one systemd unit per partition
     (`hv-partition@.service`) supervises the OpenVMM processes.
+  - In v0, `hvctl stats` shows hv-wide counters only: a partition's own counters stay readable only through its
+    VMM's `/dev/hv` file, under the one-file-per-VMM rule (2026-12-02).
   - It ships in the `hv-tools` RPM.
 - **`hv-testvmm`:** a tiny VMM for early bring-up tests, which loads flat test payloads with a port-I/O console.
 - **OpenVMM fork:** a git submodule at `third_party/openvmm` containing `virt_hv`, modeled on `virt_kvm` and
@@ -708,7 +722,7 @@ root/  hvdrv/ (Kbuild, Rust-for-Linux plus a C shim, kernel rustc)   libhv/   hv
 third_party/openvmm/               # submodule: OpenVMM fork with virt_hv
 images/azurelinux/                 # kernel-hv config overlay, Image Customizer YAML (root disk, USB), child image configs
 images/minimal/  images/windows/   # minimal CI child kernel + initramfs; Windows image prep docs
-packaging/rpm/                     # specs: kernel-hv, hvdrv-kmod, hv-tools, openvmm-hv
+packaging/rpm/                     # specs: kernel-hv (with its one patch), hvdrv-kmod, hv-tools, openvmm-hv
 tests/payloads/  tests/probes/  tests/scenarios/  # bare-metal test payloads; throwaway probes; QEMU scenario definitions
 docker/                            # pinned Azure Linux 4 build image (RPMs, OpenVMM, image tooling)
 tools/                             # setup-windows.ps1, install-verus.ps1, versions.toml
@@ -796,6 +810,9 @@ T1, T3, and T4 were sharpened, and T10 added, on 2026-12-01 (§2.2).
 - Every `external_body` and `assume_specification` is listed in `docs/TRUSTED.md` with a justification (entry
   format: item, location, why it's trusted, how it's validated).
 - `cargo xtask trust-report` diffs that list in CI.
+- Every trusted-base addition is approved explicitly: routine ones by the orchestrator, and novel ones (axioms,
+  library specifications, hardware models, or trusted isolation and security decisions) by the owner, who gets a
+  daily digest. A widened entry is judged by what it adds (owner, 2026-12-02; `docs/TRUSTED.md` has the lists).
 - Per-crate rlimit budgets and proof-stability checks.
 - A pinned Verus release, bumped weekly through a dedicated "verus bump" PR, as VeriSMo does.
 
@@ -878,7 +895,10 @@ the source of truth.
 - **Outputs:** the `kernel-hv` / `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv` RPMs go into a
   local repo.
 - **`kernel-hv` packaging** (accepted 2026-12-02): the Azure Linux 4 kernel source RPM, pinned exactly, rebuilt
-  with the config overlay into `kernel-hv` packages with a `.hv` build ID.
+  with the config overlay into `kernel-hv` packages with a `.hv` build ID. It also applies one small,
+  upstream-bound patch for the root's IOAPIC (§4.3; owner, 2026-12-02). The patch lives in
+  `packaging/rpm/kernel-hv/` in `git format-patch` form, is rebased on each pinned-kernel bump, and goes upstream
+  through the owner.
 - **Out-of-tree Rust modules** need `kernel-hv-devel` to ship the kernel's Rust build artifacts: `rust/*.rmeta`,
   `libmacros.so`, the generated bindings, and the matching `scripts/` pieces. They also need the identical rustc
   and bindgen.
@@ -886,7 +906,7 @@ the source of truth.
     builds out of tree in about 2 s. Inside the repository, `RUSTUP_TOOLCHAIN=system` keeps `rust-toolchain.toml`
     from selecting 1.100.0, because the kernel's `.rmeta` files load only in the rustc that built them.
   - **`hvdrv` is built this way** (owner, 2026-12-02), with a small C file inside the module that only wraps the
-    kernel functions that are macros or inline in C, so `kernel-hv` stays a configuration-only change. If a later
+    kernel functions that are macros or inline in C, so `hvdrv` needs no change to `kernel-hv`. If a later
     `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported
     to modules, the build goes back to the owner.
   - **Module signing** (owner, 2026-12-02): `hvdrv` stays unsigned for now, and a later todo signs `hvdrv-kmod`
@@ -1497,7 +1517,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - cmdline and initrd address limits, and `xloadflags`;
   - `boot_params`: e820 built from the ownership table with RMRR/ACPI ranges reserved, `setup_data` for large
     e820 maps, `acpi_rsdp_addr`, `screen_info` for GOP/efifb, and an SMBIOS strategy;
-  - the 64-bit entry state: GDT, identity paging, CR0/CR4/EFER, IF=0, and RSI pointing at `boot_params`.
+  - the 64-bit entry state: GDT, identity paging, CR0/CR4/EFER, IF=0, and RSI pointing at `boot_params`;
+  - `kernel-hv`'s one upstream-bound patch, in `git format-patch` form under `packaging/rpm/kernel-hv/`: a locked
+    x2APIC without interrupt remapping falls back to physical mode with APIC IDs ≤ 255 (§4.3; owner, 2026-12-02).
+    The owner submits it upstream, and tests boot the root with `noapic` until it ships.
 - **Done when:**
   - hv boots the Azure Linux `vmlinuz` plus dracut initramfs as the root. Linux brings up all CPUs and mounts
     the root filesystem via `root=PARTUUID`.
@@ -1642,7 +1665,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     `mmap`ed run page.
   - `root/hvctl`: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads TOML
     manifests from `/etc/hv/partitions` (§4.9), and `hv-partition@.service` units supervise the OpenVMM
-    processes. It opens its own `/dev/hv` file to read hv's log and counters.
+    processes. It opens its own `/dev/hv` file to read hv's log and counters; in v0, `stats` is hv-wide only.
   - `root/hv-testvmm`.
   - Everything ships as the `hv-tools` RPM in the root image.
 - **Done when:**
@@ -1672,6 +1695,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - VP state get/set.
 
   It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM.
+- **Notes** (`libhv-hvctl`'s findings, 2026-12-02):
+  - OpenVMM has no default firmware, so its command line names the UEFI firmware, and a direct boot needs `--hv`
+    for VMBus devices.
+  - OpenVMM's disk and firmware options can't hold `,`, `;`, `[`, or `]` in paths.
+  - `hvctl console` follows the console output of a partition's latest run with `journalctl --invocation=0`,
+    which needs systemd 257 or later; Azure Linux 4 ships 258.
+  - The `toml` crate writes a string that holds both quote types as a multi-line string, which hvloader rejects,
+    so xtask writes `hv.toml` by hand.
 - **Done when:**
   - OpenVMM with `virt_hv` boots a minimal Linux child to its shell marker.
   - `openvmm-hv` is in the root image.
@@ -1718,6 +1749,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `perf-hardening` — Optimizing performance and hardening
 - **Depends on:** `child-tests`
 - **Work:**
+  - A VPID per VP, which T4's reuse rule then covers. v0 gives all children one VPID (§4.4), and the owner
+    rejected per-VP VPIDs for v0 only.
   - Lazy cross-CPU VMCLEAR instead of a VMCLEAR on every dispatch.
   - Fewer MSR switches.
   - Exit-latency microbenchmarks (CPUID, port I/O, MMIO, IPI round trips), and Linux-child benchmarks against
@@ -1838,8 +1871,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     module with a C file inside it (§7.3). If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv`
     needs a kernel symbol that isn't exported to modules, the build goes back to the owner.
 - **Maintaining `kernel-hv` on top of Azure Linux.** The stock kernel has `CONFIG_RUST` unset. Mitigations: limit
-  the delta to a config overlay (no source patches), rebuild automatically on each Azure Linux kernel release, and
-  propose `CONFIG_RUST=y` upstream.
+  the delta to a config overlay plus one small, upstream-bound patch for the root's IOAPIC (owner, 2026-12-02;
+  §4.3), which is rebased on each pinned-kernel bump until upstream takes it; rebuild automatically on each Azure
+  Linux kernel release; and propose `CONFIG_RUST=y` upstream.
 - **Azure Linux is cloud- and server-focused**, so drivers and firmware for client hardware (Wi-Fi, display, input)
   may be missing on the test machine. Mitigations: enable them in the `kernel-hv` overlay, add `linux-firmware`
   where available, and fall back to the efifb/simpledrm console plus USB Ethernet.
@@ -1893,7 +1927,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    module with a C file inside it, and it stays unsigned for now. `/dev/hv` gives each VMM one open file, with
    typed ioctls for whatever owns kernel resources or root frames, and an allowlisted pass-through for value-only
    calls. The child world switch issues IBPB in both directions, hides v0's unswitched features, and gives all
-   children one VPID (owner).
+   children one VPID. `kernel-hv` carries one upstream-bound patch, so that Linux sets up the root's IOAPIC with
+   a locked x2APIC and no interrupt remapping (owner).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -2039,7 +2074,7 @@ INSERT INTO todos (id, title, description) VALUES
 ('linux-child','Booting Linux child partitions','Minimal and Azure Linux 4 children via OpenVMM, SMP and concurrent; child-linux scenarios. Details: docs/PLAN.md section 9.4.'),
 ('child-tests','Testing Linux children and isolation','children-4x, lifecycle-churn, isolation-negative, stress and fault-isolation scenarios. Details: docs/PLAN.md section 9.4.'),
 ('vlapic-hv','Verifying the hv-resident vLAPIC','Verified vLAPIC inside hv, APICv when available, hv-ctl MSI-X notifications to the root. Details: docs/PLAN.md section 9.4.'),
-('perf-hardening','Optimizing performance and hardening','Lazy VMCLEAR, MSR switch minimization, benchmarks versus KVM, SMT isolation, fuzzing. Details: docs/PLAN.md section 9.4.'),
+('perf-hardening','Optimizing performance and hardening','Per-VP VPIDs, lazy VMCLEAR, MSR switch minimization, benchmarks versus KVM, SMT isolation, fuzzing. Details: docs/PLAN.md section 9.4.'),
 ('crash-diagnostics','Adding crash diagnostics','Persistent log, GOP panic screen, hvctl log, watchdog, MCE policy, counters. Details: docs/PLAN.md section 9.4.'),
 ('baremetal-laptop','Running hv on bare metal','USB image and bring-up on the bare-metal test machine; run Linux children on bare metal (user approval required). Details: docs/PLAN.md section 9.4.'),
 ('hyperv-enlightenments','Supporting Hyper-V enlightenments','Forward Hyper-V MSRs and hypercalls to the OpenVMM hv1 emulator first, then add verified fast paths in hv. Details: docs/PLAN.md section 9.4.'),

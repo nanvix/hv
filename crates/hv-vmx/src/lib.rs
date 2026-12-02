@@ -1,0 +1,21 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's VMX backend (docs/PLAN.md §9.4 `vmx-enable`).
+//!
+//! It discovers what the processor's VMX implementation offers and refuses to run hv on a
+//! processor that lacks what hv needs. Nested VMX under QEMU/WHPX (docs/nested-probe.md) lacks
+//! several optional features, so hv runs there on fallbacks.
+//!
+//! Section numbers refer to the Intel 64 and IA-32 Architectures Software Developer's Manual
+//! (SDM), as in hv-hwspec, whose VMX model (`hv_hwspec::vmx`) the contracts here are stated
+//! against.
+
+#![no_std]
+
+mod bits;
+pub mod caps;
+mod checks;
+#[cfg(test)]
+mod fixtures;
+pub mod vmxon;
