@@ -30,10 +30,11 @@ sequenceDiagram
     Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with an AP trampoline page below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
+    Note over B: own stack, GDT, TSS, and IDT<br/>serial console and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
-    Note over B: own page tables and IDT, consoles
+    Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline
     Note over A: per-CPU setup, VMXON
     Note over B: VMXON, build the root partition
@@ -53,7 +54,7 @@ hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` b
 enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d
 enabled for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the
 queued interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
-DMA-protected and build the structures it depends on: page tables, IDT, VMCSs.
+DMA-protected and build the structures it depends on: page tables, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -76,6 +77,18 @@ hv validates BootInfo in verified code before it uses it. Validation turns the r
 proofs start from: for example, that the memory map is consistent, and that the payloads and hv's memory lie in RAM
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
+
+## hv's first steps
+
+hv starts on an identity-mapped stack in loader memory, with the firmware's GDT and IDT, which live in
+boot-services memory. Before it validates BootInfo, it stops depending on them, so that every later step can
+report a failure: it moves to a stack in its own image; loads its own GDT, TSS, and IDT, whose gates give #DF,
+NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts the serial console and the log
+ring, with BootInfo's console settings once its magic and version match. These tables live in hv's image, so
+until VT-d is up, they're exactly as exposed to DMA as hv's code.
+
+Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
+the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Root construction
 

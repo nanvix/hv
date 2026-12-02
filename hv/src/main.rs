@@ -4,7 +4,9 @@
 #![no_main]
 
 mod entry;
+mod exception;
 mod gdt;
+mod idt;
 mod log;
 mod stop;
 
@@ -27,6 +29,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     let boot = unsafe { (boot_info as *const BootInfo).read() };
     // SAFETY: only the bootstrap processor uses its tables, and only through this call.
     unsafe { gdt::load(&raw mut BSP_TABLES) };
+    // SAFETY: no other processor runs yet, and only this call uses the IDT.
+    unsafe { idt::init() };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
