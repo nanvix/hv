@@ -39,7 +39,7 @@ use core::{slice, str};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
-use hv_intrinsics::cr;
+use hv_intrinsics::{cpu, cr};
 
 use crate::log::{error, info};
 use crate::percpu::Role;
@@ -47,6 +47,11 @@ use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
+
+/// CR4.OSXSAVE, which XSETBV needs: hv runs the root's XSETBV for it (`root::platform`). It goes on
+/// where CPUID.01H:ECX\[26\] enumerates XSAVE.
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CPUID_XSAVE: u32 = 1 << 26;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
@@ -66,8 +71,16 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
-    unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
+    // SAFETY: hv's IDT handles #MC, and hv uses no extended state of its own, so XCR0 holds only
+    // the root's. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe {
+        let xsave = if cpu::cpuid(1, 0).ecx & CPUID_XSAVE != 0 {
+            CR4_OSXSAVE
+        } else {
+            0
+        };
+        cr::write_cr4(cr::read_cr4() | CR4_MCE | xsave)
+    };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
