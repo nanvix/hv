@@ -90,10 +90,11 @@ keeps its slot. Neither invalidates what processors cache; their callers do.
 Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
 rights that the mapping call gives (always including read). A mapping is either one 4 KiB page or, with the
 large-page flag, a large page: 512 guest frames from a multiple of 512 to as many contiguous host frames from a
-multiple of 512, as one 2 MiB leaf. A large page is one whole mapping, never split, so a 4 KiB unmap or protect
-can't touch a frame inside it. Every page is write-back. The child's PAT combines with that type only on
-processors that self-snoop; elsewhere IPAT is set and every access is write-back, because a child's uncached
-alias of the root's write-back mapping wouldn't stay coherent ([ABI](../abi.md), "Memory").
+multiple of 512, as one 2 MiB leaf. A large page is one whole mapping. It's protected and unmapped whole, never
+split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't touch a frame inside it. Every page
+is write-back. The child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set
+and every access is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay
+coherent ([ABI](../abi.md), "Memory").
 
 The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
 unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
