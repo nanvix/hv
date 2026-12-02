@@ -3,6 +3,8 @@
 
 //! The test harness: it runs every case and reports each check, in the style of kvm-unit-tests.
 
+use core::fmt::Display;
+
 use crate::boot::Info;
 use crate::catch::Exception;
 use crate::cmdline::Env;
@@ -33,7 +35,7 @@ impl<'a> Harness<'a> {
     }
 
     /// Reports a check, which passed if `ok`.
-    pub fn check(&mut self, what: &str, ok: bool) {
+    pub fn check(&mut self, what: impl Display, ok: bool) {
         let outcome = if ok {
             self.passed += 1;
             "PASS"
@@ -45,7 +47,7 @@ impl<'a> Harness<'a> {
     }
 
     /// Reports a check that applies only under hv. Native runs skip it, without calling `check`.
-    pub fn check_under_hv(&mut self, what: &str, check: impl FnOnce() -> bool) {
+    pub fn check_under_hv(&mut self, what: impl Display, check: impl FnOnce() -> bool) {
         match self.env {
             Env::Hv => self.check(what, check()),
             Env::Native => self.skip(what, "only under hv"),
@@ -53,7 +55,12 @@ impl<'a> Harness<'a> {
     }
 
     /// Reports a check that `result` is the exception `vector`.
-    pub fn check_raises<T>(&mut self, what: &str, result: Result<T, Exception>, vector: u8) {
+    pub fn check_raises<T>(
+        &mut self,
+        what: impl Display,
+        result: Result<T, Exception>,
+        vector: u8,
+    ) {
         self.check(
             what,
             result.is_err_and(|exception| exception.vector == vector),
@@ -61,7 +68,7 @@ impl<'a> Harness<'a> {
     }
 
     /// Reports a check that doesn't apply, and why.
-    pub fn skip(&mut self, what: &str, why: &str) {
+    pub fn skip(&mut self, what: impl Display, why: &str) {
         self.skipped += 1;
         println!("SKIP: {}: {what} ({why})", self.case);
     }

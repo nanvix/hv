@@ -158,7 +158,8 @@ empty. So every call does bounded work, and hv has no "deleting" state: hvdrv te
 `UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
 and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
 may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
-host's plus the offset; it defaults to 0, and the root's is always 0.
+host's plus the offset; it defaults to 0, and the root's is always 0. Writing any of a child's VPs' TSC register sets
+the offset too, at any time, as in Hyper-V: all the child's VPs share it, and `GetPartitionProperty` reads it.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
@@ -191,8 +192,9 @@ the checks that tie registers together, as VM entry's do, wait for `DispatchVp`,
 (`FEATURE_UNAVAILABLE` in v0).
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
-would (read, write, execute, privilege exempt, set the accessed and dirty bits), and returns the TLFS result code
-(0 to 6) and the guest-physical page; a failed walk is a successful call. `AssertInterrupt` makes an NMI or a fixed
+would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
+page; a failed walk is a successful call. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
+and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
 interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first, then
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
@@ -321,9 +323,9 @@ no kick call.
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
 number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv; the address space and stack at
-hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it
-doesn't know.
+tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, and hv's deposit-pool limit;
+the address space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a
+record whose magic or version it doesn't know.
 
 ## Versioning
 
