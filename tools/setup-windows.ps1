@@ -28,10 +28,11 @@ $rust = Get-HvPin rust toolchain -Versions $versions
 # rust-toolchain.toml lists the components and targets that the toolchain needs.
 $toolchainFile = Get-Content -Raw -LiteralPath (Join-Path $repo 'rust-toolchain.toml')
 function Get-ToolchainList([string] $Key) {
-    if ($toolchainFile -notmatch "(?m)^$Key\s*=\s*\[([^\]]*)\]") {
+    $list = [regex]::Match($toolchainFile, "(?m)^$Key\s*=\s*\[([^\]]*)\]")
+    if (-not $list.Success) {
         throw "rust-toolchain.toml has no $Key list"
     }
-    [regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+    [regex]::Matches($list.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
 }
 $components = Get-ToolchainList components
 $targets = Get-ToolchainList targets
@@ -223,20 +224,29 @@ function Test-DockerImages {
 }
 
 function Test-LoopDevice {
-    # The build image has no losetup, so the throwaway container installs it first.
-    $script = 'dnf5 install -y -q --setopt=install_weak_deps=False util-linux-core >/dev/null 2>&1 && ' +
+    # The build image has no losetup, so the throwaway container installs it first. Exit code 3 means
+    # that install failed; dnf5's errors stay on stderr.
+    $script = 'dnf5 install -y -q --setopt=install_weak_deps=False util-linux-core >/dev/null || exit 3; ' +
         'truncate -s 16M /tmp/loop.img && dev=$(losetup --find --show /tmp/loop.img) && losetup --detach $dev && echo $dev'
     $result = Invoke-Native docker 'run', '--rm', '--privileged', '--name', "hv-setup-check-$PID", $buildImage, 'sh', '-c', $script
-    if ($result.ExitCode -ne 0 -or $result.Output -notmatch '/dev/loop\d+') {
+    if ($result.ExitCode -eq 3) {
+        throw "the container couldn't install losetup (util-linux-core) with dnf5: $($result.Output)"
+    }
+    $device = [regex]::Match($result.Output, '/dev/loop\d+')
+    if ($result.ExitCode -ne 0 -or -not $device.Success) {
         throw "a privileged container can't attach a loop device; allow privileged containers in Docker Desktop: $($result.Output)"
     }
-    "a privileged $($buildImage -replace '@.*$', '') container attached and detached $($Matches[0])"
+    "a privileged $($buildImage -replace '@.*$', '') container attached and detached $($device.Value)"
 }
 
 function Test-GitConfig {
-    $value = (Invoke-Native git '-C', $repo, 'config', '--local', '--get', 'core.autocrlf').Output
-    if ($value -ne 'false') {
-        throw "core.autocrlf is '$value' in the clone's config; run tools\setup-windows.ps1 to set it to false"
+    # git config --get exits with 1 when the key isn't set; Invoke-Native trims the value.
+    $result = Invoke-Native git '-C', $repo, 'config', '--local', '--get', 'core.autocrlf'
+    if ($result.ExitCode -eq 1) {
+        throw "core.autocrlf isn't set in the clone's config, so the global one applies; run tools\setup-windows.ps1 to set it to false"
+    }
+    if ($result.Output -ne 'false') {
+        throw "core.autocrlf is '$($result.Output)' in the clone's config; run tools\setup-windows.ps1 to set it to false"
     }
     'core.autocrlf = false in the clone, so .gitattributes alone decides line endings'
 }
@@ -266,6 +276,8 @@ function Install-Missing {
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
+    # Pulls stream their progress to the console, so they don't go through Invoke-Native, which
+    # captures output; without a redirection, stderr doesn't become an error in Windows PowerShell.
     foreach ($image in $images) {
         if ((Invoke-Native docker 'image', 'inspect', $image).ExitCode -ne 0) {
             & docker pull $image
@@ -274,7 +286,10 @@ function Install-Missing {
             }
         }
     }
-    & git -C $repo config --local core.autocrlf false
+    $result = Invoke-Native git '-C', $repo, 'config', '--local', 'core.autocrlf', 'false'
+    if ($result.ExitCode -ne 0) {
+        Write-Warning "git couldn't set core.autocrlf in the clone: $($result.Output)"
+    }
 }
 
 if (-not $Check) {
