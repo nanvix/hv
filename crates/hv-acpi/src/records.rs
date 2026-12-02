@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Arrays of fixed-size records: the RSDT and XSDT entries, the MCFG allocations, and the paths of
 //! DMAR device scopes.
 #[cfg(verus_keep_ghost)]
