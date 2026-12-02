@@ -24,6 +24,12 @@ fn the_initial_word_shows_no_partition() {
 }
 
 #[test]
+fn an_empty_identifier_field_shows_no_partition_whatever_the_generation() {
+    assert_eq!(partition_of(MAX_GENERATION), None);
+    assert_eq!(flushed_of(MAX_GENERATION), MAX_GENERATION);
+}
+
+#[test]
 fn generation_words_round_trip() {
     for g in [0, 1, MAX_GENERATION] {
         assert_eq!(read_generation(generation_word(g, false)), (g, false));
