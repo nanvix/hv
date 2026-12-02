@@ -22,7 +22,7 @@ use crate::boot::Info;
 use crate::cases;
 use crate::cmdline::Env;
 use crate::harness::{Harness, Summary};
-use crate::{apic, idt, time, x86};
+use crate::{apic, idt, nmi, time, x86};
 
 /// The most APs that the payload starts.
 pub const APS: usize = 31;
@@ -67,7 +67,8 @@ pub enum Sequence {
 
 /// What INIT left in an AP, which the trampoline records before anything changes it: EDX,
 /// EFLAGS, CR0, CR3, CR4, DR6, DR7, the low halves of IA32_EFER and IA32_APIC_BASE, CS, and, in
-/// x2APIC mode, the local APIC's SVR.
+/// x2APIC mode, the local APIC's SVR. Then, to compare EDX with, the AP's own signature,
+/// CPUID.1:EAX.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct InitState {
@@ -82,6 +83,7 @@ pub struct InitState {
     pub apic_base: u32,
     pub cs: u32,
     pub svr: u32,
+    pub signature: u32,
 }
 
 /// The trampoline's parameters, at `ap_trampoline_params` in its page. The BSP writes them, and
@@ -106,11 +108,13 @@ struct Params {
     starts: u32,
 }
 
-/// The APs' mailboxes: the x2APIC ID that each AP reports, its state, and how many of its checks
-/// passed, failed, and were skipped.
+/// The APs' mailboxes: the x2APIC ID that each AP reports, its state, how many of its checks
+/// passed, failed, and were skipped, and how many NMIs it had taken when it last woke in its halt
+/// loop.
 static IDS: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static STATES: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 3] }; APS];
+static RETURNED: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 
 /// What the APs run with, which the BSP sets before it starts any.
 static HV: AtomicBool = AtomicBool::new(false);
@@ -229,12 +233,13 @@ impl Trampoline {
     pub fn prepare(&self, index: usize, id: u32) {
         let params = self.params();
         let stack = STACKS.0.get() as u64 + ((index + 1) * STACK_SIZE) as u64;
-        // SAFETY: the parameters lie in the page, and no AP runs the trampoline now.
+        // SAFETY: the parameters lie in the page, and no AP runs the trampoline now. `starts` is
+        // aligned, and only ever accessed atomically.
         unsafe {
             (*params).index = index as u32;
             (*params).stack = stack;
             ptr::write_bytes(&raw mut (*params).init, 0, 1);
-            ptr::write_volatile(&raw mut (*params).starts, 0);
+            AtomicU32::from_ptr(&raw mut (*params).starts).store(0, Ordering::Release);
         }
         STATES[index].store(0, Ordering::Release);
         self.ap.set(Some((index, id)));
@@ -270,8 +275,9 @@ impl Trampoline {
 
     /// How many times an AP has entered the trampoline since [`prepare`](Self::prepare).
     pub fn starts(&self) -> u32 {
-        // SAFETY: the parameters lie in the page, and the APs only increment `starts`.
-        unsafe { ptr::read_volatile(&raw const (*self.params()).starts) }
+        // SAFETY: the parameters lie in the page. `starts` is aligned, and the APs only increment
+        // it, atomically (`lock inc`), as an unexpected start may while the BSP reads it.
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.params()).starts) }.load(Ordering::Acquire)
     }
 
     /// What INIT left in the AP that last entered the trampoline.
@@ -294,6 +300,12 @@ pub fn reached(index: usize, state: u32, us: u64) -> bool {
 /// The x2APIC ID that the AP with mailbox `index` reported, once it's online.
 pub fn id(index: usize) -> u32 {
     IDS[index].load(Ordering::Relaxed)
+}
+
+/// How many NMIs the AP with mailbox `index` had taken when it last woke in its halt loop. Once
+/// that passes a count, the handler of the NMI that passed it has returned.
+pub fn nmis_returned(index: usize) -> u32 {
+    RETURNED[index].load(Ordering::Acquire)
 }
 
 /// Lets the AP with mailbox `index`, which is online, run the cases.
@@ -339,6 +351,8 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     }
     loop {
         x86::cli_hlt();
+        // If an NMI woke the AP, its handler has returned.
+        RETURNED[index].store(nmi::taken(id), Ordering::Release);
     }
 }
 
@@ -401,6 +415,9 @@ ap_trampoline:
     rdmsr
     mov dword ptr cs:[t_svr], eax
 3:
+    mov eax, 1                      /* the AP's own signature, CPUID.1:EAX */
+    cpuid
+    mov dword ptr cs:[t_signature], eax
     lock inc dword ptr cs:[t_starts]
     /* EBX: the trampoline's physical address. */
     xor ebx, ebx
@@ -478,6 +495,7 @@ ap_trampoline_end:
     .set t_apic_base, t_params + {apic_base}
     .set t_cs, t_params + {cs}
     .set t_svr, t_params + {svr}
+    .set t_signature, t_params + {signature}
 
     /* RDI: the trampoline's physical address. */
     .section .text.ap, "ax"
@@ -518,5 +536,6 @@ ap_virt64:
     apic_base = const offset_of!(Params, init.apic_base),
     cs = const offset_of!(Params, init.cs),
     svr = const offset_of!(Params, init.svr),
+    signature = const offset_of!(Params, init.signature),
     ap_start = sym ap_start,
 );
