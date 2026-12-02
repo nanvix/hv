@@ -62,7 +62,7 @@ fn caps(halt_state: bool) -> Caps {
 
 /// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
 fn child(id: u64) -> Block {
-    Block::new(id, caps(true).forced.for_child())
+    Block::for_child(id, caps(true).forced.for_child())
 }
 
 #[derive(Debug, PartialEq)]
