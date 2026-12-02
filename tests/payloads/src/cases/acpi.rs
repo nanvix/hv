@@ -3,11 +3,12 @@
 
 //! ACPI: the root's tables. hv gives the root copies of the firmware's tables without the DMAR, so
 //! that the root doesn't take over the IOMMU, with their checksums fixed, and its root loader
-//! passes their RSDP in the zero page (docs/PLAN.md section 4.2, `acpi-root-view`).
+//! passes their RSDP in the zero page (docs/PLAN.md section 4.2, `acpi-root-view`). The root owns
+//! the chipset, so the FADT's PM timer counts as it does natively.
 
 use crate::acpi::{self, Acpi, Cpus};
 use crate::harness::Harness;
-use crate::x86;
+use crate::{time, x86};
 
 /// CPUID.0BH: the topology, with this CPU's x2APIC ID in EDX, and a level's logical processors in
 /// EBX[15:0], which a valid subleaf 0 has.
@@ -29,6 +30,7 @@ pub fn run(h: &mut Harness) {
         "every table that the root table lists has a valid checksum",
         tables,
     );
+    h.check("the FADT's PM timer counts", time::init(&acpi).is_ok());
     let id = initial_id();
     let listed = acpi
         .find(b"APIC")
