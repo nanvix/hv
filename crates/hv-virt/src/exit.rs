@@ -89,16 +89,28 @@ pub struct ExitInfo {
     pub exit: Exit,
     /// The length of the instruction that exited, which hv skips when it completes it.
     pub insn_len: u8,
-    /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`).
+    /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`): some
+    /// exactly when the exit interrupted a delivery (VMX: the IDT-vectoring information is valid;
+    /// SVM: EXITINTINFO is). After it reflects an exception whose exit interrupted a delivery,
+    /// hv returns a child's CPU to the root (`reflect::reflection`).
     pub interrupted: Option<Injection>,
 }
+
+/// The most exits of a child's VP in a row that hv handles itself in one dispatch: then it returns
+/// the CPU to the root, with DispatchVp's interrupted outcome, and the root dispatches the VP
+/// again (owner decision, 2026-12-02). Beside the return after an exception that interrupted a
+/// delivery (`reflect::reflection`), this bounds the time that a child can keep a CPU in hv, with
+/// its interrupts off, whatever loop of exits the child finds.
+pub const HANDLED_LIMIT: u32 = 64;
 
 /// What hv does with an exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disposition {
-    /// hv handles it from the VP's own state and its partition's policy, then re-enters.
+    /// hv handles it from the VP's own state and its partition's policy, then re-enters, unless
+    /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`).
     Handle,
-    /// hv injects its own events that wait (`event::plan`), then re-enters.
+    /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
+    /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
     /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
     /// root, then re-enters.
@@ -109,7 +121,8 @@ pub enum Disposition {
     /// The root's hypercall: hv's dispatcher runs it, or injects #UD if the root's user mode
     /// issued it.
     Hypercall,
-    /// hv ignores it and re-enters.
+    /// hv ignores it and re-enters, unless it returns a child's CPU to the root
+    /// (`HANDLED_LIMIT`).
     Drop,
     /// hv resets the platform: the root failed, or hv's tables did, which the proofs rule out.
     Reset,
