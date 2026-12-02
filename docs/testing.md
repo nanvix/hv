@@ -17,8 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every
-`external_body`, `assume_specification`, `assume`, and `admit`, to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
+`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
+to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
@@ -26,7 +27,8 @@ Each scenario is defined in `tests/scenarios/<name>.toml`: the QEMU arguments, t
 timeout, and the expected exit code. `cargo xtask qemu <name>` builds the ESP image, attaches the root disk, runs
 QEMU (with WHPX, or with TCG for a scenario that doesn't need VT-x), captures both serial ports (hv on COM1, the
 root on COM2), and maps the result to pass or fail. A test ends a run by writing a value to the `isa-debug-exit`
-port, and QEMU exits with `(value << 1) | 1`.
+port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on purpose, such as an invalid-opcode
+fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
 OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
