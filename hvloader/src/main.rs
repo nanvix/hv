@@ -1,38 +1,109 @@
-//! hvloader, the UEFI application that loads hv and the root partition's kernel.
+//! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
+//! the machine over to hv. The boot protocol is in `hv_abi::boot`.
 
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
-use core::ffi::c_void;
-use core::panic::PanicInfo;
+extern crate alloc;
 
-const COM1: u16 = 0x3f8;
-/// QEMU's isa-debug-exit port, and the value that the `boot-smoke` scenario expects.
-const DEBUG_EXIT: (u16, u32) = (0xf4, 0x10);
+mod error;
+mod memory;
+mod volume;
 
-/// UEFI image entry point. A stub until `uefi-loader` implements the loader: under QEMU it prints a
-/// marker on COM1 and ends the `boot-smoke` scenario.
-#[unsafe(export_name = "efi_main")]
-pub extern "efiapi" fn efi_main(_image: *mut c_void, _system_table: *mut c_void) -> usize {
-    for &byte in b"hvloader: started\r\n" {
-        // SAFETY: the write goes to COM1's transmit register, which firmware has set up; it touches
-        // no memory. QEMU's UART takes every byte, so the stub doesn't poll the line status.
-        unsafe { asm!("out dx, al", in("dx") COM1, in("al") byte, options(nomem, nostack)) };
-    }
-    let (port, value) = DEBUG_EXIT;
-    // SAFETY: under QEMU, the write asks isa-debug-exit to end the VM; it touches no memory.
-    unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack)) };
-    // QEMU ends the VM asynchronously, so keep the firmware from running on in the meantime.
-    loop {
-        // SAFETY: `hlt` only pauses the CPU until the next interrupt; it touches no memory.
-        unsafe { asm!("hlt", options(nomem, nostack)) };
+use core::str;
+
+use hv_abi::boot::{HvMemory, PAGE_SIZE, PhysRange, RootPayloads};
+use hvloader_core::config::{self, Config};
+use hvloader_core::elf::Image;
+use uefi::{Status, entry, println};
+
+use crate::error::{Error, Result};
+use crate::memory::{Handover, Pages};
+use crate::volume::Volume;
+
+/// hvloader's configuration, on the boot volume.
+const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
+
+/// The highest address that the AP trampoline page may include.
+const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
+
+#[entry]
+fn main() -> Status {
+    match run() {
+        Ok(()) => Status::SUCCESS,
+        Err(error) => {
+            println!("hvloader: {error}");
+            Status::LOAD_ERROR
+        }
     }
 }
 
-#[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+fn run() -> Result<()> {
+    let mut volume = Volume::open()?;
+    let config = read_config(&mut volume)?;
+    // What hvloader allocates for hv; returning to the firmware frees it.
+    let mut handover = Handover::default();
+    let mut file = volume.read(&config.hv.image)?;
+    let image = Image::parse(file.bytes())
+        .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
+    let mut memory = Pages::allocate(image.size())?;
+    image.load(memory.as_mut_slice());
+    let entry_point = image.entry();
+    let image = PhysRange {
+        base: handover.add(memory).base,
+        size: image.size(),
+    };
+    drop(file);
+    println!(
+        "hvloader: {}: {:#x}, entry {entry_point:#x}",
+        config.hv.image, image.base
+    );
+    let root = RootPayloads {
+        kernel: load(&mut volume, &mut handover, &config.root.kernel)?,
+        initrd: match &config.root.initrd {
+            Some(path) => load(&mut volume, &mut handover, path)?,
+            None => PhysRange::default(),
+        },
+        cmdline: cmdline(&mut handover, &config.root.cmdline)?,
+    };
+    drop(volume);
+    let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
+    let trampoline = Pages::allocate_below(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
+    let hv = HvMemory {
+        image,
+        pool: handover.add(pool),
+        ap_trampoline: handover.add(trampoline),
+    };
+    println!(
+        "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
+        config.hv.reserve_mib, hv.pool.base, hv.ap_trampoline.base, root.cmdline.base
+    );
+    Ok(())
+}
+
+fn read_config(volume: &mut Volume) -> Result<Config> {
+    let mut file = volume.read(CONFIG_PATH)?;
+    let text = str::from_utf8(file.bytes())
+        .map_err(|_| Error::new(format_args!("{CONFIG_PATH}: not UTF-8")))?;
+    config::parse(text).map_err(|error| Error::new(format_args!("{CONFIG_PATH}: {error}")))
+}
+
+/// Reads one of the root's payloads, for hv.
+fn load(volume: &mut Volume, handover: &mut Handover, path: &str) -> Result<PhysRange> {
+    let payload = volume.read(path)?.hand_over(handover);
+    println!(
+        "hvloader: {path}: {:#x}, {} bytes",
+        payload.base, payload.size
+    );
+    Ok(payload)
+}
+
+/// Copies the root's command line into pages of its own, followed by a NUL.
+fn cmdline(handover: &mut Handover, cmdline: &str) -> Result<PhysRange> {
+    let mut pages = Pages::allocate(cmdline.len() as u64 + 1)?;
+    pages.as_mut_slice()[..cmdline.len()].copy_from_slice(cmdline.as_bytes());
+    Ok(PhysRange {
+        base: handover.add(pages).base,
+        size: cmdline.len() as u64,
+    })
 }

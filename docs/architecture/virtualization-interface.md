@@ -53,7 +53,9 @@ flowchart TB
 
 The interface treats every feature that nested VMX lacks as optional, so hv runs under QEMU/WHPX on its fallbacks:
 - **Intercepts:** a backend may force some exits on (nested VMX forces HLT, MWAIT, and MONITOR exiting) and may lack
-  others (WBINVD exiting). Every control block has the forced intercepts on, and only available ones.
+  others (WBINVD exiting). Every control block has the forced intercepts on, and only available ones. A child's
+  block also has hv's own on, whatever its VMM asks: external interrupts, NMIs, #AC, and #DB
+  ([exits and interrupts](exits-and-interrupts.md)).
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
 - **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
@@ -111,7 +113,7 @@ delivery that the exit interrupted. hv routes it by partition:
 |---|---|---|
 | CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
-| HLT | hv resumes the root halted (forced under nesting) | the VMM |
+| HLT | hv resumes the root halted (forced under nesting) | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
@@ -153,7 +155,9 @@ message, since only the VMM knows the event.
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.
-- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3).
+- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3). The exception is child
+  RAM on a CPU without self-snoop, where hv sets ignore-PAT: the child's uncached or write-combining alias of the
+  VMM's write-back mapping wouldn't stay coherent there ([ABI](../abi.md#calls), "Memory").
 - CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
   flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
   to partitions one to one, and reused only after every CPU has flushed them (T4).
@@ -162,7 +166,9 @@ message, since only the VMM knows the event.
 
 INIT and SIPI are hv-level signals on every platform (owner decision, 2026-12-01). hv intercepts the root's x2APIC
 ICR writes and delivers INIT and SIPI to the target CPU's root VP itself. It never relies on the wait-for-SIPI
-activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest.
+activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest. An
+INIT for root VP 0, which runs on the bootstrap processor, resets the platform instead, as the root's triple fault
+does; the diagram shows the other root VPs.
 
 ```mermaid
 stateDiagram-v2
