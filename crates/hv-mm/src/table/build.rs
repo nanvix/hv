@@ -183,7 +183,9 @@ impl FrameTable {
 
     /// Builds the table from the memory map: RAM regions are the root's, hv's regions are hv's,
     /// and every other frame below `limit`, the number of frames that the platform's physical
-    /// addresses reach, is reserved.
+    /// addresses reach, is reserved. The codes span the first 4 GiB and the RAM and hv regions:
+    /// a reserved region above them, such as the HyperTransport hole that AMD platforms reserve
+    /// below 1 TiB, takes no codes.
     pub fn new(regions: &[Region], limit: u64) -> (table: FrameTable)
         requires
             crate::region::spec::valid(regions@, limit as nat),
@@ -194,13 +196,31 @@ impl FrameTable {
             table@ == spec::initial(regions@, limit as nat),
             spec::booting(table@),
     {
-        let span = match regions.len() {
-            0 => LOW_FRAMES,
-            n => {
-                assert(regions@[n - 1].fits(limit as nat));
-                (regions[n - 1].start + regions[n - 1].pages).max(LOW_FRAMES)
-            },
-        };
+        // Every frame outside the RAM and hv regions is reserved: reserved regions need no codes.
+        let mut span = LOW_FRAMES;
+        let mut i = 0;
+        while i < regions.len()
+            invariant
+                crate::region::spec::valid(regions@, limit as nat),
+                i <= regions@.len(),
+                LOW_FRAMES <= span <= limit,
+                forall|j: int|
+                    0 <= j < i && !(regions@[j].kind is Reserved) ==> #[trigger] regions@[j].end()
+                        <= span,
+            decreases regions@.len() - i,
+        {
+            let region = regions[i];
+            assert(regions@[i as int].fits(limit as nat));
+            match region.kind {
+                RegionKind::Reserved => {},
+                _ => {
+                    if region.start + region.pages > span {
+                        span = region.start + region.pages;
+                    }
+                },
+            }
+            i += 1;
+        }
         let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit };
         assert(table@ =~= spec::described(regions@, 0, limit as nat));
         let mut i = 0;
@@ -210,18 +230,25 @@ impl FrameTable {
                 i <= regions@.len(),
                 table.inv(),
                 table.limit == limit,
+                table.codes@.len() == span,
+                forall|j: int|
+                    0 <= j < regions@.len() && !(regions@[j].kind is Reserved)
+                        ==> #[trigger] regions@[j].end() <= span,
                 table@ == spec::described(regions@, i as int, limit as nat),
                 spec::booting(table@),
             decreases regions@.len() - i,
         {
             let region = regions[i];
             assert(regions@[i as int].fits(limit as nat));
-            let code = match region.kind {
-                RegionKind::Ram => ROOT,
-                RegionKind::Hv => HV,
-                RegionKind::Reserved => RESERVED,
-            };
-            table.set_range(region.start, region.start + region.pages, code);
+            match region.kind {
+                RegionKind::Ram => table.set_range(region.start, region.start + region.pages, ROOT),
+                RegionKind::Hv => table.set_range(region.start, region.start + region.pages, HV),
+                RegionKind::Reserved => {
+                    proof {
+                        proofs::lemma_described_reserved(regions@, i as int, limit as nat);
+                    }
+                },
+            }
             i += 1;
         }
         table
@@ -271,8 +298,8 @@ impl FrameTable {
     }
 
     /// Gives hv frames `start..start + pages` of MMIO that it keeps from the root, such as the
-    /// IOMMU's registers. Fails, changing nothing, if the range leaves the first 4 GiB and the
-    /// memory map or holds RAM.
+    /// IOMMU's registers. Fails, changing nothing, if the range leaves the codes' span (the first
+    /// 4 GiB, and the RAM and hv regions of the memory map) or holds RAM.
     pub fn claim(&mut self, start: u64, pages: u64) -> (result: Result<(), Error>)
         requires
             old(self).wf(),
@@ -382,33 +409,25 @@ impl FrameTable {
         false
     }
 
-    /// Gives frames `start..end` the owner that `code` stands for, extending the codes to them.
+    /// Gives frames `start..end`, which have codes, the owner that `code` stands for.
     fn set_range(&mut self, start: u64, end: u64, code: u16)
         requires
             old(self).inv(),
-            start <= end <= old(self).limit,
+            start <= end <= old(self).codes@.len(),
             valid_code(code),
         ensures
             final(self).inv(),
             final(self).limit == old(self).limit,
+            final(self).codes@.len() == old(self).codes@.len(),
             final(self)@ == with_range(old(self)@, start as nat, end as nat, state_of(code)),
     {
-        let ghost (initial, limit) = (self@, self.limit);
-        while (self.codes.len() as u64) < end
-            invariant
-                self.inv(),
-                end <= self.limit == limit,
-                self@ == initial,
-            decreases end - self.codes@.len(),
-        {
-            self.codes.push(RESERVED);
-            assert(self@ =~= initial);
-        }
+        let ghost (initial, limit, len) = (self@, self.limit, self.codes@.len());
         let mut frame = start;
         while frame < end
             invariant
                 start <= frame <= end <= self.codes@.len() <= self.limit,
                 self.limit == limit,
+                self.codes@.len() == len,
                 self.inv(),
                 valid_code(code),
                 self@ == with_range(initial, start as nat, frame as nat, state_of(code)),
