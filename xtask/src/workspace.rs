@@ -28,6 +28,9 @@ pub struct Package {
     /// The only target the package builds for (`[package.metadata.hv] target`); `None` for
     /// host packages.
     pub target: Option<String>,
+    /// The only host OS that the package builds on (`[package.metadata.hv] os`), such as
+    /// `"linux"` for the root partition's tools; `None` for any.
+    pub os: Option<String>,
     /// Whether Verus verifies the package (`[package.metadata.verus] verify = true`).
     pub verified: bool,
     /// The package's Verus resource limit per query (`[package.metadata.hv] rlimit`).
@@ -71,24 +74,33 @@ impl Workspace {
         command
     }
 
-    /// `cargo <subcommand>` for every package in scope except the bare-metal ones, or `None` if
-    /// there's no such package.
+    /// `cargo <subcommand>` for every package in scope except the bare-metal ones and those for
+    /// another host OS, or `None` if there's no such package.
     pub fn cargo_host(&self, subcommand: &str) -> Option<Command> {
         let mut command = self.cargo();
         command.arg(subcommand);
+        let other_os: Vec<_> = (self.packages.iter())
+            .filter(|package| !package.builds_here() && self.in_scope(package))
+            .map(|package| package.name.as_str())
+            .collect();
+        if !other_os.is_empty() {
+            let names = other_os.join(", ");
+            eprintln!("note: skipping the packages for another OS: {names}");
+        }
         if self.scope.is_none() {
             command.arg("--workspace");
             for package in self
                 .packages
                 .iter()
-                .filter(|package| package.target.is_some())
+                .filter(|package| package.target.is_some() || !package.builds_here())
             {
                 command.args(["--exclude", &package.name]);
             }
             return Some(command);
         }
-        let host = (self.packages.iter())
-            .filter(|package| package.target.is_none() && self.in_scope(package));
+        let host = (self.packages.iter()).filter(|package| {
+            package.target.is_none() && package.builds_here() && self.in_scope(package)
+        });
         let mut any = false;
         for package in host {
             command.args(["--package", &package.name]);
@@ -103,6 +115,13 @@ impl Workspace {
             .iter()
             .filter(|package| self.in_scope(package))
             .filter_map(|package| Some((package, package.target.as_deref()?)))
+    }
+}
+
+impl Package {
+    /// Whether the package builds on this host's OS.
+    pub fn builds_here(&self) -> bool {
+        (self.os.as_deref()).is_none_or(|os| os == env::consts::OS)
     }
 }
 
@@ -121,6 +140,7 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         target: package["metadata"]["hv"]["target"]
             .as_str()
             .map(str::to_owned),
+        os: package["metadata"]["hv"]["os"].as_str().map(str::to_owned),
         verified: package["metadata"]["verus"]["verify"] == true,
         rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
