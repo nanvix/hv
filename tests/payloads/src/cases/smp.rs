@@ -3,15 +3,16 @@
 
 //! The APs. Under hv, the root's APs start parked, as if INIT had reset them, and the root starts
 //! them with INIT-SIPI-SIPI through hv's x2APIC ICR intercept (docs/PLAN.md section 4.3). The BSP
-//! starts the MADT's APs one at a time.
+//! starts the MADT's APs one at a time, and each AP runs every CPU's cases.
 
 use crate::acpi::{self, Acpi, Cpus};
 use crate::harness::Harness;
 use crate::smp::{self, Trampoline};
 use crate::{apic, time};
 
-/// How long an AP may take to come online, in microseconds.
+/// How long an AP may take to come online, and then to run the cases, in microseconds.
 const ONLINE_US: u64 = 1_000_000;
+const DONE_US: u64 = 30_000_000;
 
 pub fn run(h: &mut Harness) {
     // SAFETY: the RSDP leads to tables in RAM.
@@ -30,7 +31,7 @@ pub fn run(h: &mut Harness) {
         h.skip("the APs", "the MADT lists none");
         return;
     }
-    let Some(trampoline) = Trampoline::new(h.boot()) else {
+    let Some(trampoline) = Trampoline::new(h.env(), h.boot()) else {
         h.check(
             "the AP trampoline gets a page below 1 MiB, and the page tables lie below 4 GiB",
             false,
@@ -50,6 +51,15 @@ pub fn run(h: &mut Harness) {
             format_args!("cpu {id} has the x2APIC ID that the MADT lists"),
             smp::id(index) == id,
         );
+        smp::release(index);
+        let done = smp::reached(index, smp::DONE, DONE_US);
+        h.check(format_args!("cpu {id} runs the cases"), done);
+        if !done {
+            // The AP may still be running them, which the next one's would overlap.
+            h.skip("the remaining APs", "an AP didn't finish the cases");
+            return;
+        }
+        h.absorb(smp::outcomes(index));
     }
     let rest = aps.count();
     if rest > 0 {
