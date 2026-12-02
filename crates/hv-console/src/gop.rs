@@ -12,6 +12,8 @@ mod font;
 #[cfg(test)]
 mod tests;
 
+use vstd::prelude::*;
+
 /// How many times bigger than the font's glyphs the console draws them.
 const SCALE: usize = 2;
 /// The side of a character cell, in pixels.
@@ -34,6 +36,9 @@ pub struct Gop {
     color: u32,
 }
 
+verus! {
+
+#[verifier::external]
 impl Gop {
     /// A console on the framebuffer at `base`, which is `size` bytes long and holds `height` scan
     /// lines of `width` visible pixels that start `stride` pixels apart. The console clears the
@@ -61,15 +66,17 @@ impl Gop {
             // which hold the `pixels` pixels.
             unsafe { base.add(offset).write_volatile(0) };
         }
-        Some(Self {
-            base,
-            stride,
-            columns: width / CELL,
-            rows: height / CELL,
-            column: 0,
-            row: 0,
-            color,
-        })
+        Some(
+            Self {
+                base,
+                stride,
+                columns: width / CELL,
+                rows: height / CELL,
+                column: 0,
+                row: 0,
+                color,
+            },
+        )
     }
 
     /// Writes `bytes` as text. A line feed starts a new line, and every other byte that isn't
@@ -123,16 +130,18 @@ impl Gop {
             let bits = glyph[y / SCALE];
             for x in 0..CELL {
                 let lit = (bits >> (x / SCALE)) & 1 != 0;
-                let pixel = if lit { self.color } else { 0 };
+                let pixel = if lit {
+                    self.color
+                } else {
+                    0
+                };
                 // SAFETY: the cell lies within the framebuffer's `stride * height` pixels, because
                 // `rows * CELL <= height` and `columns * CELL <= width <= stride`, and only the
                 // console accesses it.
-                unsafe {
-                    self.base
-                        .add(cell + y * self.stride + x)
-                        .write_volatile(pixel)
-                };
+                unsafe { self.base.add(cell + y * self.stride + x).write_volatile(pixel) };
             }
         }
     }
 }
+
+} // verus!
