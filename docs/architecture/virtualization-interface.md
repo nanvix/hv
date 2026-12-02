@@ -56,9 +56,10 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   others (WBINVD exiting). Every control block has the forced intercepts on, only available ones, and NMI exits,
   since hv owns the physical NMIs, which carry its kicks
   ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)). A child's block also has hv's own on,
-  whatever its VMM asks: external interrupts, #AC, #DB, and RDPMC ([exits and interrupts](exits-and-interrupts.md)).
-  hv answers RDPMC with #GP: the PMU stays hidden from children, and in kernel mode RDPMC would read the CPU's
-  counters.
+  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, and CR8 accesses
+  ([exits and interrupts](exits-and-interrupts.md)). hv answers RDPMC with #GP: the PMU stays hidden from children,
+  and in kernel mode RDPMC would read the CPU's counters. CR8 is the CPU's TPR, which belongs to the root: a child
+  that set it could mask the interrupts that end its runs.
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
 - **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
@@ -104,8 +105,8 @@ stateDiagram-v2
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
-- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, and RDPMC). The
-  backend fixes whether a block is a child's when it creates the block.
+- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, RDPMC, and CR8
+  accesses). The backend fixes whether a block is a child's when it creates the block.
 
 **What a run promises:**
 - it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
