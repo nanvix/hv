@@ -228,6 +228,7 @@ dependencies = [
  "hv-virt",
  "hv-vmx",
  "hv-vp",
+ "vstd",
 ]
 
 [[package]]

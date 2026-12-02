@@ -31,6 +31,7 @@ mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
 mod vtd;
+mod world;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
