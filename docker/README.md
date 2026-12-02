@@ -85,13 +85,16 @@ docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
 publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\images\rpms`).
 `kernel-hv` is rebuilt only when its directory, its pinned source, or any package installed in the
 image changes; delete `/cache/rpms/kernel-hv` to force a rebuild. `hvdrv-kmod` takes seconds, so
-it's rebuilt every time, for that `kernel-hv`. The rpmbuild trees stay in `/cache/rpmbuild`,
-including the debuginfo packages, which aren't published.
+it's rebuilt every time, for that `kernel-hv`. So is `hv-tools`, because that check doesn't cover
+its Rust sources; Cargo's downloads and build directory stay in `/cache/hv-tools`, so its rebuilds
+are incremental. The rpmbuild trees stay in `/cache/rpmbuild`, including the debuginfo packages,
+which aren't published.
 
 | Package | Source | Outputs |
 |---|---|---|
 | `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |
 | `hvdrv-kmod` | `root/hvdrv`, and the `crates/hv-abi` sources that it includes | `hvdrv-kmod`: hvdrv for that `kernel-hv` release, which loads at boot (docs/hvdrv.md) |
+| `hv-tools` | `root/hvctl` and `root/hv-testvmm`, built with `rust.toolchain`; `tests/child-payload` and `tests/scenarios/child-payload/` | `hv-tools`: `hvctl`, `hv-testvmm`, and `hv-partition@.service` (docs/hvctl.md). `hv-tools-tests`: the `child-payload` scenario's payload, partition, and driver, whose service runs only when the kernel's command line has `hv.test=child-payload` |
 
 ### `images`
 

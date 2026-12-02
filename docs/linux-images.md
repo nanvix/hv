@@ -10,7 +10,7 @@ exact container commands. Every external input is pinned in `tools/versions.toml
 flowchart LR
     pins["tools/versions.toml"] --> image["Build image<br/>(docker/)"]
     srpm["Azure Linux kernel<br/>source RPM"] --> rpms
-    image --> rpms["rpms: kernel-hv, hvdrv-kmod<br/>(packaging/rpm/)"]
+    image --> rpms["rpms: kernel-hv, hvdrv-kmod, hv-tools<br/>(packaging/rpm/)"]
     rpms --> repo["Local RPM repo"]
     base["minimal-os base image<br/>(OCI artifact)"] --> stage["images stage"]
     stage --> ic["Image Customizer<br/>(privileged container)"]
@@ -31,13 +31,15 @@ flowchart LR
    replace them and `uname -r` stays distinct from the stock kernel's.
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
-   `hvdrv` for that kernel ([hvdrv](hvdrv.md)).
+   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), and **`hv-tools`** packages `hvctl` and
+   `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario in `hv-tools-tests`.
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
    root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
    container, between two build-container steps that stage its inputs and then extract and check
-   its outputs; `cargo xtask images` runs all three. Besides `kernel-hv` and `hvdrv-kmod`, the root
-   disk gets the Intel Wi-Fi firmware and regulatory database that the bare-metal client drivers
-   need, and the libraries that OpenVMM links against (OpenSSL 3, zlib, libgcc).
+   its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
+   `hv-tools`, the root disk gets the Intel Wi-Fi firmware and regulatory database that the
+   bare-metal client drivers need, and the libraries that OpenVMM links against (OpenSSL 3, zlib,
+   libgcc).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -45,7 +47,7 @@ flowchart LR
 
 | Artifact | Used by |
 |---|---|
-| `rpms/`: `kernel-hv`, `kernel-hv-devel`, `hvdrv-kmod`, … as a local repository | The images; `hvdrv` builds |
+| `rpms/`: `kernel-hv`, `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, … as a local repository | The images; `hvdrv` builds |
 | `root.raw`: GPT disk with an ESP (shim and GRUB) and an ext4 root | The root partition's disk |
 | `root-boot/`: `vmlinuz`, `initramfs.img`, `cmdline`, `config`, `release` | The hv ESP: hvloader boots the root kernel directly |
 | `child.raw` | Azure Linux children (UEFI and VMBus under OpenVMM) |

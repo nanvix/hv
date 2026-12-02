@@ -1,0 +1,33 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvctl runs a flat test payload in a child partition through hv-testvmm (docs/PLAN.md sections
+# 8.2 and 9.4, `libhv-hvctl`). hv boots the root disk from `cargo xtask images`, whose
+# hv-tools-tests package runs the scenario's driver (child-payload/driver.sh) when the command line
+# has hv.test=child-payload. The driver creates, starts, pauses, resumes, and stops the partition,
+# follows its console, and destroys it, and then writes 0x30 to isa-debug-exit.
+#
+# This needs hv to host the root (`root-linux-boot`), and hvdrv's partition and VP operations
+# (`hvdrv-module`): until then, the run ends without the driver's exit value, and the scenario fails.
+timeout-secs = 600
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+cmdline = "hv.test=child-payload"
+
+[serial]
+com1 = ["hv: starting the root"]
+# Beyond the driver's 0x30, the root's console must show its steps and the payload's output.
+com2 = [
+    "hv-test: child-payload: created",
+    "hv-test: child-payload: paused",
+    "child-payload: hello from a child partition",
+    "child-payload: done",
+    "hv-test: child-payload: stopped",
+    "hv-test: child-payload: destroyed",
+]

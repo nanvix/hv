@@ -9,7 +9,7 @@ checks run on a development machine.
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
-| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft

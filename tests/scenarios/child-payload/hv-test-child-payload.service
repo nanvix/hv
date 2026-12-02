@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Runs the child-payload scenario's driver (tests/scenarios/child-payload.toml) once the root is
+# up, when the kernel's command line asks for it.
+[Unit]
+Description=hv's child-payload scenario
+ConditionKernelCommandLine=hv.test=child-payload
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/hv/tests/child-payload
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

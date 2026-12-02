@@ -11,6 +11,11 @@ on:
       - packaging/**
       - images/**
       - root/hvdrv/**
+      - root/hvctl/**
+      - root/hv-testvmm/**
+      - root/libhv/**
+      - tests/child-payload/**
+      - tests/scenarios/child-payload/**
       - crates/hv-abi/**
       - tools/versions.toml
       - .github/workflows/linux-artifacts.yml
