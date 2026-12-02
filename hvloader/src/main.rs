@@ -78,11 +78,12 @@ fn run() -> Result<Infallible> {
     };
     drop(volume);
     let reserve = u64::from(config.hv.reserve_mib) << 20;
-    // Without room below the limit, the reserve goes anywhere: hv then refuses a VT-d unit whose
-    // width can't reach it, rather than this loader refusing the machine.
+    // If the firmware can't place the reserve below the limit, whatever its reason, the reserve goes
+    // anywhere: hv then refuses a VT-d unit whose width can't reach it, rather than this loader
+    // refusing the machine. If the firmware can't place it at all, that error stops the boot.
     let pool = Pages::allocate_below(reserve, Some(RESERVE_LIMIT)).or_else(|error| {
         println!(
-            "hvloader: no room for hv's reserve below {} GiB ({error}); it goes anywhere",
+            "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
             (RESERVE_LIMIT + 1) >> 30
         );
         Pages::allocate(reserve)
