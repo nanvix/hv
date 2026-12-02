@@ -1,0 +1,24 @@
+name: Set up Rust
+description: >-
+  Installs the toolchain that rust-toolchain.toml pins, with its components and targets, and
+  restores the calling job's cargo cache.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      shell: bash
+      run: rustup toolchain install --no-self-update
+
+    # One cache per job, because jobs build different artifacts. A toolchain change starts a
+    # fresh cache; a Cargo.lock change starts from the previous one.
+    - name: Restore the cargo cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          target/
+        key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-
