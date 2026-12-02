@@ -18,6 +18,7 @@
 //! price is that the lock stops granting tickets after 2^64 - 1 acquisitions, which takes
 //! centuries.
 
+use hv_intrinsics::cpu;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::cell::pcell::{PCell, PointsTo};
@@ -153,6 +154,10 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
                 let tracked (holder, perm) = acquired.tracked_unwrap();
                 return Guard { lock: self, ticket, holder: Tracked(holder), perm: Tracked(perm) };
             }
+            // A spin-wait loop: `pause` saves power and lets a sibling hardware thread, or a
+            // hypervisor below hv, see the spin (SDM Vol. 2B, PAUSE).
+
+            cpu::pause();
         }
     }
 
@@ -189,9 +194,13 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
                         let tracked waiting = waiting.tracked_unwrap();
                         return (next, Tracked(waiting));
                     },
-                    Err(current) => next = current,
+                    Err(current) => {
+                        next = current;
+                        cpu::pause();
+                    },
                 }
             } else {
+                cpu::pause();
                 next = atomic_with_ghost!(&self.next => load(); ghost g => {});
             }
         }
