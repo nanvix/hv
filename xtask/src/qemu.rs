@@ -5,16 +5,23 @@ mod scenario;
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::iter::Peekable;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::str::Chars;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
-use self::scenario::Scenario;
+use self::scenario::{Kernel, Scenario, Serial};
 use crate::workspace::Workspace;
-use crate::{build, esp, tools};
+use crate::{build, esp, process, tools};
+
+/// The serial logs: COM1 carries hv's console, and COM2 the root's.
+const LOGS: [&str; 2] = ["hv.log", "root.log"];
+/// How many lines of each serial log a failed run prints.
+const TAIL_LINES: usize = 20;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -38,45 +45,179 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let name = &args.scenario;
     let scenarios = workspace.root.join("tests").join("scenarios");
     let scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
-    // Hiding VMX also keeps OVMF from writing IA32_FEATURE_CONTROL, which faults under WHPX.
+    let qemu = tools::dir(workspace, "qemu", None)?;
+    let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
+    // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
+    let exposes_vmx = || -> Result<bool> {
+        let output = process::stdout(Command::new(&program).arg("--version"))?;
+        let version = version(&String::from_utf8_lossy(&output));
+        Ok(version.is_some_and(|version| version >= (11, 2)))
+    };
     let (accel, cpu) = match (args.accel, scenario.vmx) {
-        (Accel::Whpx, true) => ("whpx", "host"),
-        (Accel::Whpx, false) => ("whpx", "host,-vmx"),
         (Accel::Tcg, false) => ("tcg", "max"),
         (Accel::Tcg, true) => bail!("{name} needs VT-x, which only WHPX provides"),
+        (Accel::Whpx, _) if exposes_vmx()? => ("whpx", "host"),
+        (Accel::Whpx, false) => ("whpx", "host,-vmx"),
+        (Accel::Whpx, true) => bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on"),
     };
-    let qemu = tools::dir(workspace, "qemu", None)?;
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    write_esp(workspace, &scenario, args.release, &dir)?;
-    let firmware = qemu.join("share");
-    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
-        .context("failed to copy the OVMF variables")?;
-    let mut command = Command::new(qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}")));
+    let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
     command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    let code = firmware.join("edk2-x86_64-code.fd");
-    let code = code.to_string_lossy().replace(',', ",,");
-    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
-    command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
-    command.args(["-device", "nvme,serial=hvesp,drive=esp", "-nic", "none"]);
+    match &scenario.kernel {
+        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release)?,
+        None => boot_esp(
+            &mut command,
+            workspace,
+            &scenario,
+            args.release,
+            &qemu,
+            &dir,
+        )?,
+    }
+    command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     command.args(["-display", "none", "-monitor", "none", "-no-reboot"]);
     command.args(&scenario.qemu_args);
+    for log in LOGS {
+        // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
+        fs::remove_file(dir.join(log)).ok();
+    }
     let child = command.spawn().context("failed to start QEMU")?;
-    let Some(status) = wait(child, Duration::from_secs(scenario.timeout_secs))? else {
-        bail!("{name} timed out after {}s", scenario.timeout_secs);
+    let timeout = scenario.timeout_secs;
+    let outcome = match wait(child, Duration::from_secs(timeout))? {
+        Some(status) => check_exit(status.code(), scenario.debug_exit),
+        None => Err(anyhow!("timed out after {timeout}s")),
     };
-    check_exit(status.code(), scenario.debug_exit).with_context(|| format!("{name} failed"))?;
+    let logs = LOGS.map(|log| {
+        String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
+    });
+    let outcome = outcome.and_then(|()| check_markers(&logs, &scenario.serial));
+    if outcome.is_err() {
+        print_tails(&dir, &logs);
+    }
+    outcome.with_context(|| format!("{name} failed"))?;
     println!("{name} passed");
+    Ok(())
+}
+
+/// Checks that each serial log holds its port's markers, in order.
+fn check_markers(logs: &[String; 2], serial: &Serial) -> Result<()> {
+    for ((log, text), markers) in LOGS.iter().zip(logs).zip([&serial.com1, &serial.com2]) {
+        if let Some(marker) = first_missing(text, markers) {
+            bail!("{log} lacks {marker:?}, or has it before an earlier marker");
+        }
+    }
+    Ok(())
+}
+
+/// The first of `markers` that `log` doesn't contain after the ones before it.
+fn first_missing<'a>(log: &str, markers: &'a [String]) -> Option<&'a str> {
+    let mut rest = log;
+    for marker in markers {
+        match rest.find(marker.as_str()) {
+            Some(at) => rest = &rest[at + marker.len()..],
+            None => return Some(marker),
+        }
+    }
+    None
+}
+
+/// Prints the end of each serial log in a readable form.
+fn print_tails(dir: &Path, logs: &[String; 2]) {
+    for (log, text) in LOGS.iter().zip(logs) {
+        let lines: Vec<_> = text.lines().collect();
+        eprintln!("--- the end of {}", dir.join(log).display());
+        for line in &lines[lines.len().saturating_sub(TAIL_LINES)..] {
+            eprintln!("{}", printable(line));
+        }
+    }
+}
+
+/// `line` without ANSI escape sequences (from the firmware's console) and control characters.
+fn printable(line: &str) -> String {
+    let mut text = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            skip_escape(&mut chars);
+        } else if !c.is_control() {
+            text.push(c);
+        }
+    }
+    text
+}
+
+/// Skips the rest of an escape sequence whose ESC `chars` just yielded (ECMA-48 and ECMA-35).
+fn skip_escape(chars: &mut Peekable<Chars>) {
+    match chars.next() {
+        // A control sequence: parameter and intermediate bytes, then a final byte in '@'..='~'.
+        Some('[') => {
+            chars.find(|c| ('@'..='~').contains(c));
+        }
+        // A control string (OSC, DCS, SOS, PM, or APC), ended by BEL or by ST (ESC \).
+        Some(']' | 'P' | 'X' | '^' | '_') => {
+            while let Some(c) = chars.next() {
+                if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                    break;
+                }
+            }
+        }
+        // An nF sequence, such as a character set designation: intermediate bytes in ' '..='/',
+        // then a final byte in '0'..='~'.
+        Some(' '..='/') => {
+            chars.find(|c| ('0'..='~').contains(c));
+        }
+        // Any other escape is ESC and one byte.
+        _ => {}
+    }
+}
+
+/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note.
+fn boot_kernel(
+    command: &mut Command,
+    workspace: &Workspace,
+    kernel: &Kernel,
+    release: bool,
+) -> Result<()> {
+    let images = build::build(workspace, release)?;
+    let image = images
+        .get(&kernel.package)
+        .with_context(|| format!("{} isn't a bare-metal package", kernel.package))?;
+    command.arg("-kernel").arg(image);
+    if let Some(cmdline) = &kernel.cmdline {
+        command.args(["-append", cmdline]);
+    }
+    Ok(())
+}
+
+/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`.
+fn boot_esp(
+    command: &mut Command,
+    workspace: &Workspace,
+    scenario: &Scenario,
+    release: bool,
+    qemu: &Path,
+    dir: &Path,
+) -> Result<()> {
+    write_esp(workspace, scenario, release, dir)?;
+    let firmware = qemu.join("share");
+    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
+        .context("failed to copy the OVMF variables")?;
+    let code = firmware.join("edk2-x86_64-code.fd");
+    let code = code.to_string_lossy().replace(',', ",,");
+    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
+    command.args(["-drive", &code]);
+    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     Ok(())
 }
 
@@ -110,18 +251,38 @@ fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
 }
 
 /// Checks QEMU's exit code: a guest that writes `value` to isa-debug-exit makes QEMU exit with
-/// `(value << 1) | 1`.
+/// `(value << 1) | 1`. Codes from 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
 fn check_exit(code: Option<i32>, expected: u8) -> Result<()> {
+    const NTSTATUS_ERROR: u32 = 0xc000_0000;
     let expected = u32::from(expected);
     match code.map(i32::cast_unsigned) {
         Some(code) if code == (expected << 1) | 1 => Ok(()),
         Some(0) => bail!("the guest reset or powered off without writing isa-debug-exit"),
+        Some(code) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
         Some(code) if code & 1 == 1 && code != 1 => bail!(
             "the guest wrote {:#x} to isa-debug-exit, expected {expected:#x}",
             code >> 1
         ),
         code => bail!("QEMU failed (exit code {code:?})"),
     }
+}
+
+/// The major and minor version in `qemu --version` output. A release candidate, numbered x.y.90
+/// and up, counts as the release it precedes.
+fn version(output: &str) -> Option<(u32, u32)> {
+    let words = output.split_whitespace();
+    let version = words.skip_while(|&word| word != "version").nth(1)?;
+    let mut numbers = version.split('.').map(str::parse::<u32>);
+    let (major, minor) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+    let candidate = numbers
+        .next()
+        .and_then(Result::ok)
+        .is_some_and(|micro| micro >= 90);
+    Some(if candidate {
+        (major, minor + 1)
+    } else {
+        (major, minor)
+    })
 }
 
 #[cfg(test)]
