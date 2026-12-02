@@ -258,12 +258,15 @@ interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
 
 ## The run loop
 
-hvdrv dispatches a VP for its VMM thread (PLAN.md §4.4). With preemption and interrupts disabled, it returns
-`-EINTR` if `immediate_exit` is set or a signal is pending, reschedules if needed, then issues `DispatchVp`. An
-`interrupted` outcome loops without returning to user space; an `exit` returns to the VMM, which handles the
-message, completes the exit in the register page, and dispatches again. A kick sets the state the VP loop checks,
-then signals the VP thread, whose handler sets `immediate_exit` ([OpenVMM integration](openvmm-integration.md) §4);
-the signal's IPI forces a running child to exit. hv itself needs no kick call.
+hvdrv dispatches a VP for its VMM thread (PLAN.md §4.4). It disables preemption and then interrupts, and checks for
+other work first: if `immediate_exit` is set or a signal is pending, it re-enables both and returns `-EINTR`; if the
+thread must reschedule, it re-enables both, yields the CPU, and starts over. Otherwise it issues `DispatchVp`, and
+when that returns it re-enables interrupts, which takes the physical interrupt that ended the run, and then
+preemption. An `interrupted` outcome loops without returning to user space; an `exit` returns to the VMM, which
+handles the message, completes the exit in the register page, and dispatches again. A kick sets the state the VP
+loop checks, then signals the VP thread, whose handler sets `immediate_exit`
+([OpenVMM integration](openvmm-integration.md) §4); the signal's IPI forces a running child to exit. hv itself needs
+no kick call.
 
 ## What OpenVMM needs
 
