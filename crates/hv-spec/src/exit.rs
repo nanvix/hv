@@ -26,7 +26,8 @@ pub struct ExitInfo {
     /// For an exit during the delivery of an event, that event and its error code (the
     /// IDT-vectoring information). hv reflects an exception that interrupted a delivery as the
     /// processor would combine the two: an exception during a double fault's delivery combines into
-    /// a triple fault, which hv reports as `Exit::TripleFault`.
+    /// a triple fault, which hv reports as `Exit::TripleFault`. An event that a forwarded exit
+    /// interrupted waits as the VP's pending interruption (`saved`).
     pub idt_vectoring_info: nat,
     pub idt_vectoring_error_code: nat,
     /// For an EPT violation, the guest-physical address that the access used, whose frame is
@@ -311,18 +312,21 @@ pub open spec fn cpuid_view(s: State, v: VpRef) -> spec_fn(nat, nat) -> (nat, na
     |leaf: nat, subleaf: nat| cpuid_result(s, v, leaf, subleaf)
 }
 
-/// A VP's state once hv has completed its HLT: RIP past the instruction, whose length `info`
-/// reports, and no STI blocking. hv completes HLT before it forwards the exit, so the VP doesn't
-/// execute it again when the VMM dispatches it after a wakeup (§4.6). world-switch defines it.
+/// A child VP's state as hv saves it when the VP's CPU returns to the root after `exit`, which the
+/// VMCS reports with `info`. An event whose delivery the exit interrupted (`info`'s IDT-vectoring
+/// information) becomes the VP's pending interruption, which hv delivers again at the VP's next
+/// entry, so the event isn't lost and the VMM sees it. hv completes a HLT: RIP past the
+/// instruction, whose length `info` reports, and no STI blocking, so the VP doesn't execute it
+/// again when the VMM dispatches it after a wakeup (§4.6). world-switch defines it.
 #[verifier::opaque]
-pub open spec fn halted(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, ExitInfo) -> Regs>()(regs, info)
+pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
+    arbitrary::<spec_fn(Exit, Regs, ExitInfo) -> Regs>()(exit, regs, info)
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). A triple fault shuts the VP down, and hv
-/// completes a HLT first (`halted`). Entering the root, the CPU flushes the root's translations if
-/// its flushed generation is behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), and a triple
+/// fault shuts the VP down. Entering the root, the CPU flushes the root's translations if its
+/// flushed generation is behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
@@ -331,11 +335,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = if exit is Hlt {
-        halted(s.vp(v).regs, info)
-    } else {
-        s.vp(v).regs
-    };
+    let regs = saved(exit, s.vp(v).regs, info);
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
