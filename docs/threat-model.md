@@ -97,7 +97,7 @@ flowchart LR
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
 | A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot; ATS, PRI, and PASID off; IOTLB drain on deposit | T2, T3; `root-dma-isolation` |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start while a chipset or firmware lock bit is open | Boot check |
-| A stale translation outlives an unmap | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them | T4 |
+| A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them | T4 |
 | An interrupt reaches the wrong VP | Only a VP's own VMM, or its partition's vLAPIC, injects into it | T5 |
 | Register state leaks across a world switch | Switch obligations from the allowlist; features masked until fully switched | T6 |
 | Malformed hypercall or exit inputs | Verified dispatcher and handlers; inputs copied in once | T7, T9; fuzzing; `isolation-negative` |
@@ -106,9 +106,9 @@ flowchart LR
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions | IBPB, VERW where needed, RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
-| SMT siblings | SMT off by default: hv brings up one hardware thread per core. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
+| SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions | Verified exit handler; `hvdrv` |
-| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; refused S3 and S4; refused APIC relocation, and refused exits from x2APIC mode | Verified exit handlers |
+| The root misuses MTRRs, microcode, sleep states, or the APIC base | Virtualized MTRRs; blocked microcode loads; refused S3 and S4; refused APIC relocation | Verified exit handlers |
 
 ## Residual risks and known limitations
 
@@ -121,5 +121,6 @@ flowchart LR
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
-- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`.
+- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, or with the
+  documented dev-only override of the lock-bit check, if QEMU's q35 machine needs one.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
