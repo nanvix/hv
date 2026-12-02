@@ -22,7 +22,7 @@ pub unsafe fn read_u8(port: u16) -> u8
     opens_invariants none
     no_unwind
 {
-    let value;
+    let value: u8;
     // SAFETY: the caller guarantees that the read is harmless.
     unsafe { asm!("in al, dx", out("al") value, in("dx") port, options(nostack, preserves_flags)) };
     value
