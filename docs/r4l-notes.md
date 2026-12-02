@@ -38,7 +38,8 @@ on WHPX (no hv).
 - **A Rust module can carry C.** The module links a small C object (`hv_spike_shim.c`) with the
   Rust crate, as 6.18's Rust Binder does with its own C helpers; it builds and loads out of tree.
 - **VMCALL works from Rust.** `asm!` issues it (objtool accepts the object), with hv-abi's control
-  word in `RCX` and its result in `RAX`. QEMU on WHPX runs the root under Hyper-V, which uses the
+  word in `RCX` and its result in `RAX`; on AMD's CPUs, where VMCALL raises #UD, the stub uses
+  VMMCALL, as hv's SVM backend (M8) will. QEMU on WHPX runs the root under Hyper-V, which uses the
   same calling convention, so the stub calls Hyper-V when hv's signature is absent: the probe call
   (fast, call code 0, invalid in both ABIs) returns `INVALID_HYPERCALL_CODE` (0x2).
 
