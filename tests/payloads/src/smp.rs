@@ -38,7 +38,7 @@ const STACK_SIZE: usize = 16 * 1024;
 const INIT: u32 = 0xc500;
 const INIT_DEASSERT: u32 = 0x8500;
 const SIPI: u32 = 0x0600;
-/// The waits after INIT and between the SIPIs, in microseconds (SDM Vol. 3A, section 10.4.4.1).
+/// The waits after INIT and between the SIPIs, in microseconds (SDM Vol. 3A, section 11.4.4.1).
 const INIT_US: u64 = 10_000;
 const SIPI_US: u64 = 200;
 /// Where the trampoline may go: conventional memory, below the EBDA.
@@ -49,7 +49,7 @@ const PAGE: u64 = 0x1000;
 /// How the BSP signals an AP.
 #[derive(Clone, Copy)]
 pub enum Sequence {
-    /// The SDM's (Vol. 3A, section 10.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again.
+    /// The SDM's (Vol. 3A, section 11.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again.
     Sdm,
     /// Linux's: INIT, INIT de-assert, 10 ms, SIPI, 200 us, and SIPI again.
     Linux,
