@@ -162,6 +162,8 @@ pub enum Missing {
 /// `discover` makes them.
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
+    /// Another hypervisor runs hv, as CPUID.01H:ECX[31] reports (`spec::hypervisor`).
+    pub(crate) hypervisor: bool,
 }
 
 impl Caps {
@@ -241,7 +243,8 @@ fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
 pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
-        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw),
+        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_hypervisor()
+            == spec::hypervisor(*raw),
 {
     let vmx = vmx_caps(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
@@ -275,7 +278,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         || vmx.linear_width == 57)) {
         return Err(Missing::AddressWidths);
     }
-    Ok(Caps { vmx })
+    Ok(Caps { vmx, hypervisor: bit(raw.cpuid_1_ecx as u64, 31) })
 }
 
 } // verus!
