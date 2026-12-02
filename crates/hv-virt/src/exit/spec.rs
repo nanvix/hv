@@ -9,6 +9,7 @@ use hv_spec::state::{State, Vp};
 
 use crate::guest::Reg;
 use crate::guest::spec::Guest;
+use crate::reflect::DEBUG_CONDITIONS;
 
 use super::*;
 
@@ -16,7 +17,8 @@ verus! {
 
 impl Exit {
     /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
-    /// or 4 bytes, and exception vectors below 32.
+    /// or 4 bytes, and exception vectors below 32. Only #DB and #PF carry a payload, and #DB's
+    /// holds only debug conditions. Only INT1, INT3, and INTO are software exceptions.
     pub open spec fn wf(self) -> bool {
         match self {
             Exit::CrAccess { op, .. } => match op {
@@ -25,7 +27,13 @@ impl Exit {
                 _ => true,
             },
             Exit::PortIo { size, .. } => size == 1 || size == 2 || size == 4,
-            Exit::Exception { vector, .. } => vector < 32,
+            Exit::Exception { vector, error_code, payload, software } => {
+                &&& vector < 32
+                &&& vector == 1 ==> payload & !DEBUG_CONDITIONS == 0
+                &&& vector != 1 && vector != 14 ==> payload == 0
+                &&& software ==> (vector == 1 || vector == 3 || vector == 4) && error_code is None
+                    && payload == 0
+            },
             _ => true,
         }
     }

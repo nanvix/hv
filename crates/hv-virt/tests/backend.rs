@@ -236,6 +236,8 @@ fn hv_handles_cpuid_and_forwards_port_io() {
     let ac = Exit::Exception {
         vector: 17,
         error_code: Some(0),
+        payload: 0,
+        software: false,
     };
     cpu.script([
         Run::exit(Exit::Cpuid, 2),
