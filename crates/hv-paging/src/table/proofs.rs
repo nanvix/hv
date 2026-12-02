@@ -876,6 +876,66 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// Rewriting entry `i` of table `t`, which maps a page, keeps every empty table but the root on
+    /// the walk of `w`, if that walk reaches `t`: it can't use the entry, which would end it in
+    /// `t`, above the empty tables that it reaches.
+    pub(super) proof fn lemma_write_pruned_but(&self, post: Self, t: u64, i: int, w: u64)
+        requires
+            self.wf(),
+            self.pruned_but(w),
+            self.nodes@.contains_key(t),
+            visits::<F>(self.contents(), self.root, self.levels as nat, w, t),
+            0 <= i < 512,
+            F::interp(self.contents()[t][i], self.nodes@[t].level) is Page,
+            post.nodes@ == self.nodes@,
+            post.root == self.root,
+            post.levels == self.levels,
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != t ==> post.contents()[x] == self.contents()[x],
+            forall|j: int|
+                0 <= j < 512 && j != i ==> #[trigger] post.contents()[t][j]
+                    == self.contents()[t][j],
+        ensures
+            post.pruned_but(w),
+    {
+        let lt = self.nodes@[t].level;
+        assert forall|x: u64| #[trigger]
+            post.nodes@.contains_key(x) && x != post.root && post.empty(x) implies visits::<F>(
+            post.contents(),
+            post.root,
+            post.levels as nat,
+            w,
+            x,
+        ) by {
+            if x == t {
+                self.lemma_visits_frame(post.contents(), self.root, self.levels as nat, w, t);
+            } else {
+                assert(post.contents()[x] == self.contents()[x]);
+                assert(self.empty(x));
+                if self.uses(w, t, i) {
+                    let lx = self.nodes@[x].level;
+                    lemma_index(w, lx);
+                    if lx < lt {
+                        self.lemma_visits_below(w, t, x);
+                    } else if lx == lt {
+                        self.lemma_visits_unique(w, x, t);
+                    } else {
+                        self.lemma_visits_below(w, x, t);
+                    }
+                }
+                self.lemma_visits_update(
+                    post.contents(),
+                    t,
+                    i,
+                    self.root,
+                    self.levels as nat,
+                    w,
+                    x,
+                );
+            }
+        }
+    }
+
     /// A walk from table `s`, other than the empty table `t`, finds the same and reaches the same
     /// tables but `t` in `mem`, if `mem` holds the same entries in every other table of the tree
     /// but `t` and its parent, and in the parent but in the entry that referenced `t`, which is

@@ -383,25 +383,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
-    /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
-    /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
-    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a
-    /// table, with `OutOfMemory`; the view is unchanged then.
-    pub fn map<A: FrameAlloc>(
-        &mut self,
-        alloc: &mut A,
-        va: u64,
-        level: u64,
-        addr: u64,
-        attrs: F::Attrs,
-    ) -> (r: Result<(), Error>)
+    /// The table at `level` that the walk of `va` reaches, once the tables that it needs on the
+    /// way are added, with frames from `alloc`. If a page is in the way, it fails with
+    /// `Occupied`, and if it can't allocate a table, with `OutOfMemory`. Either way, the view is
+    /// unchanged, and so is every slot but those that the new tables take.
+    fn reach<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64, level: u64) -> (r: Result<
+        u64,
+        Error,
+    >)
         requires
             old(self).wf(),
             old(alloc).inv(),
             old(self).frames() <= old(alloc).used(),
-            1 <= level <= old(self).spec_max_leaf(),
-            encodable::<F>(Entry::Page { addr, attrs }, level as nat),
-            addr + page_size(level as nat) <= old(self).spec_max_phys(),
+            1 <= level <= old(self).spec_levels(),
         ensures
             final(self).wf(),
             final(self).same_shape(old(self)),
@@ -410,31 +404,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
             ),
-            r is Ok ==> forall|v: u64| #[trigger]
-                final(self)@(v) == if spec::same_page(
-                    v,
-                    va,
-                    level as nat,
-                    old(self).spec_levels() as nat,
-                ) {
-                    Some(Leaf { addr, level, attrs })
-                } else {
-                    old(self)@(v)
-                },
-            r is Ok ==> forall|v: u64|
-                spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
-                    ==> #[trigger] old(self)@(v) is None,
-            r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
-            r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
+            forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
             old(self).pruned() ==> final(self).pruned_but(va),
-            old(self).pruned() && r is Ok ==> final(self).pruned(),
             forall|v: u64, l: nat| #[trigger]
-                old(self).slot(v, l) && !(level <= l && spec::same_page(
+                old(self).slot(v, l) && !(level < l && spec::same_page(
                     v,
                     va,
                     l,
                     old(self).spec_levels() as nat,
                 )) ==> final(self).slot(v, l),
+            r matches Ok(t) ==> final(self).has_node(t, level as nat) && spec::visits::<F>(
+                final(self).contents(),
+                final(self).spec_root(),
+                final(self).spec_levels() as nat,
+                va,
+                t,
+            ),
+            r == Err::<u64, Error>(Error::Occupied) ==> old(self)@(va) is Some,
     {
         let mut table = self.root;
         let mut l = self.levels;
@@ -448,15 +434,12 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).frames(),
                 ),
                 1 <= level <= l <= self.levels,
-                level <= self.max_leaf,
-                encodable::<F>(Entry::Page { addr, attrs }, level as nat),
-                addr + page_size(level as nat) <= self.max_phys,
                 self.has_node(table, l as nat),
                 spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
                 old(self).pruned() ==> self.pruned_but(va),
                 forall|v: u64, k: nat| #[trigger]
-                    old(self).slot(v, k) && !(level <= k && spec::same_page(
+                    old(self).slot(v, k) && !(level < k && spec::same_page(
                         v,
                         va,
                         k,
@@ -521,7 +504,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         pre.lemma_write_link(*self, table, i as int, link, child);
                         pre.lemma_write_slots(*self, table, i as int, link);
                         assert forall|v: u64, k: nat| #[trigger]
-                            old(self).slot(v, k) && !(level <= k && spec::same_page(
+                            old(self).slot(v, k) && !(level < k && spec::same_page(
                                 v,
                                 va,
                                 k,
@@ -579,6 +562,63 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             l -= 1;
         }
+        Ok(table)
+    }
+
+    /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
+    /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
+    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a
+    /// table, with `OutOfMemory`; the view is unchanged then.
+    pub fn map<A: FrameAlloc>(
+        &mut self,
+        alloc: &mut A,
+        va: u64,
+        level: u64,
+        addr: u64,
+        attrs: F::Attrs,
+    ) -> (r: Result<(), Error>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            1 <= level <= old(self).spec_max_leaf(),
+            encodable::<F>(Entry::Page { addr, attrs }, level as nat),
+            addr + page_size(level as nat) <= old(self).spec_max_phys(),
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            r is Ok ==> forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(Leaf { addr, level, attrs })
+                } else {
+                    old(self)@(v)
+                },
+            r is Ok ==> forall|v: u64|
+                spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
+                    ==> #[trigger] old(self)@(v) is None,
+            r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
+            old(self).pruned() ==> final(self).pruned_but(va),
+            old(self).pruned() && r is Ok ==> final(self).pruned(),
+            forall|v: u64, l: nat| #[trigger]
+                old(self).slot(v, l) && !(level <= l && spec::same_page(
+                    v,
+                    va,
+                    l,
+                    old(self).spec_levels() as nat,
+                )) ==> final(self).slot(v, l),
+    {
+        let table = self.reach(alloc, va, level)?;
         let i = index(va, level);
         let entry = self.mem.read(table, i);
         proof {
@@ -648,6 +688,173 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 Err(Error::Occupied)
             },
+        }
+    }
+
+    /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
+    /// contains `va`, as a table of the 512 pages one level down that cover it, and adds the
+    /// tables that it needs on the way, that one included, with frames from `alloc`. The table is
+    /// full before one write links it, so a walk finds either none of its pages or all of them.
+    /// If a page or a table is already there, it fails with `Occupied`, and if it can't allocate
+    /// a table, with `OutOfMemory`; the view is unchanged then.
+    pub fn map_table<A: FrameAlloc>(
+        &mut self,
+        alloc: &mut A,
+        va: u64,
+        level: u64,
+        addr: u64,
+        attrs: F::Attrs,
+    ) -> (r: Result<(), Error>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            2 <= level <= 3,
+            level <= old(self).spec_levels(),
+            level - 1 <= old(self).spec_max_leaf(),
+            addr as nat % page_size(level as nat) == 0,
+            encodable::<F>(Entry::Page { addr, attrs }, (level - 1) as nat),
+            addr + page_size(level as nat) <= old(self).spec_max_phys(),
+        ensures
+            final(self).wf(),
+            final(self).same_shape(old(self)),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            r is Ok ==> forall|v: u64| #[trigger]
+                final(self)@(v) == if spec::same_page(
+                    v,
+                    va,
+                    level as nat,
+                    old(self).spec_levels() as nat,
+                ) {
+                    Some(
+                        Leaf {
+                            addr: (addr + table_index(v, (level - 1) as nat) * page_size(
+                                (level - 1) as nat,
+                            )) as u64,
+                            level: (level - 1) as u64,
+                            attrs,
+                        },
+                    )
+                } else {
+                    old(self)@(v)
+                },
+            r is Ok ==> forall|v: u64|
+                spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
+                    ==> #[trigger] old(self)@(v) is None,
+            r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            old(self).pruned() ==> final(self).pruned_but(va),
+            old(self).pruned() && r is Ok ==> final(self).pruned(),
+    {
+        let table = self.reach(alloc, va, level)?;
+        let i = index(va, level);
+        let entry = self.mem.read(table, i);
+        proof {
+            self.lemma_entry(table, i as int);
+        }
+        match F::decode(entry, level) {
+            Entry::Absent => {
+                let ghost pre = *self;
+                let ghost pre_used = alloc.used();
+                let child = match alloc.alloc() {
+                    Some(f) => f,
+                    None => return Err(Error::OutOfMemory),
+                };
+                if child >= self.max_phys {
+                    alloc.release(child);
+                    proof {
+                        assert(alloc.used() =~= pre_used);
+                    }
+                    return Err(Error::OutOfMemory);
+                }
+                self.mem.adopt(child);
+                let ghost allocated = self.mem.contents();
+                fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
+                let link = F::encode(Entry::Table { addr: child }, level);
+                self.mem.write(table, i, link);
+                self.nodes = Ghost(
+                    self.nodes@.insert(
+                        child,
+                        Node { level: (level - 1) as nat, parent: table, index: i as nat },
+                    ),
+                );
+                proof {
+                    assert forall|x: u64| #[trigger]
+                        pre.nodes@.contains_key(x) && x != table implies self.contents()[x]
+                        == pre.contents()[x] by {
+                        assert(pre.node_ok(x));
+                        assert(allocated.contains_key(x));
+                    }
+                    assert(pre.node_ok(table));
+                    assert(allocated.contains_key(table));
+                    assert(self.contents().dom() =~= pre.contents().dom().insert(child));
+                    assert forall|j: int| 0 <= j < 512 implies pre.leaf_ok(
+                        #[trigger] self.contents()[child][j],
+                        (level - 1) as nat,
+                    ) by {
+                        proofs::lemma_sub_page(addr as nat, level as nat, j);
+                    }
+                    pre.lemma_write_link(*self, table, i as int, link, child);
+                    assert(self.frames() =~= pre.frames().insert(child));
+                    assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
+                        pre.frames(),
+                    ));
+                    assert forall|v: u64| #[trigger]
+                        self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
+                            Some(
+                                Leaf {
+                                    addr: (addr + table_index(v, (level - 1) as nat) * page_size(
+                                        (level - 1) as nat,
+                                    )) as u64,
+                                    level: (level - 1) as u64,
+                                    attrs,
+                                },
+                            )
+                        } else {
+                            old(self)@(v)
+                        } by {
+                        pre.lemma_uses(va, table, v);
+                        proofs::lemma_index(v, (level - 1) as nat);
+                        assert(pre@(v) == old(self)@(v));
+                    }
+                    assert forall|v: u64|
+                        spec::same_page(
+                            v,
+                            va,
+                            level as nat,
+                            self.levels as nat,
+                        ) implies #[trigger] old(self)@(v) is None by {
+                        pre.lemma_uses(va, table, v);
+                        assert(pre@(v) == old(self)@(v));
+                    }
+                    if old(self).pruned() {
+                        pre.lemma_pruned_last(va, table);
+                        assert forall|x: u64| #[trigger]
+                            self.nodes@.contains_key(x) && x != self.root implies !self.empty(
+                            x,
+                        ) by {
+                            if x == table {
+                                assert(F::interp(
+                                    self.contents()[table][i as int],
+                                    level as nat,
+                                ) is Table);
+                            } else if x == child {
+                                assert(F::interp(
+                                    self.contents()[child][0],
+                                    (level - 1) as nat,
+                                ) is Page);
+                            } else {
+                                assert(self.contents()[x] == pre.contents()[x]);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+            _ => Err(Error::Occupied),
         }
     }
 
@@ -817,6 +1024,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).slot(va, level as nat),
             forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
             old(self).pruned() ==> final(self).pruned_but(va),
+            forall|w: u64|
+                old(self).pruned_but(w) && spec::same_page(
+                    w,
+                    va,
+                    level as nat + 1,
+                    old(self).spec_levels() as nat,
+                ) ==> #[trigger] final(self).pruned_but(w),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -851,6 +1065,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         assert(self.contents()[x] == pre.contents()[x]);
                     }
                 }
+            }
+            assert forall|w: u64|
+                old(self).pruned_but(w) && spec::same_page(
+                    w,
+                    va,
+                    level as nat + 1,
+                    self.levels as nat,
+                ) implies #[trigger] self.pruned_but(w) by {
+                pre.lemma_same_page_visits(pre.root, pre.levels as nat, va, w, table);
+                pre.lemma_write_pruned_but(*self, table, i as int, w);
             }
         }
     }
