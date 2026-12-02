@@ -9,6 +9,10 @@ use hv_mm::table::Owner;
 
 use super::*;
 use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, Running, TSC};
+#[cfg(verus_only)]
+use hv_spec::env::proofs::lemma_runs_settle_refl;
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -147,10 +151,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// DeleteVp: VP `index` of child `p`, which is idle, goes away, and its records return to the
-    /// pool; its run page is the root's alone again. A VP that a dispatch runs can't be deleted:
-    /// the call then fails, and the lock holder's view, where every VP is idle, stays as it was,
-    /// while the state in which the call takes effect has the VP running.
-    pub fn delete_vp(&mut self, p: u64, index: u32, me: u32, pre: Ghost<State>) -> (r: (
+    /// pool; its run page is the root's alone again. The index is a fast call's 64 bits: no VP's is
+    /// `MAX_VPS` or more. A VP that a dispatch runs can't be deleted: the call from CPU `me` then
+    /// fails, and the lock holder's view, where every VP is idle, stays as it was, `r.1`, while
+    /// the state in which the call takes effect, `r.2`, has the VP running on another CPU.
+    pub fn delete_vp(&mut self, p: u64, index: u64, me: u32, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
         Ghost<State>,
@@ -160,6 +165,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::DeleteVp { vp: v };
@@ -191,6 +197,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
@@ -198,6 +207,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
+        if index >= MAX_VPS as u64 {
+            proof {
+                assert(!self.vps.vps(p as nat).contains_key(index as nat));
+            }
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
+        }
+        let index = index as u32;
         if !self.vps.exists(i as u16, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
         }
@@ -227,8 +243,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `p`, into `values`, in order, as the VP's register page shows them: the fields that the VMM
     /// changed there, `dirty`, by name and value, replace the VP's own. A register that the VP's
     /// state doesn't hold reads as its reset value, and the TSC as the host's plus the child's TSC
-    /// offset. The call holds a finalized child's VP while it reads, and fails if a dispatch runs
-    /// it; the reads take effect where the VP is as the hold found it, `r.1`, with output `r.2`.
+    /// offset. The call holds a finalized child's VP while it reads; the reads take effect where
+    /// the VP is as the hold found it, `r.2`, which is also the view after, `r.1`, with output
+    /// `r.3`. If a dispatch runs the VP, on a CPU other than `me`, the caller's, the call fails in a
+    /// state `r.2` where the VP runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its output, its CPU, and its ghost state")]
     pub fn get_vp_registers(
         &mut self,
@@ -248,6 +266,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int| 0 <= k < names@.len() ==> V::known(#[trigger] names@[k] as nat),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             final(values)@.len() == old(values)@.len(),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -289,6 +308,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Map::empty())),
@@ -377,6 +399,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             } else {
                 proofs::lemma_unrefreshed(pre@, v);
             }
+            proofs::lemma_settles(pre@, lin, v, me as nat);
             assert(lin.vp(v) == vp);
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
             assert(out.remove(tsc_register()) =~= vp.regs.union_prefer_right(d).restrict(
@@ -401,8 +424,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// instruction that exited. Each register must be able to hold its value. Writing the TSC sets
     /// the child's TSC offset, which all its VPs share, so that the VP's TSC reads as the value
     /// now; writing the internal activity state makes the VP active. The call holds a finalized
-    /// child's VP while it works, and fails if a dispatch runs it. It takes effect in `lin`, `r.2`,
-    /// where the VP is as the hold found it, with output `r.3`: the TSC offset, if it sets one.
+    /// child's VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the hold found
+    /// it, with output `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU
+    /// other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the
+    /// view stays `pre`.
     pub fn set_vp_registers(
         &mut self,
         p: u64,
@@ -422,6 +447,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lists::<V>(pairs@, dirty@),
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let (post, lin, out) = (r.1@, r.2@, r.3@);
@@ -458,6 +484,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Output::None)),
@@ -503,6 +532,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_unrefreshed(pre@, v);
                 assert(vp == pre@.vp(v));
             }
+            proofs::lemma_settles(pre@, lin, v, me as nat);
         }
         let state = match lookup(dirty, RIP) {
             Some(_) => {
@@ -632,9 +662,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// by VP `index` of child `p` would in the VP's state: the walk's result, hv-abi's
     /// `TranslateResult`, and the guest-physical page if it succeeds. The walk reads the VP's guest
     /// page tables and changes nothing, so a failed walk is still a successful call. The call holds
-    /// a finalized child's VP while it walks, and fails if a dispatch runs it; it takes effect in
-    /// `r.1`, where the VP is as the hold found it. The decoding refuses the reserved flags, the
-    /// accessed and dirty update's among them (an owner decision).
+    /// a finalized child's VP while it walks; it takes effect in `r.2`, where the VP is as the hold
+    /// found it, which is also the view after, `r.1`. If a dispatch runs the VP, on a CPU other
+    /// than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the view
+    /// stays `pre`. The decoding refuses the reserved flags, the accessed and dirty update's among
+    /// them (an owner decision).
     pub fn translate_gva(
         &mut self,
         p: u64,
@@ -650,6 +682,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             flags < 16,
         ensures
             final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::TranslateGva { vp: v, gva: gva_page as nat };
@@ -682,6 +715,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
@@ -725,6 +761,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(self.vps.vps(p as nat)[index as nat] == pre@.vp(v));
             }
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
+            proofs::lemma_settles(pre@, lin, v, me as nat);
         }
         (Ok(result), Ghost(lin), Ghost(lin))
     }

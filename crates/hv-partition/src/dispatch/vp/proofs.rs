@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::translate_flags;
 use hv_hypercall::call::spec::simple_ran;
 use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
@@ -37,9 +38,12 @@ pub(super) proof fn lemma_max_vps()
 pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(), Error>)
     requires
         !(call is DispatchVp),
-        output(pre, call, Output::None),
         match r {
-            Ok(()) => valid(pre, call) && pool_moves(effect(pre, 0, call, Output::None), post),
+            Ok(()) => {
+                &&& valid(pre, call)
+                &&& output(pre, call, Output::None)
+                &&& pool_moves(effect(pre, 0, call, Output::None), post)
+            },
             Err(e) => post == pre && match e {
                 Error::Invalid(reason) => !valid(pre, call) && refused(pre, call, reason),
                 Error::InsufficientMemory => valid(pre, call) && needs_memory(call),
@@ -143,6 +147,20 @@ pub(super) proof fn lemma_cpuid_refused(
         }
         assert(refused(s, call, reason));
     }
+}
+
+/// The checks of a TRANSLATE_GVA that sets no reserved flag are its four defined flags.
+pub(super) proof fn lemma_translate_flags(flags: u64)
+    requires
+        flags & translate_flags::RESERVED == 0,
+    ensures
+        flags < 16,
+{
+    assert(translate_flags::RESERVED == !15u64) by (compute_only);
+    assert(flags < 16) by (bit_vector)
+        requires
+            flags & !15u64 == 0,
+    ;
 }
 
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input

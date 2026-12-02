@@ -7,20 +7,22 @@
 //! sees the call; the table's failures take the statuses of their reasons, as the other classes'
 //! do.
 
-use hv_abi_verus::event::interrupt_type;
+#[cfg(verus_only)]
+use hv_abi_verus::event::translate_result;
+use hv_abi_verus::event::{interrupt_type, translate_flags};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
 #[cfg(verus_only)]
 use hv_abi_verus::{
-    event::call_code::ASSERT_INTERRUPT,
+    event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA},
     policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
-    vp::call_code::CREATE_VP,
+    vp::call_code::{CREATE_VP, DELETE_VP},
 };
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
-use hv_hypercall::page::{Page, read_u32, read_u64};
+use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
@@ -29,6 +31,10 @@ use hv_spec::abi::decode::policy::{cpuid_entry_wf, cpuid_key};
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, value};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
+#[cfg(verus_only)]
+use hv_spec::env::proofs::lemma_runs_settle_refl;
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
@@ -48,6 +54,8 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use super::spec::{entry_at, query_at, range_at, result_bytes, result_status};
 use super::status;
+#[cfg(verus_only)]
+use crate::partition::Reason;
 use crate::partition::{Error, Partitions};
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
@@ -473,6 +481,133 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             hv_spec::env::proofs::lemma_pool_moves_refl(_pre@);
         }
         (code::SUCCESS, 16 * count as usize, Ghost(Output::Cpuid { results }))
+    }
+
+    /// DELETE_VP, a fast call from CPU `me`: VP `r8` of child `rdx`. It returns its status, the
+    /// lock holder's view after it, the state that it ran in, and the state after it, which is the
+    /// view but where a dispatch ran the VP and the call failed.
+    pub fn delete_vp_call(&mut self, pre: Ghost<State>, me: u32, rdx: u64, r8: u64) -> (r: (
+        Status,
+        Ghost<State>,
+        Ghost<State>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
+            r.3@ == r.1@ || runs_settle(r.1@, r.3@, me as nat),
+            forall|i: Inputs|
+                i.rdx == rdx && i.r8 == r8 && call_code(i.rcx) == value(DELETE_VP) ==> simple_ran(
+                    r.2@,
+                    r.3@,
+                    #[trigger] decode::vp::decode(r.2@, i),
+                    r.0,
+                    Output::None,
+                ),
+    {
+        let (r, post, lin) = self.delete_vp(rdx, r8, me, pre);
+        let ghost failed = r == Err::<(), Error>(Error::Invalid(Reason::VpState));
+        proof {
+            let call = Call::DeleteVp { vp: VpRef { partition: rdx as nat, index: r8 as nat } };
+            if failed {
+                proofs::lemma_ran(lin@, lin@, call, r);
+            } else {
+                proofs::lemma_ran(pre@, post@, call, r);
+            }
+        }
+        let ghost after = if failed {
+            lin@
+        } else {
+            post@
+        };
+        (status_of(r), post, lin, Ghost(after))
+    }
+
+    /// TRANSLATE_GVA from input page `input`, from CPU `me`, into `output`: the VP that the header
+    /// names, the checks at offset 16, which set no reserved flag, and the guest-virtual page at
+    /// 24; the reserved field at 12 must be zero. On success, the output is hv-abi's
+    /// `TranslateGvaOutput`: the walk's result and the guest-physical page. It returns its status,
+    /// the output's length, the lock holder's view after it, its output, the state that it ran in,
+    /// and the state after it, as DELETE_VP's.
+    pub fn translate_gva_call(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.2@),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(TRANSLATE_GVA) ==> {
+                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::event::decode(i), r.0, r.3@)
+                    &&& simple_wrote(
+                        r.4@,
+                        i,
+                        decode::event::decode(i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    {
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
+        let flags = read_u64(input, 16);
+        if read_u32(input, 12) != 0 || flags & translate_flags::RESERVED != 0 {
+            proof {
+                lemma_runs_settle_refl(pre@, me as nat);
+            }
+            return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre);
+        }
+        proof {
+            proofs::lemma_translate_flags(flags);
+        }
+        let (r, post, lin) = self.translate_gva(p, index, read_u64(input, 24), flags, me, pre);
+        let ghost call = Call::TranslateGva {
+            vp: VpRef { partition: p as nat, index: index as nat },
+            gva: le_u64(input@, 24) as nat,
+        };
+        match r {
+            Ok((result, gpa_page)) => {
+                write_u64(output, 0, result as u64);
+                write_u64(output, 8, gpa_page);
+                let ghost gfn = if result == translate_result::SUCCESS.0 {
+                    Some(gpa_page as nat)
+                } else {
+                    None
+                };
+                proof {
+                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
+                }
+                (code::SUCCESS, 16, post, Ghost(Output::Translation { gfn }), lin, post)
+            },
+            Err(e) => {
+                let ghost failed = e == Error::Invalid(Reason::VpState);
+                proof {
+                    if failed {
+                        proofs::lemma_ran(lin@, lin@, call, Err(e));
+                    } else {
+                        proofs::lemma_ran(pre@, post@, call, Err(e));
+                    }
+                }
+                let ghost after = if failed {
+                    lin@
+                } else {
+                    post@
+                };
+                (status(e), 0, post, Ghost(Output::None), lin, Ghost(after))
+            },
+        }
     }
 }
 

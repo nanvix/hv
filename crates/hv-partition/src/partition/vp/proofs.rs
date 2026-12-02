@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::env::vps_run;
+use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{create, delete, dispatch, set_state, tsc_register};
@@ -60,6 +60,35 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         q,
     ).space.tables().disjoint(after.vps.metadata(q)) by {
         assert(before.live(q));
+    }
+}
+
+/// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
+/// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
+/// dispatches may do while the call runs on CPU `me`.
+pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        inv(pre),
+        inv(lin),
+        refreshed(pre, lin, v),
+        v.partition != ROOT,
+    ensures
+        runs_settle(pre, lin, me),
+{
+    assert(lin.partitions.dom() =~= pre.partitions.dom());
+    assert forall|p: PartitionId|
+        #![trigger lin.partitions[p]]
+        lin.partitions.contains_key(p) implies vps_run(pre.partitions[p], lin.partitions[p]) by {
+        let (a, b) = (pre.partitions[p], lin.partitions[p]);
+        assert(b.vps.dom() =~= a.vps.dom());
+        assert forall|i: VpIndex| #![trigger b.vps[i]] b.vps.contains_key(i) implies b.vps[i]
+            == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        } by {}
     }
 }
 

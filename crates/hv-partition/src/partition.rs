@@ -519,3 +519,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 }
 
 } // verus!
+
+#[cfg(test)]
+impl<A, S, E, I, V> Partitions<A, S, E, I, V> {
+    /// The VP directory, for tests elsewhere in the crate that run its VPs.
+    pub(crate) fn directory(&mut self) -> &mut V {
+        &mut self.vps
+    }
+}
