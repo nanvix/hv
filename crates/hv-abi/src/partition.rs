@@ -1,0 +1,103 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Partition calls (class 0): create and delete child partitions, read and write their
+//! properties, and finalize them.
+//!
+//! A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its
+//! memory, and its VPs. [`CallCode::FINALIZE_PARTITION`] ends setup: from then on the child's VPs
+//! can run, and its properties, policy, and VP set are fixed.
+
+use super::hypercall::CallCode;
+
+impl CallCode {
+    /// Creates a child, in setup: [`CreatePartitionInput`] to [`CreatePartitionOutput`].
+    /// Fails with `INVALID_PARAMETER` (reserved bits) or `INSUFFICIENT_MEMORY`.
+    pub const CREATE_PARTITION: Self = Self(0x0001);
+    /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes the child and its VPs, unmapping its
+    /// memory as `UNMAP_GPA_PAGES` does, and returns its metadata to hv's pool. Fails with
+    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_VP_STATE` (a VP is running).
+    pub const DELETE_PARTITION: Self = Self(0x0002);
+    /// Reads a property of any partition, the root included: [`GetPropertyInput`] to
+    /// [`PropertyOutput`]. Fails with `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID`,
+    /// or `UNKNOWN_PROPERTY`.
+    pub const GET_PARTITION_PROPERTY: Self = Self(0x0003);
+    /// Writes a property of a child in setup: [`SetPropertyInput`]. Fails with
+    /// `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a child),
+    /// `INVALID_PARTITION_STATE` (finalized), `UNKNOWN_PROPERTY`, or
+    /// `PROPERTY_VALUE_OUT_OF_RANGE`.
+    pub const SET_PARTITION_PROPERTY: Self = Self(0x0004);
+    /// Fast: `RDX` holds a child's [`PartitionId`]. Ends the child's setup. Fails with
+    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARTITION_STATE` (already finalized).
+    pub const FINALIZE_PARTITION: Self = Self(0x0005);
+}
+
+/// A partition: [`Self::ROOT`], or a child that `CREATE_PARTITION` returned. A child's ID isn't
+/// reused while hv still holds translations tagged with it.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PartitionId(pub u64);
+
+impl PartitionId {
+    pub const ROOT: Self = Self(0);
+}
+
+/// A partition property. A child's properties start at their defaults.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Property(pub u32);
+
+impl Property {
+    /// The TSC offset: the child's TSC reads as the host's plus this value, modulo 2^64. The
+    /// default is 0. The root's is always 0, and only a child's can be written.
+    pub const TSC_OFFSET: Self = Self(0x0001);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CreatePartitionInput {
+    /// Zero: no flags are defined.
+    pub flags: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatePartitionOutput {
+    /// The new child.
+    pub partition: PartitionId,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetPropertyInput {
+    pub partition: PartitionId,
+    pub property: Property,
+    /// Zero.
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetPropertyInput {
+    pub partition: PartitionId,
+    pub property: Property,
+    /// Zero.
+    pub reserved: u32,
+    pub value: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PropertyOutput {
+    pub value: u64,
+}
+
+const _: () = {
+    assert!(size_of::<PartitionId>() == 8);
+    assert!(size_of::<Property>() == 4);
+    assert!(size_of::<CreatePartitionInput>() == 8);
+    assert!(size_of::<CreatePartitionOutput>() == 8);
+    assert!(size_of::<GetPropertyInput>() == 16);
+    assert!(size_of::<SetPropertyInput>() == 24);
+    assert!(size_of::<PropertyOutput>() == 8);
+};
