@@ -80,11 +80,31 @@ type Case = (fn(&mut Raw), Missing);
 
 #[test]
 fn every_requirement_is_checked() {
-    let cases: [Case; 11] = [
+    let cases: [Case; 19] = [
         (|r| r.cpuid_1_ecx &= !(1 << 5), Missing::Vmx),
         (|r| r.basic &= !(0xf << 50), Missing::Vmcs),
         (|r| r.basic |= 1 << 48, Missing::Vmcs),
         (|r| r.basic |= 0xfff << 32, Missing::Vmcs),
+        (
+            |r| r.true_controls.pinbased &= !(1 << 37),
+            Missing::PinControls,
+        ),
+        (
+            |r| r.true_controls.procbased |= 1 << 12,
+            Missing::ProcControls,
+        ),
+        (
+            |r| r.true_controls.procbased |= 1 << 2,
+            Missing::ProcControls,
+        ),
+        (|r| r.basic &= !(1 << 55), Missing::ProcControls),
+        (|r| r.procbased2 &= !(1 << 39), Missing::SecondaryControls),
+        (|r| r.true_controls.exit |= 1 << 15, Missing::ExitControls),
+        (|r| r.true_controls.entry |= 1 << 9, Missing::EntryControls),
+        (
+            |r| r.true_controls.entry &= !(1 << 47),
+            Missing::EntryControls,
+        ),
         (|r| r.ept_vpid_cap &= !(1 << 41), Missing::EptVpid),
         (|r| r.ept_vpid_cap &= !(1 << 14), Missing::EptVpid),
         (|r| r.misc &= !(1 << 5), Missing::Misc),

@@ -28,8 +28,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models (`hv-hwspec`);
-    - widening an existing entry's trust;
-    - trusted code that itself makes a security decision.
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
   - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
@@ -75,6 +78,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
 | hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
+| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, if they lie within it, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
+| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; and the addresses through which hv reaches physical memory: the entry page tables' identity map | Review; hv-boot's proofs and tests of the bump allocator; every scenario hands the heap the boot pool and reads BootInfo through these addresses |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
@@ -88,8 +93,9 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
-I/O, control-register, segmentation, and XSAVE instructions.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -131,6 +137,10 @@ check.
 | `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME | The scenario's trivial guest resumes after its first exit |
 | `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
 | `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
+| `hv_paging::mem::direct::DirectMem::new` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that each frame the memory adopts is RAM that hv uses for nothing else meanwhile, mapped read-write at its address plus the offset. Assumes that the memory starts out holding no table | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a memory with an offset reaches each frame that it adopts at the frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: reads return what writes stored, in the first and the last entry of a frame, and an entry that nothing wrote reads as the buffer holds it |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a raw view of the buffer shows each stored entry at its frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 
 ### hvloader (the UEFI phase)
 
@@ -158,7 +168,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned). hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
