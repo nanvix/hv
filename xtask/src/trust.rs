@@ -244,11 +244,45 @@ fn foundations(packages: &[Package]) -> Foundations<'_> {
 fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     // The walk checks that every file that the package compiles is one that the scans below read.
     walk(workspace, package)?;
+    let mut found = macro_annotations(workspace, package)?;
+    found.extend(blind(workspace, package)?);
+    Ok(found)
+}
+
+/// The trust annotations in the `macro_rules!` of `package`.
+fn macro_annotations(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     // Inside a `macro_rules!`, an item's path is the macro's: `crate::module::name!`.
     let mut found = findings(workspace, package)?;
     found.retain(|(_, finding)| finding.item.ends_with('!'));
-    found.extend(blind(workspace, package)?);
     Ok(found)
+}
+
+/// The trust annotations in the `macro_rules!` of the workspace packages that `package`, a verified
+/// crate, builds on, directly or not, verified or not: their macros expand in it, so like its own
+/// annotations, they keep it from taking `--no-cheating`.
+pub fn borrowed(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    let mut found = Vec::new();
+    for member in reachable_members(&workspace.packages, package) {
+        found.extend(macro_annotations(workspace, member)?);
+    }
+    Ok(found)
+}
+
+/// The workspace packages among `packages` that `package` builds on, directly or through others.
+fn reachable_members<'a>(packages: &'a [Package], package: &'a Package) -> Vec<&'a Package> {
+    let (mut reached, mut queue) = (Vec::<&Package>::new(), vec![package]);
+    while let Some(current) = queue.pop() {
+        for (dependency, origin) in &current.builds_on {
+            let member = (packages.iter()).find(|package| package.name == *dependency);
+            if let Some(member) = member.filter(|_| *origin == Origin::Member)
+                && !reached.iter().any(|known| ptr::eq(*known, member))
+            {
+                reached.push(member);
+                queue.push(member);
+            }
+        }
+    }
+    reached
 }
 
 /// What the report can't see through in `package` ([`blind_spots`]), each with its

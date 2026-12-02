@@ -163,8 +163,10 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 
 /// Finds what in `source`, the file of the module `module`, the report can't see through, at any
 /// depth, each with its line:
-/// - a `macro_rules!`, or a name that a `use` gives with `as`, that the report trusts, raw or not,
-///   or that a macro generates (`$name`), which could be one;
+/// - a `macro_rules!` with a name that the report trusts, raw or not, or that a macro generates
+///   (`$name`), which could be one; an `as` before a trusted name, anywhere, since no cast names a
+///   type so; and a `use` whose tree holds a metavariable other than `$crate`, which could give it
+///   any binding;
 /// - the identifier `include`, raw or not, through which `include!` reads a file that the report
 ///   doesn't, and `macro_rules` other than in a definition: a macro can't make up an identifier,
 ///   so a macro that would build an `include!` or a `macro_rules!` from what it's given needs it
@@ -173,8 +175,9 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
 ///   where the report can't follow a declaration to its file. The module's items are a file's, an
 ///   inline module's, and an outermost `verus!`'s among them, which the walk follows too.
 ///
-/// It reads tokens and doesn't expand macros, so it can't see a `use ... as` that a macro builds
-/// from an `as` passed to it, which casts make too common a token to reject.
+/// It reads tokens and doesn't expand macros, so it can't see an import that a macro assembles
+/// from keywords passed to it, `use` and `as` among them, which other code needs too often to
+/// reject: such a macro is for review to reject.
 ///
 /// It runs on the verified crates, and on the workspace packages that they build on, whose macros
 /// expand in them.
@@ -207,17 +210,16 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                 TokenTree::Ident(ident) if ident == "mod" && !items => {
                     add(found, named(&text(j + 1), &text(j + 2)), line);
                 }
+                TokenTree::Ident(ident) if ident == "as" && trusted_name(&text(j + 1)) => {
+                    add(found, format!("{}!", text(j + 1)), line);
+                }
                 // A `use` item, up to its `;`, but not the `use<...>` of precise capturing.
                 TokenTree::Ident(ident) if ident == "use" && text(j + 1) != "<" => {
                     let end = (j..tokens.len())
                         .find(|&k| is_punct(tokens, k, ';'))
                         .unwrap_or(tokens.len());
-                    let mut renames = Vec::new();
-                    renamed(&tokens[j + 1..end], &mut renames);
-                    for (name, line) in renames {
-                        if trusted_name(&name) || name.starts_with('$') {
-                            add(found, format!("{name}!"), line);
-                        }
+                    if generated(&tokens[j + 1..end]) {
+                        add(found, "use".to_owned(), line);
                     }
                 }
                 TokenTree::Group(group) => {
@@ -239,21 +241,16 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
             }
         }
     }
-    // The names that a `use` tree gives with `as`, at any depth, each with its line. A name may be
-    // a metavariable, `$name`.
-    fn renamed(tokens: &[TokenTree], found: &mut Vec<(String, usize)>) {
-        let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
-        for (k, token) in tokens.iter().enumerate() {
-            match token {
-                TokenTree::Ident(ident) if ident == "as" => {
-                    found.push((named(&text(k + 1), &text(k + 2)), token.span().start().line));
-                }
-                TokenTree::Group(group) => {
-                    renamed(&group.stream().into_iter().collect::<Vec<_>>(), found);
-                }
-                _ => {}
+    // Whether `tokens` hold a metavariable, at any depth, other than `$crate`.
+    fn generated(tokens: &[TokenTree]) -> bool {
+        tokens.iter().enumerate().any(|(k, token)| match token {
+            TokenTree::Punct(punct) => {
+                punct.as_char() == '$'
+                    && !matches!(tokens.get(k + 1), Some(TokenTree::Ident(name)) if name == "crate")
             }
-        }
+            TokenTree::Group(group) => generated(&group.stream().into_iter().collect::<Vec<_>>()),
+            _ => false,
+        })
     }
     // A name, or a metavariable, `$` followed by its name.
     fn named(name: &str, next: &str) -> String {

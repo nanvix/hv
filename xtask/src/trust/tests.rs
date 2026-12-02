@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use super::outside::Module;
 use super::scan::{Finding, scan};
-use super::{UNVERIFIED, dedup_unverified, entries, foundations, module, module_file, repeated};
+use super::{
+    UNVERIFIED, dedup_unverified, entries, foundations, module, module_file, reachable_members,
+    repeated,
+};
 use crate::workspace::{Origin, Package};
 
 const TRUSTED: &str = "\
@@ -198,6 +201,37 @@ fn verified_crates_build_only_on_the_workspace_and_verus() {
         "hv-acpi -> vstd",
     ];
     assert_eq!(foreign, expected);
+}
+
+#[test]
+fn a_crate_reaches_the_workspace_packages_that_it_builds_on() {
+    use crate::workspace::Origin::{CratesIo, Member};
+    let package = |name: &str, verified: bool, builds_on: &[(&str, Origin)]| Package {
+        name: name.to_owned(),
+        dir: PathBuf::new(),
+        target: None,
+        os: None,
+        verified,
+        rlimit: None,
+        verus_sync: false,
+        dependencies: Vec::new(),
+        builds_on: (builds_on.iter())
+            .map(|&(name, origin)| (name.to_owned(), origin))
+            .collect(),
+        proc_macro: false,
+        roots: Vec::new(),
+    };
+    let packages = [
+        package("hv-boot", true, &[("hv-spec", Member), ("vstd", CratesIo)]),
+        package("hv-spec", true, &[("hv-abi", Member)]),
+        package("hv-abi", false, &[("hv-spec", Member)]),
+        package("hv", false, &[("hv-boot", Member)]),
+    ];
+    // Verified packages too, whose macros expand in it as well, and each once.
+    let reached: Vec<_> = (reachable_members(&packages, &packages[0]).into_iter())
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(reached, ["hv-spec", "hv-abi"]);
 }
 
 #[test]

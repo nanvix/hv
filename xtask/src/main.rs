@@ -92,7 +92,11 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Command::Lint => lint::run(&workspace),
-        Command::Verify(args) => verify::run(&workspace, &args),
+        Command::Verify(args) => {
+            // `--no-cheating` depends on the macros of what each crate builds on.
+            workspace.resolve()?;
+            verify::run(&workspace, &args)
+        }
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
         Command::TrustReport => {

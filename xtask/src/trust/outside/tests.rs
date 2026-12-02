@@ -504,6 +504,10 @@ macro_rules! factory { ($rules:ident) => { #[macro_export] $rules! verus { () =>
 factory!(macro_rules);
 declare!(mod faked {});
 verus! { verus! { mod nested_verus; } }
+macro_rules! forward { ($($tree:tt)*) => { pub use $($tree)*; }; }
+forward!(crate::unchecked as verus);
+macro_rules! rename { ($kw:ident) => { pub use crate::unchecked $kw verus; }; }
+rename!(as);
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -511,17 +515,19 @@ include!("../macros.rs");
         .into_iter())
     .map(|(item, _)| item)
     .collect();
-    // A cast isn't a `use`, and a `use` may rename anything to another name: what a macro puts
-    // in its path was written where the report reads it, such as `include` in `load!(include)`.
-    // The module declarations among a module's items, in an outermost `verus!` too, are the walk's
-    // to follow. A macro that gets `macro_rules` or `mod` from its arguments is found by them.
+    // A cast's `as` never names a trusted macro, and a `use` may rename anything to another name,
+    // unless a macro generates its tree. What a macro gets from its arguments was written where
+    // the report reads it, such as `include` in `load!(include)` and `as verus` in `forward!`. The
+    // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
+    // follow.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
         "hv_abi::$name!",
-        "hv_abi::$alias!",
+        "hv_abi::use",
         "hv_abi::r#state_machine!",
         "hv_abi::include!",
+        "hv_abi::use",
         "hv_abi::include!",
         "hv_abi::hidden",
         "hv_abi::generated",
@@ -530,6 +536,9 @@ include!("../macros.rs");
         "hv_abi::macro_rules!",
         "hv_abi::faked",
         "hv_abi::nested_verus",
+        "hv_abi::use",
+        "hv_abi::verus!",
+        "hv_abi::use",
         "hv_abi::include!",
     ];
     assert_eq!(found, expected);
