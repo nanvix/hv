@@ -4,7 +4,7 @@
 //! ACPI: the RSDP, the system description tables that it leads to, and the processors that the
 //! MADT lists.
 
-use core::slice;
+use core::{iter, slice};
 
 /// The boot page tables identity-map the first 4 GiB, where every table must lie.
 const MAPPED: u64 = 1 << 32;
@@ -18,6 +18,9 @@ const BIOS_AREA_END: u64 = 0x10_0000;
 /// The RSDP's ACPI 1.0 part, and the whole of a revision 2 RSDP.
 const RSDP_V1_SIZE: u64 = 20;
 const RSDP_V2_SIZE: u64 = 36;
+/// The RSDP's RSDT and, from revision 2, XSDT addresses.
+const RSDP_RSDT: usize = 16;
+const RSDP_XSDT: usize = 24;
 /// A system description table's header, and the MADT's fields before its entries.
 const HEADER_SIZE: usize = 36;
 const MADT_ENTRIES: usize = 44;
@@ -98,9 +101,9 @@ impl Acpi {
             if !sums_to_zero(whole) {
                 return Err("the RSDP has a bad extended checksum");
             }
-            (whole, le(&v2[24..32]), 8, b"XSDT")
+            (whole, le(&v2[RSDP_XSDT..RSDP_XSDT + 8]), 8, b"XSDT")
         } else {
-            (v1, le(&v1[16..20]), 4, b"RSDT")
+            (v1, le(&v1[RSDP_RSDT..RSDP_RSDT + 4]), 4, b"RSDT")
         };
         // SAFETY: the RSDP points at its root table, in RAM.
         let root = unsafe { table(root) }.ok_or("the root table isn't below 4 GiB")?;
@@ -122,10 +125,7 @@ impl Acpi {
 
     /// The tables that the root table lists, or `None` for each one above 4 GiB.
     pub fn tables(&self) -> impl Iterator<Item = Option<&'static [u8]>> + '_ {
-        self.root[HEADER_SIZE..]
-            .chunks_exact(self.entry_size)
-            // SAFETY: the root table lists tables in RAM.
-            .map(|entry| unsafe { table(le(entry)) })
+        listed(self.root, self.entry_size)
     }
 
     /// The first table with the signature `signature`.
@@ -137,42 +137,60 @@ impl Acpi {
 
     /// The DSDT that the FADT points at: X_DSDT, or DSDT where X_DSDT is 0 or absent.
     pub fn dsdt(&self) -> Option<&'static [u8]> {
-        self.fadt_target(FADT_X_DSDT, FADT_DSDT, b"DSDT")
-    }
-
-    /// The FACS that the FADT points at: X_FIRMWARE_CTRL, or FIRMWARE_CTRL where X_FIRMWARE_CTRL
-    /// is 0 or absent.
-    pub fn facs(&self) -> Option<&'static [u8]> {
-        self.fadt_target(FADT_X_FIRMWARE_CTRL, FADT_FIRMWARE_CTRL, b"FACS")
-    }
-
-    /// Every structure that the RSDP leads to: the RSDP, its root table, the tables that the root
-    /// table lists below 4 GiB, and the DSDT and the FACS that the FADT points at.
-    pub fn structures(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
-        [self.rsdp, self.root]
-            .into_iter()
-            .chain(self.tables().flatten())
-            .chain(self.dsdt())
-            .chain(self.facs())
-    }
-
-    /// The structure with the signature `signature` that the FADT points at through its 64-bit
-    /// field at `extended`, or through its 32-bit field at `legacy` where the first is 0 or absent.
-    fn fadt_target(
-        &self,
-        extended: usize,
-        legacy: usize,
-        signature: &[u8; 4],
-    ) -> Option<&'static [u8]> {
         let fadt = self.find(b"FACP")?;
-        let address = match fadt.get(extended..extended + 8).map_or(0, le) {
-            0 => le(fadt.get(legacy..legacy + 4)?),
+        let extended = fadt.get(FADT_X_DSDT..FADT_X_DSDT + 8).map_or(0, le);
+        let address = match extended {
+            0 => le(fadt.get(FADT_DSDT..FADT_DSDT + 4)?),
             address => address,
         };
-        // SAFETY: the FADT points at the DSDT and the FACS, in RAM; the FACS's Length is at the
-        // offset of a table's, and it's 64 bytes at least.
-        unsafe { table(address) }.filter(|target| &target[..4] == signature)
+        // SAFETY: the FADT points at the DSDT, in RAM.
+        unsafe { table(address) }.filter(|dsdt| &dsdt[..4] == b"DSDT")
     }
+
+    /// Every structure that the RSDP leads to below 4 GiB, through any of its addresses: the RSDP;
+    /// the RSDT and, from revision 2, the XSDT; the tables that either one lists; and the DSDT and
+    /// the FACS that each FADT among those points at, through its 32-bit fields and its 64-bit ones.
+    pub fn structures(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
+        let roots = [(RSDP_RSDT, 4, b"RSDT"), (RSDP_XSDT, 8, b"XSDT")]
+            .into_iter()
+            .filter_map(|(at, size, signature)| {
+                let address = self.rsdp.get(at..at + size).map_or(0, le);
+                // SAFETY: the RSDP points at its root tables, in RAM.
+                let root = unsafe { table(address) }.filter(|root| &root[..4] == signature)?;
+                Some((root, size))
+            });
+        let tables =
+            roots.flat_map(|(root, size)| iter::once(root).chain(listed(root, size).flatten()));
+        iter::once(self.rsdp)
+            .chain(tables.flat_map(|table| iter::once(table).chain(fadt_targets(table))))
+    }
+}
+
+/// The tables that `root`, an RSDT or an XSDT whose entries are `size` bytes, lists, or `None` for
+/// each one above 4 GiB.
+fn listed(root: &'static [u8], size: usize) -> impl Iterator<Item = Option<&'static [u8]>> {
+    root[HEADER_SIZE..]
+        .chunks_exact(size)
+        // SAFETY: the root table lists tables in RAM.
+        .map(|entry| unsafe { table(le(entry)) })
+}
+
+/// If `sdt` is a FADT, the DSDT and the FACS that it points at below 4 GiB, through each of its
+/// 32-bit and 64-bit fields that isn't 0.
+fn fadt_targets(sdt: &'static [u8]) -> impl Iterator<Item = &'static [u8]> {
+    let fields = [
+        (FADT_FIRMWARE_CTRL, 4, b"FACS"),
+        (FADT_DSDT, 4, b"DSDT"),
+        (FADT_X_FIRMWARE_CTRL, 8, b"FACS"),
+        (FADT_X_DSDT, 8, b"DSDT"),
+    ];
+    let fadt = (&sdt[..4] == b"FACP").then_some(sdt);
+    fields.into_iter().filter_map(move |(at, size, signature)| {
+        let address = fadt?.get(at..at + size).map_or(0, le);
+        // SAFETY: the FADT points at the DSDT and the FACS, in RAM. A FACS is 64 bytes at least,
+        // with its Length where a table's is.
+        unsafe { table(address) }.filter(|target| &target[..4] == signature)
+    })
 }
 
 /// The PM1a sleep type of the sleep state `state`, `_S3_` for one, in `dsdt`'s AML: the first
