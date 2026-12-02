@@ -63,7 +63,8 @@ hv starts before the root, so it can't appear later.
 
 ## The `/dev/hv` interface
 
-> **Status: proposed, not frozen.** The owner decides the interface before `libhv` builds on it.
+> **Status: decided by the owner (2026-12-02).** Later versions add ioctls without changing these, and `HVCALLS`
+> can grow with hv's additive ABI changes.
 
 The `hvdrv-uapi` crate (`root/hvdrv/uapi`) defines the interface in plain Rust, as `hv-abi` defines hv's: hvdrv
 includes it through `#[path]`, and `libhv` depends on it. Its fields that carry hv's values use `hv-abi`'s encodings.
