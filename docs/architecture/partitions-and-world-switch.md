@@ -96,8 +96,9 @@ more cases, so that a child can never keep a physical CPU in hv:
 - **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
 
 Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
-about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The
-return carries no exit for the VMM, so `hvdrv`'s run loop dispatches the VP again once it has taken any pending
+about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there.
+`DispatchVp` reports the return as `interrupted`, as after a physical interrupt, since it carries nothing for the
+VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop dispatches the VP again once it has taken any pending
 interrupt and checked for signals and rescheduling. The normal path costs nothing: an exception that the child
 raises outside an event's delivery, such as a single-step debug trap, is reflected, and hv re-enters the child at
 once.
@@ -180,7 +181,5 @@ The root's VMCS on each CPU never moves.
 - VPID allocation and the INVVPID policy (`world-switch`; `perf-hardening` tunes VPID use).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
 - How a root NMI that arrives while a child runs reaches the root (`world-switch`).
-- Which `DispatchVp` outcome reports a dispatch that one of hv's bounds ended. ABI v0's `interrupted` fits, since
-  `hvdrv` loops on it, as on a physical interrupt (`world-switch`).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).
