@@ -3,8 +3,8 @@
 
 //! A double of the VP directory for host tests: the phase and TSC offset of each slot that holds a
 //! child, and the VPs, by partition and index, with their run pages, the pool frames of their
-//! records, their registers, and whether they're active; the VP that the lock holder holds; and
-//! the host's TSC.
+//! records, their registers, whether they're active, and their pending events; the VP that the
+//! lock holder holds; and the host's TSC.
 
 extern crate std;
 
@@ -33,6 +33,8 @@ pub struct Directory {
     pub regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
     /// The VPs that aren't active, such as halted ones.
     pub halted: BTreeSet<(u16, u32)>,
+    /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
+    pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
     /// The host's TSC.
@@ -117,6 +119,7 @@ impl Vps for Directory {
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
+        self.events.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
                 frames.release(frame, p).unwrap();
@@ -172,5 +175,10 @@ impl Vps for Directory {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
+    }
+
+    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+        assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
+        self.events.entry((p, i)).or_default().insert(vector);
     }
 }

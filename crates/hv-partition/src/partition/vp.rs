@@ -525,6 +525,62 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(post), Ghost(lin), Ghost(out.1))
     }
 
+    /// AssertInterrupt: an interrupt with vector `vector`, or an NMI if it's 2, becomes pending for
+    /// VP `index` of child `p`, from the VMM, whatever the VP does. It bypasses the VMM's model of
+    /// the VP's APIC: the VP's next entry injects the event once the VP can take it. The decoding
+    /// gives only the vectors of external interrupts, 16 to 255, and the NMI's.
+    pub fn assert_interrupt(&mut self, p: u64, index: u32, vector: u32, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vector == 2 || 16 <= vector <= 255,
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let call = Call::AssertInterrupt { vp: v, vector: vector as nat };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat)
+                    },
+                    Err(e) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
+                                && !pre@.has_vp(v),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        let slot = i as u16;
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(slot, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+        }
+        let ghost before = *self;
+        self.vps.assert(slot, index, vector);
+        proof {
+            assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
+            proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
+        }
+        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
+    }
+
     /// Whether root frame `frame` can be in a new VP's run page: the root's RAM, not shared, and no
     /// VP's run page.
     fn run_page_frame(&self, frame: u64) -> (r: Result<(), Reason>)

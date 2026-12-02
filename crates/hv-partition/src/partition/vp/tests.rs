@@ -421,3 +421,39 @@ fn writes_refuse_missing_children_and_vps() {
         );
     }
 }
+
+fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
+    t.assert_interrupt(p, index, vector, Ghost::assume_new()).0
+}
+
+#[test]
+fn interrupts_and_nmis_become_pending_whatever_the_vp_does() {
+    let mut t = vp();
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 0x20), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // No hold: a VP that a dispatch runs takes the event at its next entry.
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 2), Ok(()));
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 255), Ok(()));
+    assert!(t.vps.held.is_none());
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [2, 0x20, 255]);
+}
+
+#[test]
+fn interrupts_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            assert_interrupt(&mut t, p, 0, 0x20),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            assert_interrupt(&mut t, 1, index, 0x20),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert!(!t.vps.events.contains_key(&(1, 0)));
+}
