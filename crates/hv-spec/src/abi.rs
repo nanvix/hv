@@ -179,10 +179,11 @@ pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat))
 }
 
 /// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
-/// internal activity state and the TSC deadline hold only zero; every other register takes the
-/// values that `register_value_valid` allows.
+/// internal activity state, the TSC deadline, and pending event 1 hold only zero; every other
+/// register takes the values that `register_value_valid` allows.
 pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
-    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE) {
+    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE)
+        || id == reg(register_name::PENDING_EVENT1) {
         value == 0
     } else {
         register_value_valid(v, id, value)
