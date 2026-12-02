@@ -6,6 +6,8 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
+use hv_abi_verus::boot::{Framebuffer, PhysRange, PixelFormat};
+
 use super::{
     ACPI_RSDP_ADDR, CMD_LINE_PTR, EXT_CMD_LINE_PTR, EXT_RAMDISK_IMAGE, EXT_RAMDISK_SIZE, Error,
     Pointers, RAMDISK_IMAGE, RAMDISK_SIZE, SETUP_DATA, SIZE, TYPE_OF_LOADER, VID_MODE, write,
@@ -14,6 +16,7 @@ use crate::bytes::{read_u16, read_u32, read_u64};
 use crate::linux::e820::{Kind, Region, ZEROPAGE_COUNT};
 use crate::linux::header::{self, SETUP_SECTS};
 use crate::linux::place::Span;
+use crate::linux::screen;
 
 /// A valid image whose setup header has a recognizable byte at each offset.
 fn image() -> Vec<u8> {
@@ -52,7 +55,8 @@ fn fills_in_the_loaders_fields_and_keeps_the_kernels() {
         acpi_rsdp: 0x10_2000,
     };
     let mut bp = vec![0; SIZE];
-    assert_eq!(write(&mut bp, &image, &header, ptrs, &map()), Ok(()));
+    let fb = Framebuffer::default();
+    assert_eq!(write(&mut bp, &image, &header, ptrs, &map(), &fb), Ok(()));
     assert_eq!(read_u16(&bp, VID_MODE), 0xffff);
     assert_eq!(bp[TYPE_OF_LOADER], 0xff);
     assert_eq!(read_u32(&bp, RAMDISK_IMAGE), 0);
@@ -83,7 +87,7 @@ fn fills_in_the_loaders_fields_and_keeps_the_kernels() {
 }
 
 #[test]
-fn gives_no_initrd_as_zeros() {
+fn gives_no_initrd_as_zeros_and_describes_the_framebuffer() {
     let image = image();
     let header = header::parse(&image).unwrap();
     let ptrs = Pointers {
@@ -95,11 +99,24 @@ fn gives_no_initrd_as_zeros() {
         setup_data: 0,
         acpi_rsdp: 0x10_2000,
     };
+    let fb = Framebuffer {
+        memory: PhysRange {
+            base: 0x8000_0000,
+            size: 0x80_0000,
+        },
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        format: PixelFormat::BGR,
+        ..Framebuffer::default()
+    };
     let mut bp = vec![0; SIZE];
-    write(&mut bp, &image, &header, ptrs, &map()).unwrap();
+    write(&mut bp, &image, &header, ptrs, &map(), &fb).unwrap();
     assert_eq!(read_u32(&bp, RAMDISK_IMAGE), 0);
     assert_eq!(read_u32(&bp, RAMDISK_SIZE), 0);
     assert_eq!(read_u64(&bp, SETUP_DATA), 0);
+    assert_eq!(bp[screen::ORIG_VIDEO_IS_VGA], screen::VIDEO_TYPE_EFI);
+    assert_eq!(read_u32(&bp, screen::LFB_BASE), 0x8000_0000);
 }
 
 #[test]
@@ -113,8 +130,9 @@ fn refuses_a_map_linux_would_ignore() {
         acpi_rsdp: 0,
     };
     let mut bp = vec![0; SIZE];
+    let fb = Framebuffer::default();
     assert_eq!(
-        write(&mut bp, &image, &header, ptrs, &map()[..1]),
+        write(&mut bp, &image, &header, ptrs, &map()[..1], &fb),
         Err(Error::Map)
     );
     assert!(bp.iter().all(|&x| x == 0));
