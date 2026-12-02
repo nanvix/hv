@@ -5,9 +5,8 @@
 //!
 //! The console draws the 8x8 glyphs of [`font`] at twice their size, so each character cell is 16
 //! pixels square, in one color on black. Text wraps at the right edge, and a line feed on the
-//! bottom row scrolls the screen up by a row. The console reads the framebuffer only to scroll.
-
-use core::ptr;
+//! bottom row scrolls the screen up by a row. The console reads the framebuffer only to scroll,
+//! and every access to it is volatile, since it's device memory.
 
 mod font;
 #[cfg(test)]
@@ -57,9 +56,11 @@ impl Gop {
         if width < CELL || height < CELL || width > stride || pixels > size / 4 {
             return None;
         }
-        // SAFETY: the caller guarantees that the console owns the `size` bytes at `base`, which
-        // hold the `pixels` pixels.
-        unsafe { ptr::write_bytes(base, 0, pixels) };
+        for offset in 0..pixels {
+            // SAFETY: the caller guarantees that the console owns the `size` bytes at `base`,
+            // which hold the `pixels` pixels.
+            unsafe { base.add(offset).write_volatile(0) };
+        }
         Some(Self {
             base,
             stride,
@@ -96,15 +97,22 @@ impl Gop {
         }
     }
 
-    /// Moves every text row up by one and clears the bottom row.
+    /// Moves every text row up by one and clears the bottom row. The copy runs forward, so it
+    /// reads each pixel before it overwrites it.
     fn scroll(&mut self) {
         let row = CELL * self.stride;
         let kept = (self.rows - 1) * row;
-        // SAFETY: the text rows lie within the framebuffer's `stride * height` pixels, because
-        // `rows * CELL <= height`, and only the console accesses them.
-        unsafe {
-            ptr::copy(self.base.add(row), self.base, kept);
-            ptr::write_bytes(self.base.add(kept), 0, row);
+        for offset in 0..kept {
+            // SAFETY: the text rows lie within the framebuffer's `stride * height` pixels, because
+            // `rows * CELL <= height`, and only the console accesses them.
+            unsafe {
+                let pixel = self.base.add(offset + row).read_volatile();
+                self.base.add(offset).write_volatile(pixel);
+            }
+        }
+        for offset in kept..kept + row {
+            // SAFETY: the bottom text row lies within the framebuffer's pixels, as above.
+            unsafe { self.base.add(offset).write_volatile(0) };
         }
     }
 
