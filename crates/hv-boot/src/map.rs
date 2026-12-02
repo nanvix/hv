@@ -219,6 +219,16 @@ pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
     }
 }
 
+/// Whether memory of `kind` may become the root's RAM: it's RAM, or special-purpose memory,
+/// which Linux's drivers can add to its RAM. hv keeps such memory out of its framebuffer and in
+/// its entry identity map, as it does RAM.
+pub fn may_be_ram(kind: Kind) -> (r: bool)
+    ensures
+        r == spec::may_be_ram(kind),
+{
+    matches!(kind, Kind::Ram | Kind::Firmware(FirmwareKind::SoftReserved))
+}
+
 } // verus!
 
 const _: () = {

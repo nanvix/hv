@@ -4,15 +4,15 @@
 # hv runs a small real-mode test guest as its root partition (docs/PLAN.md section 9.4, root-vmx):
 # every CPU with the root role runs its root vCPU in a VMCS of its own, with the root's identity
 # EPT and the root's CPUID, MSR, I/O, and CR policies. The bootstrap processor's vCPU checks that
-# CPUID hides the hypervisor and VMX and shows hv's discovery leaves, then starts the root APs'
-# vCPUs as Linux does, through the x2APIC ICR, which hv emulates. Each AP's vCPU switches from real
-# mode to long mode as Linux's trampoline does, with the CR0 writes that hv emulates, then counts
-# itself in and halts with interrupts off, as Linux leaves a CPU that it took offline. Then the
-# bootstrap processor's vCPU brings each AP back as Linux's CPU hotplug does, with INIT, INIT
-# de-assert, SIPI, and SIPI to its x2APIC ID, at a second page: hv takes each running vCPU out,
-# resets it, and parks it until the SIPI. Each AP's vCPU checks that INIT reset its registers and
-# counts itself in again, and once all have, the guest ends the run with 0x20, or with 0x21 if a
-# check failed. It needs VT-x, so it runs only on WHPX.
+# CPUID hides the hypervisor and VMX and shows hv's discovery leaves, loads XCR0 through XSETBV,
+# which hv runs for it, then starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
+# which hv emulates. Each AP's vCPU switches from real mode to long mode as Linux's trampoline does,
+# with the CR0 writes that hv emulates, then counts itself in and halts with interrupts off, as
+# Linux leaves a CPU that it took offline. Then the bootstrap processor's vCPU brings each AP back as
+# Linux's CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to its x2APIC ID, at a second
+# page: hv takes each running vCPU out, resets it, and parks it until the SIPI. Each AP's vCPU
+# checks that INIT reset its registers and counts itself in again, and once all have, the guest
+# ends the run with 0x20, or with 0x21 if a check failed. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true

@@ -66,7 +66,8 @@ pub open spec fn ones(size: u32) -> u32
 /// an OUT of `write` otherwise, which exits: an access that touches COM1 while hv owns it reads
 /// all ones or is dropped; a write to a PM1 control register that requests a sleep state other
 /// than S5 is dropped; hv performs any other access as the root issued it. String I/O to COM1 or a
-/// PM1 control register raises #GP, since hv doesn't emulate INS and OUTS.
+/// PM1 control register, or that wraps past port FFFFh, raises #GP, since hv doesn't emulate INS
+/// and OUTS, and every filter intercepts an access that wraps.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -90,7 +91,8 @@ pub open spec fn handle(
             Outcome::Dropped
         }
     } else if string {
-        if in_pm1(c.pm1a, port as int, size as int) || in_pm1(c.pm1b, port as int, size as int) {
+        if port as int + size as int > PORTS as int || in_pm1(c.pm1a, port as int, size as int)
+            || in_pm1(c.pm1b, port as int, size as int) {
             Outcome::Gp
         } else {
             Outcome::Forward
