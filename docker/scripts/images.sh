@@ -6,7 +6,8 @@
 # Customizer can't run in this container, so the build is split in two steps
 # around its runs:
 #   images.sh stage    fetch the base image and stage the configurations
-#   images.sh finish   publish the disks and the root's boot files to /out
+#   images.sh finish   publish the disks, the root's boot files, and the
+#                      minimal child to /out
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -79,7 +80,8 @@ EOF
 finish() {
     boot_files "$images/root.raw" /out/root-boot
     grep -qx CONFIG_RUST=y /out/root-boot/config
-    cp --sparse=always "$images/root.raw" /out/root.raw
+    cp --sparse=always "$images/root.raw" "$images/child.raw" /out/
+    bash /src/images/minimal/build.sh "$(pin azurelinux kernel-srpm)" /out/minimal
     rm -rf /out/ssh
     cp -r "$images/ssh" /out/ssh
 }
