@@ -17,8 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every
-`external_body`, `assume_specification`, `assume`, and `admit`, to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
+`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
+to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
