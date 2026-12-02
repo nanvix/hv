@@ -1,0 +1,336 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A mock backend: control blocks in memory, and CPUs whose guests follow a script. It asserts
+//! the traits' preconditions as it runs, so a test fails when hv's code breaks one.
+
+use std::collections::VecDeque;
+
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::{Caps, Intercepts};
+use hv_virt::event::{Injection, Interruptibility, Plan};
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::filter::FilterPolicy;
+use hv_virt::flush::Flush;
+use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::processor::Processor;
+
+/// RFLAGS.IF.
+pub const IF: u64 = 1 << 9;
+
+/// A filter can let accesses to `msr` through, as VMX's MSR bitmap can.
+fn covered(msr: u32) -> bool {
+    msr <= 0x1fff || (0xc000_0000..=0xc000_1fff).contains(&msr)
+}
+
+/// An intercept filter: the accesses to covered MSRs and the ports that a policy intercepts, or
+/// every access, as in a new block.
+#[derive(Clone)]
+pub struct Filter {
+    msrs: Vec<(u32, bool)>,
+    ports: Vec<u16>,
+    all: bool,
+}
+
+impl Filter {
+    pub fn build(policy: &impl FilterPolicy) -> Self {
+        let msrs = (0..=0x1fff)
+            .chain(0xc000_0000..=0xc000_1fff)
+            .flat_map(|msr| [(msr, false), (msr, true)])
+            .filter(|&(msr, write)| policy.msr_exits(msr, write))
+            .collect();
+        let ports = (0..=u16::MAX).filter(|&p| policy.port_exits(p)).collect();
+        Self {
+            msrs,
+            ports,
+            all: false,
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            msrs: Vec::new(),
+            ports: Vec::new(),
+            all: true,
+        }
+    }
+
+    /// An access to `msr`, a write if `write`, exits.
+    pub fn msr(&self, msr: u32, write: bool) -> bool {
+        self.all || !covered(msr) || self.msrs.contains(&(msr, write))
+    }
+
+    /// Port I/O of `size` bytes at `port` exits.
+    pub fn port_io(&self, port: u16, size: u8) -> bool {
+        let wraps = u32::from(port) + u32::from(size) > 0x1_0000;
+        self.all || wraps || (0..size).any(|i| self.ports.contains(&(port + u16::from(i))))
+    }
+}
+
+/// A control block.
+pub struct Block {
+    pub id: u64,
+    /// The CPU on which the block is active.
+    pub cpu: Option<u32>,
+    pub launched: bool,
+    regs: Vec<(Reg, u64)>,
+    activity: Activity,
+    shadow: bool,
+    nmi_blocked: bool,
+    injection: Option<Injection>,
+    interrupt_window: bool,
+    nmi_window: bool,
+    intercepts: Intercepts,
+    filter: Filter,
+    cr0_owned: Owned,
+    cr4_owned: Owned,
+    timer: Option<u64>,
+    nested_root: u64,
+    vp_tag: u64,
+    /// The activity in which each entry found the block.
+    pub entered: Vec<Activity>,
+    /// The events that entries injected, in order.
+    pub injected: Vec<Injection>,
+}
+
+impl Block {
+    /// A block at `id` for a VP with tag 1, active and with IF set, which runs with `intercepts`.
+    /// Every MSR access and port I/O exits, and hv owns no bits of CR0 or CR4.
+    pub fn new(id: u64, intercepts: Intercepts) -> Self {
+        let unowned = Owned { mask: 0, shadow: 0 };
+        Self {
+            id,
+            cpu: None,
+            launched: false,
+            regs: vec![(Reg::Rflags, IF | 2)],
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            injection: None,
+            interrupt_window: false,
+            nmi_window: false,
+            intercepts,
+            filter: Filter::all(),
+            cr0_owned: unowned,
+            cr4_owned: unowned,
+            timer: None,
+            nested_root: 0,
+            vp_tag: 1,
+            entered: Vec::new(),
+            injected: Vec::new(),
+        }
+    }
+
+    /// The mock's entry checks: a canonical RIP, a VP tag other than 0 (which VMX keeps for its
+    /// root mode), and an injection that the guest can take.
+    fn valid(&self) -> bool {
+        let rip = self.reg(Reg::Rip) as i64;
+        let takes = self
+            .injection
+            .is_none_or(|e| self.interruptibility().can_take(e));
+        rip << 16 >> 16 == rip && self.vp_tag != 0 && takes
+    }
+
+    /// A run can end in `e`: the exits that the controls enable.
+    fn allows(&self, e: Exit) -> bool {
+        let x = self.intercepts;
+        match e {
+            Exit::ExternalInterrupt => x.external_interrupt,
+            Exit::Nmi => x.nmi,
+            Exit::Hlt => x.hlt,
+            Exit::Mwait => x.mwait,
+            Exit::Monitor => x.monitor,
+            Exit::Pause => x.pause,
+            Exit::Wbinvd => x.wbinvd,
+            Exit::InterruptWindow => self.interrupt_window,
+            Exit::NmiWindow => self.nmi_window,
+            Exit::TimerExpired => self.timer.is_some(),
+            Exit::Msr { msr, write } => self.filter.msr(msr, write),
+            Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
+            Exit::CrAccess { cr, .. } => {
+                cr == 8
+                    || (cr == 0 && self.cr0_owned.mask != 0)
+                    || (cr == 4 && self.cr4_owned.mask != 0)
+            }
+            _ => true,
+        }
+    }
+}
+
+impl ControlBlock for Block {
+    type Filter = Filter;
+    fn reg(&self, r: Reg) -> u64 {
+        assert!(r.wf());
+        self.regs
+            .iter()
+            .find(|(x, _)| *x == r)
+            .map_or(0, |&(_, v)| v)
+    }
+
+    fn set_reg(&mut self, r: Reg, v: u64) {
+        assert!(r.wf() && r.fits(v));
+        self.regs.retain(|(x, _)| *x != r);
+        self.regs.push((r, v));
+    }
+
+    fn activity(&self) -> Activity {
+        self.activity
+    }
+
+    fn set_activity(&mut self, a: Activity) {
+        self.activity = a;
+    }
+
+    fn interruptibility(&self) -> Interruptibility {
+        Interruptibility {
+            interrupt_flag: self.reg(Reg::Rflags) & IF != 0,
+            shadow: self.shadow,
+            nmi_blocked: self.nmi_blocked,
+        }
+    }
+
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+        (self.shadow, self.nmi_blocked) = (shadow, nmi_blocked);
+    }
+
+    fn set_plan(&mut self, p: Plan) {
+        self.injection = p.inject;
+        (self.interrupt_window, self.nmi_window) = (p.interrupt_window, p.nmi_window);
+    }
+
+    fn set_intercepts(&mut self, x: Intercepts) {
+        self.intercepts = x;
+    }
+
+    fn set_filter(&mut self, filter: &Filter) {
+        self.filter = filter.clone();
+    }
+
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+        (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
+    }
+
+    fn set_timer(&mut self, deadline: Option<u64>) {
+        self.timer = deadline;
+    }
+
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
+        (self.nested_root, self.vp_tag) = (nested_root, vp_tag);
+    }
+}
+
+/// What a guest does in one run: it writes registers, and then it exits.
+pub struct Run {
+    pub writes: Vec<(Reg, u64)>,
+    pub exit: ExitInfo,
+}
+
+impl Run {
+    pub fn exit(exit: Exit, insn_len: u8) -> Self {
+        Self {
+            writes: Vec::new(),
+            exit: ExitInfo {
+                exit,
+                insn_len,
+                interrupted: None,
+            },
+        }
+    }
+}
+
+/// A CPU.
+pub struct Cpu {
+    pub id: u32,
+    caps: Caps,
+    pub current: Option<u64>,
+    /// The tags under which the CPU may cache translations.
+    pub cached: Vec<u64>,
+    script: VecDeque<Run>,
+}
+
+impl Cpu {
+    pub fn new(id: u32, caps: Caps) -> Self {
+        Self {
+            id,
+            caps,
+            current: None,
+            cached: Vec::new(),
+            script: VecDeque::new(),
+        }
+    }
+
+    /// Appends runs to the script that the guests entered on this CPU follow.
+    pub fn script(&mut self, runs: impl IntoIterator<Item = Run>) {
+        self.script.extend(runs);
+    }
+
+    /// The runs left in the script.
+    pub fn left(&self) -> usize {
+        self.script.len()
+    }
+}
+
+impl Processor for Cpu {
+    type Block = Block;
+
+    fn capabilities(&self) -> Caps {
+        self.caps
+    }
+
+    fn check(&self, block: &Block) -> bool {
+        block.valid()
+    }
+
+    fn load(&mut self, block: &mut Block) {
+        assert!(
+            block.cpu.is_none_or(|c| c == self.id),
+            "load an active block"
+        );
+        block.cpu = Some(self.id);
+        self.current = Some(block.id);
+    }
+
+    fn clear(&mut self, block: &mut Block) {
+        assert_eq!(block.cpu, Some(self.id), "clear a block active elsewhere");
+        (block.cpu, block.launched) = (None, false);
+        if self.current == Some(block.id) {
+            self.current = None;
+        }
+    }
+
+    fn enter(&mut self, block: &mut Block) -> ExitInfo {
+        assert_eq!(
+            self.current,
+            Some(block.id),
+            "enter a block that isn't current"
+        );
+        assert_eq!(block.cpu, Some(self.id));
+        assert!(block.valid(), "enter an invalid block");
+        assert!(block.activity.enterable(self.caps));
+        assert!(self.caps.allows(block.intercepts));
+        let run = self.script.pop_front().expect("a scripted run");
+        assert!(
+            block.allows(run.exit.exit),
+            "an exit that the controls disable"
+        );
+        block.entered.push(block.activity);
+        block.injected.extend(block.injection.take());
+        block.activity = Activity::Active;
+        for (r, v) in run.writes {
+            block.set_reg(r, v);
+        }
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        block.launched = true;
+        run.exit
+    }
+
+    fn flush(&mut self, f: Flush) {
+        match f {
+            Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
+            Flush::Vp(_) => {}
+            Flush::All => self.cached.clear(),
+        }
+    }
+}

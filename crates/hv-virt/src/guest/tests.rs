@@ -1,0 +1,66 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::{Activity, Reg, Segment};
+use crate::caps::{Caps, Intercepts, Native, TimeBound};
+
+/// SVM-like capabilities: no halted state, nothing forced.
+fn caps() -> Caps {
+    let none = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: false,
+        mwait: false,
+        monitor: false,
+        pause: false,
+        wbinvd: false,
+    };
+    Caps {
+        forced: none,
+        available: none,
+        time_bound: TimeBound::ExternalInterrupt,
+        halt_state: false,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: false,
+        },
+        apic_virtualization: false,
+        posted_interrupts: false,
+        shadowing: false,
+        dirty_logging: false,
+    }
+}
+
+#[test]
+fn hv_parks_waiting_and_stopped_vps() {
+    let caps = caps();
+    assert!(Activity::Active.enterable(caps));
+    assert!(!Activity::Halted.enterable(caps));
+    assert!(Activity::Halted.enterable(Caps {
+        halt_state: true,
+        ..caps
+    }));
+    assert!(!Activity::WaitForSipi.enterable(caps));
+    assert!(!Activity::Shutdown.enterable(caps));
+}
+
+#[test]
+fn registers_exist_by_their_numbers() {
+    assert!(Reg::Gpr(15).wf());
+    assert!(!Reg::Gpr(16).wf());
+    assert!(Reg::Dr(3).wf());
+    assert!(!Reg::Dr(4).wf());
+    assert!(Reg::Rip.wf());
+}
+
+#[test]
+fn values_fit_the_register_width() {
+    assert!(Reg::Selector(Segment::Cs).fits(0xffff));
+    assert!(!Reg::Attributes(Segment::Tr).fits(0x1_0000));
+    assert!(!Reg::IdtrLimit.fits(0x1_0000));
+    assert!(Reg::Limit(Segment::Ds).fits(0xffff_ffff));
+    assert!(!Reg::SysenterCs.fits(0x1_0000_0000));
+    assert!(Reg::Base(Segment::Gs).fits(u64::MAX));
+}
