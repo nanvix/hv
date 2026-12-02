@@ -17,6 +17,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
+#[cfg(feature = "test-child")]
+use crate::child_smoke;
 use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
@@ -106,6 +108,12 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // SAFETY: this is the CPU's own data, and it isn't online yet.
         unsafe {
             vmx_smoke::run(cpu)
+        };
+        #[cfg(feature = "test-child")]
+        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
+        // VMX state.
+        unsafe {
+            child_smoke::migrate(cpu)
         };
         cpu.online.store(true, Ordering::Release);
         if cpu.role == Role::Root {

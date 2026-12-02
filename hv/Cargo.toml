@@ -23,6 +23,7 @@ hv-smp = { path = "../crates/hv-smp" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }
+vstd = { workspace = true, optional = true }
 
 [[bin]]
 name = "hv"
@@ -31,12 +32,14 @@ bench = false
 
 # Test hooks for the scenarios (tests/scenarios/): with test-ud or test-pf, once it has logged its
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
-# test-vmx, every CPU runs a trivial guest once it's in VMX operation.
+# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-child, hv
+# dispatches a child's VP on every CPU in turn.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
+test-child = ["dep:vstd"]
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
