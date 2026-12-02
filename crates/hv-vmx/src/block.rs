@@ -585,7 +585,13 @@ impl ControlBlock for Block {
 
     fn set_activity(&mut self, a: Activity) {
         self.vmcs.checked.guest.activity = view::activity_state(a);
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
+        self.vmcs.checked.guest.pending_debug = match a {
+            // Only INIT leads to wait-for-SIPI, and INIT discards pending debug exceptions (SDM
+            // Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), so none reach the
+            // entry after the SIPI.
+            Activity::WaitForSipi => 0,
+            _ => single_step(&self.vmcs.checked.guest),
+        };
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }

@@ -159,6 +159,19 @@ fn waiting_for_a_sipi_stays_in_the_shadow() {
 }
 
 #[test]
+fn init_discards_pending_debug_exceptions() {
+    let (caps, mut block) = translated();
+    // A single-step trap (BS) and a data breakpoint (B0) caught pending, as by an NMI exit.
+    block.vmcs.checked.guest.pending_debug = 0x4001;
+    block.set_activity(Activity::Active);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    block.set_activity(Activity::WaitForSipi);
+    block.set_activity(Activity::Active);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x302);
