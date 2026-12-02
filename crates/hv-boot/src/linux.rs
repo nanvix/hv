@@ -12,4 +12,5 @@
 pub mod e820;
 pub mod header;
 pub mod layout;
+pub mod overlay;
 pub mod place;
