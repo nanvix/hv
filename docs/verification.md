@@ -60,7 +60,9 @@ vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)", "cfg(verus_only)"] }
 ```
 
-- **Edition 2024** works: verified crates inherit the workspace edition.
+- **Edition 2024** works: verified crates inherit the workspace edition. A standalone `verus <file>` run
+  needs `--edition=2024` to match them, since it otherwise compiles an older edition, where let chains are
+  an error and `gen` isn't reserved.
 - **`no_std`:** vstd without its default features is `no_std`, and its `alloc` feature adds the `Vec` and
   `Box` specifications. Never enable `std`: Cargo unifies features across the build, and the bare-metal
   targets have no `std`.
@@ -124,6 +126,9 @@ Verus `0.2026.11.29.f823b28` and verusfmt 0.7.4 get these wrong or surprising:
 - **Ghost-only dependencies:** a crate that uses a dependency only in ghost-only modules (a spec crate
   whose modules are all gated, say) doesn't use it in plain builds, and Cargo warns
   (`cargo::unused_dependencies`). Add `use vstd as _;` (or the dependency's name) to `lib.rs`.
+- **vstd's `Set` and `Map` are finite:** `Set::new(f)` returns an `Option<Set<A>>`, which is `None` when
+  `f` holds for infinitely many values, and `Map::new` takes the domain as a `Set` (`Map::new(dom, f)`).
+  For possibly infinite sets and maps, use `ISet` and `IMap`.
 - **verusfmt** writes an array repeat expression without the space, `[0;N]`: keep its output, since
   rustfmt doesn't format inside `verus!`. It also adds a blank line after a comment that directly follows
   an `if` block, which moves a `// SAFETY:` comment there one line away from its `unsafe` block. clippy's
