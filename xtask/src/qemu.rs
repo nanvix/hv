@@ -304,26 +304,29 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
         ("EFI/hv/initramfs.img".to_owned(), read("initramfs.img")?),
         (
             "EFI/hv/hv.toml".to_owned(),
-            hv_toml(cmdline.trim()).into_bytes(),
+            hv_toml(cmdline.trim())?.into_bytes(),
         ),
     ])
 }
 
-/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`.
-fn hv_toml(cmdline: &str) -> String {
-    let table = |entries: &[(&str, &str)]| -> toml::Value {
-        let entries = entries
-            .iter()
-            .map(|&(key, value)| (key.to_owned(), value.into()));
-        toml::Value::Table(entries.collect())
-    };
-    let hv = table(&[("image", r"\EFI\hv\hv.elf")]);
-    let root = table(&[
-        ("kernel", r"\EFI\hv\vmlinuz"),
-        ("initrd", r"\EFI\hv\initramfs.img"),
-        ("cmdline", cmdline),
-    ]);
-    toml::Table::from_iter([("hv".to_owned(), hv), ("root".to_owned(), root)]).to_string()
+/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
+/// keeps to the TOML subset that hvloader reads (hvloader-core's `toml`): single-line strings only.
+fn hv_toml(cmdline: &str) -> Result<String> {
+    ensure!(
+        !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
+        "the root's command line has a control character, which hv.toml can't hold"
+    );
+    let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    Ok(format!(
+        r#"[hv]
+image = '\EFI\hv\hv.elf'
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "{cmdline}"
+"#
+    ))
 }
 
 /// Waits for `child` to exit. Once `timeout` passes, kills it and returns `None`.
