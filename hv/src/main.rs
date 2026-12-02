@@ -3,12 +3,15 @@
 #![no_std]
 #![no_main]
 
+mod apic;
 mod entry;
 mod exception;
 mod gdt;
 mod idt;
 mod log;
+mod nmi;
 mod percpu;
+mod smp;
 mod stop;
 
 use core::panic::PanicInfo;
@@ -23,15 +26,19 @@ use crate::percpu::PerCpu;
 static mut BSP: PerCpu = PerCpu::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, and then
-/// stops.
+/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, checks
+/// that NMI kicks reach it, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
     // SAFETY: the bootstrap processor's data is static, and only this processor uses it.
     unsafe { percpu::install(&raw mut BSP, 0) };
-    // SAFETY: no other processor runs yet, and only this call uses the IDT.
-    unsafe { idt::init() };
+    // SAFETY: no other processor runs yet, and only this code uses the IDT. `install` loaded the
+    // TSS with the IST stacks.
+    unsafe {
+        idt::build();
+        idt::load();
+    }
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -44,6 +51,11 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     summarize(&boot);
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    smp::send(cpu, smp::kind::PING);
+    info!("NMI kick round trip on CPU {}", cpu.index);
     stop::done()
 }
 

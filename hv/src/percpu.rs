@@ -6,6 +6,7 @@
 //! same address there.
 
 use hv_intrinsics::{cpu, msr};
+use hv_smp::mailbox::Mailbox;
 
 use crate::gdt::{self, CpuTables};
 
@@ -19,6 +20,8 @@ pub struct PerCpu {
     pub index: u32,
     /// The CPU's x2APIC ID.
     pub apic_id: u32,
+    /// The mailbox that other CPUs post their requests to.
+    pub mailbox: Mailbox,
     /// The CPU's descriptor tables and IST stacks.
     tables: CpuTables,
 }
@@ -29,6 +32,7 @@ impl PerCpu {
         Self {
             index: 0,
             apic_id: 0,
+            mailbox: Mailbox::new(),
             tables: CpuTables::new(),
         }
     }

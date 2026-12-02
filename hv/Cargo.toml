@@ -12,6 +12,7 @@ publish.workspace = true
 hv-abi = { path = "../crates/hv-abi" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
+hv-smp = { path = "../crates/hv-smp" }
 
 [[bin]]
 name = "hv"
