@@ -100,7 +100,9 @@ version of the interface adds ioctls, and `GET_INFO` reports the version.
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
 It deposits 64 pages at a time, which the VMM's memory cgroup pays for. A deposit that fails with
-`INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. hv's pool is shared by all the partitions, and hv picks
+`INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead, and so does a call that is still where it was after 4
+deposits in a row: hv refuses some calls for a lack that pages don't fix (`CreatePartition` while every partition
+slot is taken), and more deposits would only fill its pool. hv's pool is shared by all the partitions, and hv picks
 the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every page that it deposited,
 and how many it deposited for each partition. A teardown withdraws up to that many, and stops early when hv has no
 free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest,
@@ -163,7 +165,7 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
-| `ENOMEM` | No kernel memory, a deposit that hv refused (`INSUFFICIENT_MEMORY`), or `NO_RESOURCES` |
+| `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`), or `NO_RESOURCES` |
 | `EFAULT` | A bad user pointer, or memory that Linux can't pin |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |

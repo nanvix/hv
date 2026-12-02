@@ -134,7 +134,7 @@ impl Region {
             let status = partition.deposits.call(&partition.deposited, || {
                 let result = call.rep(CallCode::MAP_GPA_PAGES, reps, start);
                 start = result.reps_completed();
-                result.status()
+                result
             });
             if status != Status::SUCCESS {
                 return Ok(status);

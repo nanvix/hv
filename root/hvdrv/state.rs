@@ -64,9 +64,9 @@ impl Partition {
             call.write(offset, &hypercall::frame(page))?;
         }
         if set {
-            return Ok((call.simple(CallCode::SET_VP_STATE), 0));
+            return Ok((call.simple(CallCode::SET_VP_STATE).status(), 0));
         }
-        let status = call.simple(CallCode::GET_VP_STATE);
+        let status = call.simple(CallCode::GET_VP_STATE).status();
         let output: VpStateOutput = call.read(0)?;
         if status == Status::SUCCESS {
             let mut writer = UserSlice::new(buffer, size).writer();

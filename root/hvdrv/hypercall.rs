@@ -65,11 +65,11 @@ impl Pages {
     }
 
     /// Makes the simple call `code`, whose input is in the input page.
-    pub(crate) fn simple(&self, code: CallCode) -> Status {
+    pub(crate) fn simple(&self, code: CallCode) -> CallResult {
         // SAFETY: `self` owns both pages, which are root RAM, and nothing else uses them.
         let (result, ..) =
             unsafe { cpu::hypercall(Control::simple(code).0, gpa(&self.input), gpa(&self.output)) };
-        CallResult(result).status()
+        CallResult(result)
     }
 
     /// Makes the rep call `code`, whose input is in the input page, for its reps from `start` to

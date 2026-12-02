@@ -378,7 +378,7 @@ impl HvFile {
                 let call = || pages.simple(code);
                 partition.deposits.call(&partition.deposited, call)
             }
-            None => pages.simple(code),
+            None => pages.simple(code).status(),
         };
         arg.status = status.0;
         if status == Status::SUCCESS {

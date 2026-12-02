@@ -34,6 +34,7 @@ mod hypercall;
 mod memory;
 mod partition;
 mod passthrough;
+mod retry;
 mod run;
 mod state;
 mod vp;
