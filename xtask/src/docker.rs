@@ -6,16 +6,23 @@
 //! Customizer).
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::workspace::Workspace;
 use crate::{process, tools};
+
+/// `HV_JOBS`'s default outside CI: the development host is shared, so a build leaves CPUs to the
+/// others.
+const LOCAL_JOBS: usize = 5;
 
 /// The build arguments, and the tools/versions.toml pins that make up each one (joined by `@`), in
 /// docker/README.md's order.
@@ -119,12 +126,18 @@ fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()>
     // container with the same name, so commands in one checkout never share the cache at once.
     let root = workspace.root.to_string_lossy();
     let checkout = checkout(&workspace.root);
-    let jobs = env::var("HV_JOBS").unwrap_or_else(|_| "8".to_owned());
+    // A CI runner runs one job at a time, so a build there takes every CPU (GitHub sets $CI).
+    let jobs = env::var("HV_JOBS").unwrap_or_else(|_| match env::var_os("CI") {
+        Some(_) => thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .to_string(),
+        None => LOCAL_JOBS.to_string(),
+    });
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
     docker.args(["--env", &format!("HV_JOBS={jobs}")]);
     docker.args(["--volume", &format!("{root}:/src:ro")]);
-    docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
+    docker.arg("--volume").arg(cache_mount(&checkout)?);
     docker.args(["--volume", &format!("{}:/out", out.display())]);
     docker.args([&tag, "bash", &format!("/src/docker/scripts/{command}.sh")]);
     docker.args(args);
@@ -145,13 +158,14 @@ pub fn images(workspace: &Workspace) -> Result<()> {
     let names = configs(&workspace.root.join("images").join("azurelinux"))?;
     run_locked(workspace, "images", &["stage"])?;
     let checkout = checkout(&workspace.root);
+    let cache = cache_mount(&checkout)?;
     for name in names {
         // The build container's name, so that no build of the checkout starts meanwhile, even one
         // after a killed xtask that left this container running.
         let mut docker = Command::new("docker");
         docker.args(["run", "--rm", "--privileged"]);
         docker.args(["--name", &format!("hv-build-{checkout}")]);
-        docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
+        docker.arg("--volume").arg(&cache);
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
         docker.args([
@@ -225,6 +239,24 @@ fn checkout(root: &Path) -> String {
         "{name}-{}",
         &sha256(&[root.to_string_lossy().as_bytes()])[..8]
     )
+}
+
+/// The `--volume` argument for `/cache`: the checkout's named volume, or the host directory
+/// `$HV_CACHE_DIR`, which CI saves and restores between runs (a named volume is out of its
+/// reach). It stays an `OsString`, so a path that isn't UTF-8 reaches Docker unchanged.
+fn cache_mount(checkout: &str) -> Result<OsString> {
+    let mut mount = match env::var_os("HV_CACHE_DIR") {
+        None => OsString::from(format!("hv-cache-{checkout}")),
+        Some(dir) => {
+            let dir = std::path::absolute(&dir)
+                .with_context(|| format!("failed to make HV_CACHE_DIR ({dir:?}) absolute"))?;
+            fs::create_dir_all(&dir)
+                .with_context(|| format!("failed to create {}", dir.display()))?;
+            dir.into_os_string()
+        }
+    };
+    mount.push(":/cache");
+    Ok(mount)
 }
 
 #[cfg(test)]
