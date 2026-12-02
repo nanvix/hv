@@ -58,7 +58,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
-| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §11.12; boot-smoke's kick round trip |
+| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §13.12; boot-smoke's kick round trip |
 | hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring and the GOP console | Every scenario checks hv's serial log |
 | hv's NMI handler | `hv/src/nmi.rs` | Serves the CPU's mailbox and returns; ignores NMIs that no request explains | boot-smoke's kick round trip |
 | hv's per-CPU data | `hv/src/percpu.rs` | Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it |
