@@ -17,9 +17,15 @@ verus! {
 
 pub const BOOT_INFO_MAGIC: u64 = 0x6e69_746f_6f62_7668;
 
-pub const BOOT_INFO_VERSION: u32 = 2;
+pub const BOOT_INFO_VERSION: u32 = 3;
 
 pub const PAGE_SIZE: u64 = 4096;
+
+pub const DEFAULT_PARTITIONS: u32 = 256;
+
+pub const MAX_PARTITIONS: u32 = 0x4000;
+
+pub const PARTITION_BYTES: u64 = 21 << 10;
 
 } // verus!
 
@@ -27,4 +33,7 @@ const _: () = {
     assert!(BOOT_INFO_MAGIC == hv_abi::boot::BOOT_INFO_MAGIC);
     assert!(BOOT_INFO_VERSION == hv_abi::boot::BOOT_INFO_VERSION);
     assert!(PAGE_SIZE == hv_abi::boot::PAGE_SIZE);
+    assert!(DEFAULT_PARTITIONS == hv_abi::boot::DEFAULT_PARTITIONS);
+    assert!(MAX_PARTITIONS == hv_abi::boot::MAX_PARTITIONS);
+    assert!(PARTITION_BYTES == hv_abi::boot::PARTITION_BYTES);
 };
