@@ -166,7 +166,8 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
-[testing](../testing.md), [bare metal](../bare-metal.md), and [verification commands](../verification.md).
+[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md), and the
+[Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 
