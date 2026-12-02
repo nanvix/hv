@@ -7,8 +7,9 @@
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! After the exit it reads the guest state back, so the shadow stays the VMCS that the processor
-//! holds, and the next entry checks it again.
+//! After the exit it reads the guest state back, so the shadow's guest state stays the one that
+//! the processor holds, and the next entry checks it again. The shadow's controls stay the
+//! caller's: they say how the next entry goes (`run`).
 
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Gprs, VmFail};
@@ -145,6 +146,11 @@ unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
                 (field::CR4_READ_SHADOW, u.cr4_read_shadow),
             ],
         )?;
+        // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
+        // reads (§27.6.5). The field exists only where that control can be 1.
+        if c.proc2 & 0x200_0000 != 0 {
+            vmx::vmwrite(field::TSC_MULTIPLIER, c.tsc_multiplier)?;
+        }
         write_all(
             &[
                 (field::HOST_CR0, h.cr0),
@@ -309,6 +315,13 @@ fn read_exit() -> Result<Exit, VmFail> {
 /// VMRESUME while it's launched, if it passes the VM-entry checks; then returns the guest's next
 /// exit, with the guest's state read back into `vmcs`. A VM entry that fails after the checks
 /// leaves the launch state as it was (§29.8).
+///
+/// The shadow's controls stay as the caller set them, since `run` writes them all again before
+/// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
+/// valid bit of the VM-entry interruption information, and it stores IA32_EFER.LMA in "IA-32e
+/// mode guest" (IA32_VMX_MISC[5], which discovery requires). So before the next `run`, the caller
+/// clears an event that it injected, or the entry injects it again, and sets "IA-32e mode guest"
+/// from the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
 ///
 /// # Safety
 ///
