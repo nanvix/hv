@@ -94,16 +94,16 @@ impl Block {
             b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
     {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let choice = Choice {
             external_interrupts: false,
             idle_exits: false,
             ia32e: false,
             eptp: 0,
             vpid: 0,
-            io_bitmap_a: pa,
-            io_bitmap_b: pa + 0x1000,
-            msr_bitmap: pa + 0x2000,
+            io_bitmap_a: io,
+            io_bitmap_b: io + 0x1000,
+            msr_bitmap: msr,
         };
         let checked = Checked {
             controls: vmcs::controls(caps, &choice),
@@ -664,11 +664,11 @@ impl ControlBlock for Block {
     }
 
     fn set_filter(&mut self, filter: &Filter) {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
-        self.vmcs.checked.controls.io_bitmap_a = pa;
-        self.vmcs.checked.controls.io_bitmap_b = pa + 0x1000;
-        self.vmcs.checked.controls.msr_bitmap = pa + 0x2000;
+        self.vmcs.checked.controls.io_bitmap_a = io;
+        self.vmcs.checked.controls.io_bitmap_b = io + 0x1000;
+        self.vmcs.checked.controls.msr_bitmap = msr;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }

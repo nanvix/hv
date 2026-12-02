@@ -17,7 +17,7 @@ impl View for Filter {
 
     /// What the filter's bitmaps intercept.
     open(crate) spec fn view(&self) -> virt::Filter {
-        view(*self.bitmaps)
+        view_of(self.io@, self.msr@)
     }
 }
 
@@ -57,14 +57,30 @@ pub open spec fn bit_set(words: Seq<u64>, i: int) -> bool {
     bit(words[i / 64], (i % 64) as u64)
 }
 
-/// What bitmaps `b` intercept: the accesses to covered MSRs whose bits are set, every access to
-/// the other MSRs, and the ports whose bits are set in I/O bitmap A (ports 0 to 7FFFh) and B
-/// (8000h to FFFFh).
-pub open spec fn view(b: Bitmaps) -> virt::Filter {
+/// What I/O bitmaps `io` and MSR bitmap `msr` intercept: the accesses to covered MSRs whose bits
+/// are set, every access to the other MSRs, and the ports whose bits are set in I/O bitmap A
+/// (ports 0 to 7FFFh) and B (8000h to FFFFh).
+pub open spec fn view_of(io: Seq<u64>, msr: Seq<u64>) -> virt::Filter {
     virt::Filter {
-        msr: |msr: u32, write: bool| !covered(msr) || bit_set(b.msr@, msr_bit(msr, write)),
-        port: |port: u16| bit_set(b.io@, port as int),
+        msr: |m: u32, write: bool| !covered(m) || bit_set(msr, msr_bit(m, write)),
+        port: |port: u16| bit_set(io, port as int),
     }
+}
+
+/// What bitmaps `b` intercept (`view_of`).
+pub open spec fn view(b: Bitmaps) -> virt::Filter {
+    view_of(b.io@, b.msr@)
+}
+
+/// I/O bitmaps `io` decide every port as `policy` does.
+pub open spec fn io_filled(io: Seq<u64>, policy: virt::Filter) -> bool {
+    forall|i: int| 0 <= i < 0x1_0000 ==> #[trigger] bit_set(io, i) == (policy.port)(i as u16)
+}
+
+/// MSR bitmap `msr` decides every access to a covered MSR as `policy` does.
+pub open spec fn msr_filled(msr: Seq<u64>, policy: virt::Filter) -> bool {
+    forall|i: int|
+        0 <= i < 0x8000 ==> #[trigger] bit_set(msr, i) == (policy.msr)(msr_at(i), i >= 0x4000)
 }
 
 /// The filter that the VMX backend builds from a policy whose view is `policy`: the policy's

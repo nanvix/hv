@@ -65,3 +65,40 @@ fn the_bits_sit_where_the_processor_reads_them() {
     assert_eq!(bitmaps.io[0x3f8 / 64], 0xff << (0x3f8 % 64));
     assert_eq!(bitmaps.io[0x3f8 / 64 + 1], 0);
 }
+
+/// Intercepts every port, and no MSR that a bitmap covers.
+struct AllPorts;
+
+impl FilterPolicy for AllPorts {
+    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
+        false
+    }
+
+    fn port_exits(&self, _port: u16) -> bool {
+        true
+    }
+}
+
+#[test]
+fn split_bitmaps_filter_like_whole_ones() {
+    // Shared I/O bitmaps where every port exits, and an MSR bitmap of the partition's own.
+    let io = Box::leak(Box::new(IoBitmaps { words: [0; 1024] }));
+    io.fill(&AllPorts);
+    let msr = Box::leak(Box::new(MsrBitmap {
+        words: [u64::MAX; 512],
+    }));
+    msr.fill(&Policy);
+    assert!(io.words.iter().all(|&w| w == u64::MAX));
+    let (whole, bitmaps) = filled();
+    assert_eq!(msr.words, bitmaps.msr);
+    // SAFETY: the test never hands the filter to a processor.
+    let split = unsafe { Filter::split(io, 0x20_0000, msr, 0x30_5000) };
+    assert_eq!((split.io_pa(), split.msr_pa()), (0x20_0000, 0x30_5000));
+    assert_eq!((whole.io_pa(), whole.msr_pa()), (0x10_0000, 0x10_2000));
+    for msr in [0x10, 0x1b, 0xc000_0080, 0xc000_0081, 0x4000_0000] {
+        for write in [false, true] {
+            assert_eq!(split.msr_exits(msr, write), whole.msr_exits(msr, write));
+        }
+    }
+    assert!(split.port_exits(0x60) && !whole.port_exits(0x60));
+}

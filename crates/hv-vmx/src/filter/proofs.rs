@@ -7,7 +7,6 @@ use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
-use super::Bitmaps;
 use super::spec::*;
 
 verus! {
@@ -88,27 +87,22 @@ pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     }
 }
 
-/// Bitmaps whose every bit decides as `policy` does hold `policy`'s filter.
-pub(super) proof fn lemma_filled(b: Bitmaps, policy: virt::Filter)
+/// I/O and MSR bitmaps whose every bit decides as `policy` does hold `policy`'s filter.
+pub proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, policy: virt::Filter)
     requires
-        forall|i: int|
-            0 <= i < 0x1_0000 ==> #[trigger] bit_set(b.io@, i) == (policy.port)(i as u16),
-        forall|i: int|
-            0 <= i < 0x8000 ==> #[trigger] bit_set(b.msr@, i) == (policy.msr)(
-                msr_at(i),
-                i >= 0x4000,
-            ),
+        io_filled(io, policy),
+        msr_filled(msr, policy),
     ensures
-        view(b) == built(policy),
+        view_of(io, msr) == built(policy),
 {
-    let (v, p) = (view(b), built(policy));
+    let (v, p) = (view_of(io, msr), built(policy));
     assert forall|port: u16| #[trigger] (v.port)(port) == (p.port)(port) by {
-        assert(bit_set(b.io@, port as int) == (policy.port)(port));
+        assert(bit_set(io, port as int) == (policy.port)(port));
     }
-    assert forall|msr: u32, write: bool| #[trigger] (v.msr)(msr, write) == (p.msr)(msr, write) by {
-        if covered(msr) {
-            lemma_msr_bit(msr, write);
-            assert(bit_set(b.msr@, msr_bit(msr, write)) == (policy.msr)(msr, write));
+    assert forall|m: u32, write: bool| #[trigger] (v.msr)(m, write) == (p.msr)(m, write) by {
+        if covered(m) {
+            lemma_msr_bit(m, write);
+            assert(bit_set(msr, msr_bit(m, write)) == (policy.msr)(m, write));
         }
     }
     assert(v.port =~= p.port);
