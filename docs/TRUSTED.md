@@ -8,10 +8,12 @@ The inventory is empty: no trusted item has landed yet.
 ## Policy
 
 - No `assume` or `admit` on `main`.
-- Every `external_body` and `assume_specification` in the code has exactly one entry here, and so does every
-  other trusted item: assembly, hardware models, the linker layout, and the components listed below.
+- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
+  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
+  layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
-  entry here, or when an entry for a Rust item no longer matches the code.
+  entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
+  that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description, and the owner approves it explicitly.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
@@ -22,7 +24,7 @@ Each entry is one row in its category's table:
 
 | Column | Contents |
 |---|---|
-| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for anything else, a short name, such as "AP trampoline" |
+| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
 | Location | The repository-relative file that defines it |
 | Why it's trusted | Why it isn't proven, and what exactly is assumed about it |
 | How it's validated | The tests, reviews, probes, or references that back the assumption |
@@ -32,7 +34,8 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3. The last one is proposed, pending the owner's review.
+The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
+it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
 
 ### Assembly entry, exit, and trampolines
 
@@ -58,7 +61,8 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 ### Hardware models
 
-The models in `hv-hwspec`, reviewed against the Intel manuals.
+The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a model's module (for example
+`hv_hwspec::paging`), not its individual items.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -75,7 +79,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals.
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 
-### Library specifications (proposed)
+### Library specifications
 
 `assume_specification` entries for Rust `core` and `alloc` items, and external type specifications.
 
