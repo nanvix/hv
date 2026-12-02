@@ -1,0 +1,49 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Proof stability, nightly (docs/verification.md, "Budgets and proof stability"): every verified crate
+# again, with other Z3 seeds and with one solver instance per function. Verus options are part of
+# cargo's fingerprints, so each run re-verifies under its own options.
+name: Verification stability
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stability:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        verus-options:
+          - --smt-option smt.random_seed=1
+          - --smt-option smt.random_seed=2
+          - --smt-option smt.random_seed=3
+          - -V spinoff-all
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+      - uses: $/.github/actions/setup-verus
+        id: verus
+      - run: |
+          read -ra options <<< "$VERUS_OPTIONS"
+          cargo xtask verify -- "${options[@]}"
+        env:
+          HV_VERUS_DIR: ${{ steps.verus.outputs.verus-dir }}
+          VERUS_OPTIONS: ${{ matrix.verus-options }}
