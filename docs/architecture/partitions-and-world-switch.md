@@ -19,8 +19,9 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
   interrupts. Signals, IPIs, and rescheduling work as they do with KVM.
-- A child can't keep a CPU from exiting, either: hv always intercepts #AC and #DB, whose delivery a child could
-  otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)).
+- A child can't keep a CPU away from the root, either: hv always intercepts #AC and #DB, whose delivery a child
+  could otherwise make loop forever ([exits](exits-and-interrupts.md#exit-routing)), and it bounds how long a
+  dispatch stays in hv ([below](#ending-a-dispatch)).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
@@ -71,17 +72,34 @@ sequenceDiagram
         D->>H: DispatchVp
         Note over H: claim the VP, save the root,<br/>load the child, mitigations
         H->>C: VM entry
-        loop exits that hv handles itself
+        loop exits that hv handles itself, within its bound (below)
             C->>H: VM exit
             H->>C: VM entry
         end
-        C->>H: VMM-bound exit or physical interrupt
+        C->>H: an exit that ends the dispatch (below)
         Note over H: save the child, VMCLEAR, mitigations,<br/>restore the root, release the VP
         H-->>D: return to the root
         Note over D: clear the mark, enable interrupts<br/>(a pending interrupt is taken here),<br/>enable preemption
     end
     D-->>V: exit message in the run page
 ```
+
+## Ending a dispatch
+
+hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. It also returns in two
+more cases, so that a child can never keep a physical CPU in hv:
+- **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
+  IDT-vectoring information reports. hv leaves the reflected exception pending, combined with the interrupted event
+  as the processor would ([exits](exits-and-interrupts.md#exit-routing)), and returns instead of re-entering the
+  child. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
+  the root at every turn, where Linux takes its pending interrupts and can reschedule.
+- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
+
+Either way, hv returns with the child's state exactly as it would have re-entered it, a reflected exception still
+pending, and the next dispatch continues from there. The return carries no exit for the VMM, so `hvdrv`'s run loop
+dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
+normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
+debug trap, is reflected, and hv re-enters the child at once.
 
 ## VP run ownership
 
@@ -161,5 +179,7 @@ The root's VMCS on each CPU never moves.
 - VPID allocation and the INVVPID policy (`world-switch`; `perf-hardening` tunes VPID use).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
 - How a root NMI that arrives while a child runs reaches the root (`world-switch`).
+- Which `DispatchVp` outcome reports a dispatch that one of hv's bounds ended. ABI v0's `interrupted` fits, since
+  `hvdrv` loops on it, as on a physical interrupt (`world-switch`).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).
