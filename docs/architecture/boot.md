@@ -107,11 +107,11 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, which the loader places below 512 GiB when it can, because a VT-d unit ignores address bits
-  at or above its host address width and 2^39 is the narrowest on real hardware (hv checks each unit's width against
-  it), including two pages below 1 MiB for starting the APs: the startup trampoline, which the
-  SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
-  32-bit mode, so it must lie below 4 GiB;
+- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
+  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware;
+- two pages below 1 MiB for starting the APs: the startup trampoline, which the SIPI vector names, and the PML4 that
+  hv fills in for the APs to start on, which the trampoline loads into CR3 in 32-bit mode, so it must lie below
+  4 GiB;
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
