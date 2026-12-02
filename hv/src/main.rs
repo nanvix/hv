@@ -58,12 +58,15 @@ extern "C" fn main(boot_info: u64) -> ! {
         Ok(tables) => tables,
         Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
     };
+    // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
         .entries()
-        .filter(|entry| {
-            matches!(entry, MadtEntry::LocalApic { flags, .. }
-                if flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0)
+        .filter(|entry| match entry {
+            MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
+                flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
+            }
+            _ => false,
         })
         .count();
     // 0 stands for a table that the firmware doesn't list.
