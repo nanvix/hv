@@ -1,17 +1,23 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about hv's address space: where the walked bits of its addresses lie, and how mapping
-//! its segments and the direct map's ranges one after the other comes to `maps`.
+//! Lemmas about hv's address space: where the walked bits of its addresses lie, how mapping its
+//! segments and the direct map's ranges one after the other comes to `maps`, and what hardware's
+//! walk of the tables then finds.
 
 use vstd::prelude::*;
+
+use hv_hwspec::addr::PhysMem;
+use hv_hwspec::paging::{PagingMode, WalkResult, is_canonical, walk};
 
 use super::spec::*;
 use super::{Caps, DIRECT_BASE, Range, Segment};
 use crate::format::MAX_PHYS;
-use crate::table::Leaf;
-use crate::table::spec::{low, translates};
-use crate::x64::Attrs;
+use crate::mem::TableMem;
+use crate::table::spec::{agrees, low, translates};
+use crate::table::{Leaf, PageTable};
+use crate::x64::proofs::{lemma_offset, lemma_translation, lemma_walk};
+use crate::x64::{Attrs, X64};
 
 verus! {
 
@@ -377,6 +383,212 @@ pub proof fn lemma_maps(
             lemma_in_range(direct[c], max, va);
         }
         assert(!covered(segments, direct, segments.len() as int, direct.len() as int, va));
+    }
+}
+
+/// The canonical addresses of 4-level paging are those of `canonical`.
+pub proof fn lemma_canonical(mode: PagingMode, va: u64)
+    requires
+        !mode.la57,
+    ensures
+        is_canonical(mode, va) == canonical(va),
+{
+    assert((va >> 47u64 == 0 || va >> 47u64 == u64::MAX >> 47u64) == (va < 0x8000_0000_0000 || va
+        >= 0xffff_8000_0000_0000)) by (bit_vector);
+}
+
+/// Hardware's walk of hv's tables, as `build` returns them, finds what the layout says at every
+/// canonical address: in 4-level paging with NXE, with the processor's MAXPHYADDR and 1 GiB pages
+/// if the tables may use them, and in any physical memory that holds the tables.
+pub proof fn lemma_hw<M: TableMem>(
+    t: &PageTable<X64, M>,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    caps: Caps,
+    pm: PhysMem,
+    mode: PagingMode,
+    va: u64,
+)
+    requires
+        valid(segments, direct, caps),
+        t.wf(),
+        t.spec_levels() == 4,
+        t.spec_max_leaf() == if caps.page_1g {
+            3u64
+        } else {
+            2u64
+        },
+        t.spec_max_phys() == max_phys(caps),
+        maps(t@, segments, direct),
+        agrees(pm, t.contents()),
+        !mode.la57,
+        mode.nxe,
+        mode.maxphyaddr == caps.maxphyaddr,
+        caps.page_1g ==> mode.page_1g,
+        canonical(va),
+    ensures
+        hw_maps(walk(pm, mode, t.spec_root(), va), segments, direct, va),
+{
+    lemma_max_phys(caps);
+    lemma_canonical(mode, va);
+    lemma_walk(t, pm, mode, va);
+    t.lemma_leaf(va);
+    if let Some(leaf) = t@(va) {
+        lemma_translation(leaf);
+        lemma_offset(leaf.level as nat, va);
+        if exists|i: int| 0 <= i < segments.len() && in_segment(#[trigger] segments[i], va) {
+            let i = choose|i: int|
+                0 <= i < segments.len() && in_segment(#[trigger] segments[i], va);
+            assert(translates(
+                t@(va),
+                va,
+                segments[i].phys + (va - segments[i].virt),
+                segment_attrs(segments[i]),
+            ));
+        } else if exists|k: int| 0 <= k < direct.len() && in_range(#[trigger] direct[k], va) {
+            let k = choose|k: int| 0 <= k < direct.len() && in_range(#[trigger] direct[k], va);
+            assert(translates(t@(va), va, va - DIRECT_BASE, range_attrs(direct[k])));
+        }
+    }
+}
+
+/// hv's protections, as hardware applies them: every translation in hv's tables is
+/// supervisor-only, none is both writable and executable, and only those of hv's executable
+/// segments are executable.
+pub proof fn lemma_protections(
+    result: WalkResult,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    va: u64,
+)
+    requires
+        hw_maps(result, segments, direct, va),
+    ensures
+        result matches WalkResult::Translated(tr) ==> {
+            &&& !tr.rights.user
+            &&& tr.rights.writable ==> tr.rights.execute_disable
+            &&& !tr.rights.execute_disable ==> exists|i: int|
+                0 <= i < segments.len() && in_segment(#[trigger] segments[i], va)
+                    && segments[i].access is ReadExecute
+        },
+{
+}
+
+/// No frame that hv's tables map executable is also mapped writable, at any address: if
+/// hardware's translation `code` of `x` is executable and `data` of `w` is writable, they reach
+/// different frames, for a layout that `check` accepts. So W^X holds across aliases too, the
+/// direct map's included.
+pub proof fn lemma_no_writable_alias(
+    code: WalkResult,
+    data: WalkResult,
+    segments: Seq<Segment>,
+    direct: Seq<Range>,
+    caps: Caps,
+    x: u64,
+    w: u64,
+)
+    requires
+        valid(segments, direct, caps),
+        hw_maps(code, segments, direct, x),
+        hw_maps(data, segments, direct, w),
+        code matches WalkResult::Translated(c) && !c.rights.execute_disable,
+        data matches WalkResult::Translated(d) && d.rights.writable,
+    ensures
+        (code->Translated_0.page + code->Translated_0.size.offset(x)) / 0x1000 != (
+        data->Translated_0.page + data->Translated_0.size.offset(w)) / 0x1000,
+{
+    let c = code->Translated_0;
+    let d = data->Translated_0;
+    let max = max_phys(caps);
+    assert(!exists|k: int|
+        0 <= k < direct.len() && in_range(#[trigger] direct[k], x) && hw_translates(
+            c,
+            x,
+            x - DIRECT_BASE,
+            range_attrs(direct[k]),
+        ));
+    let i = choose|i: int|
+        0 <= i < segments.len() && in_segment(#[trigger] segments[i], x) && hw_translates(
+            c,
+            x,
+            segments[i].phys + (x - segments[i].virt),
+            segment_attrs(segments[i]),
+        );
+    let s = segments[i];
+    assert(segment_ok(s, max));
+    if exists|j: int|
+        0 <= j < segments.len() && in_segment(#[trigger] segments[j], w) && hw_translates(
+            d,
+            w,
+            segments[j].phys + (w - segments[j].virt),
+            segment_attrs(segments[j]),
+        ) {
+        let j = choose|j: int|
+            0 <= j < segments.len() && in_segment(#[trigger] segments[j], w) && hw_translates(
+                d,
+                w,
+                segments[j].phys + (w - segments[j].virt),
+                segment_attrs(segments[j]),
+            );
+        let t = segments[j];
+        assert(segment_ok(t, max));
+        assert(no_writable_alias(s, t));
+        lemma_frames_apart(
+            s.phys,
+            s.pages,
+            t.phys,
+            t.pages,
+            s.phys + (x - s.virt),
+            t.phys + (w - t.virt),
+        );
+    } else {
+        let k = choose|k: int|
+            0 <= k < direct.len() && in_range(#[trigger] direct[k], w) && hw_translates(
+                d,
+                w,
+                w - DIRECT_BASE,
+                range_attrs(direct[k]),
+            );
+        let r = direct[k];
+        assert(range_ok(r, max));
+        assert(no_direct_alias(s, r));
+        lemma_frames_apart(
+            s.phys,
+            s.pages,
+            r.phys,
+            r.pages,
+            s.phys + (x - s.virt),
+            w - DIRECT_BASE,
+        );
+    }
+}
+
+/// An address in the 4 KiB pages from `a` and one in those from `b`, `a_pages` and `b_pages` of
+/// them, lie in different frames when the pages are aligned and apart.
+proof fn lemma_frames_apart(a: u64, a_pages: u64, b: u64, b_pages: u64, x: int, y: int)
+    requires
+        a % 0x1000 == 0,
+        b % 0x1000 == 0,
+        a <= x < a + size(a_pages),
+        b <= y < b + size(b_pages),
+        apart(a, a_pages, b, b_pages),
+    ensures
+        x / 0x1000 != y / 0x1000,
+{
+    if a + size(a_pages) <= b {
+        assert(x / 0x1000 < y / 0x1000) by (nonlinear_arith)
+            requires
+                0 <= x < b,
+                b <= y,
+                b % 0x1000 == 0,
+        ;
+    } else {
+        assert(y / 0x1000 < x / 0x1000) by (nonlinear_arith)
+            requires
+                0 <= y < a,
+                a <= x,
+                a % 0x1000 == 0,
+        ;
     }
 }
 
