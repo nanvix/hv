@@ -123,8 +123,13 @@ sequenceDiagram
     R-->>H: ack
     Note over I: compare P's generation at their next<br/>dispatch of P, and INVEPT if it moved
     Note over H: release the lock
-    H-->>D: success, or the rep to continue from
-    D->>D: unpin the frames
+    alt the time bound passed and reps remain
+        H-->>D: new start index in RCX, RIP still at the VMCALL
+        Note over D: the root executes the same VMCALL again,<br/>which repeats these steps from that rep
+    else the call ends
+        H-->>D: status and reps completed in RAX
+        D->>D: unpin the frames of the completed reps
+    end
 ```
 
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
@@ -155,7 +160,7 @@ sequenceDiagram
     participant IO as VT-d
     D->>H: deposit pages (a rep call)
     Note over H: take the lock that serializes<br/>the partition and memory calls
-    loop each rep
+    loop each rep of this VMCALL execution
         Note over H: the page must be Root RAM, not shared:<br/>remove it from the identity EPT, then the root domain,<br/>and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end
     H->>O: mailbox request and NMI kick
@@ -164,7 +169,12 @@ sequenceDiagram
     H->>IO: invalidate the root domain's IOTLB, with drain
     IO-->>H: done
     Note over H: release the lock
-    H-->>D: success, or the rep to continue from
+    alt the time bound passed and reps remain
+        H-->>D: new start index in RCX, RIP still at the VMCALL
+        Note over D: the root executes the same VMCALL again,<br/>which repeats these steps from that rep
+    else the call ends
+        H-->>D: status and reps completed in RAX
+    end
 ```
 
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
