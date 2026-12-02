@@ -84,7 +84,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
-        survey(&tables);
+        survey(&tables, boot.entry.identity_end);
     }
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
@@ -119,8 +119,9 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
-/// logs what it found.
-fn survey(tables: &acpi::Tables) {
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -155,7 +156,9 @@ fn survey(tables: &acpi::Tables) {
         cpus.len(),
         siblings.count()
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref()) else {
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
