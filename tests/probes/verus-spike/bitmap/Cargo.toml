@@ -1,3 +1,6 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 [package]
 name = "verus-spike-bitmap"
 description = "Verus toolchain spike: a verified bitmap frame allocator (throwaway)"
