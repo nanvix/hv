@@ -87,11 +87,11 @@ impl Local {
         }
     }
 
-    /// The invariant of a CPU's state, against the generations `gens` of the live partitions and
-    /// the last generation issued, `last`. The CPU reads, runs, and caches translations of live
-    /// partitions only. Its flushes are at generations that were issued, and that the partitions
-    /// have had. It caches translations of a partition under the generation that it flushed for
-    /// the partition or a later one.
+    /// The invariant of a CPU's state, against the generations `gens` of the partition
+    /// identifiers and the last generation issued, `last`. The CPU reads, runs, and caches
+    /// translations of partition identifiers only. Its flushes are at generations that were
+    /// issued, and that the partitions have had. It caches translations of a partition under the
+    /// generation that it flushed for the partition or a later one.
     pub open spec fn ok(self, gens: Map<nat, nat>, last: nat) -> bool {
         &&& match self.phase {
             Phase::Checked { p, g } => gens.contains_key(p) && self.flushed_gen(p) <= g <= gens[p],

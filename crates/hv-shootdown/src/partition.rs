@@ -121,12 +121,19 @@ impl Counter {
     }
 
     /// Gives the partition of free slot `slot` the next generation.
-    pub fn create(&mut self, slot: &mut Slot) -> (r: Result<Generation, Exhausted>)
+    /// Gives the partition of free slot `slot`, whose generation word is `generation`, the next
+    /// generation, and opens the word.
+    pub fn create(&mut self, slot: &mut Slot, generation: &Generation) -> (r: Result<
+        u64,
+        Exhausted,
+    >)
         requires
             old(self).wf(),
             old(slot).wf(),
             old(slot).op() is Free,
             old(slot).instance_id() == old(self).instance_id(),
+            generation.instance_id() == old(self).instance_id(),
+            generation.partition() == old(slot).id(),
         ensures
             final(self).wf(),
             final(slot).wf(),
@@ -135,11 +142,10 @@ impl Counter {
             final(slot).cpus() == old(slot).cpus(),
             final(slot).id() == old(slot).id(),
             match r {
-                Ok(generation) => {
+                Ok(g) => {
+                    &&& g == final(self)@
                     &&& final(self)@ == old(self)@ + 1
-                    &&& final(slot).op() == (Op::Live { generation: final(self)@ })
-                    &&& generation.partition() == old(slot).id()
-                    &&& generation.instance_id() == old(self).instance_id()
+                    &&& final(slot).op() == (Op::Live { generation: g as nat })
                 },
                 Err(_) => {
                     &&& old(self)@ == MAX_GENERATION
@@ -148,31 +154,30 @@ impl Counter {
                 },
             },
     {
+        proof {
+            use_type_invariant(generation);
+        }
         if self.last == MAX_GENERATION {
             return Err(Exhausted);
         }
         self.last += 1;
+        let word = words::generation_word(self.last, false);
         let ghost id = slot.id();
         let tracked op = slot.token.borrow_mut().tracked_take();
-        let tracked (Tracked(gens), Tracked(closed), Tracked(op)) = slot.instance.borrow().create(
-            id,
-            self.token.borrow_mut(),
-            op,
+        let tracked mut next: Option<ShootdownProtocol::ops> = None;
+        atomic_with_ghost!(
+            &generation.word => store(word);
+            ghost g => {
+                let tracked (gens, closed) = g;
+                let tracked (Tracked(gens), Tracked(closed), Tracked(op)) =
+                    slot.instance.borrow().create(id, self.token.borrow_mut(), gens, closed, op);
+                next = Some(op);
+                g = (gens, closed);
+            }
         );
-        let tracked op = Some(op);
-        slot.token = Tracked(op);
+        slot.token = Tracked(next);
         slot.generation = self.last;
-        let word = words::generation_word(self.last, false);
-        let tracked instance = slot.instance.borrow().clone();
-        let instance = Tracked(instance);
-        let partition = Ghost(id);
-        Ok(
-            Generation {
-                word: AtomicU64::new(Ghost((instance, partition)), word, Tracked((gens, closed))),
-                instance,
-                partition,
-            },
-        )
+        Ok(self.last)
     }
 
     /// Gives the partition of slot `slot`, whose generation word is `generation`, the next
@@ -242,6 +247,33 @@ impl Counter {
 }
 
 impl Generation {
+    /// The generation word of a free identifier, which holds the tokens `gens` and `closed`: its
+    /// generation is 0, and it's closed.
+    pub(crate) fn new(
+        Tracked(gens): Tracked<ShootdownProtocol::gens>,
+        Tracked(closed): Tracked<ShootdownProtocol::closed>,
+        Tracked(instance): Tracked<ShootdownProtocol::Instance>,
+    ) -> (r: Generation)
+        requires
+            gens.instance_id() == instance.id(),
+            closed.instance_id() == instance.id(),
+            closed.key() == gens.key(),
+            gens.value() == 0,
+            closed.value(),
+        ensures
+            r.partition() == gens.key(),
+            r.instance_id() == instance.id(),
+    {
+        let word = words::generation_word(0, true);
+        let partition = Ghost(gens.key());
+        let instance = Tracked(instance);
+        Generation {
+            word: AtomicU64::new(Ghost((instance, partition)), word, Tracked((gens, closed))),
+            instance,
+            partition,
+        }
+    }
+
     /// The partition whose generation the word holds.
     pub open(crate) spec fn partition(&self) -> nat {
         self.partition@

@@ -41,18 +41,19 @@ use alloc::vec::Vec;
 use vstd::prelude::*;
 
 use cpu::{Dispatcher, Words};
-use partition::{Counter, Slot};
+use partition::{Counter, Generation, Slot};
 #[cfg(verus_keep_ghost)]
 use protocol::ShootdownProtocol;
 
 verus! {
 
 /// What [`new`] returns: the generations' counter, each CPU's words and dispatcher, and the slot
-/// of each partition identifier.
-pub type Parts = (Counter, Vec<Words>, Vec<Dispatcher>, Vec<Slot>);
+/// and generation word of each partition identifier.
+pub type Parts = (Counter, Vec<Words>, Vec<Dispatcher>, Vec<Slot>, Vec<Generation>);
 
 /// The protocol on CPUs 0 to `cpus - 1`: the generations' counter, each CPU's words and
-/// dispatcher, and the slots of the partition identifiers 0 to `ids - 1`, all free.
+/// dispatcher, and the slots and generation words of the partition identifiers 0 to `ids - 1`,
+/// all free. The CPUs share the generation words, and read them outside the table's lock.
 pub fn new(cpus: usize, ids: u16) -> (r: Parts)
     requires
         ids <= words::MAX_PARTITION + 1,
@@ -74,6 +75,7 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                 &&& r.2[c].local() == protocol::Local::idle()
             },
         r.3.len() == ids,
+        r.4.len() == ids,
         forall|p: int|
             #![trigger r.3[p]]
             0 <= p < ids ==> {
@@ -83,13 +85,16 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                 &&& r.3[p].instance_id() == r.0.instance_id()
                 &&& r.3[p].cpus() == Set::<nat>::range(0, cpus as nat)
             },
+        forall|p: int|
+            #![trigger r.4[p]]
+            0 <= p < ids ==> r.4[p].partition() == p && r.4[p].instance_id() == r.0.instance_id(),
 {
     let tracked (
         Tracked(instance),
         Tracked(last),
         _,
-        _,
-        _,
+        Tracked(gens),
+        Tracked(closed),
         Tracked(word),
         _,
         Tracked(local),
@@ -148,15 +153,23 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
         c += 1;
     }
     let tracked mut ops = ops;
+    let tracked mut gens = gens;
+    let tracked mut closed = closed;
     let mut slots: Vec<Slot> = Vec::new();
+    let mut generations: Vec<Generation> = Vec::new();
     let mut p: u16 = 0;
     while p < ids
         invariant
             p <= ids <= words::MAX_PARTITION + 1,
             slots.len() == p,
+            generations.len() == p,
             ops.instance_id() == instance.id(),
+            gens.instance_id() == instance.id(),
+            closed.instance_id() == instance.id(),
             instance.cpus() == Set::<nat>::range(0, cpus as nat),
             forall|q: nat| p <= q < ids ==> #[trigger] ops.dom().contains(q) && ops[q] is Free,
+            forall|q: nat| p <= q < ids ==> #[trigger] gens.dom().contains(q) && gens[q] == 0,
+            forall|q: nat| p <= q < ids ==> #[trigger] closed.dom().contains(q) && closed[q],
             forall|q: int|
                 #![trigger slots[q]]
                 0 <= q < p ==> {
@@ -166,17 +179,27 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                     &&& slots[q].instance_id() == instance.id()
                     &&& slots[q].cpus() == Set::<nat>::range(0, cpus as nat)
                 },
+            forall|q: int|
+                #![trigger generations[q]]
+                0 <= q < p ==> generations[q].partition() == q && generations[q].instance_id()
+                    == instance.id(),
         decreases ids - p,
     {
         proof {
             assert(ops.dom().contains(p as nat));
+            assert(gens.dom().contains(p as nat));
+            assert(closed.dom().contains(p as nat));
         }
         let tracked op = ops.remove(p as nat);
+        let tracked g = gens.remove(p as nat);
+        let tracked k = closed.remove(p as nat);
         let tracked owner = instance.clone();
         slots.push(Slot::new(p, Tracked(op), Tracked(owner)));
+        let tracked owner = instance.clone();
+        generations.push(Generation::new(Tracked(g), Tracked(k), Tracked(owner)));
         p += 1;
     }
-    (Counter::new(Tracked(last), Tracked(instance)), all, dispatchers, slots)
+    (Counter::new(Tracked(last), Tracked(instance)), all, dispatchers, slots, generations)
 }
 
 } // verus!
