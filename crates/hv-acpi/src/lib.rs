@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
+pub mod entries;
 pub mod records;
 pub mod rsdp;
 pub mod rsdt;
