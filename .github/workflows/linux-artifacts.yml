@@ -31,9 +31,11 @@ jobs:
   linux-artifacts:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # A cold kernel-hv build takes about 500 CPU-minutes: 2 to 2.5 hours on a hosted runner's 4 CPUs.
+    timeout-minutes: 240
     steps:
-      # The runner image's preinstalled SDKs leave too little space for the Linux builds.
+      # The runner image's preinstalled SDKs leave too little space for the Linux builds: the kernel's
+      # rpmbuild tree alone peaks at 15 to 20 GB.
       - name: Free disk space
         run: |
           df -h /
@@ -45,38 +47,54 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/setup-rust
 
-      # docker/README.md maps tools/versions.toml to the build arguments.
+      # xtask maps tools/versions.toml to the build arguments (docker/README.md), and prints the tag.
       - name: Build the build image
-        run: |
-          python3 - > "$RUNNER_TEMP/build-args" <<'EOF'
-          import tomllib
-          with open("tools/versions.toml", "rb") as f:
-              pins = tomllib.load(f)
-          azl, kernel = pins["azurelinux"], pins["rust-kernel"]
-          args = {
-              "BUILD_IMAGE": f"{azl['build-image']}@{azl['build-image-digest']}",
-              "KERNEL_RUST": kernel["toolchain"],
-              "KERNEL_LLVM": kernel["llvm"],
-              "BINDGEN_CLI": kernel["bindgen-cli"],
-              "RUSTUP": azl["rustup"],
-              "RUSTUP_INIT_SHA256": azl["rustup-init-sha256"],
-              "RUST_TOOLCHAIN": pins["rust"]["toolchain"],
-              "OPENVMM_RUST_TOOLCHAIN": pins["openvmm"]["rust-toolchain"],
-          }
-          for key, value in args.items():
-              print(f"--build-arg={key}={value}")
-          EOF
-          mapfile -t args < "$RUNNER_TEMP/build-args"
-          docker build --tag hv-build:ci "${args[@]}" docker
+        id: image
+        run: echo "tag=$(cargo xtask build-image)" >> "$GITHUB_OUTPUT"
 
       # The package list makes nightly drift in the Azure Linux repositories visible.
       - name: Record the image's packages and toolchains
         run: |
           mkdir -p target/images
-          docker run --rm hv-build:ci bash -c \
+          docker run --rm "$TAG" bash -c \
             'rpm -qa | sort && rustc --version && bindgen --version && rustup toolchain list' \
             > target/images/build-image-packages.txt
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
+      # rpms.sh rebuilds kernel-hv only when its inputs change: its arguments (the source RPM), the
+      # image's packages, and packaging/rpm/kernel-hv. The cache key covers the same inputs, so a
+      # restored build is current and rpms.sh keeps it.
+      - name: Key the kernel-hv cache
+        id: key
+        run: |
+          srpm=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["azurelinux"]["kernel-srpm"])')
+          packages=$(docker run --rm "$TAG" rpm -qa | sort | sha256sum | cut -c1-16)
+          echo "key=kernel-hv-$srpm-$packages-$FILES" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          FILES: ${{ hashFiles('packaging/rpm/kernel-hv/**') }}
+
+      - name: Restore kernel-hv
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Build the RPMs
+        run: cargo xtask rpms
+        env:
+          HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
+
+      - name: Save kernel-hv
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
+          key: ${{ steps.key.outputs.key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

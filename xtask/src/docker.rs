@@ -136,7 +136,7 @@ fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()>
     docker.args(["run", "--rm", "--name", &format!("hv-build-{checkout}")]);
     docker.args(["--env", &format!("HV_JOBS={jobs}")]);
     docker.args(["--volume", &format!("{root}:/src:ro")]);
-    docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
+    docker.args(["--volume", &format!("{}:/cache", cache(&checkout)?)]);
     docker.args(["--volume", &format!("{}:/out", out.display())]);
     docker.args([&tag, "bash", &format!("/src/docker/scripts/{command}.sh")]);
     docker.args(args);
@@ -157,13 +157,14 @@ pub fn images(workspace: &Workspace) -> Result<()> {
     let names = configs(&workspace.root.join("images").join("azurelinux"))?;
     run_locked(workspace, "images", &["stage"])?;
     let checkout = checkout(&workspace.root);
+    let cache = cache(&checkout)?;
     for name in names {
         // The build container's name, so that no build of the checkout starts meanwhile, even one
         // after a killed xtask that left this container running.
         let mut docker = Command::new("docker");
         docker.args(["run", "--rm", "--privileged"]);
         docker.args(["--name", &format!("hv-build-{checkout}")]);
-        docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
+        docker.args(["--volume", &format!("{cache}:/cache")]);
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
         docker.args([
@@ -237,6 +238,18 @@ fn checkout(root: &Path) -> String {
         "{name}-{}",
         &sha256(&[root.to_string_lossy().as_bytes()])[..8]
     )
+}
+
+/// What `/cache` mounts: the checkout's named volume, or the host directory `$HV_CACHE_DIR`, which
+/// CI saves and restores between runs (a named volume is out of its reach).
+fn cache(checkout: &str) -> Result<String> {
+    let Some(dir) = env::var_os("HV_CACHE_DIR") else {
+        return Ok(format!("hv-cache-{checkout}"));
+    };
+    let dir = std::path::absolute(&dir)
+        .with_context(|| format!("failed to make HV_CACHE_DIR ({dir:?}) absolute"))?;
+    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    Ok(dir.display().to_string())
 }
 
 #[cfg(test)]

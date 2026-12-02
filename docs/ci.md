@@ -37,10 +37,14 @@ group would drop the runs of merges that land close together.
 and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
 (`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
 
-`linux-artifacts.yml` frees disk space on the runner, builds the build image from `docker/` (see
-[docker/README.md](../docker/README.md)), and uploads `target/images/` as the `linux-artifacts` artifact, kept for 7
-days. For now that's the image's package and toolchain list; the `kernel-hv` RPMs and the images join it as
-`azurelinux-images` lands them.
+`linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image` and the
+RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)), and uploads `target/images/` as the
+`linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the `kernel-hv` RPMs. A cold
+`kernel-hv` build takes 2 to 2.5 hours on the runner's 4 CPUs, so the job's timeout is 4 hours, and the built RPMs
+are cached under a key that covers what `rpms.sh` rebuilds for: the source RPM, the image's packages, and
+`packaging/rpm/kernel-hv`. A run whose inputs match an earlier one's restores its RPMs and skips the build. The
+packages float with the Azure Linux repositories, so expect a cold build when they publish updates. The images join
+the artifact later.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
@@ -69,8 +73,8 @@ installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows bui
 CI leaves Verus at one solver thread per CPU; on a shared machine, `HV_VERUS_THREADS=<n>` or `--threads <n>` limits
 it.
 
-The Linux-artifact job builds the image with the `docker build` command in `docker/README.md`; the xtask Docker
-commands (`cargo xtask rpms` and `cargo xtask images`) will drive it.
+The Linux-artifact job runs `cargo xtask build-image` and `cargo xtask rpms`, as a development machine does, with
+`HV_CACHE_DIR` so that its cache is a directory that CI can save.
 
 ## QEMU on hosted runners
 CI runs QEMU under TCG, even though hosted runners have KVM. An evaluation on 2026-12-01 sampled 24 runners (22 on
