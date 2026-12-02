@@ -148,4 +148,104 @@ pub open spec fn ept_may_cache(
         }
 }
 
+/// A combined mapping (§31.4.1), reduced to what accesses through it can reach: linear accesses
+/// tagged with `vpid` and `eptrta` may reach the frame at `frame` with at most `perms`. It stands
+/// for a combined translation, or for a combined paging-structure-cache entry, through which the
+/// processor reads guest paging structures and may write their accessed and dirty flags. The
+/// linear page and the global flag matter only to INVVPID.
+pub struct CombinedCached {
+    pub vpid: u16,
+    pub eptrta: PhysAddr,
+    /// A linear address shifted right by 12.
+    pub linear_page: u64,
+    pub global: bool,
+    pub frame: PhysAddr,
+    pub perms: Perms,
+}
+
+/// The tags that a logical processor in VMX non-root operation uses (§31.1, §31.4.2): its EPTP,
+/// and its VPID, which is 0 when the "enable VPID" VM-execution control is 0.
+pub struct TlbContext {
+    pub eptp: u64,
+    pub vpid: u16,
+}
+
+/// The mappings that a logical processor caches.
+pub struct TlbState {
+    pub guest_phys: Set<GuestPhysCached>,
+    pub combined: Set<CombinedCached>,
+}
+
+/// Whether combined mapping `c` is usable in context `ctx`: its tags are the current ones.
+pub open spec fn combined_usable(c: CombinedCached, ctx: TlbContext) -> bool {
+    c.vpid == ctx.vpid && c.eptrta == eptrta(ctx.eptp)
+}
+
+/// Whether a processor in context `ctx` may cache combined mapping `c` (§31.4.2). Guest paging,
+/// which the guest controls, maps linear addresses only to guest-physical addresses, so `c` must
+/// reach a frame of a page that some guest-physical address may translate to, with at most that
+/// translation's permissions; the guest chooses the rest.
+pub open spec fn combined_may_cache(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+    c: CombinedCached,
+) -> bool {
+    &&& combined_usable(c, ctx)
+    &&& exists|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+        ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+            && frame_number(c.frame) == frame_number(ept_phys_addr(t, gpa)) && c.perms.within(
+            t.perms,
+        )
+}
+
+/// Whether an access of `kind` by a processor in context `ctx` may reach the frame that contains
+/// `pa`: through the translation of a guest-physical address, by a walk or from a usable cached
+/// guest-physical mapping, or through a usable combined mapping. Mappings cached with other tags
+/// are not usable until the processor runs with those tags again.
+pub open spec fn may_access(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+    pa: PhysAddr,
+    kind: AccessKind,
+) -> bool {
+    ||| exists|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+        ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+            && t.perms.allows(kind) && frame_number(ept_phys_addr(t, gpa)) == frame_number(pa)
+    ||| exists|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(kind) && frame_number(
+            c.frame,
+        ) == frame_number(pa)
+}
+
+/// Whether `post` is `pre` with one mapping added that a processor in context `ctx` may cache; it
+/// may do so at any time (§5.10.2.3, §31.4.2).
+pub open spec fn tlb_fill(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+) -> bool {
+    ||| exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }
+    ||| exists|c: CombinedCached| #[trigger]
+        combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+            combined: pre.combined.insert(c),
+            ..pre
+        }
+}
+
+/// Whether `post` keeps only mappings that `pre` caches: a processor may invalidate any cached
+/// mapping at any time (§5.10.2.2, §31.4.3.2).
+pub open spec fn tlb_evicts(pre: TlbState, post: TlbState) -> bool {
+    post.guest_phys.subset_of(pre.guest_phys) && post.combined.subset_of(pre.combined)
+}
+
 } // verus!
