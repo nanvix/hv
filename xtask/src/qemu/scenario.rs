@@ -62,6 +62,9 @@ pub struct Kernel {
     pub package: String,
     /// The command line, which QEMU passes in the PVH start info.
     pub cmdline: Option<String>,
+    /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
+    /// first module.
+    pub initrd: Option<String>,
 }
 
 impl Scenario {
