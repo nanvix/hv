@@ -14,6 +14,11 @@ use crate::fixtures::{NESTED, host};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
 pub(super) fn block() -> (Caps, Block) {
+    block_of(false)
+}
+
+/// `block()`, holding a child's VP if `child`.
+fn block_of(child: bool) -> (Caps, Block) {
     let caps = discover(&NESTED).unwrap();
     let bitmaps: &'static Bitmaps = Box::leak(Box::new(Bitmaps {
         io: [0; 1024],
@@ -22,7 +27,7 @@ pub(super) fn block() -> (Caps, Block) {
     // SAFETY: the test never hands the filter or the block to a processor.
     let block = unsafe {
         let filter = Filter::new(bitmaps, 0x30_0000);
-        Block::new(&caps, host(), 0x40_0000, &filter)
+        Block::new(&caps, host(), 0x40_0000, &filter, child)
     };
     (caps, block)
 }
@@ -213,8 +218,10 @@ fn plans_and_intercepts_set_their_controls() {
 #[test]
 fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
-    // delivering #DB or #AC forever.
-    let (caps, mut block) = translated();
+    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them.
+    let (caps, mut block) = block_of(true);
+    block.set_translation(0x20_0000, 1);
+    assert!(block.child() && !translated().1.child());
     let asked = Intercepts {
         external_interrupt: false,
         nmi: false,
@@ -226,7 +233,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         exceptions: 0,
     };
     let x = asked.for_child();
-    assert!(caps.offer().allows(x));
+    assert!(x.child_safe() && caps.offer().allows(x));
     block.set_intercepts(x);
     assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
     assert!(block.vmcs.check(&caps));
