@@ -64,13 +64,14 @@ Proofs live in separate files from the executable code. For a module `foo`:
 | `foo.rs` | Executable code, with the contracts Verus needs inline (`requires`, `ensures`, loop `invariant`, `decreases`) and at most short `proof { lemma_…(…); }` calls |
 | `foo/spec.rs` | Spec functions, views, and invariants (`mod spec;`) |
 | `foo/proofs.rs` | Proof functions and lemmas (`mod proofs;`) |
+| `foo/protocol.rs` | A VerusSync state machine, for code that follows a concurrency protocol through ghost atomics (`mod protocol;`, compiled in plain builds too; see `docs/verification.md`) |
 
 Child modules can see their parent's private items, so this split needs no extra visibility. Push
 non-trivial reasoning into lemmas, so that executable signatures stay readable.
 
 - No `assume` or `admit` on `main`.
-- Every `external_body` and `assume_specification` has an entry in [docs/TRUSTED.md](docs/TRUSTED.md), and
-  `cargo xtask trust-report` must not grow without review.
+- Every `external_body`, `axiom fn`, and `assume_specification` has an entry in
+  [docs/TRUSTED.md](docs/TRUSTED.md), and `cargo xtask trust-report` must not grow without review.
 - Verification commands, budgets, and the build pipeline are in `docs/verification.md`.
 
 ### Tests
@@ -91,7 +92,8 @@ non-trivial reasoning into lemmas, so that executable signatures stay readable.
 - `verusfmt --check` and Verus verification for every touched verified crate.
 - The tests you added or touched.
 
-Once xtask lands, `cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these.
+`cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these, and CI runs them on every pull request
+that's ready for review ([docs/ci.md](docs/ci.md)).
 
 ## Never commit
 Secrets, disk images, ISOs, firmware, packages, archives, or build outputs.

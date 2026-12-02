@@ -108,6 +108,31 @@ pub unsafe fn read(address: u64) -> Result<u64, Exception> {
     exception.map_or(Ok(value), Err)
 }
 
+/// Reads a byte from the I/O port `port` with INSB, string I/O.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn insb(port: u16) -> Result<u8, Exception> {
+    let mut value = 0u8;
+    // SAFETY: the caller guarantees the read is harmless; INSB writes the byte to `value`, as
+    // RFLAGS.DF is clear, and an exception resumes after it.
+    let exception = unsafe { guarded!("insb", in("dx") port, inout("rdi") &raw mut value => _) };
+    exception.map_or(Ok(value), Err)
+}
+
+/// Writes `value` to the I/O port `port` with OUTSB, string I/O.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outsb(port: u16, value: u8) -> Result<(), Exception> {
+    // SAFETY: the caller guarantees the write is harmless; OUTSB reads the byte from `value`, as
+    // RFLAGS.DF is clear, and an exception resumes after it.
+    let exception = unsafe { guarded!("outsb", in("dx") port, inout("rsi") &raw const value => _) };
+    exception.map_or(Ok(()), Err)
+}
+
 /// Divides `dividend` by `divisor` with DIV.
 pub fn divide(dividend: u32, divisor: u32) -> Result<u32, Exception> {
     let quotient: u32;

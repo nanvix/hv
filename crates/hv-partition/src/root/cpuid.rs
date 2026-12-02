@@ -1,0 +1,201 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's CPUID view (docs/architecture/root-partition.md): the CPU's own results, minus VMX,
+//! SMX, the hypervisor bit, and the features that hv can't support for the root. In the
+//! hypervisor range, hv's discovery leaves (hv-abi) answer instead. `spec::view` gives the
+//! reasons; bit names follow the SDM, Vol. 2A, CPUID.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+verus! {
+
+/// CPUID.01H:ECX bits: DTES64, MONITOR, DS-CPL, VMX, SMX, OSXSAVE, and the hypervisor bit.
+pub const DTES64: u32 = 1 << 2;
+
+pub const MONITOR: u32 = 1 << 3;
+
+pub const DS_CPL: u32 = 1 << 4;
+
+pub const VMX: u32 = 1 << 5;
+
+pub const SMX: u32 = 1 << 6;
+
+pub const OSXSAVE: u32 = 1 << 27;
+
+pub const HYPERVISOR: u32 = 1 << 31;
+
+/// CPUID.01H:EDX[21]: the debug store.
+pub const DS: u32 = 1 << 21;
+
+/// CPUID.(EAX=07H,ECX=0):EBX bits: SGX, INVPCID, and Intel Processor Trace.
+pub const SGX: u32 = 1 << 2;
+
+pub const INVPCID: u32 = 1 << 10;
+
+pub const PT: u32 = 1 << 25;
+
+/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, and SGX
+/// launch control.
+pub const OSPKE: u32 = 1 << 4;
+
+pub const WAITPKG: u32 = 1 << 5;
+
+pub const RDPID: u32 = 1 << 22;
+
+pub const SGX_LC: u32 = 1 << 30;
+
+/// CPUID.(EAX=07H,ECX=0):EDX bits: PCONFIG and IA32_ARCH_CAPABILITIES.
+pub const PCONFIG: u32 = 1 << 18;
+
+pub const ARCH_CAPABILITIES: u32 = 1 << 29;
+
+/// CPUID.(EAX=07H,ECX=1):EAX[17]: FRED.
+pub const FRED: u32 = 1 << 17;
+
+/// CPUID.(EAX=0DH,ECX=1): EAX[3], XSAVES and XRSTORS; ECX[8], IA32_XSS's Processor Trace state.
+pub const XSAVES: u32 = 1 << 3;
+
+pub const XSS_PT: u32 = 1 << 8;
+
+/// CPUID.80000001H:EDX[27]: RDTSCP.
+pub const RDTSCP: u32 = 1 << 27;
+
+/// CR4.OSXSAVE and CR4.PKE.
+pub const CR4_OSXSAVE: u64 = 1 << 18;
+
+pub const CR4_PKE: u64 = 1 << 22;
+
+/// The bits of CPUID.01H:ECX and CPUID.(EAX=07H,ECX=0):EBX that the root never sees.
+pub const LEAF1_ECX_HIDDEN: u32 = DTES64 | DS_CPL | VMX | SMX | HYPERVISOR;
+
+pub const LEAF7_EBX_HIDDEN: u32 = SGX | PT;
+
+/// CPUID's results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Regs {
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+}
+
+/// What the root's view depends on besides the CPU's own results.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// MONITOR and MWAIT exit unconditionally, as nested VMX forces.
+    pub hide_monitor: bool,
+    /// The root can execute RDTSCP and RDPID; INVPCID; XSAVES and XRSTORS; and UMONITOR, UMWAIT,
+    /// and TPAUSE: the backend enables them (hv-virt's `Caps::native`).
+    pub rdtscp: bool,
+    pub invpcid: bool,
+    pub xsaves: bool,
+    pub user_wait: bool,
+    /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
+    /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
+    pub topology: [u16; 6],
+}
+
+/// Whether CPUID leaf `leaf` is in the hypervisor range, which hv's discovery leaves answer.
+pub fn hypervisor_leaf(leaf: u32) -> (r: bool)
+    ensures
+        r == spec::hypervisor_leaf(leaf),
+{
+    proof {
+        proofs::lemma_hypervisor_leaf(leaf);
+    }
+    leaf >> 28 == 4
+}
+
+/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root on a CPU whose own results are
+/// `native`, while the root's CR4 is `cr4`. hv executes CPUID on the CPU that the root VP runs
+/// on, with the root's XCR0 and IA32_XSS in place, so `native` carries the root's APIC IDs and
+/// XSAVE sizes. hv's discovery leaves answer the hypervisor range, so the view is zeros there:
+/// the CPU's own leaves in that range, an outer hypervisor's under nesting, never reach the root.
+pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> (r: Regs)
+    ensures
+        r == spec::view(leaf, subleaf, native, cr4, config),
+{
+    let c = config;
+    let supervisor_state = leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0;
+    if hypervisor_leaf(leaf) || (leaf == 5 && c.hide_monitor) || (leaf == 0xd && subleaf == 8)
+        || leaf == 0x12 || leaf == 0x14 || (supervisor_state && !c.xsaves) {
+        Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
+    } else if leaf == 1 {
+        let hidden = if c.hide_monitor {
+            LEAF1_ECX_HIDDEN | MONITOR
+        } else {
+            LEAF1_ECX_HIDDEN
+        };
+        let ecx = set_bits(native.ecx & !hidden, OSXSAVE, cr4 & CR4_OSXSAVE != 0);
+        Regs { ecx, edx: native.edx & !DS, ..native }
+    } else if leaf == 7 && subleaf == 0 {
+        let ebx_hidden = if c.invpcid {
+            LEAF7_EBX_HIDDEN
+        } else {
+            LEAF7_EBX_HIDDEN | INVPCID
+        };
+        let wait_hidden = if c.user_wait {
+            0
+        } else {
+            WAITPKG
+        };
+        let rdpid_hidden = if c.rdtscp {
+            0
+        } else {
+            RDPID
+        };
+        let ecx_hidden = SGX_LC | wait_hidden | rdpid_hidden;
+        let ecx = set_bits(native.ecx & !ecx_hidden, OSPKE, cr4 & CR4_PKE != 0);
+        let edx = (native.edx & !PCONFIG) | ARCH_CAPABILITIES;
+        Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
+    } else if leaf == 7 && subleaf == 1 {
+        Regs { eax: native.eax & !FRED, ..native }
+    } else if leaf == 0xd && subleaf == 1 {
+        if c.xsaves {
+            Regs { ecx: native.ecx & !XSS_PT, ..native }
+        } else {
+            Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
+        }
+    } else if leaf == 0xb || leaf == 0x1f {
+        let count = topology_count(&c, (native.ecx >> 8) & 0xff);
+        if count != 0 {
+            Regs { ebx: (native.ebx & 0xffff_0000) | count as u32, ..native }
+        } else {
+            native
+        }
+    } else if leaf == 0x8000_0001 && !c.rdtscp {
+        Regs { edx: native.edx & !RDTSCP, ..native }
+    } else {
+        native
+    }
+}
+
+fn set_bits(value: u32, mask: u32, on: bool) -> (r: u32)
+    ensures
+        r == spec::set_bits(value, mask, on),
+{
+    if on {
+        value | mask
+    } else {
+        value & !mask
+    }
+}
+
+fn topology_count(c: &Config, level_type: u32) -> (n: u16)
+    ensures
+        n == spec::topology_count(*c, level_type),
+{
+    if level_type != 0 && level_type <= 6 {
+        c.topology[(level_type - 1) as usize]
+    } else {
+        0
+    }
+}
+
+} // verus!
