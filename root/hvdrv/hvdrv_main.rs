@@ -34,6 +34,7 @@ mod hypercall;
 mod memory;
 mod partition;
 mod passthrough;
+mod run;
 mod vp;
 
 module! {

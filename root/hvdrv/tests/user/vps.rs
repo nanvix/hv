@@ -37,7 +37,10 @@ const OBJECT_IN_USE: u16 = 0x0019;
 const FAKE_MAX_VPS: u32 = 8;
 
 /// A VP's run page, mapped from the file that created the VP.
-struct RunPage(*mut c_void);
+pub(crate) struct RunPage(*mut c_void);
+
+// SAFETY: The mapping is the process's, and the test's threads access it with volatile accesses.
+unsafe impl Sync for RunPage {}
 
 impl RunPage {
     /// Maps `size` bytes at `offset` of `file`, with `prot` and the `mmap` flags `flags`.
@@ -51,15 +54,21 @@ impl RunPage {
         Ok(Self(address))
     }
 
+    /// The run page's field at byte `offset`: in the control page, then the register page.
+    pub(crate) fn read<T: Copy>(&self, offset: usize) -> T {
+        // SAFETY: The run page is mapped, and holds a `T` at `offset`.
+        unsafe { self.0.add(offset).cast::<T>().read_volatile() }
+    }
+
+    /// Writes the run page's field at byte `offset`, as a VMM does.
+    pub(crate) fn write<T: Copy>(&self, offset: usize, value: T) {
+        // SAFETY: The run page is mapped, and holds a `T` at `offset`.
+        unsafe { self.0.add(offset).cast::<T>().write_volatile(value) }
+    }
+
     /// The register page's field at `offset`.
     fn register<T: Copy>(&self, offset: usize) -> T {
-        // SAFETY: The run page is mapped, and its register page holds a `T` at `offset`.
-        unsafe {
-            self.0
-                .add(uapi::PAGE_SIZE + offset)
-                .cast::<T>()
-                .read_volatile()
-        }
+        self.read(uapi::PAGE_SIZE + offset)
     }
 }
 
@@ -71,7 +80,7 @@ impl Drop for RunPage {
 }
 
 /// Creates VP `vp`; returns the result, the run page's offset, and the failed call's status.
-fn create_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u64, u16) {
+pub(crate) fn create_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u64, u16) {
     let mut arg = uapi::CreateVp {
         partition,
         vp,
@@ -81,7 +90,7 @@ fn create_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u64, u16)
     (result, arg.run_page_offset, arg.status)
 }
 
-fn delete_vp(file: &File, partition: u64, vp: u32) -> io::Result<()> {
+pub(crate) fn delete_vp(file: &File, partition: u64, vp: u32) -> io::Result<()> {
     let mut arg = uapi::Vp {
         partition,
         vp,
@@ -91,7 +100,7 @@ fn delete_vp(file: &File, partition: u64, vp: u32) -> io::Result<()> {
 }
 
 /// Maps the run page at `offset` as a VMM does.
-fn run_page(file: &File, offset: u64) -> Result<RunPage, String> {
+pub(crate) fn run_page(file: &File, offset: u64) -> Result<RunPage, String> {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_SHARED);
     RunPage::map(file, offset, uapi::RUN_PAGE_SIZE, prot, flags).map_err(|e| format!("mmap: {e}"))
 }

@@ -5,7 +5,7 @@
 //! its run page, which the VMM maps.
 
 use core::{
-    mem::ManuallyDrop,
+    mem::{self, ManuallyDrop, offset_of},
     sync::atomic::{AtomicU8, Ordering},
 };
 
@@ -17,9 +17,11 @@ use kernel::{
 };
 
 use crate::{
+    helpers,
     hv_abi::{
         hypercall::{CallCode, Status},
         partition::PartitionId,
+        run_page::ControlPage,
         vp::{CreateVpInput, VpIndex},
     },
     hypercall::{self, Pages},
@@ -34,6 +36,9 @@ const IDLE: u8 = 1;
 /// A thread runs the VP, or deletes it.
 const BUSY: u8 = 2;
 
+/// The offset of `immediate_exit` in the control page.
+const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
+
 /// A VP of a partition's, and its run page: the two pages that hv's `CreateVp` registers.
 pub(crate) struct Vp {
     pub(crate) index: VpIndex,
@@ -46,16 +51,39 @@ pub(crate) struct Vp {
 }
 
 impl Vp {
+    /// Claims the VP for the calling thread, which runs it or deletes it: fails with `EBUSY` while
+    /// another thread has it, and with `ENOENT` once hv deleted it.
+    pub(crate) fn claim(&self) -> Result<Claim<'_>> {
+        match self
+            .state
+            .compare_exchange(IDLE, BUSY, Ordering::Acquire, Ordering::Relaxed)
+        {
+            Ok(_) => Ok(Claim(self)),
+            Err(OFF) => Err(ENOENT),
+            Err(_) => Err(EBUSY),
+        }
+    }
+
     /// Deletes the VP from `partition`, unless a thread runs it (`EBUSY`). Returns the status of
     /// `DeleteVp`.
     fn delete(&self, partition: PartitionId) -> Result<Status> {
-        self.state
-            .compare_exchange(IDLE, BUSY, Ordering::Acquire, Ordering::Relaxed)
-            .map_err(|_| EBUSY)?;
+        let claim = self.claim()?;
         let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
-        let state = if status == Status::SUCCESS { OFF } else { IDLE };
-        self.state.store(state, Ordering::Release);
+        if status == Status::SUCCESS {
+            mem::forget(claim);
+            self.state.store(OFF, Ordering::Release);
+        }
         Ok(status)
+    }
+
+    /// The run page's `immediate_exit`, which the VMM sets to stop a run.
+    pub(crate) fn immediate_exit(&self) -> bool {
+        // SAFETY: The control page is a page of the kernel's.
+        let control = unsafe { helpers::hvdrv_page_address(self.run_page[0].as_ptr()) };
+        // SAFETY: The byte is in the control page, which the VMM writes at any time: hvdrv reads
+        // it atomically.
+        let flag = unsafe { &*control.cast::<AtomicU8>().add(IMMEDIATE_EXIT) };
+        flag.load(Ordering::Relaxed) != 0
     }
 
     /// Maps the run page into `vma`, which must be shared, as large as the run page, and not
@@ -87,6 +115,15 @@ impl Drop for Vp {
         }
         // SAFETY: hv doesn't have the run page, and this is the last use of it.
         unsafe { ManuallyDrop::drop(&mut self.run_page) };
+    }
+}
+
+/// A thread's claim on a VP, which it runs or deletes: the VP is idle again when it goes.
+pub(crate) struct Claim<'a>(&'a Vp);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.state.store(IDLE, Ordering::Release);
     }
 }
 
@@ -158,5 +195,11 @@ impl Partition {
     pub(crate) fn vp_at(&self, offset: u64) -> Option<Arc<Vp>> {
         let vps = self.vps.lock();
         vps.iter().find(|vp| vp.offset == offset).cloned()
+    }
+
+    /// VP `index`, if the partition has it.
+    pub(crate) fn vp(&self, index: VpIndex) -> Option<Arc<Vp>> {
+        let vps = self.vps.lock();
+        vps.iter().find(|vp| vp.index == index).cloned()
     }
 }

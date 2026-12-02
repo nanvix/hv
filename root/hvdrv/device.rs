@@ -34,6 +34,7 @@ use crate::{
     hypercall::{self, Pages},
     partition::Partition,
     passthrough::{self, Names},
+    run::Marks,
     uapi,
 };
 
@@ -42,6 +43,7 @@ use crate::{
 pub(crate) struct Device {
     hv: Hv,
     deposits: Arc<Deposits>,
+    marks: Marks,
     /// The kernel crate's file operations for [`HvFile`], with this module as their owner, so that
     /// each open file holds a reference to the module. The kernel crate's own registration leaves
     /// the owner unset, and the module could then be unloaded while a file is open.
@@ -70,6 +72,7 @@ impl Device {
         try_pin_init!(&this in Self {
             hv,
             deposits: Deposits::new()?,
+            marks: Marks::new()?,
             fops: Opaque::new(fops),
             misc <- Opaque::try_ffi_init(move |misc: *mut bindings::miscdevice| {
                 // SAFETY: `fops` is initialized, and it's pinned until the device is dropped,
@@ -150,6 +153,7 @@ impl MiscDevice for HvFile {
             uapi::UNMAP_GPA => me.unmap_gpa(user),
             uapi::CREATE_VP => me.create_vp(user),
             uapi::DELETE_VP => me.delete_vp(user),
+            uapi::RUN_VP => me.run_vp(user),
             uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
@@ -288,6 +292,18 @@ impl HvFile {
         }
         let partition = self.partition(arg.partition)?;
         let result = partition.delete_vp(VpIndex(arg.vp));
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
+    }
+
+    fn run_vp(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::Vp = reader.read()?;
+        if arg.reserved != 0 {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let result = partition.run_vp(VpIndex(arg.vp), &self.device.marks);
         arg.status = result.as_ref().map_or(0, |status| status.0);
         reply(writer, &arg, result)
     }

@@ -1,0 +1,151 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The run loop (docs/hvdrv.md, "VPs and the run loop"; PLAN §4.4): `RUN_VP` dispatches a VP on
+//! the calling thread until an exit needs the VMM, or `immediate_exit` or a signal stops it.
+//!
+//! Each dispatch runs with preemption and then interrupts disabled. kernel-hv preempts only
+//! voluntarily and keeps no preemption count, so disabling interrupts is the real guard: the
+//! thread can't migrate, the CPU can't go offline, and the interrupt that ends the dispatch is
+//! taken when interrupts are enabled again.
+
+use core::{
+    ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+};
+
+use kernel::{bindings, c_str, cpu, prelude::*};
+
+use crate::{
+    helpers,
+    hv_abi::{
+        hypercall::{CallCode, Status},
+        vp::{DispatchOutcome, VpIndex},
+    },
+    hypercall,
+    partition::Partition,
+};
+
+/// Each CPU's mark, which a CPU holds while a VP runs on it.
+#[repr(align(64))]
+struct Mark(AtomicBool);
+
+/// The marks of `cpu::nr_cpu_ids()` CPUs, for the CPU hotplug callback.
+static MARKS: AtomicPtr<Mark> = AtomicPtr::new(ptr::null_mut());
+
+/// The CPUs' marks, and the CPU hotplug state that refuses to take a marked CPU offline.
+pub(crate) struct Marks {
+    marks: KVec<Mark>,
+    state: c_int,
+}
+
+impl Marks {
+    pub(crate) fn new() -> Result<Self> {
+        let count = cpu::nr_cpu_ids() as usize;
+        let mut marks = KVec::with_capacity(count, GFP_KERNEL)?;
+        for _ in 0..count {
+            marks.push(Mark(AtomicBool::new(false)), GFP_KERNEL)?;
+        }
+        MARKS.store(marks.as_mut_ptr(), Ordering::Release);
+        // SAFETY: The name is static, and `offline` runs only while the state is set up, during
+        // which `MARKS` points at the marks.
+        let state = unsafe {
+            bindings::__cpuhp_setup_state(
+                bindings::cpuhp_state_CPUHP_AP_ONLINE_DYN,
+                c_str!("hvdrv:online").as_char_ptr(),
+                false,
+                None,
+                Some(offline),
+                false,
+            )
+        };
+        if state < 0 {
+            MARKS.store(ptr::null_mut(), Ordering::Release);
+            return Err(Error::from_errno(state));
+        }
+        Ok(Self { marks, state })
+    }
+
+    /// The current CPU's mark. The caller must keep the thread on the CPU while it uses it.
+    fn current(&self) -> &AtomicBool {
+        let cpu = cpu::CpuId::current().as_u32() as usize;
+        &self.marks[cpu].0
+    }
+}
+
+impl Drop for Marks {
+    fn drop(&mut self) {
+        // SAFETY: `new` set the state up; removing it waits for its callbacks.
+        unsafe { bindings::__cpuhp_remove_state(self.state as bindings::cpuhp_state, false) };
+        MARKS.store(ptr::null_mut(), Ordering::Release);
+    }
+}
+
+/// The CPU hotplug teardown callback, which `cpu` runs before it goes offline: a VP can't run on
+/// it then, since hvdrv dispatches with interrupts disabled, so a mark means a broken invariant.
+unsafe extern "C" fn offline(cpu: c_uint) -> c_int {
+    let marks = MARKS.load(Ordering::Acquire);
+    // SAFETY: `MARKS` points at a mark for each of the `nr_cpu_ids` CPUs while the state is set
+    // up, and `cpu` is one of them.
+    let marked =
+        !marks.is_null() && unsafe { (*marks.add(cpu as usize)).0.load(Ordering::Acquire) };
+    if marked {
+        pr_err!("CPU {cpu} can't go offline: a VP runs on it\n");
+        return -(bindings::EBUSY as c_int);
+    }
+    0
+}
+
+impl Partition {
+    /// `RUN_VP`: runs VP `index` on the calling thread, with PLAN §4.4's protocol, until an exit
+    /// needs the VMM (its message is in the run page), or `immediate_exit` or a signal stops it
+    /// (`EINTR`). Returns the status of `DispatchVp`.
+    pub(crate) fn run_vp(&self, index: VpIndex, marks: &Marks) -> Result<Status> {
+        let vp = self.vp(index).ok_or(ENOENT)?;
+        let _claim = vp.claim()?;
+        loop {
+            if vp.immediate_exit() {
+                return Err(EINTR);
+            }
+            // Signals stop the run, and the rest of the pending work runs here, with interrupts
+            // enabled: rescheduling, and the work for the return to user space.
+            // SAFETY: The thread runs in process context, with interrupts enabled.
+            let work = unsafe { helpers::xfer_to_guest_mode_handle_work() };
+            if work != 0 {
+                return Err(Error::from_errno(work));
+            }
+            // SAFETY: Each is undone below, in the reverse order.
+            unsafe {
+                helpers::hvdrv_preempt_disable();
+                helpers::hvdrv_local_irq_disable();
+            }
+            // Work that became pending meanwhile, or a kick, sends the thread around again.
+            // SAFETY: Interrupts are disabled.
+            let pending = unsafe {
+                helpers::hvdrv_xfer_to_guest_mode_prepare();
+                helpers::hvdrv_xfer_to_guest_mode_work_pending()
+            };
+            let outcome = (!pending && !vp.immediate_exit()).then(|| {
+                let mark = marks.current();
+                mark.store(true, Ordering::Relaxed);
+                let call = hypercall::fast(CallCode::DISPATCH_VP, self.id.0, index.0.into());
+                mark.store(false, Ordering::Relaxed);
+                call
+            });
+            // Enabling interrupts takes the one that ended the dispatch.
+            // SAFETY: Undoes the above.
+            unsafe {
+                helpers::hvdrv_local_irq_enable();
+                helpers::hvdrv_preempt_enable();
+            }
+            match outcome {
+                Some((Status::SUCCESS, rdx)) if DispatchOutcome(rdx) == DispatchOutcome::EXIT => {
+                    return Ok(Status::SUCCESS);
+                }
+                // hv returns `INTERRUPTED` for a physical interrupt, and to bound its time.
+                Some((Status::SUCCESS, _)) | None => {}
+                Some((status, _)) => return Ok(status),
+            }
+        }
+    }
+}

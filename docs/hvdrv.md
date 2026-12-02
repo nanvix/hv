@@ -3,7 +3,7 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-and memory ioctls, `CREATE_VP` and `DELETE_VP`, and `HVCALL`: the rest of its interface comes with the next steps of
+and memory ioctls, `CREATE_VP`, `DELETE_VP`, `RUN_VP`, and `HVCALL`: the VP state ioctls come with the next step of
 `hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
 that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
@@ -132,7 +132,11 @@ VP on the calling thread with PLAN §4.4's protocol: with preemption and then in
 returns, it re-enables interrupts, which takes the interrupt that ended the run, and preemption. It returns 0 when an
 exit needs the VMM, with the message in the run page, and `EINTR` for `immediate_exit` or a pending signal; never
 `ERESTARTSYS`, so `SA_RESTART` doesn't restart a run. hv's `interrupted` outcome, which includes its own time bounds,
-loops without returning.
+loops without returning. hvdrv handles the pending work between dispatches with interrupts enabled, as KVM does:
+signals end the run, and rescheduling and the return-to-user work run in place. A VP runs on one thread at a time: a
+second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM clears it before its next run. A CPU
+can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
+hotplug thread off a CPU that runs a child.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).

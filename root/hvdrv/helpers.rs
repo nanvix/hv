@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The C helpers (`hvdrv_helpers.c`): kernel functions that are macros or inlines in C.
+//! The C helpers (`hvdrv_helpers.c`): kernel functions that are macros or inlines in C. The
+//! kernel's exported functions that its Rust bindings lack are declared here too.
 
 use kernel::{bindings, prelude::*};
 
@@ -10,6 +11,20 @@ use kernel::{bindings, prelude::*};
 unsafe extern "C" {
     /// `page_to_pfn`.
     pub(crate) fn hvdrv_page_to_pfn(page: *mut bindings::page) -> c_ulong;
+    /// `page_address`.
+    pub(crate) fn hvdrv_page_address(page: *mut bindings::page) -> *mut c_void;
+}
+
+unsafe extern "C" {
     /// `fatal_signal_pending(current)`.
     pub(crate) fn hvdrv_fatal_signal_pending() -> bool;
+    pub(crate) fn hvdrv_preempt_disable();
+    pub(crate) fn hvdrv_preempt_enable();
+    pub(crate) fn hvdrv_local_irq_disable();
+    pub(crate) fn hvdrv_local_irq_enable();
+    pub(crate) fn hvdrv_xfer_to_guest_mode_prepare();
+    pub(crate) fn hvdrv_xfer_to_guest_mode_work_pending() -> bool;
+    /// The kernel's: runs the work that's pending before a move to guest mode, with interrupts
+    /// enabled, and returns `-EINTR` if a signal is pending.
+    pub(crate) fn xfer_to_guest_mode_handle_work() -> c_int;
 }
