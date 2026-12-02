@@ -11,13 +11,15 @@ device goes to the child's VMM through the per-VP **run page**.
 flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
     K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the VMM's policies"]
-    K -- "VMX instruction" --> UD["hv injects an invalid-opcode fault"]
+    K -- "VMX instruction, or MONITOR or MWAIT<br/>under nested VMX" --> UD["hv injects an invalid-opcode fault"]
+    K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     H --> RES["re-enter the child"]
     UD --> RES
+    RF --> RES
     W --> RES
     FW --> VMM["return to the root; the VMM handles it, then dispatches again"]
     TF --> VMM
@@ -29,13 +31,19 @@ flowchart TD
 - external interrupts, the VMX preemption timer where the CPU offers it, and the interrupt and NMI windows that hv
   opens for its own injections;
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
+- MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
+  hides them there;
+- #AC and #DB, which hv always intercepts and reflects back into the child. A child can make delivering one of them
+  raise it again, and without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307,
+  CVE-2015-8104). With it, every delivery exits to hv, so the CPU stays responsive; KVM intercepts both for the same
+  reason;
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
 ([world switch](partitions-and-world-switch.md#state-switch-obligations)).
 
 **Forwarded to the VMM**, as an exit message in the run page. Exit messages use the TLFS layout, Hyper-V's
-intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI draft](../abi.md#exit-messages)):
+intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI](../abi.md#exit-messages)):
 - port I/O;
 - MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
   unmapped, so APIC accesses arrive this way;
@@ -47,8 +55,13 @@ intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([A
 ## The MMIO emulation path
 
 hv fetches the faulting instruction itself, through a **verified guest page-table walker**. The walker covers real
-mode, protected mode, PAE, and 4- and 5-level long mode, with permission checks, and every page-table access goes
-through the child's EPT. The VMM decodes and emulates the instruction.
+mode and protected mode without paging, 32-bit paging with 4-KByte and 4-MByte pages, PAE paging, and 4- and 5-level
+paging. It checks the access rights of the access that it translates: U/S, R/W with CR0.WP, execute-disable, SMEP,
+SMAP, and, for data accesses in 4- and 5-level paging, protection keys. PAE walks start from the PDPTE registers that
+the VM exit saved, not from the PDPT in memory. Every read of a paging-structure entry or an instruction byte goes
+through the child's EPT, and the walker never writes the child's memory. The fetch applies the child's code segment,
+then translates each 4-KByte page once, as an instruction fetch at the child's CPL. It stops at the first byte that
+the child couldn't fetch. The VMM decodes and emulates the instruction.
 
 ```mermaid
 sequenceDiagram
@@ -179,6 +192,14 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 - **Devices stay in the VMM**, in the root's user space, so hv has no device emulation (PLAN.md §2.1).
 - **hv fetches the instruction bytes** because it already holds the child's paging state and EPT, so a single exit
   carries everything the emulator needs. Decoding and emulation stay out of hv.
+- **A fetch that stops early isn't a fault.** If the child couldn't fetch a byte (a not-present or reserved-bit entry,
+  denied rights, the segment limit, or memory that its EPT doesn't map readably), hv reports the bytes before it,
+  possibly none, and injects nothing. The exit message carries the byte count, and the VMM fetches more itself if it
+  needs them. The bytes are a best-effort copy of the instruction that exited: hv walks the child's current paging
+  structures, while the hardware may have fetched through cached translations, and another VP or a device can change
+  the code or the paging structures after the exit.
+- **The walker only reads.** A hardware walk sets accessed and dirty flags, but hv's walks serve the VMM and the
+  debugger, and the flags don't change any translation, so the walker sets none.
 - **Stage A first** reuses OpenVMM's APIC emulation and gets children running early. Stage B then moves timers,
   IPIs, and EOIs into hv for latency, with proofs.
 
@@ -186,7 +207,8 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 
 - Which TLFS message types hv produces and which of their fields it fills, and how the VMM hands back instruction
   completions (`hv-abi-v0`, from `docs/openvmm-integration.md`).
-- What hv reports when the instruction fetch itself faults (`guest-pt-walker`, `hv-abi-v0`).
+- Whether `TranslateGva` keeps its check that sets the accessed and dirty flags, which the read-only walker doesn't
+  do (`guest-pt-walker`, `hv-abi-v0`).
 - Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 
