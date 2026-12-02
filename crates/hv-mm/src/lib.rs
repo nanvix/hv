@@ -8,4 +8,10 @@
 //! memory map.
 #![no_std]
 
+extern crate alloc;
+
+// Only ghost code uses hv-spec, and plain builds erase it.
+use hv_spec as _;
+
 pub mod region;
+pub mod table;

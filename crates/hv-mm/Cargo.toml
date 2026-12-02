@@ -12,7 +12,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-vstd = { workspace = true }
+hv-spec = { path = "../hv-spec" }
+vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true

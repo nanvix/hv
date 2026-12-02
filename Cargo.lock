@@ -171,6 +171,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-spec",
  "vstd",
 ]
 
