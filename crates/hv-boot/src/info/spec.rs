@@ -87,7 +87,7 @@ impl Layout {
 
 /// A RAM descriptor holds every frame of `frames`.
 pub open spec fn holds(d: Descriptor, frames: Frames) -> bool {
-    &&& kind(d.memory_type) == Kind::Ram
+    &&& kind(d.memory_type, d.attribute) == Kind::Ram
     &&& d.first() <= frames.start
     &&& frames.end <= d.end()
 }

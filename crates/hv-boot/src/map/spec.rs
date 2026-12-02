@@ -8,7 +8,10 @@ use vstd::prelude::*;
 
 use hv_abi_verus::boot::{PAGE_SIZE, memory_descriptor, memory_type};
 
-use super::{DESCRIPTOR_FIELDS, Descriptor, FirmwareKind, Kind};
+use super::{
+    ATTRIBUTE, DESCRIPTOR_FIELDS, Descriptor, FirmwareKind, Kind, MEMORY_SP, NUMBER_OF_PAGES,
+    PHYSICAL_START,
+};
 use crate::bytes::spec::{le_u32, le_u64};
 
 verus! {
@@ -30,8 +33,9 @@ pub open spec fn count(map: Seq<u8>, size: nat) -> nat {
 pub open spec fn descriptor(map: Seq<u8>, size: nat, i: int) -> Descriptor {
     Descriptor {
         memory_type: le_u32(map, i * size),
-        physical_start: le_u64(map, i * size + 8),
-        pages: le_u64(map, i * size + 24),
+        physical_start: le_u64(map, i * size + PHYSICAL_START as int),
+        pages: le_u64(map, i * size + NUMBER_OF_PAGES as int),
+        attribute: le_u64(map, i * size + ATTRIBUTE as int),
     }
 }
 
@@ -77,10 +81,13 @@ pub open spec fn valid(map: Seq<u8>, size: nat, version: u32, limit: nat) -> boo
         )
 }
 
-/// The kind of memory that a descriptor of `memory_type` describes: Linux's EFI stub classes
-/// (`setup_e820`), with the memory types it skips reserved.
-pub open spec fn kind(memory_type: u32) -> Kind {
-    if memory_type == memory_type::LOADER_CODE.0 || memory_type == memory_type::LOADER_DATA.0
+/// The kind of memory that a descriptor of `memory_type` with the `attribute` bits describes:
+/// Linux's EFI stub classes (`setup_e820`, with soft reservation on), with the memory types it
+/// skips reserved, and unaccepted memory reserved too, since hv can't accept it.
+pub open spec fn kind(memory_type: u32, attribute: u64) -> Kind {
+    if memory_type == memory_type::CONVENTIONAL.0 && attribute & MEMORY_SP != 0 {
+        Kind::Firmware(FirmwareKind::SoftReserved)
+    } else if memory_type == memory_type::LOADER_CODE.0 || memory_type == memory_type::LOADER_DATA.0
         || memory_type == memory_type::BOOT_SERVICES_CODE.0 || memory_type
         == memory_type::BOOT_SERVICES_DATA.0 || memory_type == memory_type::CONVENTIONAL.0 {
         Kind::Ram

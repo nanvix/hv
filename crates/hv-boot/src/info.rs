@@ -293,8 +293,8 @@ fn in_ram(map: &[u8], size: u32, n: usize, frames: Frames) -> (found: bool)
     {
         let d = map::descriptor(map, size, i);
         let first = d.physical_start / PAGE_SIZE;
-        if matches!(map::kind(d.memory_type), Kind::Ram) && first <= frames.start && first
-            <= frames.end && frames.end - first <= d.pages {
+        if matches!(map::kind(d.memory_type, d.attribute), Kind::Ram) && first <= frames.start
+            && first <= frames.end && frames.end - first <= d.pages {
             proof {
                 assert(spec::holds(
                     crate::map::spec::descriptor(map@, size as nat, i as int),
