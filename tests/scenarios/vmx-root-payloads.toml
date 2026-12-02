@@ -24,5 +24,8 @@ com1 = ["hv: starting the root"]
 com2 = [
     "payloads: booted through the Linux boot protocol",
     "env hv",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
     "payloads: passed",
 ]
