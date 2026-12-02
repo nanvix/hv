@@ -152,6 +152,34 @@ fn the_table_gives_every_frame_its_regions_owner() {
 }
 
 #[test]
+fn the_runs_of_every_owner_tile_the_table() {
+    for (name, map, _) in FIXTURES {
+        let table = FrameTable::new(&regions(map), LIMIT);
+        let mut runs: Vec<_> = [Owner::Hv, Owner::Root, Owner::Reserved]
+            .into_iter()
+            .flat_map(|owner| {
+                let runs = table.runs(owner, LIMIT);
+                for run in &runs {
+                    assert_eq!(
+                        table.run(run.start),
+                        (owner, run.start + run.pages),
+                        "{name}"
+                    );
+                }
+                runs
+            })
+            .collect();
+        runs.sort_by_key(|run| run.start);
+        let mut next = 0;
+        for run in runs {
+            assert_eq!(run.start, next, "{name}");
+            next = run.start + run.pages;
+        }
+        assert_eq!(next, LIMIT, "{name}");
+    }
+}
+
+#[test]
 fn boot_reserves_firmware_ranges_and_keeps_the_iommu() {
     for (name, map, iommu) in FIXTURES {
         let regions = regions(map);
