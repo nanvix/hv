@@ -1,0 +1,168 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's port I/O policy (docs/architecture/root-partition.md): the root drives every device
+//! natively, except at the ports that hv owns or polices.
+//! - COM1, while hv's console uses it (docs/architecture/consoles-and-logging.md): the root finds
+//!   no UART there, since reads return all ones and writes are dropped.
+//! - The ACPI PM1 control registers: hv drops the root's sleep requests, except power-off (S5).
+//!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+verus! {
+
+/// COM1's ports, 3F8H to 3FFH.
+pub const COM1: u16 = 0x3f8;
+
+pub const COM1_LEN: u16 = 8;
+
+/// A PM1 control register's SLP_TYP (bits 12:10) and SLP_EN (bit 13), in its second byte.
+pub const SLP_TYP_SHIFT: u32 = 2;
+
+pub const SLP_EN: u32 = 1 << 5;
+
+/// A PM1 control register in I/O space, at ports `port..port + len` (the FADT's PM1x_CNT_BLK and
+/// PM1_CNT_LEN).
+#[derive(Clone, Copy, Debug)]
+pub struct Pm1 {
+    pub port: u16,
+    pub len: u16,
+}
+
+/// What the root's I/O view depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// hv's console owns COM1 (hv.toml's `serial`).
+    pub com1: bool,
+    /// The PM1a and PM1b control registers.
+    pub pm1a: Option<Pm1>,
+    pub pm1b: Option<Pm1>,
+    /// The SLP_TYP values for PM1a and PM1b of \_S5_ in the root's DSDT, the only sleep state the
+    /// root may enter. Without them, hv drops every sleep request.
+    pub s5: Option<(u8, u8)>,
+}
+
+/// What hv does with a port access of the root that exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// IN returns this value.
+    Value(u32),
+    /// OUT is dropped.
+    Dropped,
+    /// hv performs the access as the root issued it.
+    Forward,
+    /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, which
+    /// hv doesn't emulate.
+    Gp,
+}
+
+/// Whether the root's access to `port` exits: hv's port filter for the root.
+pub fn exits(port: u16, config: &Config) -> (r: bool)
+    ensures
+        r == spec::exits(port, *config),
+{
+    (config.com1 && overlaps(port as u32, 1, COM1, COM1_LEN)) || in_pm1(config.pm1a, port as u32, 1)
+        || in_pm1(config.pm1b, port as u32, 1)
+}
+
+/// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
+/// an OUT of `write` otherwise, which exits.
+pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &Config) -> (o:
+    Outcome)
+    requires
+        size == 1 || size == 2 || size == 4,
+    ensures
+        o == spec::handle(port, size, write, string, *config),
+{
+    if config.com1 && overlaps(port as u32, size, COM1, COM1_LEN) {
+        if string {
+            return Outcome::Gp;
+        }
+        return match write {
+            None => Outcome::Value(
+                if size == 1 {
+                    0xff
+                } else if size == 2 {
+                    0xffff
+                } else {
+                    0xffff_ffff
+                },
+            ),
+            Some(_) => Outcome::Dropped,
+        };
+    }
+    if string {
+        return Outcome::Gp;
+    }
+    if let Some(value) = write {
+        let (typa, typb) = match config.s5 {
+            Some(s5) => (Some(s5.0), Some(s5.1)),
+            None => (None, None),
+        };
+        if refused(config.pm1a, typa, port as u32, size, value) || refused(
+            config.pm1b,
+            typb,
+            port as u32,
+            size,
+            value,
+        ) {
+            return Outcome::Dropped;
+        }
+    }
+    Outcome::Forward
+}
+
+/// Whether the access of `size` bytes at `port` touches `len` ports from `first`.
+fn overlaps(port: u32, size: u32, first: u16, len: u16) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::overlaps(port as int, size as int, first as int, len as int),
+{
+    port < first as u32 + len as u32 && (first as u32) < port + size
+}
+
+/// Whether the access of `size` bytes at `port` touches PM1 control register `pm1`.
+fn in_pm1(pm1: Option<Pm1>, port: u32, size: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::in_pm1(pm1, port as int, size as int),
+{
+    match pm1 {
+        Some(b) => overlaps(port, size, b.port, b.len),
+        None => false,
+    }
+}
+
+/// Whether hv drops the root's write of `value`, `size` bytes at `port`, to PM1 control register
+/// `pm1`: it sets SLP_EN with a sleep type other than `allowed`.
+fn refused(pm1: Option<Pm1>, allowed: Option<u8>, port: u32, size: u32, value: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::refused(pm1, allowed, port as int, size as int, value),
+{
+    let b = match pm1 {
+        Some(b) => b,
+        None => return false,
+    };
+    let control = b.port as u32 + 1;
+    if b.len < 2 || control < port || control - port >= size {
+        return false;
+    }
+    let byte = (value >> ((control - port) * 8)) & 0xff;
+    if byte & SLP_EN == 0 {
+        return false;
+    }
+    match allowed {
+        Some(t) => (byte >> SLP_TYP_SHIFT) & 0x7 != t as u32,
+        None => true,
+    }
+}
+
+} // verus!

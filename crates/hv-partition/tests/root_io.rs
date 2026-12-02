@@ -1,0 +1,102 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's port I/O policy: COM1 while hv owns it, and the ACPI sleep requests.
+
+use hv_partition::root::io::{Config, Outcome, Pm1, exits, handle};
+
+/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
+const Q35: Config = Config {
+    com1: true,
+    pm1a: Some(Pm1 {
+        port: 0x604,
+        len: 2,
+    }),
+    pm1b: None,
+    s5: Some((0, 0)),
+};
+
+#[test]
+fn exits_only_at_com1_and_pm1_control() {
+    for port in 0x3f8..=0x3ff {
+        assert!(exits(port, &Q35), "{port:#x}");
+    }
+    for port in [0x0, 0x2f8, 0x3f7, 0x400, 0x600, 0x603, 0x606, 0xcf8, 0xffff] {
+        assert!(!exits(port, &Q35), "{port:#x}");
+    }
+    assert!(exits(0x604, &Q35) && exits(0x605, &Q35));
+    let serial_free = Config { com1: false, ..Q35 };
+    assert!(!exits(0x3f8, &serial_free));
+}
+
+#[test]
+fn com1_reads_all_ones_and_drops_writes() {
+    assert_eq!(handle(0x3fd, 1, None, false, &Q35), Outcome::Value(0xff));
+    assert_eq!(handle(0x3fe, 2, None, false, &Q35), Outcome::Value(0xffff));
+    assert_eq!(
+        handle(0x3f6, 4, None, false, &Q35),
+        Outcome::Value(0xffff_ffff)
+    );
+    assert_eq!(handle(0x3f8, 1, Some(0x41), false, &Q35), Outcome::Dropped);
+    assert_eq!(handle(0x3f8, 1, Some(0x41), true, &Q35), Outcome::Gp);
+}
+
+#[test]
+fn sleep_requests_other_than_s5_are_dropped() {
+    let cases = [
+        (0x604, 2, 0x2000, Outcome::Forward),
+        (0x604, 2, 0x2401, Outcome::Dropped),
+        (0x604, 2, 0x2801, Outcome::Dropped),
+        (0x605, 1, 0x24, Outcome::Dropped),
+        (0x604, 1, 0x01, Outcome::Forward),
+        (0x604, 2, 0x0401, Outcome::Forward),
+        (0x602, 4, 0x2400_0000, Outcome::Dropped),
+        (0x600, 4, 0x2400_0000, Outcome::Forward),
+    ];
+    for (port, size, value, outcome) in cases {
+        assert_eq!(
+            handle(port, size, Some(value), false, &Q35),
+            outcome,
+            "{port:#x} {value:#x}"
+        );
+    }
+    assert_eq!(handle(0x604, 2, None, false, &Q35), Outcome::Forward);
+    assert_eq!(handle(0x604, 2, Some(0x2000), true, &Q35), Outcome::Gp);
+}
+
+#[test]
+fn without_s5_every_sleep_request_is_dropped() {
+    let unknown = Config { s5: None, ..Q35 };
+    assert_eq!(
+        handle(0x604, 2, Some(0x2000), false, &unknown),
+        Outcome::Dropped
+    );
+    assert_eq!(
+        handle(0x604, 2, Some(0x0001), false, &unknown),
+        Outcome::Forward
+    );
+}
+
+#[test]
+fn each_register_checks_its_own_s5_type() {
+    let pch = Config {
+        pm1b: Some(Pm1 {
+            port: 0x804,
+            len: 2,
+        }),
+        s5: Some((7, 5)),
+        ..Q35
+    };
+    assert_eq!(
+        handle(0x604, 2, Some(0x3c00), false, &pch),
+        Outcome::Forward
+    );
+    assert_eq!(
+        handle(0x804, 2, Some(0x3c00), false, &pch),
+        Outcome::Dropped
+    );
+    assert_eq!(
+        handle(0x804, 2, Some(0x3400), false, &pch),
+        Outcome::Forward
+    );
+}
