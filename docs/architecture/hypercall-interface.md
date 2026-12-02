@@ -1,7 +1,7 @@
 # The hypercall interface
 
 Plan: §4.8, with details from the `hv-abi-v0` and `hypercall-core` entries in §9.4. Encodings and per-call details
-are in the [ABI draft](../abi.md).
+are in the [ABI](../abi.md).
 
 The root drives hv through hv's own hypercall ABI. Its calling convention, status values, exit messages, and register
 names follow the Hyper-V TLFS, while its calls and their semantics are hv's own. Children get no native hv calls at
@@ -47,7 +47,7 @@ the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leav
 
 ## Calling convention
 
-The convention is the TLFS's, and the [ABI draft](../abi.md#calling-convention) gives its encodings.
+The convention is the TLFS's, and the [ABI](../abi.md#calling-convention) gives its encodings.
 - The instruction is VMCALL, and only `hvdrv`, in the root kernel, issues it.
 - RCX holds a control word: the call code, whether the call is fast, and, for a rep call, a rep count and a rep
   start index. RDX and R8 hold the GPAs of the input and output pages, which must be page-aligned, or carry a fast
@@ -117,8 +117,8 @@ sequenceDiagram
   input again.
 - Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long: a simple call is one bounded
   operation, and a rep call stops at its time bound and continues when the root executes it again.
-- Unmapping never fails when it covers whole earlier mappings, because hv then needs no memory: it uses a large page
-  only within the range of a single map call. So the root can always undo what it mapped.
+- Unmapping a child's pages never fails, because hv needs no memory for it (it uses a large page only within the
+  range of a single map call), and it skips pages that aren't mapped. So the root can always undo what it mapped.
 - A call fails with an invalid status exactly when its preconditions don't hold. A call whose preconditions hold can
   still fail, but only for lack of hv memory, and the root then deposits pages and retries. Either failure has no
   effect. For a rep call, both apply to each rep: the reps before a failed one keep their effects, and the root
