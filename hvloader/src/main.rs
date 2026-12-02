@@ -24,7 +24,7 @@ use hvloader_core::elf::Image;
 use uefi::{Status, entry, println};
 
 use crate::error::{Error, Result};
-use crate::memory::Pages;
+use crate::memory::{Handover, Pages};
 use crate::volume::Volume;
 
 /// hvloader's configuration, on the boot volume.
@@ -43,6 +43,8 @@ fn main() -> Status {
 fn run() -> Result<Infallible> {
     let mut volume = Volume::open()?;
     let config = read_config(&mut volume)?;
+    // What hvloader allocates for hv; returning to the firmware frees it.
+    let mut handover = Handover::default();
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
@@ -53,7 +55,7 @@ fn run() -> Result<Infallible> {
     let entry = handoff::entry_state(&image, memory.base(), memory_end)?;
     let entry_point = image.entry();
     let image = PhysRange {
-        base: memory.keep(),
+        base: handover.add(memory).base,
         size: image.size(),
     };
     drop(file);
@@ -62,18 +64,20 @@ fn run() -> Result<Infallible> {
         config.hv.image, image.base
     );
     let root = RootPayloads {
-        kernel: load(&mut volume, &config.root.kernel)?,
+        kernel: load(&mut volume, &mut handover, &config.root.kernel)?,
         initrd: match &config.root.initrd {
-            Some(path) => load(&mut volume, path)?,
+            Some(path) => load(&mut volume, &mut handover, path)?,
             None => PhysRange::default(),
         },
-        cmdline: cmdline(&config.root.cmdline)?,
+        cmdline: cmdline(&mut handover, &config.root.cmdline)?,
     };
     drop(volume);
+    let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
+    let trampoline = Pages::allocate_below(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
         image,
-        pool: memory::reserve(u64::from(config.hv.reserve_mib) << 20, None)?,
-        ap_trampoline: memory::reserve(PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?,
+        pool: handover.add(pool),
+        ap_trampoline: handover.add(trampoline),
     };
     println!(
         "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
@@ -106,9 +110,9 @@ fn read_config(volume: &mut Volume) -> Result<Config> {
     config::parse(text).map_err(|error| Error::new(format_args!("{CONFIG_PATH}: {error}")))
 }
 
-/// Reads one of the root's payloads, and keeps it for hv.
-fn load(volume: &mut Volume, path: &str) -> Result<PhysRange> {
-    let payload = volume.read(path)?.keep();
+/// Reads one of the root's payloads, for hv.
+fn load(volume: &mut Volume, handover: &mut Handover, path: &str) -> Result<PhysRange> {
+    let payload = volume.read(path)?.hand_over(handover);
     println!(
         "hvloader: {path}: {:#x}, {} bytes",
         payload.base, payload.size
@@ -117,11 +121,11 @@ fn load(volume: &mut Volume, path: &str) -> Result<PhysRange> {
 }
 
 /// Copies the root's command line into pages of its own, followed by a NUL.
-fn cmdline(cmdline: &str) -> Result<PhysRange> {
+fn cmdline(handover: &mut Handover, cmdline: &str) -> Result<PhysRange> {
     let mut pages = Pages::allocate(cmdline.len() as u64 + 1)?;
     pages.as_mut_slice()[..cmdline.len()].copy_from_slice(cmdline.as_bytes());
     Ok(PhysRange {
-        base: pages.keep(),
+        base: handover.add(pages).base,
         size: cmdline.len() as u64,
     })
 }
