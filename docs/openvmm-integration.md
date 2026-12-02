@@ -216,19 +216,21 @@ events that the VMM selects.
 **Injection:**
 - The VMM decides whether the VP can take the event from the register page, without a
   hypercall. For an interrupt: `RFLAGS.IF`, the STI and MOV SS interrupt shadow, a pending
-  interruption, and CR8 against the vector's priority class. For an NMI: NMI blocking, the
-  interrupt shadow, and a pending interruption, as `virt_whp`'s `inject_nmi` checks.
+  interruption, a pending event, and CR8 against the vector's priority class. For an NMI: NMI
+  blocking, the interrupt shadow, a pending interruption, and a pending event, as `virt_whp`'s
+  `inject_nmi` checks.
 - If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
   ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
   `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
   take the event.
 - hv re-checks the event against the live guest state when it dispatches, because VM entry fails
   otherwise: an external interrupt needs `RFLAGS.IF = 1` and no STI or MOV SS blocking, and an
-  NMI needs no MOV SS blocking and, with virtual NMIs, no NMI blocking (SDM Vol. 3C §27.3.1.4
-  and §27.3.1.5). If the event isn't deliverable, hv keeps it pending, opens the window, and
-  injects it when the window opens, without an exit. hv clears the event's valid bit once it has
-  injected it. hv also re-injects, on its own, an event whose delivery an exit interrupted
-  (IDT-vectoring information), and reports it as the register page's pending interruption.
+  NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
+  NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
+  deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
+  without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
+  its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
+  as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
