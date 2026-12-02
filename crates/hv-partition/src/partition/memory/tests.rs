@@ -33,11 +33,13 @@ fn table() -> Table {
     t
 }
 
-/// Maps guest frame `gfn` of child `p` to root frame `frame`, as MapGpaPages does.
-fn map(t: &mut Table, p: u16, gfn: u64, frame: u64) {
-    assert_eq!(t.frames.share(frame, p), Ok(()));
-    let child = t.children[p as usize].as_mut().unwrap();
-    assert_eq!(child.space.map(&mut t.frames, p, gfn, frame, RW), Ok(()));
+fn map_rw(t: &mut Table, p: u64, gfn: u64, frame: u64) -> Result<(), Error> {
+    t.map_gpa(p, gfn, frame, RW, Ghost::assume_new()).0
+}
+
+/// Maps guest frame `gfn` of child `p` to root frame `frame`.
+fn map(t: &mut Table, p: u64, gfn: u64, frame: u64) {
+    assert_eq!(map_rw(t, p, gfn, frame), Ok(()));
 }
 
 fn protect(t: &mut Table, p: u64, gfn: u64, rights: Rights) -> Result<(), Error> {
@@ -184,4 +186,78 @@ fn queries_see_the_roots_identity_map_and_the_childrens_mappings() {
     for p in [3, 4, u64::MAX] {
         assert_eq!(t.query_gpa(p, 0), Err(Error::Invalid(Reason::Partition)));
     }
+}
+
+#[test]
+fn mapping_shares_the_frame_with_the_child_and_takes_tables_from_the_pool() {
+    let mut t = table();
+    map(&mut t, 1, 0x10, 0x20);
+    assert_eq!(t.frames.table().owner(0x20), Owner::Shared { child: 1 });
+    let table = t.child_at(1).space.tables[&0];
+    assert_eq!(t.frames.table().owner(table), Owner::Pool { user: Some(1) });
+    assert_eq!(t.query_gpa(1, 0x10), Ok(Some((0x20, RW))));
+    t.end_reps();
+    assert!(t.cpus.flushes.is_empty());
+}
+
+#[test]
+fn mapping_needs_pool_frames_for_its_tables() {
+    let mut t = table();
+    for gfn in 0..6 {
+        map(&mut t, 1, gfn << 9, 0x20 + gfn);
+    }
+    assert_eq!(
+        map_rw(&mut t, 1, 6 << 9, 0x26),
+        Err(Error::InsufficientMemory)
+    );
+    assert_eq!(t.frames.table().owner(0x26), Owner::Root);
+    assert_eq!(t.query_gpa(1, 6 << 9), Ok(None));
+    assert_eq!(unmap(&mut t, 1, 0), Ok(()));
+    t.end_reps();
+    assert_eq!(map_rw(&mut t, 1, 6 << 9, 0x26), Ok(()));
+}
+
+#[test]
+fn a_root_frame_maps_into_one_child_at_one_guest_frame() {
+    let mut t = table();
+    map(&mut t, 1, 0x10, 0x20);
+    let in_use = Err(Error::Invalid(Reason::InUse));
+    assert_eq!(map_rw(&mut t, 1, 0x10, 0x21), in_use);
+    assert_eq!(map_rw(&mut t, 1, 0x11, 0x20), in_use);
+    assert_eq!(map_rw(&mut t, 2, 0x10, 0x20), in_use);
+    assert_eq!(t.query_gpa(1, 0x11), Ok(None));
+    assert_eq!(t.query_gpa(2, 0x10), Ok(None));
+}
+
+#[test]
+fn mapping_refuses_frames_that_are_not_the_roots_ram() {
+    let mut t = table();
+    let denied = Err(Error::Invalid(Reason::Access));
+    for frame in [0x80, 0x100, 0x1ff, 0x200, 1 << 24, u64::MAX] {
+        assert_eq!(map_rw(&mut t, 1, 0x10, frame), denied);
+    }
+    assert_eq!(t.query_gpa(1, 0x10), Ok(None));
+}
+
+#[test]
+fn mapping_refuses_bad_rights_guest_frames_and_partitions() {
+    let mut t = table();
+    let read_only = Rights {
+        read: false,
+        write: false,
+        execute: true,
+    };
+    let bad = Err(Error::Invalid(Reason::Parameter));
+    assert_eq!(
+        t.map_gpa(1, 0x10, 0x20, read_only, Ghost::assume_new()).0,
+        bad
+    );
+    assert_eq!(map_rw(&mut t, 1, MAX_GFN, 0x20), bad);
+    for p in [0, 3, u64::MAX] {
+        assert_eq!(
+            map_rw(&mut t, p, 0x10, 0x20),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    assert_eq!(t.frames.table().owner(0x20), Owner::Root);
 }

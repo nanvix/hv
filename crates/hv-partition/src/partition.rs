@@ -47,11 +47,14 @@ pub enum Reason {
     Partition,
     /// The child's phase doesn't allow the call.
     State,
-    /// An input doesn't fit the state: rights without read, or an unmapped guest frame to
-    /// protect.
+    /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
+    /// address width, or an unmapped guest frame to protect.
     Parameter,
-    /// What the call would use is in use: the child to delete still maps guest frames or has VPs.
+    /// What the call would use is in use: the guest frame is mapped, the frame is shared, or the
+    /// child to delete still maps guest frames or has VPs.
     InUse,
+    /// The frame isn't the root's RAM.
+    Access,
 }
 
 /// Why a call failed.
