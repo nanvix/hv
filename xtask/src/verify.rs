@@ -5,7 +5,7 @@ use std::env::{self, consts::EXE_SUFFIX};
 use std::ffi::OsString;
 use std::iter;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::workspace::{VERIFIED_TARGET, Workspace};
 use crate::{process, tools, trust};
@@ -38,17 +38,22 @@ pub struct Args {
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
-    let selected = |name: &String| args.krate.as_ref().is_none_or(|krate| krate == name);
-    let crates: Vec<_> = workspace
-        .packages
-        .iter()
-        .filter(|package| package.verified && selected(&package.name))
+    let requested: Vec<_> = (workspace.packages.iter())
+        .filter(|package| package.verified)
+        .filter(|package| (args.krate.as_ref()).is_none_or(|krate| *krate == package.name))
+        .collect();
+    if let Some(krate) = &args.krate {
+        ensure!(
+            !requested.is_empty(),
+            "{krate} isn't a verified crate ([package.metadata.verus] verify = true)"
+        );
+    }
+    // A crate that `--affected` leaves out has nothing to verify, even if `--crate` names it.
+    let crates: Vec<_> = (requested.into_iter())
+        .filter(|package| workspace.in_scope(package))
         .collect();
     if crates.is_empty() {
-        if let Some(krate) = &args.krate {
-            bail!("{krate} isn't a verified crate ([package.metadata.verus] verify = true)");
-        }
-        println!("no verified crates");
+        println!("no verified crates to verify");
         return Ok(());
     }
     let verus = tools::dir(workspace, "verus", Some("verus-x86-win"))?;
