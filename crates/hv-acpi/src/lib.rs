@@ -14,6 +14,8 @@
 pub mod bytes;
 pub mod dmar;
 pub mod entries;
+pub mod fadt;
+pub mod gas;
 pub mod madt;
 pub mod records;
 pub mod rsdp;
