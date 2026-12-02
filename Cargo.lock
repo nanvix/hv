@@ -365,6 +365,7 @@ dependencies = [
  "hv-hwspec",
  "hv-partition",
  "hv-virt",
+ "verus_state_machines_macros",
  "vstd",
 ]
 

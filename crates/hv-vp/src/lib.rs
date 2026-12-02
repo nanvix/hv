@@ -2,14 +2,25 @@
 // Licensed under the MIT License.
 
 //! hv's virtual processors (docs/PLAN.md §5): so far, the root's INIT and SIPI signals, the
-//! emulation of its x2APIC ICR writes, which turns INIT and SIPI into those signals, and the
-//! root's exits that hv completes in place (`root`).
+//! emulation of its x2APIC ICR writes, which turns INIT and SIPI into those signals, the root's
+//! exits that hv completes in place (`root`), the directory of the children's VPs, with their
+//! run-owner protocol (`directory`), their records (`record`), their runs (`child`),
+//! DispatchVp's hold, run, and park of one (`dispatch`), the state that hv switches between
+//! partitions (`switch`), and the speculation mitigations that it applies then (`mitigation`).
 
 #![no_std]
+
+extern crate alloc;
 
 // The specs and proofs use hv-hwspec, and plain builds erase them.
 use hv_hwspec as _;
 
+pub mod child;
+pub mod directory;
+pub mod dispatch;
 pub mod icr;
+pub mod mitigation;
+pub mod record;
 pub mod root;
 pub mod signal;
+pub mod switch;

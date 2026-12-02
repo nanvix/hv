@@ -1,0 +1,473 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A child's runs, on virt-arch-abstraction's mock backend.
+
+#[path = "../../hv-virt/tests/mock/mod.rs"]
+#[allow(dead_code)]
+mod mock;
+
+use std::alloc::{Layout, alloc};
+
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
+use hv_virt::event::Injection;
+use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::guest::{Activity, Reg};
+use hv_virt::nested::Rights;
+use hv_virt::processor::Processor;
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
+use hv_vp::directory::slot::Observed;
+use hv_vp::directory::{Directory, Records};
+use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::record::Record;
+use hv_vp::root::complete;
+use vstd::prelude::{Ghost, Tracked};
+
+use mock::{Block, Cpu, IF, Run};
+
+/// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md).
+fn caps() -> Caps {
+    let forced = Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
+    };
+    Caps {
+        forced,
+        available: Intercepts {
+            pause: true,
+            exceptions: u32::MAX,
+            ..forced.for_child()
+        },
+        time_bound: TimeBound::ExternalInterrupt,
+        halt_state: true,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+        },
+        apic_virtualization: false,
+        posted_interrupts: false,
+        shadowing: false,
+        dirty_logging: false,
+    }
+}
+
+/// A child's VP, loaded on a CPU that runs `script`.
+fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
+    let mut cpu = Cpu::new(0, caps());
+    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    cpu.load(&mut rec.block);
+    cpu.script(script);
+    (cpu, rec)
+}
+
+/// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
+/// CPUID and raise #GP for RDPMC.
+#[derive(Default)]
+struct Hv {
+    nmi: bool,
+    vectors: Vec<u8>,
+    windows: Option<Windows>,
+    /// The NMI exits served.
+    nmis: u32,
+    closing: bool,
+    /// The nested tables now allow what faulted.
+    widened: bool,
+}
+
+impl Host<Block> for Hv {
+    fn events(&mut self) -> Events {
+        Events {
+            nmi: self.nmi,
+            interrupt: self.vectors.iter().copied().max(),
+        }
+    }
+
+    fn windows(&self) -> Windows {
+        self.windows.unwrap_or(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: false,
+        })
+    }
+
+    fn take(&mut self, e: Injection) {
+        match e {
+            Injection::Nmi => self.nmi = false,
+            Injection::Interrupt { vector } => self.vectors.retain(|&v| v != vector),
+            _ => panic!("hv takes only asserted events"),
+        }
+    }
+
+    fn assert(&mut self, e: Injection) {
+        match e {
+            Injection::Nmi => self.nmi = true,
+            Injection::Interrupt { vector } if !self.vectors.contains(&vector) => {
+                self.vectors.push(vector)
+            }
+            Injection::Interrupt { .. } => {}
+            _ => panic!("hv asserts only NMIs and interrupts"),
+        }
+    }
+
+    fn refresh(&mut self) -> bool {
+        !self.closing
+    }
+
+    fn nmi(&mut self) {
+        self.nmis += 1;
+    }
+
+    fn covered(&self, msr: u32) -> bool {
+        msr == 0x10
+    }
+
+    fn spurious(&mut self, _: u64, _: Rights) -> bool {
+        self.widened
+    }
+
+    fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
+        match info.exit {
+            Exit::Cpuid => {
+                rec.block.set_reg(Reg::Gpr(0), 0x1f);
+                complete(&mut rec.block, info.insn_len);
+                Handled::Done
+            }
+            Exit::Rdpmc => Handled::Raise {
+                vector: 13,
+                error_code: Some(0),
+            },
+            _ => Handled::Vmm,
+        }
+    }
+}
+
+fn exit(exit: Exit, insn_len: u8) -> Stop {
+    Stop::Exit(Run::exit(exit, insn_len).exit)
+}
+
+/// An exception exit whose delivery interrupted `interrupted`.
+fn raised(vector: u8, error_code: Option<u32>, payload: u64, interrupted: Injection) -> Run {
+    let exception = Exit::Exception {
+        vector,
+        error_code,
+        payload,
+        software: false,
+    };
+    let mut run = Run::exit(exception, 0);
+    run.exit.interrupted = Some(interrupted);
+    run
+}
+
+#[test]
+fn a_child_runs_until_an_exit_needs_the_vmm() {
+    let io = Exit::PortIo {
+        port: 0x3f8,
+        size: 1,
+        write: true,
+        string: false,
+        rep: false,
+    };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), exit(io, 1));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
+        (0x1f, 2)
+    );
+}
+
+#[test]
+fn physical_interrupts_and_nmis_return_to_the_root() {
+    let script = [
+        Run::exit(Exit::ExternalInterrupt, 0),
+        Run::exit(Exit::Nmi, 0),
+    ];
+    let (mut cpu, mut rec) = child(script);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    assert_eq!(hv.nmis, 0);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    assert_eq!(hv.nmis, 1, "hv serves its requests after an NMI exit");
+}
+
+#[test]
+fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        vectors: vec![0x30],
+        ..Hv::default()
+    };
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    assert_eq!((rec.redo, hv.vectors.len()), (Some(interrupt), 0));
+    assert!(rec.block.injected.is_empty());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    assert_eq!(
+        (rec.block.injected.as_slice(), rec.redo),
+        ([interrupt].as_slice(), None)
+    );
+}
+
+#[test]
+fn an_exception_delivery_loop_returns_to_the_root_at_each_turn() {
+    let ac = Injection::Exception {
+        vector: 17,
+        error_code: Some(0),
+    };
+    let (mut cpu, mut rec) = child([raised(17, Some(0), 0, ac), raised(17, Some(0), 0, ac)]);
+    let mut hv = Hv::default();
+    for left in [1, 0] {
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+        assert_eq!((cpu.left(), rec.redo), (left, Some(ac)));
+    }
+}
+
+#[test]
+fn an_exception_that_cut_an_interrupt_short_asserts_it_again() {
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    let db = Injection::Exception {
+        vector: 1,
+        error_code: None,
+    };
+    assert_eq!(
+        (rec.redo, hv.vectors.as_slice()),
+        (Some(db), [0x30].as_slice())
+    );
+    assert_ne!(
+        rec.block.reg(Reg::Dr6) & 0x4000,
+        0,
+        "the delivery records DR6.BS"
+    );
+}
+
+#[test]
+fn hv_returns_after_a_run_of_handled_exits() {
+    let cpuids = (0..=HANDLED_LIMIT).map(|_| Run::exit(Exit::Cpuid, 2));
+    let (mut cpu, mut rec) = child(cpuids);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        Stop::Interrupted
+    );
+    assert_eq!(cpu.left(), 1);
+    assert_eq!(rec.block.reg(Reg::Rip), 2 * u64::from(HANDLED_LIMIT));
+}
+
+#[test]
+fn hv_completes_hlt_before_the_vmm_sees_it() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rip, 0x100);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x101);
+}
+
+#[test]
+fn a_triple_fault_shuts_the_vp_down() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::TripleFault, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), Stop::Shutdown);
+    assert_eq!(rec.block.activity(), Activity::Shutdown);
+}
+
+#[test]
+fn rdpmc_raises_gp_in_the_child() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        exit(Exit::Hlt, 1)
+    );
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+}
+
+#[test]
+fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        closing: true,
+        vectors: vec![0x30],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Interrupted);
+    hv.closing = false;
+    rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), Stop::Invalid);
+    assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    assert_eq!((cpu.left(), rec.block.launched), (1, false));
+}
+
+#[test]
+fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: true,
+            class: 3,
+            nmi: false,
+        }),
+        ..Hv::default()
+    };
+    let window = Run::exit(Exit::InterruptWindow, 0);
+    let (mut cpu, mut rec) = child([window]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        exit(Exit::InterruptWindow, 0)
+    );
+    // A task priority at the class keeps the window shut, so the CPU runs the child to its HLT.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 3;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+}
+
+#[test]
+fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
+    let opened = Run {
+        writes: vec![(Reg::Rflags, IF | 2)],
+        ..Run::exit(Exit::InterruptWindow, 0)
+    };
+    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    let mut hv = Hv {
+        vectors: vec![0x30],
+        windows: Some(Windows {
+            interrupt: true,
+            class: 0,
+            nmi: false,
+        }),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+}
+
+#[test]
+fn a_spurious_nested_fault_resumes_the_child() {
+    let fault = Exit::NestedFault {
+        gpa: 0x20_0000,
+        access: Rights {
+            read: false,
+            write: true,
+            execute: false,
+        },
+    };
+    let (mut cpu, mut rec) = child([Run::exit(fault, 0), Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        widened: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), exit(fault, 0));
+}
+
+/// Test records: a record at the start of each frame, which hv reaches at the frame's address.
+struct Heap;
+
+impl Records<Record<Block>> for Heap {
+    fn exec_address(frame: u64) -> *mut Record<Block> {
+        frame as *mut Record<Block>
+    }
+}
+
+/// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
+/// in setup.
+fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
+    let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let frame = unsafe { alloc(layout) } as *mut Record<Block>;
+    assert!(!frame.is_null());
+    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    vp(&mut rec);
+    // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
+    unsafe { frame.write(rec) };
+    let dir = Directory::new(1);
+    let slot = dir.slot(0, 0);
+    slot.park(
+        slot.create(frame as u64, Tracked::assume_new())
+            .ok()
+            .unwrap(),
+    );
+    dir
+}
+
+/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+fn go(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &Directory<Record<Block>, Heap>,
+) -> Result<Stop, Refusal> {
+    let mut hv = Hv::default();
+    dispatch(
+        cpu,
+        binding,
+        dir.slot(0, 0),
+        0,
+        0x1000,
+        &mut hv,
+        Ghost::assume_new(),
+    )
+}
+
+/// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
+fn held<T>(dir: &Directory<Record<Block>, Heap>, look: impl FnOnce(&mut Record<Block>) -> T) -> T {
+    let slot = dir.slot(0, 0);
+    let mut claim = slot.hold().expect("an idle VP");
+    let seen = look(claim.get_mut());
+    slot.park(claim);
+    seen
+}
+
+#[test]
+fn a_dispatch_runs_an_idle_vp_and_parks_it_clear_for_any_cpu() {
+    let dir = idle(|_| {});
+    for id in [0, 1] {
+        let mut cpu = Cpu::new(id, caps());
+        let mut binding = Binding {
+            cpu: u64::from(id),
+            last: None,
+        };
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(exit(Exit::Hlt, 1)));
+        assert_eq!((cpu.current, binding.last), (None, Some(0)));
+        let parked = held(&dir, |rec| {
+            let b = &rec.block;
+            (b.cpu, b.launched, b.tsc_offset, rec.last_cpu)
+        });
+        assert_eq!(parked, (None, false, 0x1000, Some(u64::from(id))));
+    }
+}
+
+#[test]
+fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let running = slot.run(slot.hold().ok().unwrap(), 5);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let refused = go(&mut cpu, &mut binding, &dir);
+    assert_eq!(refused, Err(Refusal::Slot(Observed::Running { cpu: 5 })));
+    slot.park(running);
+    let shut = idle(|rec| rec.block.set_activity(Activity::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
+    let invalid = idle(|rec| rec.block.set_reg(Reg::Rip, 0x8000_0000_0000));
+    assert_eq!(go(&mut cpu, &mut binding, &invalid), Err(Refusal::Invalid));
+    assert!(held(&invalid, |rec| rec.block.cpu.is_none()), "still idle");
+    assert_eq!(binding.last, None);
+}

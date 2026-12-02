@@ -15,7 +15,8 @@ publish.workspace = true
 hv-hwspec = { path = "../hv-hwspec" }
 hv-partition = { path = "../hv-partition" }
 hv-virt = { path = "../hv-virt" }
-vstd = { workspace = true }
+verus_state_machines_macros = { workspace = true }
+vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true
