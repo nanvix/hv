@@ -190,6 +190,21 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         &&& table_index(va, self.nodes@[t].level) == i
     }
 
+    /// Table `t`, at `level`, holds the slot of `va` at `level`: the walk of `va` uses its entry,
+    /// which is absent.
+    pub open(super) spec fn slot_at(&self, va: u64, level: nat, t: u64) -> bool {
+        &&& self.has_node(t, level)
+        &&& self.uses(va, t, table_index(va, level) as int)
+        &&& F::interp(self.contents()[t][table_index(va, level) as int], level) is Absent
+    }
+
+    /// Whether the walk of `va` reaches an absent entry at `level`, through tables only: a page at
+    /// `level` can go there without new tables. Unmapping a page leaves its slot, and only mapping
+    /// a page takes it.
+    pub open(super) spec fn slot(&self, va: u64, level: nat) -> bool {
+        exists|t: u64| #[trigger] self.slot_at(va, level, t)
+    }
+
     /// `entry` may be an entry at `level` that references no table: it's well formed and
     /// encodable, and if it maps a page, the page lies below `max_phys`, at a level that may hold
     /// pages.

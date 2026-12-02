@@ -19,6 +19,12 @@ name = "hv"
 test = false
 bench = false
 
+# Test hooks for the exception scenarios (tests/scenarios/): once it has logged its boot summary,
+# hv raises #UD or #PF on purpose.
+[features]
+test-ud = []
+test-pf = []
+
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
 target = "x86_64-unknown-none"

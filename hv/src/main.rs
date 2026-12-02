@@ -7,6 +7,8 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
+#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+mod hooks;
 mod idt;
 mod log;
 mod nmi;
@@ -51,6 +53,11 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     summarize(&boot);
+    #[cfg(feature = "test-ud")]
+    hooks::raise_undefined_opcode();
+    // The first address past the entry identity map is mapped nowhere.
+    #[cfg(feature = "test-pf")]
+    hooks::raise_page_fault(boot.entry.identity_end);
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
