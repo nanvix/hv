@@ -1,0 +1,344 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The VP calls' inputs (class 2), with the run-page inputs that `DISPATCH_VP` and the calls on a
+//! VP's registers and state take: the register page's dirty fields, and the control page's
+//! injection and window requests.
+use vstd::prelude::*;
+
+use hv_abi_verus::register::{
+    RegisterName, pending_interruption as pending, register_name as name,
+};
+use hv_abi_verus::run_page::register_page as page;
+use hv_abi_verus::vp::call_code::*;
+use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES, state_type};
+
+use super::*;
+
+verus! {
+
+/// The form of VP call `code`, or `None` if no VP call has that code.
+pub open spec fn form(code: nat) -> Option<Form> {
+    if code == value(CREATE_VP) || code == value(SET_VP_REGISTERS) || code == value(SET_VP_STATE) {
+        Some(Form::Simple { output: false })
+    } else if code == value(GET_VP_REGISTERS) || code == value(GET_VP_STATE) {
+        Some(Form::Simple { output: true })
+    } else if code == value(DELETE_VP) || code == value(DISPATCH_VP) {
+        Some(Form::Fast)
+    } else {
+        None
+    }
+}
+
+/// `n` is a register name in `first..=first + extra`.
+pub open spec fn in_names(n: nat, first: RegisterName, extra: nat) -> bool {
+    first.0 <= n <= first.0 + extra
+}
+
+/// `n` is one of v0's register names.
+pub open spec fn known_register(n: nat) -> bool {
+    ||| n == name::INTERNAL_ACTIVITY_STATE.0
+    ||| in_names(n, name::PENDING_INTERRUPTION, 2)
+    ||| in_names(n, name::RAX, 0x11)
+    ||| in_names(n, name::XMM0, 15)
+    ||| in_names(n, name::CR0, 5)
+    ||| in_names(n, name::DR0, 5)
+    ||| in_names(n, name::ES, 7)
+    ||| in_names(n, name::IDTR, 1)
+    ||| in_names(n, name::TSC, 2)
+    ||| in_names(n, name::PAT, 7)
+    ||| n == name::MTRR_DEF_TYPE.0
+    ||| in_names(n, name::MTRR_PHYS_BASE0, 7)
+    ||| in_names(n, name::MTRR_PHYS_MASK0, 7)
+    ||| in_names(n, name::MTRR_FIX64K_00000, 10)
+    ||| n == name::TSC_AUX.0
+    ||| n == name::XSS.0
+    ||| in_names(n, name::S_CET, 1)
+    ||| n == name::INTERRUPT_SSP_TABLE_ADDR.0
+    ||| n == name::TSC_DEADLINE.0
+}
+
+/// The register names of the first `n` names after a 16-byte header.
+pub open spec fn names(p: Seq<u8>, n: nat) -> Set<RegId>
+    decreases n,
+{
+    if n == 0 {
+        Set::empty()
+    } else {
+        names(p, (n - 1) as nat).insert(le_u32(p, 16 + 4 * (n - 1)) as nat)
+    }
+}
+
+/// The registers that the first `n` `RegisterAssoc`s after a 16-byte header set: a later entry
+/// for a name replaces an earlier one.
+pub open spec fn assocs(p: Seq<u8>, n: nat) -> Regs
+    decreases n,
+{
+    if n == 0 {
+        Map::empty()
+    } else {
+        let off = 16 + 32 * (n - 1);
+        assocs(p, (n - 1) as nat).insert(le_u32(p, off) as nat, le_u128(p, off + 16) as int)
+    }
+}
+
+/// The `RegisterAssoc` at `off` has zero reserved fields.
+pub open spec fn assoc_reserved_zero(p: Seq<u8>, off: int) -> bool {
+    le_u32(p, off + 4) == 0 && le_u32(p, off + 8) == 0 && le_u32(p, off + 12) == 0
+}
+
+/// The model's names of the XSAVE components that VP `v`'s CPUID table enables, in XCR0 or
+/// `IA32_XSS`. world-switch defines them.
+#[verifier::opaque]
+pub open spec fn xsave_ids(v: Vp) -> Set<RegId> {
+    arbitrary::<spec_fn(Vp) -> Set<RegId>>()(v)
+}
+
+/// The size, in bytes, of VP `v`'s XSAVE state in the compacted format, as CPUID leaf 0Dh sizes
+/// it. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn xsave_size(v: Vp) -> nat {
+    arbitrary::<spec_fn(Vp) -> nat>()(v)
+}
+
+/// The components that XSAVE state `state` gives VP `v`, or `None` if it is malformed or enables
+/// a feature that `v`'s CPUID table doesn't. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn xsave_regs(v: Vp, state: Seq<u8>) -> Option<Regs> {
+    arbitrary::<spec_fn(Vp, Seq<u8>) -> Option<Regs>>()(v, state)
+}
+
+/// The model's name for XMM register `n`.
+pub open spec fn xmm(n: nat) -> RegId {
+    reg(name::XMM0) + n
+}
+
+/// Registers `first` to `first + n - 1`, with the values that register page `p` holds from `off`
+/// on, `width` bytes each: 8, or 16 for the XMM and segment registers.
+pub open spec fn page_regs(p: Seq<u8>, first: RegId, n: nat, off: int, width: int) -> Regs
+    decreases n,
+{
+    if n == 0 {
+        Map::empty()
+    } else {
+        let k = (n - 1) as nat;
+        let at = off + width * k;
+        let value = if width == 16 {
+            le_u128(p, at) as int
+        } else {
+            le_u64(p, at) as int
+        };
+        page_regs(p, first, k, off, width).insert(first + k, value)
+    }
+}
+
+/// `regs` if dirty bits `bits` include `bit`, and no register otherwise.
+pub open spec fn if_dirty(bits: u32, bit: u32, regs: Regs) -> Regs {
+    if bits & bit != 0 {
+        regs
+    } else {
+        Map::empty()
+    }
+}
+
+/// The registers that register page `p` marks dirty, with their values there.
+pub open spec fn dirty(p: Seq<u8>) -> Regs {
+    let bits = le_u32(p, 4);
+    let gp = page_regs(p, reg(name::RAX), 16, 8, 8);
+    let rip = page_regs(p, reg(name::RIP), 1, 136, 8);
+    let rflags = page_regs(p, reg(name::RFLAGS), 1, 144, 8);
+    let xmms = page_regs(p, xmm(0), 6, 160, 16);
+    let segments = page_regs(p, reg(name::ES), 6, 256, 16);
+    if_dirty(bits, page::DIRTY_GENERAL_PURPOSE, gp).union_prefer_right(
+        if_dirty(bits, page::DIRTY_INSTRUCTION_POINTER, rip),
+    ).union_prefer_right(if_dirty(bits, page::DIRTY_FLAGS, rflags)).union_prefer_right(
+        if_dirty(bits, page::DIRTY_XMM, xmms),
+    ).union_prefer_right(if_dirty(bits, page::DIRTY_SEGMENTS, segments))
+}
+
+/// Register page `p` sets no reserved dirty bit.
+pub open spec fn dirty_wf(p: Seq<u8>) -> bool {
+    le_u32(p, 4) & page::DIRTY_RESERVED == 0
+}
+
+/// The pending interruption of type `kind` with vector `vector`, with no other field set.
+pub open spec fn pending_event(kind: u8, vector: nat) -> nat {
+    pending::PENDING as nat + kind as nat * pow2(pending::TYPE_SHIFT as nat) + vector * pow2(
+        pending::VECTOR_SHIFT as nat,
+    )
+}
+
+/// The event that control page `c` asks hv to inject: `Some(None)` for none, `Some(Some(v))` for
+/// the model's vector `v`, 2 for an NMI, or `None` if the injection is invalid.
+pub open spec fn injection(c: Seq<u8>) -> Option<Option<nat>> {
+    let v = le_u64(c, 256) as nat;
+    let vector = field(v, pending::VECTOR_SHIFT as nat, 0x1_0000);
+    if v == 0 {
+        Some(None)
+    } else if v == pending_event(pending::EXTERNAL_INTERRUPT, vector) && 16 <= vector <= 255 {
+        Some(Some(vector))
+    } else if v == pending_event(pending::NMI, 2) {
+        Some(Some(2))
+    } else {
+        None
+    }
+}
+
+/// Control page `c` requests each window with 0 or 1.
+pub open spec fn windows_wf(c: Seq<u8>) -> bool {
+    c[265] <= 1 && c[266] <= 1
+}
+
+/// The VP that a fast VP call names: the partition in RDX, and the VP index in R8.
+pub open spec fn fast_vp(i: Inputs) -> VpRef {
+    VpRef { partition: i.rdx, index: i.r8 }
+}
+
+/// The dirty registers of VP `v`'s register page: none if `v` doesn't exist, and so has no run
+/// page.
+pub open spec fn vp_dirty(s: State, i: Inputs, v: VpRef) -> Regs {
+    if s.has_vp(v) {
+        dirty(i.registers)
+    } else {
+        Map::empty()
+    }
+}
+
+/// `DISPATCH_VP`, with the run page's inputs if the VP exists.
+pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
+    let v = fast_vp(i);
+    if !s.has_vp(v) {
+        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None })
+    } else {
+        match injection(i.control) {
+            Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
+                simple(Call::DispatchVp { vp: v, dirty: dirty(i.registers), event })
+            } else {
+                invalid(i)
+            },
+            None => invalid(i),
+        }
+    }
+}
+
+/// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`. Writing the internal activity state, which takes
+/// only zero, makes the VP active.
+pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
+    let p = i.page;
+    let v = header_vp(p);
+    let count = le_u32(p, 12) as nat;
+    let run_wf = !s.has_vp(v) || dirty_wf(i.registers);
+    if code(i.rcx) == value(GET_VP_REGISTERS) {
+        if count > GET_REGISTERS_MAX {
+            invalid(i)
+        } else if exists|k: int|
+            0 <= k < count && !known_register(#[trigger] le_u32(p, 16 + 4 * k) as nat) {
+            malformed(i.rcx, status::UNKNOWN_REGISTER_NAME)
+        } else if !run_wf {
+            invalid(i)
+        } else {
+            simple(Call::GetVpState { vp: v, ids: names(p, count), dirty: vp_dirty(s, i, v) })
+        }
+    } else if count > SET_REGISTERS_MAX || exists|k: int|
+        0 <= k < count && !#[trigger] assoc_reserved_zero(p, 16 + 32 * k) {
+        invalid(i)
+    } else if exists|k: int|
+        0 <= k < count && !known_register(#[trigger] le_u32(p, 16 + 32 * k) as nat) {
+        malformed(i.rcx, status::UNKNOWN_REGISTER_NAME)
+    } else if !run_wf {
+        invalid(i)
+    } else {
+        let regs = assocs(p, count);
+        let activity = if regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
+            Activity::Active
+        } else {
+            s.vp(v).activity
+        };
+        simple(
+            Call::SetVpState { vp: v, regs: vp_dirty(s, i, v).union_prefer_right(regs), activity },
+        )
+    }
+}
+
+/// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC.
+pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
+    let p = i.page;
+    let v = header_vp(p);
+    let kind = le_u32(p, 12);
+    let pages = le_u32(p, 16) as nat;
+    let dirty = vp_dirty(s, i, v);
+    if le_u32(p, 20) != 0 || pages > VP_STATE_MAX_PAGES || (kind != state_type::XSAVE.0 && kind
+        != state_type::APIC.0) {
+        invalid(i)
+    } else if kind == state_type::APIC.0 {
+        malformed(i.rcx, status::FEATURE_UNAVAILABLE)
+    } else if exists|k: int|
+        0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
+        malformed(i.rcx, status::ACCESS_DENIED)
+    } else if s.has_vp(v) && pages * 4096 < xsave_size(s.vp(v)) {
+        malformed(i.rcx, status::INSUFFICIENT_BUFFER)
+    } else if s.has_vp(v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if code(i.rcx) == value(GET_VP_STATE) {
+        simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty })
+    } else {
+        match xsave_regs(s.vp(v), i.state) {
+            Some(regs) => simple(
+                Call::SetVpState {
+                    vp: v,
+                    regs: dirty.union_prefer_right(regs),
+                    activity: s.vp(v).activity,
+                },
+            ),
+            None => invalid(i),
+        }
+    }
+}
+
+/// The VP call that the well-formed VMCALL with inputs `i` makes in state `s`. The register and
+/// state calls see the register page's dirty fields (GET) or take them, below their own values
+/// (SET).
+pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
+    let p = i.page;
+    let code = code(i.rcx);
+    if code == value(CREATE_VP) {
+        if le_u32(p, 12) != 0 || le_u64(p, 16) == le_u64(p, 24) {
+            invalid(i)
+        } else {
+            let run_page = Set::empty().insert(le_u64(p, 16) as nat).insert(le_u64(p, 24) as nat);
+            simple(Call::CreateVp { vp: header_vp(p), run_page })
+        }
+    } else if code == value(DELETE_VP) {
+        simple(Call::DeleteVp { vp: fast_vp(i) })
+    } else if code == value(DISPATCH_VP) {
+        dispatch(s, i)
+    } else if code == value(GET_VP_REGISTERS) || code == value(SET_VP_REGISTERS) {
+        registers_call(s, i)
+    } else {
+        xsave_call(s, i)
+    }
+}
+
+} // verus!
+
+const _: () = {
+    use core::mem::offset_of;
+    use hv_abi_verus::register::RegisterAssoc;
+    use hv_abi_verus::run_page::{ControlPage, RegisterPage};
+    use hv_abi_verus::vp::{CreateVpInput, VpRegistersHeader, VpStateHeader};
+
+    assert!(offset_of!(CreateVpInput, vp) == 8 && offset_of!(CreateVpInput, flags) == 12);
+    assert!(offset_of!(CreateVpInput, run_page) == 16);
+    assert!(offset_of!(VpRegistersHeader, vp) == 8 && offset_of!(VpRegistersHeader, count) == 12);
+    assert!(size_of::<VpRegistersHeader>() == 16);
+    assert!(offset_of!(RegisterAssoc, reserved) == 4 && offset_of!(RegisterAssoc, value) == 16);
+    assert!(size_of::<RegisterAssoc>() == 32);
+    assert!(offset_of!(VpStateHeader, state) == 12 && offset_of!(VpStateHeader, count) == 16);
+    assert!(offset_of!(VpStateHeader, reserved) == 20 && size_of::<VpStateHeader>() == 24);
+    assert!(offset_of!(ControlPage, injection) == 256);
+    assert!(offset_of!(ControlPage, interrupt_window) == 265);
+    assert!(offset_of!(ControlPage, nmi_window) == 266);
+    assert!(offset_of!(RegisterPage, dirty) == 4 && offset_of!(RegisterPage, gp) == 8);
+    assert!(offset_of!(RegisterPage, rip) == 136 && offset_of!(RegisterPage, rflags) == 144);
+    assert!(offset_of!(RegisterPage, xmm) == 160 && offset_of!(RegisterPage, segments) == 256);
+};

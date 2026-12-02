@@ -19,6 +19,7 @@ use crate::state::*;
 
 pub mod memory;
 pub mod partition;
+pub mod vp;
 
 verus! {
 
@@ -49,6 +50,13 @@ pub struct Inputs {
     pub r8: nat,
     /// The input page, as hv copied it in: 4096 bytes.
     pub page: Seq<u8>,
+    /// For `SET_VP_STATE`, the state, from the pages that its input lists.
+    pub state: Seq<u8>,
+    /// For `DISPATCH_VP` and the calls on a VP's registers and state, the VP's control page, as hv
+    /// copied it in, if the VP exists.
+    pub control: Seq<u8>,
+    /// The same VP's register page.
+    pub registers: Seq<u8>,
 }
 
 /// The shape of a call's encoding.
@@ -75,6 +83,8 @@ pub open spec fn form(code: nat) -> Option<Form> {
         partition::form(code)
     } else if class == 1 {
         memory::form(code)
+    } else if class == 2 {
+        vp::form(code)
     } else {
         None
     }
@@ -150,14 +160,24 @@ pub open spec fn invalid(i: Inputs) -> Hypercall {
     malformed(i.rcx, status::INVALID_PARAMETER)
 }
 
+/// The VP that an input header names, with its partition at offset 0 and its VP index at 8.
+pub open spec fn header_vp(p: Seq<u8>) -> VpRef {
+    VpRef { partition: le_u64(p, 0) as nat, index: le_u32(p, 8) as nat }
+}
+
 /// The hypercall that the root's VMCALL with inputs `i` makes in state `s`.
 pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
     match generic_failure(s, i) {
         Some(st) => malformed(i.rcx, st),
-        None => if code(i.rcx) / 0x100 == 0 {
-            partition::decode(i)
-        } else {
-            memory::decode(i)
+        None => {
+            let class = code(i.rcx) / 0x100;
+            if class == 0 {
+                partition::decode(i)
+            } else if class == 1 {
+                memory::decode(i)
+            } else {
+                vp::decode(s, i)
+            }
         },
     }
 }
