@@ -17,8 +17,12 @@ fn decodes_each_structure_type() {
     let bytes = madt(&[
         &[0, 8, 1, 2, 1, 0, 0, 0],
         &[1, 12, 3, 0, 0, 0, 0xc0, 0xfe, 0x10, 0, 0, 0],
+        &[2, 10, 0, 9, 9, 0, 0, 0, 0x0d, 0],
+        &[3, 8, 5, 0, 0x20, 0, 0, 0],
+        &[4, 6, 0xff, 5, 0, 1],
         &[5, 12, 0, 0, 0, 0, 0xe0, 0xfe, 0, 0, 0, 0],
         &[9, 16, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0],
+        &[10, 12, 5, 0, 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0],
         &[0x10, 4, 0xaa, 0xbb],
     ]);
     let m = Madt::parse(&bytes).unwrap();
@@ -36,6 +40,21 @@ fn decodes_each_structure_type() {
         address: 0xfec0_0000,
         gsi_base: 0x10,
     };
+    let iso = MadtEntry::InterruptSourceOverride {
+        bus: 0,
+        source: 9,
+        gsi: 9,
+        inti_flags: 0x0d,
+    };
+    let nmi = MadtEntry::NmiSource {
+        inti_flags: 5,
+        gsi: 0x20,
+    };
+    let lapic_nmi = MadtEntry::LocalApicNmi {
+        processor_uid: 0xff,
+        inti_flags: 5,
+        lint: 1,
+    };
     let address = MadtEntry::LocalApicAddressOverride {
         local_apic_address: 0xfee0_0000,
     };
@@ -44,11 +63,16 @@ fn decodes_each_structure_type() {
         flags: ENABLED,
         processor_uid: 7,
     };
+    let x2apic_nmi = MadtEntry::LocalX2ApicNmi {
+        inti_flags: 5,
+        processor_uid: u32::MAX,
+        lint: 1,
+    };
     let other = MadtEntry::Other { kind: 0x10 };
-    assert_eq!(
-        m.entries().collect::<Vec<_>>(),
-        [lapic, ioapic, address, x2apic, other]
-    );
+    let expected = [
+        lapic, ioapic, iso, nmi, lapic_nmi, address, x2apic, x2apic_nmi, other,
+    ];
+    assert_eq!(m.entries().collect::<Vec<_>>(), expected);
 }
 
 #[test]

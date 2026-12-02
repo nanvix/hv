@@ -92,11 +92,15 @@ fn virtualized_msrs_reach_their_handlers() {
 }
 
 /// A CPU under nested VMX (docs/nested-probe.md): IA32_FEATURE_CONTROL locked with VMX outside
-/// SMX, no IA32_ARCH_CAPABILITIES of its own, the BSP's x2APIC at FEE0_0000H, and CET states in
+/// SMX, no IA32_ARCH_CAPABILITIES or IA32_CORE_CAPABILITIES of its own, a typical IA32_MISC_ENABLE
+/// (fast strings, automatic thermal control, performance monitoring without BTS or PEBS, Enhanced
+/// SpeedStep, MONITOR, and xTPR messages off), the BSP's x2APIC at FEE0_0000H, and CET states in
 /// IA32_XSS.
 const NESTED: Env = Env {
     feature_control: 0x5,
     arch_capabilities: 0,
+    core_capabilities: None,
+    misc_enable: 0x85_1889,
     apic_base: 0xfee0_0d00,
     xss: Some(0x1800),
 };
@@ -113,6 +117,43 @@ fn feature_control_and_the_x2apic_lock() {
     assert_eq!(handle(0xbd, None, &NESTED), Outcome::Value(1));
     for msr in [0x3a, 0x10a, 0xbd] {
         assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
+    }
+}
+
+/// The capability MSRs don't enumerate MSRs that the root can't use.
+#[test]
+fn capabilities_hide_denied_msrs() {
+    let all = Env {
+        arch_capabilities: !0,
+        core_capabilities: Some(!0),
+        ..NESTED
+    };
+    assert_eq!(handle(0x10a, None, &all), Outcome::Value(!0x81_0e00));
+    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x4));
+    assert_eq!(handle(0xcf, None, &NESTED), Outcome::Gp);
+    assert_eq!(handle(0xcf, Some(0), &all), Outcome::Gp);
+}
+
+/// IA32_MISC_ENABLE takes any write that keeps MONITOR, Limit CPUID Maxval, and XD Bit Disable.
+#[test]
+fn misc_enable_keeps_what_hv_depends_on() {
+    let boot = NESTED.misc_enable;
+    assert_eq!(handle(0x1a0, Some(boot), &NESTED), Outcome::WriteMsr(boot));
+    assert_eq!(
+        handle(0x1a0, Some(boot & !1), &NESTED),
+        Outcome::WriteMsr(boot & !1)
+    );
+    assert_eq!(
+        handle(0x1a0, Some(boot | 1 << 38), &NESTED),
+        Outcome::WriteMsr(boot | 1 << 38)
+    );
+    for bit in [18, 22, 34] {
+        let flipped = boot ^ 1 << bit;
+        assert_eq!(
+            handle(0x1a0, Some(flipped), &NESTED),
+            Outcome::Gp,
+            "bit {bit}"
+        );
     }
 }
 
