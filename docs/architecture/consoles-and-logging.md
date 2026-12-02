@@ -27,7 +27,8 @@ stateDiagram-v2
     PanicScreen --> [*]: platform reset
 ```
 
-After the hand-over, hv draws only on panic.
+After the hand-over, hv draws only on panic. After a panic, hv resets the platform explicitly: under QEMU/WHPX, a
+triple fault of hv itself would hang the VM instead of resetting it.
 
 ## Log flow
 
