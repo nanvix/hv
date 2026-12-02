@@ -54,7 +54,7 @@ pub fn run(h: &mut Harness) {
     h.check("IA32_MTRRCAP counts variable MTRRs", count > 0);
     h.check_under_hv(
         "IA32_MTRRCAP shows no SMRR or PRMRR, and 16 variable MTRRs at most",
-        || cap & (SMRR | PRMRR) == 0 && cap & VCNT <= VCNT_MAX,
+        || cap & (SMRR | PRMRR) == 0 && (cap & VCNT) <= VCNT_MAX,
     );
     h.check_under_hv("writing IA32_MTRRCAP raises #GP", || {
         // SAFETY: IA32_MTRRCAP is read-only, and the write gives it its own value.
