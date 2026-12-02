@@ -52,8 +52,9 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
 memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
-and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume. If QEMU's q35 machine leaves the lock bits
-open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode
+(CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If QEMU's q35 machine leaves the lock
+bits open, an explicit, documented dev-only override lets hv start there, without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so T8 rests on one narrow trusted
 assumption: state that a VM exit saved passes the entry checks again, under the same controls. Wherever hv changes
