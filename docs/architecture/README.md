@@ -141,7 +141,7 @@ flowchart LR
 | B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |
-| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) | — |
+| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) and [approved](verification.md#growing-the-trusted-base) before it merges | — |
 
 The root is trusted *by its children*: it can read and write their memory and it controls their devices. hv
 doesn't trust the root for its own integrity, though: whatever the root does, it can't reach hv's memory or
