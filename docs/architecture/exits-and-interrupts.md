@@ -199,8 +199,8 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
   structures, while the hardware may have fetched through cached translations, and another VP or a device can change
   the code or the paging structures after the exit.
 - **The walker only reads.** A hardware walk sets accessed and dirty flags, but hv's walks serve the VMM and the
-  debugger, and the flags don't change any translation, so the walker sets none. `TranslateGva` doesn't either: v0
-  rejects its option to set them with an invalid-parameter status, and the ABI drops that option.
+  debugger, and the flags don't change any translation, so the walker sets none. `TranslateGva` rejects the check
+  that would set them with `INVALID_PARAMETER`.
 - **Stage A first** reuses OpenVMM's APIC emulation and gets children running early. Stage B then moves timers,
   IPIs, and EOIs into hv for latency, with proofs.
 
