@@ -209,12 +209,14 @@ fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
 }
 
 /// Checks QEMU's exit code: a guest that writes `value` to isa-debug-exit makes QEMU exit with
-/// `(value << 1) | 1`.
+/// `(value << 1) | 1`. Codes from 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
 fn check_exit(code: Option<i32>, expected: u8) -> Result<()> {
+    const NTSTATUS_ERROR: u32 = 0xc000_0000;
     let expected = u32::from(expected);
     match code.map(i32::cast_unsigned) {
         Some(code) if code == (expected << 1) | 1 => Ok(()),
         Some(0) => bail!("the guest reset or powered off without writing isa-debug-exit"),
+        Some(code) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
         Some(code) if code & 1 == 1 && code != 1 => bail!(
             "the guest wrote {:#x} to isa-debug-exit, expected {expected:#x}",
             code >> 1
