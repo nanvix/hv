@@ -11,5 +11,9 @@
 
 #![no_std]
 
+// The specs and proofs use hv-spec, and plain builds erase them.
+use hv_spec as _;
+
 pub mod caps;
 pub mod event;
+pub mod nested;
