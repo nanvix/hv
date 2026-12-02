@@ -512,6 +512,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// The slot of `va` at `level` is also the slot of every address in the same page at
+    /// `level`: their walks reach the same table and use the same absent entry. So `remap` can
+    /// fill the slot that `unmap` left through any address in the page.
+    pub proof fn lemma_same_page_slot(&self, va: u64, v: u64, level: nat)
+        requires
+            self.wf(),
+            self.slot(va, level),
+            same_page(v, va, level, self.spec_levels() as nat),
+        ensures
+            self.slot(v, level),
+    {
+        let t = choose|t: u64| self.slot_at(va, level, t);
+        self.lemma_uses(va, t, v);
+        assert(table_index(v, level) == table_index(va, level));
+        assert(self.slot_at(v, level, t));
+    }
+
     /// Setting entry `i` of table `t`, which references no table, to `entry`, which references
     /// none either, keeps the tree well formed, and it changes exactly the walks that use the
     /// entry.
