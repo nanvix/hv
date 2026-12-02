@@ -48,7 +48,8 @@ impl<T> LockInvariant<T> for Unconstrained {
 }
 
 struct_with_invariants! {
-    /// A ticket spinlock that protects a value of type `T`, with the invariant `I`.
+    /// A ticket spinlock that protects a value of type `T`, with the invariant `I`. Dropping the
+    /// lock doesn't drop the value: [`TicketLock::into_inner`] returns it.
     pub struct TicketLock<T, I: LockInvariant<T>> {
         cell: PCell<T>,
         next: AtomicU64<_, TicketProtocol::next<T, I>, _>,
@@ -100,6 +101,19 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
         let next = AtomicU64::new(Ghost(instance), 0, Tracked(next));
         let serving = AtomicU64::new(Ghost(instance), 0, Tracked(serving));
         TicketLock { cell, next, serving, instance }
+    }
+
+    /// Destroys the lock and returns its value. If a guard was never unlocked, it spins for good.
+    pub fn into_inner(self) -> (value: T)
+        ensures
+            I::inv(value),
+    {
+        let guard = self.lock();
+        proof {
+            use_type_invariant(&guard);
+        }
+        let perm = guard.perm;
+        self.cell.into_inner(perm)
     }
 
     /// Takes the lock, spinning until it's this CPU's turn.
