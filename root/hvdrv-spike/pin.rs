@@ -26,7 +26,13 @@ impl Pinned {
     /// sees that the module reached its pages. A failed `PIN` leaves nothing pinned.
     pub(crate) fn pin(&mut self, user: UserSlice) -> Result<isize> {
         let (mut reader, mut writer) = user.reader_writer();
-        let mut range: uapi::PinRange = reader.read()?;
+        let request: uapi::PinRange = reader.read()?;
+        // Only `addr` and `len` are inputs: the outputs start at zero, whatever the caller passed.
+        let mut range = uapi::PinRange {
+            addr: request.addr,
+            len: request.len,
+            ..Default::default()
+        };
         if !self.0.is_empty() {
             return Err(EBUSY);
         }
