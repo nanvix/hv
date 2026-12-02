@@ -171,6 +171,7 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-paging",
  "vstd",
 ]
 
