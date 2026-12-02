@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsTo;
 
 pub mod protocol;
 pub mod slot;
@@ -58,18 +59,30 @@ pub const PHASE_SETUP: u64 = 1;
 /// The phase word of a finalized partition.
 pub const PHASE_FINALIZED: u64 = 2;
 
-/// Where hv reaches VP records, and what an idle VP's record satisfies. The hv glue implements
-/// it.
+/// Where hv reaches the frames of its pool that hold VP records, and the areas that records name,
+/// and what an idle VP's record satisfies. The hv glue implements it.
 pub trait Records<R> {
-    /// The address at which hv reaches the record in the frame at physical address `frame`.
-    spec fn address(frame: nat) -> *mut R;
+    /// The address at which hv reaches the frame at physical address `frame`, as a `T`.
+    spec fn page<T>(frame: nat) -> *mut T;
 
     /// `record` can be an idle VP's: any CPU may load its control block (VMX: its VMCS is clear).
     spec fn parked(record: R) -> bool;
 
-    fn exec_address(frame: u64) -> (p: *mut R)
+    fn exec_page<T>(frame: u64) -> (p: *mut T)
         ensures
-            p == Self::address(frame as nat),
+            p == Self::page::<T>(frame as nat),
+    ;
+
+    /// The permission to reach the frame at physical address `frame` as a `T`.
+    ///
+    /// # Safety
+    ///
+    /// The frame is one that the caller just took from hv's pool for a `T`, which fits in a frame,
+    /// and the caller takes each such frame's permission once.
+    unsafe fn take<T>(frame: u64) -> (perm: Tracked<PointsTo<T>>)
+        ensures
+            perm@.ptr() == Self::page::<T>(frame as nat),
+            perm@.is_uninit(),
     ;
 }
 

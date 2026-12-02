@@ -70,7 +70,7 @@ impl Binding {
 /// VP while it checks it: not shut down, and its control block passes the entry checks. It runs
 /// the VP only if the checks pass, and either way parks it again with its control block clear, so
 /// that any CPU may load it next. It counts the runs in the slot. The directory keeps every
-/// parked record idle for CPUs with capabilities `caps`.
+/// parked record idle for CPUs with capabilities `caps`, with the areas that it reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -84,7 +84,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.idle(caps),
+        forall|r: Record<P::Block>| #[trigger] M::parked(r) == (r.idle(caps) && r.areas::<M>()),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
