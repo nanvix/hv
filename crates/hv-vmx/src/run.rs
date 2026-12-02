@@ -132,6 +132,7 @@ unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
                 (field::IO_BITMAP_A, c.io_bitmap_a),
                 (field::IO_BITMAP_B, c.io_bitmap_b),
                 (field::MSR_BITMAP, c.msr_bitmap),
+                (field::TSC_OFFSET, u.tsc_offset),
                 (field::VPID, c.vpid as u64),
                 (field::EPT_POINTER, c.eptp),
                 (field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64),
@@ -250,6 +251,7 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.cr0_read_shadow == old.unchecked.cr0_read_shadow
     &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
     &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
+    &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
 }
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.

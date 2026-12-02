@@ -14,6 +14,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::nested::Rights;
+use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::*;
 
 use crate::block::Block;
@@ -27,26 +28,44 @@ verus! {
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
 /// exit saved in `block`: the exit, the length of the instruction that caused it, and the event
 /// whose delivery it interrupted (§30.2.4).
+///
+/// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
+/// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
+/// makes the exit `Exit::Unsupported`, so the event is never lost.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        !(info.exit is Gated),
+        info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
+        raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
+            || info.exit is Unsupported,
 {
     let length = raw.instruction_length;
+    let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
     ExitInfo {
-        exit: exit(raw, block),
+        exit: if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
+            Exit::Unsupported { reason: raw.reason }
+        } else {
+            exit(raw, block)
+        },
         insn_len: if length <= 15 {
             length as u8
         } else {
             0
         },
-        interrupted: event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length),
+        interrupted,
     }
 }
 
 /// The event that interruption information `info` describes (§30.2.2, §30.2.4), with error code
-/// `error_code` and, for a software interrupt or exception, instruction length `length`.
-fn event(info: u32, error_code: u32, length: u32) -> Option<Injection> {
+/// `error_code` and, for a software interrupt or exception, instruction length `length`; `None`
+/// if `info` isn't valid, or has an interruption type that IDT-vectoring information doesn't use
+/// (1 and 7).
+fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
+    ensures
+        r is Some ==> info & 0x8000_0000 != 0,
+{
     if info & 0x8000_0000 == 0 {
         return None;
     }
@@ -80,6 +99,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     // A failed VM entry (bit 31) runs no guest.
@@ -98,6 +118,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         11 => Exit::Getsec,
         12 => when(c.proc1 & 0x80 != 0, Exit::Hlt, unsupported),
         13 => Exit::Invd,
+        15 => when(c.proc1 & 0x800 != 0, Exit::Rdpmc, unsupported),
         18 => Exit::Hypercall,
         19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 50 | 53 => Exit::VirtInstruction,
         28 => cr_access(raw, block),
@@ -137,16 +158,26 @@ fn when(on: bool, e: Exit, otherwise: Exit) -> (r: Exit)
 
 /// An exit for an exception or an NMI (basic reason 0), by its interruption information
 /// (§30.2.2): an NMI if NMI exiting is on, and a hardware or software exception if the
-/// exception bitmap has its vector.
+/// exception bitmap has its vector. The exit leaves out what delivering the exception records
+/// (§30.2.1, Table 30-1), which its qualification holds instead: a hardware #DB carries the debug
+/// conditions, which DR6 lacks, and a #PF the faulting address, which CR2 lacks. A software
+/// exception, INT1 (type 5) or INT3 and INTO (type 6), exits on the instruction itself, with
+/// neither an error code nor a payload.
 fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
     let vector = info & 0xff;
     let kind = (info >> 8) & 7;
+    let error_code = if info & 0x800 != 0 {
+        Some(raw.interruption_error_code)
+    } else {
+        None
+    };
     if info & 0x8000_0000 == 0 {
         unsupported
     } else if kind == 2 {
@@ -155,14 +186,30 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
         } else {
             unsupported
         }
-    } else if (kind == 3 || kind == 5 || kind == 6) && vector < 32
-        && block.vmcs.unchecked.exception_bitmap & (1u32 << (vector as u8)) != 0 {
-        let error_code = if info & 0x800 != 0 {
-            Some(raw.interruption_error_code)
+    } else if vector >= 32 || block.vmcs.unchecked.exception_bitmap & (1u32 << (vector as u8))
+        == 0 {
+        unsupported
+    } else if kind == 3 {
+        let q = raw.qualification;
+        let payload = if vector == 1 {
+            q & DEBUG_CONDITIONS
+        } else if vector == 14 {
+            q
         } else {
-            None
+            0
         };
-        Exit::Exception { vector: vector as u8, error_code }
+        proof {
+            let ghost conditions = DEBUG_CONDITIONS;
+            assert((q & conditions) & !conditions == 0) by (bit_vector);
+        }
+        Exit::Exception { vector: vector as u8, error_code, payload, software: false }
+    } else if (kind == 5 || kind == 6) && (vector == 1 || vector == 3 || vector == 4) && info
+        & 0x800 == 0 {
+        proof {
+            let ghost conditions = DEBUG_CONDITIONS;
+            assert(0u64 & !conditions == 0) by (bit_vector);
+        }
+        Exit::Exception { vector: vector as u8, error_code: None, payload: 0, software: true }
     } else {
         unsupported
     }
@@ -174,6 +221,7 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -201,6 +249,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -238,6 +287,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {

@@ -63,11 +63,12 @@ fn intercepts_turn_their_controls_on_and_off() {
         monitor: true,
         pause: false,
         wbinvd: true,
+        rdpmc: true,
         exceptions: 0,
     };
     // Nested VMX's forced primary controls, with interrupt-window exiting on.
     let (pin, proc1, proc2) = intercept_controls(0x17, 0x2400_65f6, 0xa2, x);
     assert_eq!((pin, proc2), (0x3e, 0xe2));
-    assert_eq!(proc1, 0x2400_61f6);
-    assert_eq!(window_controls(proc1, false, true), 0x2440_61f2);
+    assert_eq!(proc1, 0x2400_69f6);
+    assert_eq!(window_controls(proc1, false, true), 0x2440_69f2);
 }

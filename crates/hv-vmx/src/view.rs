@@ -252,8 +252,13 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     } else {
         0
     };
+    let r: u32 = if x.rdpmc {
+        0x800
+    } else {
+        0
+    };
     let pin_new = (pin & !0x29) | e | n;
-    let proc1_new = (proc1 & !0x6000_0480) | h | m | mo | p;
+    let proc1_new = (proc1 & !0x6000_0c80) | h | m | r | mo | p;
     let proc2_new = (proc2 & !0x40) | w;
     assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0)) by (bit_vector)
         requires
@@ -264,14 +269,16 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     assert({
         &&& (proc1_new & 0x80 != 0) == (h != 0)
         &&& (proc1_new & 0x400 != 0) == (m != 0)
+        &&& (proc1_new & 0x800 != 0) == (r != 0)
         &&& (proc1_new & 0x2000_0000 != 0) == (mo != 0)
         &&& (proc1_new & 0x4000_0000 != 0) == (p != 0)
         &&& proc1_new & 4 == proc1 & 4 && proc1_new & 0x40_0000 == proc1 & 0x40_0000
     }) by (bit_vector)
         requires
-            proc1_new == (proc1 & !0x6000_0480) | h | m | mo | p,
+            proc1_new == (proc1 & !0x6000_0c80) | h | m | r | mo | p,
             h == 0 || h == 0x80,
             m == 0 || m == 0x400,
+            r == 0 || r == 0x800,
             mo == 0 || mo == 0x2000_0000,
             p == 0 || p == 0x4000_0000,
     ;
@@ -304,7 +311,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
     let r = (proc1 & !0x40_0004) | i | n;
     assert({
         &&& (r & 4 != 0) == (i != 0) && (r & 0x40_0000 != 0) == (n != 0)
-        &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400
+        &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400 && r & 0x800 == proc1 & 0x800
         &&& r & 0x2000_0000 == proc1 & 0x2000_0000 && r & 0x4000_0000 == proc1 & 0x4000_0000
     }) by (bit_vector)
         requires
