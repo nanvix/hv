@@ -182,13 +182,14 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
-/// returns the CPU to the root, and says why. It enters the VP at most `HANDLED_LIMIT` times, each
-/// time after the block passes the entry checks (T8).
+/// returns the CPU to the root, and says why, and how many exits hv handled itself meanwhile. It
+/// enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the entry checks
+/// (T8).
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
     host: &mut H,
-) -> (stop: Stop)
+) -> (r: (Stop, u32))
     requires
         old(rec).wf(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -225,10 +226,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
-            return Stop::Interrupted;
+            return (Stop::Interrupted, handled);
         }
         if !rec.block.activity().enterable(cpu.capabilities()) {
-            return Stop::Idle;
+            return (Stop::Idle, handled);
         }
         let events = host.events();
         let windows = host.windows();
@@ -254,12 +255,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 Some(e) => Some(e),
                 None => held,
             };
-            return Stop::Invalid;
+            return (Stop::Invalid, handled);
         }
         let info = cpu.enter(&mut rec.block);
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-            return Stop::Interrupted;
+            return (Stop::Interrupted, handled);
         }
         let vmm_window = match info.exit {
             Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,
@@ -280,14 +281,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         reassert::<P::Block, H>(host, after);
                         reassert::<P::Block, H>(host, held);
                         if to_root {
-                            return Stop::Interrupted;
+                            return (Stop::Interrupted, handled);
                         }
                     },
                     Reflection::Shutdown => {
                         reassert::<P::Block, H>(host, held);
                         rec.redo = None;
                         rec.block.set_activity(Activity::Shutdown);
-                        return Stop::Shutdown;
+                        return (Stop::Shutdown, handled);
                     },
                 }
             } else {
@@ -300,7 +301,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                     Handled::Vmm => {
                         rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-                        return Stop::Exit(info);
+                        return (Stop::Exit(info), handled);
                     },
                 }
             }
@@ -309,41 +310,41 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             match disposition {
                 Disposition::ToRoot => match info.exit {
                     Exit::ExternalInterrupt => {
-                        return Stop::Interrupted;
+                        return (Stop::Interrupted, handled);
                     },
                     Exit::Nmi => {
                         host.nmi();
-                        return Stop::Interrupted;
+                        return (Stop::Interrupted, handled);
                     },
                     Exit::NestedFault { gpa, access } => {
                         if !host.spurious(gpa, access) {
-                            return Stop::Exit(info);
+                            return (Stop::Exit(info), handled);
                         }
                     },
                     Exit::Hlt => {
                         complete(&mut rec.block, info.insn_len);
-                        return Stop::Exit(info);
+                        return (Stop::Exit(info), handled);
                     },
                     Exit::TripleFault | Exit::Unsupported { .. } => {
                         rec.block.set_activity(Activity::Shutdown);
-                        return Stop::Shutdown;
+                        return (Stop::Shutdown, handled);
                     },
                     _ => {
-                        return Stop::Exit(info);
+                        return (Stop::Exit(info), handled);
                     },
                 },
                 Disposition::Reset => {
-                    return Stop::Reset;
+                    return (Stop::Reset, handled);
                 },
                 Disposition::Deliver | Disposition::Drop => {},
                 _ => {
-                    return Stop::Exit(info);
+                    return (Stop::Exit(info), handled);
                 },
             }
         }
         handled += 1;
         if handled == HANDLED_LIMIT {
-            return Stop::Interrupted;
+            return (Stop::Interrupted, handled);
         }
     }
 }

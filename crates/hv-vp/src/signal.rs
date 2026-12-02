@@ -4,7 +4,9 @@
 //! INIT and SIPI at the root's vCPUs, which are hv-level signals on every platform. hv's ICR
 //! emulation latches them for the target CPU, and that CPU applies them to its root vCPU's
 //! control block at its next safe point: after an NMI exit, before each entry of the root vCPU,
-//! and while it parks.
+//! and while it parks. `window` proves that the CPU never runs its root vCPU while it holds a
+//! signal whose kick it acked, with a gate that each sender sets and a restartable entry window
+//! that checks it.
 //!
 //! INIT resets an application processor's vCPU to the architectural INIT state, in which it
 //! waits for a SIPI: its CPU parks in hv and never enters it, so hv relies on no wait-for-SIPI
@@ -34,6 +36,8 @@ pub mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_keep_ghost)]
+pub mod window;
 
 pub mod latch;
 

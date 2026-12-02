@@ -4,7 +4,7 @@
 use hv_abi_verus::hypercall::status as code;
 use hv_abi_verus::memory::{Access, access};
 use hv_hypercall::handler::spec::{perms, rep_fails, simple_fails};
-use hv_spec::abi::explain::frame_unusable;
+use hv_spec::abi::explain::{frame_unusable, in_use};
 use hv_spec::hypercall::memory::{in_page, max_gfn};
 use hv_spec::hypercall::partition::{default_props, property_valid};
 use hv_spec::hypercall::rep::{rep_needs_memory, rep_valid};
@@ -14,8 +14,8 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::spec::{refused, rep_refused, status};
-use crate::partition::Error;
 use crate::partition::spec::{abi_properties, map_refused, root_ram};
+use crate::partition::{Error, Reason};
 use crate::ports::MAX_GFN;
 
 verus! {
@@ -88,6 +88,16 @@ pub(super) proof fn lemma_fails(s: State, call: Call, e: Error)
         simple_fails(s, call, status(e)),
 {
     reveal(explains);
+    if let (Call::CreateVp { vp: v, run_page }, Error::Invalid(reason)) = (call, e) {
+        if reason == Reason::InUse && !(s.is_child(v.partition) && s.has_vp(v)) {
+            let f = choose|f: Frame| #[trigger] run_page.contains(f) && in_use(s, f);
+            assert(frame_unusable(s, f, code::OBJECT_IN_USE.0 as nat));
+        }
+        if reason == Reason::Access {
+            let f = choose|f: Frame| #[trigger] run_page.contains(f) && !root_ram(s, f);
+            assert(frame_unusable(s, f, code::ACCESS_DENIED.0 as nat));
+        }
+    }
 }
 
 /// A rep that the table refuses fails as hv-spec says, with the status of its failure.

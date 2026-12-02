@@ -64,12 +64,20 @@ pub fn host_segments_ok(caps: &Caps, c: &VmcsControls, h: &VmcsHost) -> (r: bool
 }
 
 /// `hv_hwspec::vmx::host::host_state_ok`: the checks on the host-state area, for a VM entry
-/// from IA-32e mode (`host_address_space_ok`).
+/// from IA-32e mode (`host_address_space_ok`), whose host RIP must be canonical for the paging
+/// mode of the host CR4 field (`host_rip_canonical`).
 pub fn host_state_ok(caps: &Caps, c: &VmcsControls, h: &VmcsHost) -> (r: bool)
     ensures
         r == hv_hwspec::vmx::host::host_state_ok(caps@, *c, *h),
 {
-    let address_space_ok = bit(c.exit as u64, 9) && bit(h.cr4, 5) && canonical(caps, h.rip);
+    let width: u64 = if bit(h.cr4, 12) {
+        57
+    } else {
+        48
+    };
+    let high = h.rip >> (width - 1);
+    let rip_ok = high == 0 || high == u64::MAX >> (width - 1);
+    let address_space_ok = bit(c.exit as u64, 9) && bit(h.cr4, 5) && rip_ok;
     host_control_registers_ok(caps, c, h) && host_segments_ok(caps, c, h) && address_space_ok
 }
 

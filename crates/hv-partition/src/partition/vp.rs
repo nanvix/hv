@@ -75,7 +75,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             Reason::State => pre@.is_child(p as nat)
                                 && pre@.partitions[p as nat].phase is Finalized,
                             Reason::VpIndex => index >= MAX_VPS,
-                            Reason::InUse => pre@.has_vp(v) || exists|f: Frame| #[trigger]
+                            Reason::InUse => (pre@.is_child(p as nat) && pre@.has_vp(v)) || exists|
+                                f: Frame,
+                            | #[trigger]
                                 pages.contains(f) && in_use(pre@, f),
                             Reason::Access => exists|f: Frame| #[trigger]
                                 pages.contains(f) && !root_ram(pre@, f),
