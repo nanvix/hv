@@ -46,9 +46,11 @@ pub enum Exit {
     /// that nested VMX forces (hv resumes the root halted, and hides MONITOR and MWAIT), plus PAUSE
     /// and WBINVD where enabled.
     RootIntercept,
-    /// Any other exit that hv handles itself, at the root or a child: MONITOR, MWAIT, and GETSEC,
-    /// which CPUID hides, so they get #UD; INVD; PAUSE; and the exceptions that hv intercepts and
-    /// reflects (#AC and #DB, against the benign-exception denial of service, and #MC).
+    /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
+    /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
+    /// WBINVD, and PAUSE (the root's are `RootIntercept`). At the root or a child: the exceptions
+    /// that hv intercepts and reflects (#AC and #DB, against the benign-exception denial of
+    /// service, and #MC).
     Local,
     /// INIT, at a root VP other than root VP 0, which runs on the bootstrap processor (§4.2). INIT
     /// and SIPI are hv-level signals on every platform: hv delivers them when it emulates the
