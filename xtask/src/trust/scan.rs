@@ -1,6 +1,7 @@
 //! Finds trust annotations in Rust source: Verus's `external_*` attributes, axioms,
 //! `assume_specification`, and calls to `assume` and `admit`.
 
+use std::mem;
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow};
@@ -109,14 +110,29 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
 }
 
 /// A finding's item: `name` in the scope `path`, or, in a macro's body, the macro itself
-/// (`crate::module::name!`), which trusts the same way wherever it's used.
+/// (`crate::module::name!`), which trusts the same way wherever it's used. A trait impl's scope,
+/// `<Type as Trait>`, qualifies the path before it: `<crate::module::Type as Trait>::method`.
 fn item(path: &[String], name: Option<String>) -> String {
-    match path.iter().position(|scope| scope.ends_with('!')) {
-        Some(macro_scope) => path[..=macro_scope].join("::"),
-        None => (path.iter().cloned().chain(name))
-            .collect::<Vec<_>>()
-            .join("::"),
+    let (path, name) = match path.iter().position(|scope| scope.ends_with('!')) {
+        Some(macro_scope) => (&path[..=macro_scope], None),
+        None => (path, name),
+    };
+    let mut item = String::new();
+    for scope in path.iter().chain(&name) {
+        let qualified = (scope.strip_prefix('<'))
+            .and_then(|scope| scope.strip_suffix('>'))
+            .and_then(|scope| scope.split_once(" as "));
+        match qualified {
+            Some((ty, tr)) if !item.is_empty() => item = format!("<{item}::{ty} as {tr}>"),
+            _ => {
+                if !item.is_empty() {
+                    item.push_str("::");
+                }
+                item.push_str(scope);
+            }
+        }
     }
+    item
 }
 
 /// The name of the item that `tokens` start, past its other attributes and its qualifiers: a
@@ -226,24 +242,42 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
         })
 }
 
-/// The type that an `impl` block implements, from the tokens after `impl`.
+/// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait
+/// impl, `<Type as Trait>`, so that a trait's method and an inherent one of the same name differ.
+/// Both keep their paths as written, without generic arguments: `<Dev as device::Reset>`.
 fn impl_type(tokens: &[TokenTree]) -> Option<String> {
     let mut angles = 0;
-    let mut name = None;
+    // The path being read, and whether `::` follows its last segment.
+    let (mut path, mut continued) = (Vec::new(), false);
+    let mut implemented = None;
+    let mut previous_colon = false;
     for token in tokens {
+        let colon = matches!(token, TokenTree::Punct(punct) if punct.as_char() == ':');
         match token {
             TokenTree::Punct(punct) if punct.as_char() == '<' => angles += 1,
             TokenTree::Punct(punct) if punct.as_char() == '>' => angles -= 1,
+            TokenTree::Punct(_) if colon && previous_colon && angles == 0 => continued = true,
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => break,
             TokenTree::Ident(ident) if angles == 0 => match ident.to_string().as_str() {
                 "where" => break,
-                "for" => name = None,
-                ident => name = Some(ident.to_owned()),
+                "for" => implemented = Some(mem::take(&mut path).join("::")),
+                segment => {
+                    if !continued {
+                        path.clear();
+                    }
+                    path.push(segment.to_owned());
+                    continued = false;
+                }
             },
             _ => {}
         }
+        previous_colon = colon;
     }
-    name
+    let name = (!path.is_empty()).then(|| path.join("::"));
+    match implemented.filter(|implemented| !implemented.is_empty()) {
+        Some(implemented) => name.map(|name| format!("<{name} as {implemented}>")),
+        None => name,
+    }
 }
 
 #[cfg(test)]
