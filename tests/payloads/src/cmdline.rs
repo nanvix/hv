@@ -1,0 +1,87 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The payload's command-line options:
+//!
+//! - `env=native` or `env=hv`: where the payload runs, which sets what the tests expect. The
+//!   default is `native`.
+//! - `console=ttyS<n>`, as Linux spells it (COM1 to COM4, optionally followed by `,` and the UART
+//!   settings): the console. The default is `ttyS1`, COM2.
+//! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
+//!   image, through the Linux boot protocol, as hv's root loader would (`chain`), instead of
+//!   running the cases. The payload that boots ignores `chain`.
+//! - `nested`: with `env=hv`, hv runs under another hypervisor, as in QEMU, where it hides MONITOR
+//!   and MWAIT from the root. The cpuid case reads it with [`has`].
+//!
+//! The payload ignores every other word, such as the options of a Linux root's command line.
+
+use core::fmt;
+
+use crate::console;
+
+/// Where the payload runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Env {
+    /// On the machine itself, or in a plain VM such as QEMU's.
+    Native,
+    /// As hv's root partition.
+    Hv,
+}
+
+impl fmt::Display for Env {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Native => "native",
+            Self::Hv => "hv",
+        })
+    }
+}
+
+pub struct Options {
+    pub env: Env,
+    /// The console's I/O port base.
+    pub console: u16,
+    /// Whether to boot the PVH module through the Linux boot protocol.
+    pub chain: bool,
+}
+
+impl Options {
+    pub fn parse(cmdline: &[u8]) -> Result<Self, &'static str> {
+        let mut options = Self {
+            env: Env::Native,
+            console: console::DEFAULT,
+            chain: false,
+        };
+        for word in cmdline.split(u8::is_ascii_whitespace) {
+            if word == b"chain" {
+                options.chain = true;
+            } else if let Some(env) = word.strip_prefix(b"env=") {
+                options.env = match env {
+                    b"native" => Env::Native,
+                    b"hv" => Env::Hv,
+                    _ => return Err("env= takes native or hv"),
+                };
+            } else if let Some(console) = word.strip_prefix(b"console=") {
+                let device = console
+                    .split(|&byte| byte == b',')
+                    .next()
+                    .unwrap_or(console);
+                // Other consoles, such as tty0, aren't serial ports.
+                if let Some(index) = device.strip_prefix(b"ttyS") {
+                    let [digit @ b'0'..=b'3'] = index else {
+                        return Err("console= takes ttyS0 to ttyS3");
+                    };
+                    options.console = console::PORTS[usize::from(digit - b'0')];
+                }
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// Whether `cmdline` has the word `word`.
+pub fn has(cmdline: &[u8], word: &[u8]) -> bool {
+    cmdline
+        .split(u8::is_ascii_whitespace)
+        .any(|each| each == word)
+}

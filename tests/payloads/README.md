@@ -1,0 +1,63 @@
+# Test payloads
+
+Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
+sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
+hv's root, where the `vmx-root-payloads` scenario runs it on every CPU.
+
+The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
+the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
+build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, and hv's root loader
+boots its flat image, a bzImage, through the Linux boot protocol.
+
+The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
+trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
+`sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
+another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
+
+## Command line
+
+| Word | Meaning |
+|---|---|
+| `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
+| `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
+| `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
+| `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+
+The payload ignores every other word.
+
+## Output
+
+Each check prints one line on the console: `PASS: <case>: <check>`, `FAIL: <case>: <check>`, or
+`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. An AP's
+checks name it after the outcome, by x2APIC ID: `PASS: cpu <n>: <case>: <check>`. Then come
+`SUMMARY: <n> passed, <n> failed, <n> skipped`, over every CPU, and `payloads: passed` or
+`payloads: failed`.
+
+The run ends through QEMU's isa-debug-exit device: 0x20 when every check passed, 0x21 otherwise
+(QEMU then exits with 65 or 67). The codes differ from hv's own, 0x10 and 0x11.
+
+## Running it natively
+
+`cargo xtask qemu payloads-native [--accel tcg]` runs it with 4 CPUs and checks the outcome. By
+hand:
+
+```powershell
+cargo xtask build
+qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -smp 4 -m 512M `
+  -kernel target\x86_64-unknown-none\debug\payloads -append "env=native" `
+  -serial file:com1.log -serial file:com2.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 `
+  -display none -monitor none -no-reboot -nic none
+```
+
+`-accel tcg -cpu max` works too.
+
+`cargo xtask qemu payloads-linux` boots the payload natively through the Linux boot protocol
+instead: QEMU passes the payload's flat image as the initrd too, and `chain` has the PVH-booted
+payload boot it.
+
+## Adding a case
+
+A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in
+`cases::EVERY_CPU`, which every CPU runs, or in `cases::BSP`. It reports each check with
+`Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and asks `Harness::env` for
+the expectations that depend on where it runs, and `Harness::bsp` for those that depend on the CPU.
