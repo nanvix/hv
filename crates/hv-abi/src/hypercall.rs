@@ -18,16 +18,18 @@
 //! registers.
 //!
 //! # Rep calls
-//! A rep call's input page holds a fixed header and then one element per rep, and its output
-//! page, if the call has one, one element per rep. hv processes the reps from the rep start index
-//! up to the rep count, in order, and counts the reps completed from rep 0:
+//! A rep call's input page holds a fixed header, followed by one element per rep if the call's
+//! reps take one, and its output page, if the call has one, one element per rep. hv processes the
+//! reps from the rep start index up to the rep count, in order, and counts the reps completed from
+//! rep 0:
 //! - When all reps succeed, the call returns [`Status::SUCCESS`] with the rep count as the reps
 //!   completed.
 //! - When a rep fails, the call returns its status, with the index of the failing rep as the reps
 //!   completed. The reps before it keep their effect, and the failing rep has none.
-//! - To bound the time a call holds the CPU, hv may stop before the last rep. It then sets the rep
-//!   start index in `RCX` to the first rep it didn't process, and returns without advancing `RIP`,
-//!   so the root takes any pending interrupt and executes the same `VMCALL` again.
+//! - To bound the time a call holds the CPU, hv may stop before the last rep, once it has
+//!   completed at least one. It then sets the rep start index in `RCX` to the first rep it didn't
+//!   process, and returns without advancing `RIP`, so the root takes any pending interrupt and
+//!   executes the same `VMCALL` again.
 //!
 //! A simple call returns its status with zero reps completed. A malformed control word fails with
 //! [`Status::INVALID_HYPERCALL_INPUT`]: a reserved bit set, a fast flag that doesn't match the
