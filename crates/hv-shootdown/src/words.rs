@@ -12,7 +12,7 @@
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(test)]
 mod tests;
 

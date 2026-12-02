@@ -5,6 +5,9 @@
 
 use vstd::prelude::*;
 
+use super::word_of;
+use crate::protocol::Word;
+
 verus! {
 
 /// A CPU word built from identifier field `id` and generation `g` shows both.
@@ -47,6 +50,14 @@ pub proof fn lemma_low(w: u64)
     ensures
         w & 0xffff_ffff_ffff <= 0xffff_ffff_ffff,
 {
+}
+
+/// The zero word, which every CPU shows until it first dispatches, shows no partition.
+pub proof fn lemma_zero()
+    ensures
+        word_of(0) == (Word { partition: None, flushed: 0 }),
+{
+    assert(0u64 >> 48 == 0 && 0u64 & 0xffff_ffff_ffff == 0) by (bit_vector);
 }
 
 } // verus!
