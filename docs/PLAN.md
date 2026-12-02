@@ -470,7 +470,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - Device threads assert interrupts into the user-mode APIC and then kick the target VP.
   - HLT exits go to the VMM, which waits on its APIC timers and events.
   - Guest-memory access uses OpenVMM's `GuestMemory` over the pinned mappings, and the VMM walks guest page
-    tables for emulation in user mode, as `virt_kvm` and `virt_mshv` do.
+    tables for emulation in user mode, as `virt_mshv` and `virt_whp` do. (KVM emulates MMIO in the kernel, so
+    `virt_kvm` gets decoded MMIO exits and doesn't walk.)
   - *2026-12-01:* `openvmm-backend-spike` pinned these contracts down for ABI v0 (`docs/openvmm-integration.md`,
     §4.8).
 - **Child interrupts, stage B:** a **verified vLAPIC inside hv** (`vlapic-hv`):
@@ -499,9 +500,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     and the rep start index in bits 48–59.
   - `RDX` and `R8` hold the input and output page GPAs, or carry fast-call register data.
   - `RAX` returns the status plus the number of reps completed.
-  - Rep calls are time-bounded: hv returns to the root without advancing RIP, with the start index updated, so
-    the same VMCALL resumes the call; hv copies and checks the input again each time. The bound itself is open
-    (§11.3).
+  - Rep calls are time-bounded: when the time is up, hv returns to the root without advancing RIP, with the start
+    index updated, so the same VMCALL resumes the call; hv copies and checks the input again each time. When the
+    call completes, hv advances RIP past the VMCALL. The bound itself is open (§11.3).
   - Only `hvdrv`, in the root kernel, calls hv: a VMCALL from root user mode (CPL 3) gets #UD.
 - **Layouts:** the exit messages in the run page and the register names use the TLFS layouts, so `virt_hv` reuses
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
@@ -515,8 +516,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
-  - Unmapping whole earlier mappings never fails, so hv needs no memory to unmap: it may use a large page only
-    within one map call.
+  - Unmapping never fails, even over pages that were never mapped, so hv needs no memory to unmap: it may use a
+    large page only within one map call.
   - Only `hvdrv` reads the run page's `immediate_exit`, and it returns `-EINTR`; hv needs no kick call.
   - Stage A forwards APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT.
   - OpenVMM's user-mode APIC has no TSC-deadline mode, so `virt_hv` hides it in CPUID.
