@@ -18,6 +18,7 @@ pub const PROTOCOL: u32 = 2;
 
 /// The zero page's size, and its fields that the payload reads, by offset.
 const ZERO_PAGE_SIZE: u64 = 4096;
+const ACPI_RSDP_ADDR: usize = 0x070;
 const EXT_CMD_LINE_PTR: usize = 0x0c8;
 const E820_ENTRIES: usize = 0x1e8;
 const HEADER: usize = 0x202;
@@ -77,6 +78,7 @@ pub unsafe fn info(zero_page: usize) -> Result<Info, &'static str> {
         // SAFETY: the loader passed a command line in mapped memory, or none.
         cmdline: unsafe { super::c_string(cmdline as usize) }?,
         memory,
+        rsdp: read(ACPI_RSDP_ADDR, 8),
     })
 }
 

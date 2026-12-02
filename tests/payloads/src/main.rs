@@ -12,6 +12,7 @@
 #![no_std]
 #![no_main]
 
+mod acpi;
 mod boot;
 mod cases;
 mod cmdline;
