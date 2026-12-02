@@ -1,19 +1,27 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's log. Each record is one line on every console: `hv: <message>`, with the level after the
-//! prefix unless it's `info`. Records more verbose than the BootInfo's log level are dropped.
+//! hv's log. Each record is one line on every console and in the log ring: `hv: <message>`, with
+//! the level after the prefix unless it's `info`. Records more verbose than the BootInfo's log
+//! level are dropped.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 use hv_abi::boot::{Console, LogLevel};
+use hv_console::ring::LogRing;
 use hv_console::serial;
 
 /// The serial console's I/O port, or 0 for none.
 static SERIAL_PORT: AtomicU16 = AtomicU16::new(0);
 /// The most verbose level that the log keeps.
 static LEVEL: AtomicU32 = AtomicU32::new(LogLevel::INFO.0);
+
+/// The log ring, which only the record that holds `RING_BUSY` touches. Until `smp-bringup` brings
+/// locks, only the bootstrap processor logs, and a record that interrupts another one (from an
+/// exception or a panic) skips the ring rather than wait.
+static mut RING: LogRing = LogRing::empty();
+static RING_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Starts the consoles that `console` configures.
 pub fn init(console: &Console) {
@@ -31,11 +39,19 @@ pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
     if level.0 > LEVEL.load(Ordering::Relaxed) {
         return;
     }
+    // The record holds the ring until its line ends, so that a record that interrupts it can't
+    // land in the middle of its line there.
+    let mut consoles = Consoles {
+        ring: !RING_BUSY.swap(true, Ordering::Acquire),
+    };
     // The consoles never fail, so neither does the record.
     let _ = match level {
-        LogLevel::INFO => writeln!(Consoles, "hv: {args}"),
-        _ => writeln!(Consoles, "hv: {}: {args}", name(level)),
+        LogLevel::INFO => writeln!(consoles, "hv: {args}"),
+        _ => writeln!(consoles, "hv: {}: {args}", name(level)),
     };
+    if consoles.ring {
+        RING_BUSY.store(false, Ordering::Release);
+    }
 }
 
 fn name(level: LogLevel) -> &'static str {
@@ -47,8 +63,10 @@ fn name(level: LogLevel) -> &'static str {
     }
 }
 
-/// All the consoles, as one writer.
-struct Consoles;
+/// All the consoles, as one writer of a record; the ring only if the record holds `RING_BUSY`.
+struct Consoles {
+    ring: bool,
+}
 
 impl Write for Consoles {
     fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -56,6 +74,12 @@ impl Write for Consoles {
         if port != 0 {
             // SAFETY: `init` set up the UART at `port`.
             unsafe { serial::write(port, text.as_bytes()) };
+        }
+        if self.ring {
+            let ring = &raw mut RING;
+            // SAFETY: the record holds `RING_BUSY`, which makes this the only reference to the
+            // ring.
+            unsafe { (*ring).write(text.as_bytes()) };
         }
         Ok(())
     }
