@@ -7,7 +7,8 @@
 //! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
-//! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format.
+//! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format. A
+//! register that a VP's map doesn't hold has its reset value (`reg_value`, `reset_value`).
 use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
@@ -41,6 +42,66 @@ pub spec const U64_RANGE: nat = 0x1_0000_0000_0000_0000;
 /// The value of the field of `word` that starts at bit `shift` and holds values below `range`.
 pub open spec fn field(word: nat, shift: nat, range: nat) -> nat {
     (word / pow2(shift)) % range
+}
+
+/// A segment register's value, in hv-abi's `SegmentRegister` format: the base in bits 63:0, the
+/// limit in bits 95:64, the selector in bits 111:96, and the attributes in bits 127:112.
+pub open spec fn segment(base: nat, limit: nat, selector: nat, attributes: nat) -> int {
+    (base + limit * 0x1_0000_0000_0000_0000 + selector * 0x1_0000_0000_0000_0000_0000_0000
+        + attributes * 0x1_0000_0000_0000_0000_0000_0000_0000) as int
+}
+
+/// A table register's value (GDTR, IDTR), in hv-abi's `TableRegister` format: the limit in bits
+/// 63:48, and the base in bits 127:64.
+pub open spec fn table(base: nat, limit: nat) -> int {
+    (limit * 0x1_0000_0000_0000 + base * 0x1_0000_0000_0000_0000) as int
+}
+
+/// Register `id`'s value in a VP's reset state, which `CreateVp` gives a new VP: the architectural
+/// state after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft hypervisor
+/// create VPs. The VP starts in real mode at the reset vector, with CS's base FFFF_0000h and IP
+/// FFF0h. RDX holds the processor signature, CPUID.01H:EAX, which a new VP's empty CPUID table
+/// gives as 0, and every register not listed here is 0.
+pub open spec fn reset_value(id: RegId) -> int {
+    if id == reg(register_name::RIP) {
+        0xFFF0
+    } else if id == reg(register_name::RFLAGS) {
+        2
+    } else if id == reg(register_name::CR0) {
+        0x6000_0010
+    } else if id == reg(register_name::XFEM) {
+        1
+    } else if id == reg(register_name::DR6) {
+        0xFFFF_0FF0
+    } else if id == reg(register_name::DR7) {
+        0x400
+    } else if id == reg(register_name::PAT) {
+        0x0007_0406_0007_0406
+    } else if id == reg(register_name::CS) {
+        segment(0xFFFF_0000, 0xFFFF, 0xF000, 0x9B)
+    } else if id == reg(register_name::ES) || id == reg(register_name::SS) || id == reg(
+        register_name::DS,
+    ) || id == reg(register_name::FS) || id == reg(register_name::GS) {
+        segment(0, 0xFFFF, 0, 0x93)
+    } else if id == reg(register_name::LDTR) {
+        segment(0, 0xFFFF, 0, 0x82)
+    } else if id == reg(register_name::TR) {
+        segment(0, 0xFFFF, 0, 0x8B)
+    } else if id == reg(register_name::GDTR) || id == reg(register_name::IDTR) {
+        table(0, 0xFFFF)
+    } else {
+        0
+    }
+}
+
+/// Register `id`'s value in `regs`, the registers that the model keeps for a VP: one that `regs`
+/// doesn't hold has its reset value, as `state::Vp` says.
+pub open spec fn reg_value(regs: Regs, id: RegId) -> int {
+    if regs.contains_key(id) {
+        regs[id]
+    } else {
+        reset_value(id)
+    }
 }
 
 /// The call code of control word `rcx`.
@@ -230,3 +291,14 @@ pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat
 }
 
 } // verus!
+
+const _: () = {
+    use core::mem::offset_of;
+    use hv_abi_verus::register::{SegmentRegister, TableRegister};
+
+    // `segment`'s and `table`'s bit positions.
+    assert!(offset_of!(SegmentRegister, base) == 0 && offset_of!(SegmentRegister, limit) == 8);
+    assert!(offset_of!(SegmentRegister, selector) == 12);
+    assert!(offset_of!(SegmentRegister, attributes) == 14);
+    assert!(offset_of!(TableRegister, limit) == 6 && offset_of!(TableRegister, base) == 8);
+};
