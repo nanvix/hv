@@ -10,8 +10,9 @@
 //! two kinds of call agree on them, and everything else of the area as one model-only register,
 //! `XSAVE_REST`: an integer whose little-endian bytes are the area's, with the XMM registers'
 //! bytes, XSTATE_BV's SSE bit, and XCOMP_BV, which E(v) fixes, zeroed. The area's layout is the
-//! CPU's: the sizes and alignments of the components come from the CPU's CPUID leaf 0Dh, which a
-//! child's CPUID table must report unchanged.
+//! CPU's (`layout`): the sizes and alignments of the components come from the CPU's CPUID leaf
+//! 0Dh, which a child's CPUID table must report unchanged. The same layout gives the area sizes
+//! that CPUID reports for the VP's XCR0 and IA32_XSS (`super::cpuid`).
 use vstd::prelude::*;
 
 use super::decode::vp::xmm;
@@ -30,6 +31,19 @@ pub spec const CHILD_XSTATE: u64 = 0x2e7;
 
 /// The highest component of `CHILD_XSTATE`.
 pub spec const LAST_COMPONENT: nat = 9;
+
+/// The highest component that XCR0 or IA32_XSS can enable: bit 63 of each is reserved.
+pub spec const MAX_COMPONENT: nat = 62;
+
+/// CPUID.(0Dh, `c`) for XSAVE component `c`, from 2 to `MAX_COMPONENT`, on the platform's CPUs:
+/// EAX is the component's size, EBX its offset in the standard format, and ECX[1] whether the
+/// compacted format aligns it to 64 bytes. That's the layout that XSAVE and XSAVES write. It's
+/// the same on every CPU, which Linux requires too, so the model assumes it and it names no CPU.
+/// hypercall-core and root-vmx define it, against hv-hwspec.
+#[verifier::opaque]
+pub open spec fn layout(c: nat) -> (nat, nat, nat, nat) {
+    arbitrary::<spec_fn(nat) -> (nat, nat, nat, nat)>()(c)
+}
 
 /// The model-only register that holds a VP's XSAVE state but its XMM registers. It's 2^32, above
 /// every TLFS register name, a 32-bit number, so GET_VP_REGISTERS and SET_VP_REGISTERS, whose
@@ -78,15 +92,15 @@ pub open spec fn align64(n: nat) -> nat {
 }
 
 /// The end of a compacted area with components `e` whose components below `c` end at `end`:
-/// each component from `c` to `LAST_COMPONENT` in `e`, in order, takes the CPU's size for it,
-/// CPUID.(0Dh, c):EAX, from an offset aligned to 64 bytes if CPUID.(0Dh, c):ECX[1].
+/// each component from `c` to `MAX_COMPONENT` in `e`, in order, takes its size, from an offset
+/// aligned to 64 bytes if its layout says so.
 pub open spec fn area_end(e: u64, c: nat, end: nat) -> nat
-    decreases LAST_COMPONENT + 1 - c,
+    decreases MAX_COMPONENT + 1 - c,
 {
-    if c > LAST_COMPONENT {
+    if c > MAX_COMPONENT {
         end
     } else if has(e, c) {
-        let (size, _, flags, _) = super::cpu_support((0xd, c));
+        let (size, _, flags, _) = layout(c);
         let start = if flags as u64 & 2 != 0 {
             align64(end)
         } else {
@@ -98,9 +112,39 @@ pub open spec fn area_end(e: u64, c: nat, end: nat) -> nat
     }
 }
 
-/// The size of a compacted area with components `e`.
+/// The size of a compacted area with components `e`: CPUID.(0Dh, 1):EBX while XCR0 | IA32_XSS
+/// is `e`.
 pub open spec fn area_size(e: u64) -> nat {
     area_end(e, 2, HEADER_END)
+}
+
+/// The end of a standard-format area with components `e` whose components below `c` end by
+/// `end`: each component from `c` to `MAX_COMPONENT` in `e` ends at its offset plus its size.
+pub open spec fn standard_end(e: u64, c: nat, end: nat) -> nat
+    decreases MAX_COMPONENT + 1 - c,
+{
+    if c > MAX_COMPONENT {
+        end
+    } else if has(e, c) {
+        let (size, offset, _, _) = layout(c);
+        standard_end(
+            e,
+            c + 1,
+            if offset + size > end {
+                offset + size
+            } else {
+                end
+            },
+        )
+    } else {
+        standard_end(e, c + 1, end)
+    }
+}
+
+/// The size of a standard-format area with components `e`, as XSAVE writes it: CPUID.(0Dh, 0):EBX
+/// while XCR0 is `e`.
+pub open spec fn standard_size(e: u64) -> nat {
+    standard_end(e, 2, HEADER_END)
 }
 
 /// XCOMP_BV of a compacted area with components `e`: the components, and bit 63.
@@ -202,9 +246,9 @@ pub spec const XFD: u64 = 0x10;
 /// CPU's and its components a child's: subleaf 0 enables only components that a child may enable
 /// and the CPU supports, and none in XCR0's upper half; subleaf 1 reports only the CPU's XSAVE
 /// instructions but XFD, and no supervisor component, since IA32_XSS is 0; the subleaf of a
-/// component that a child may enable, its size and alignment, is the CPU's; and every other
-/// subleaf is zeros, as `cpu_support` reports it, since a child can't enable that component. An
-/// entry for every subleaf is refused.
+/// component that a child may enable is the CPU's `layout`, the one that XSAVE writes; and every
+/// other subleaf is zeros, as `cpu_support` reports it, since a child can't enable that component.
+/// An entry for every subleaf is refused.
 pub open spec fn leaf_0d_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     match key.subleaf {
         Some(subleaf) => {
@@ -217,7 +261,7 @@ pub open spec fn leaf_0d_supported(key: CpuidKey, result: (nat, nat, nat, nat)) 
                 &&& result.2 == 0
                 &&& result.3 == 0
             } else if subleaf <= LAST_COMPONENT && has(CHILD_XSTATE, subleaf) {
-                result == cpu
+                result == layout(subleaf)
             } else {
                 result == (0nat, 0nat, 0nat, 0nat)
             }

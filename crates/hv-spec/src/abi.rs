@@ -3,8 +3,9 @@
 
 //! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
 //! and result, how hv decodes a call from them and its input (`decode`), what CPL the root calls
-//! hv at, and hv's discovery leaves. hv-abi defines the encoding, and the definitions here use its
-//! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
+//! hv at, hv's discovery leaves, and the CPUID bits that follow a VP's registers (`cpuid`). hv-abi
+//! defines the encoding, and the definitions here use its values through hv-abi-verus, whose
+//! constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
 //! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format. A
@@ -23,6 +24,7 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Vp};
 
+pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
@@ -236,8 +238,9 @@ pub proof fn lemma_max_gfn()
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
 /// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros
-/// (`xsave::leaf_0d_supported`). hypercall-core defines it, against hv-hwspec.
+/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros, and those of
+/// the components that it can are the CPU's layout (`xsave::leaf_0d_supported`, `xsave::layout`).
+/// hypercall-core defines it, against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)

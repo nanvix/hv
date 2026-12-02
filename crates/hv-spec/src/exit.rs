@@ -126,8 +126,8 @@ pub open spec fn root_cpuid(cpu: CpuId, leaf: nat, subleaf: nat) -> (nat, nat, n
 }
 
 /// `base`, CPUID's results for `leaf` and `subleaf`, with the bits that reflect the VP's state
-/// `regs` as a processor reports them: OSXSAVE from CR4, the XSAVE area sizes in leaf 0Dh from
-/// XCR0 and IA32_XSS, and the like. hv-abi-v0 and root-vmx define it.
+/// `regs` as a processor reports them: OSXSAVE and OSPKE from CR4, and the XSAVE area sizes in
+/// leaf 0Dh from XCR0 and IA32_XSS, in the CPU's XSAVE layout (`abi::cpuid::dynamic`).
 #[verifier::opaque]
 pub open spec fn cpuid_dynamic(base: (nat, nat, nat, nat), regs: Regs, leaf: nat, subleaf: nat) -> (
     nat,
@@ -135,12 +135,7 @@ pub open spec fn cpuid_dynamic(base: (nat, nat, nat, nat), regs: Regs, leaf: nat
     nat,
     nat,
 ) {
-    arbitrary::<spec_fn((nat, nat, nat, nat), Regs, nat, nat) -> (nat, nat, nat, nat)>()(
-        base,
-        regs,
-        leaf,
-        subleaf,
-    )
+    crate::abi::cpuid::dynamic(base, regs, leaf, subleaf)
 }
 
 /// CPUID's results (EAX, EBX, ECX, EDX) for VP `v`. The root gets hv's discovery leaves in the
