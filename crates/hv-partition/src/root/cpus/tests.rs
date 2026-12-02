@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::RootCpus;
+use super::{BROADCAST, RootCpus};
 
 #[test]
 fn distinct_ids_with_parked_siblings_are_accepted() {
@@ -23,5 +23,5 @@ fn a_shared_id_is_refused() {
 
 #[test]
 fn the_broadcast_id_is_refused() {
-    assert!(RootCpus::new(&[Some(0), Some(0xffff_ffff)]).is_none());
+    assert!(RootCpus::new(&[Some(0), Some(BROADCAST)]).is_none());
 }
