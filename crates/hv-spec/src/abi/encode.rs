@@ -81,20 +81,20 @@ pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
 }
 
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
-/// at the start of its output page for output `out`.
+/// at the start of its output page for output `out`. Calls without an output page write none:
+/// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv.
 pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
-    match out {
-        Output::Partition { id } => le_bytes(id, 8),
-        Output::Value { value } => le_bytes(value as nat, 8),
-        Output::State { regs } => match call {
-            Call::GetVpState { vp, ids: _, dirty: _ } => if code(i.rcx) == value(GET_VP_STATE) {
-                le_bytes(xsave_size(s.vp(vp)), 8)
-            } else {
-                register_values(i.page, regs, le_u32(i.page, 12) as nat)
-            },
-            _ => Seq::empty(),
+    match (call, out) {
+        (Call::CreatePartition, Output::Partition { id }) => le_bytes(id, 8),
+        (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(value as nat, 8),
+        (Call::GetVpState { vp, .. }, Output::State { regs }) => if code(i.rcx) == value(
+            GET_VP_STATE,
+        ) {
+            le_bytes(xsave_size(s.vp(vp)), 8)
+        } else {
+            register_values(i.page, regs, le_u32(i.page, 12) as nat)
         },
-        Output::Cpuid { results } => cpuid_results(results),
+        (Call::GetSupportedCpuid { .. }, Output::Cpuid { results }) => cpuid_results(results),
         _ => Seq::empty(),
     }
 }
