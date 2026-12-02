@@ -118,19 +118,20 @@ jobs:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
           key: ${{ steps.key.outputs.key }}
 
-      # An hv-abi change runs this job for the test above. If the cache has no kernel-hv, a pull request
-      # that changes no other path that this workflow watches skips the RPMs, rather than spend an hour
-      # rebuilding kernel-hv, which hv-abi doesn't change.
+      # An hv-abi change runs this job for the test above, and a change to the root's tools for their
+      # RPM. If the cache has no kernel-hv, a pull request that changes no other path that this workflow
+      # watches skips the RPMs, rather than spend an hour rebuilding kernel-hv, which neither changes.
       - name: Decide whether to build the RPMs
         id: scope
         run: |
           rpms=true
-          # on.pull_request.paths without crates/hv-abi/**. git diff --quiet exits with 0 only when none
-          # of them changed; when it can't diff, it fails, and the RPMs get built.
+          # on.pull_request.paths without crates/hv-abi/** and the root's tools (root/hvctl,
+          # root/hv-testvmm, root/libhv, and the child-payload scenario's sources). git diff --quiet exits
+          # with 0 only when none of them changed; when it can't diff, it fails, and the RPMs get built.
           others=(docker packaging images root/hvdrv tools/versions.toml .github/workflows/linux-artifacts.yml)
           if [[ $EVENT == pull_request && $HIT != true ]] &&
             git diff --quiet HEAD^1 HEAD -- "${others[@]}"; then
-            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi here, so it skips the RPMs."
+            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi or the root's tools here, so it skips the RPMs."
             rpms=false
           fi
           echo "rpms=$rpms" >> "$GITHUB_OUTPUT"

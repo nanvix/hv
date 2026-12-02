@@ -9,7 +9,7 @@ checks run on a development machine.
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
-| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/`, `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -71,7 +71,10 @@ build when they publish updates. The images join the artifact later.
 as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
 to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pull request skips the RPMs unless it
 also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
-take an hour. Its artifact then holds only the package list.
+take an hour. Its artifact then holds only the package list. A change to the root's tools (`root/hvctl`,
+`root/hv-testvmm`, `root/libhv`, and the `child-payload` scenario's payload and driver) runs the workflow too, for
+the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `kernel-hv` either; a change to their
+packaging (`packaging/rpm/hv-tools`) always builds them.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
