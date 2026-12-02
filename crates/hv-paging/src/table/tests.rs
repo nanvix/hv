@@ -348,3 +348,34 @@ fn map_range_fails_without_a_table() {
     assert_eq!(t.lookup(0x3fe0_0000), leaf(0x3fe0_0000, 2, 0));
     assert_eq!(t.lookup(0x4000_0000), None);
 }
+
+#[test]
+fn remap_fills_the_slot_that_unmap_leaves() {
+    let (mut t, mut a) = table(4);
+    t.map(&mut a, 0x4000_0000, 2, 0xc000_0000, 3).unwrap();
+    t.split(&mut a, 0x4000_0000, 2).unwrap();
+    t.unmap(0x4012_3000, 1);
+    assert_eq!(t.lookup(0x4012_3000), None);
+    let frames = t.mem.frames.len();
+    t.remap(0x4012_3fff, 1, 0x7000, 5);
+    assert_eq!(t.lookup(0x4012_3000), leaf(0x7000, 1, 5));
+    assert_eq!(t.lookup(0x4012_4000), leaf(0xc012_4000, 1, 3));
+    assert_eq!(t.mem.frames.len(), frames);
+    t.unmap(0x4000_0000, 1);
+    t.remap(0x4000_0000, 1, 0xc000_0000, 3);
+    assert_eq!(t.lookup(0x4000_0fff), leaf(0xc000_0000, 1, 3));
+}
+
+#[test]
+fn remap_works_at_every_level_that_holds_pages() {
+    let (mut t, mut a) = table(3);
+    t.map(&mut a, 0x4000_0000, 3, 0x4000_0000, 1).unwrap();
+    t.unmap(0x4000_0000, 3);
+    t.remap(0x7fff_ffff, 3, 0x8000_0000, 2);
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x8000_0000, 3, 2));
+    t.map(&mut a, 0x20_0000, 2, 0x20_0000, 1).unwrap();
+    t.unmap(0x20_0000, 2);
+    t.remap(0x20_0000, 2, 0x60_0000, 4);
+    assert_eq!(t.lookup(0x3f_ffff), leaf(0x60_0000, 2, 4));
+    assert_eq!(t.mem.frames.len(), 3);
+}
