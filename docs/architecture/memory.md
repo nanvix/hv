@@ -176,7 +176,8 @@ sequenceDiagram
 - Removing a page from the identity EPT or the root domain may split a large page. The new table comes from hv's
   boot-time pool, never from deposits, because the root may still reach the pages it deposited until the
   invalidation. When the boot-time pool has no table left, the rep fails with an insufficient-memory status and has
-  no effect.
+  no effect. Unlike a full deposit pool, that doesn't clear when the root deletes a partition or withdraws pages,
+  because split tables stay, so hv must size its boot-time pool for the splits it allows (below).
 - hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
   stale IOTLB entry may still write it before the drain.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
@@ -190,8 +191,8 @@ sequenceDiagram
   partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory, because the tables that the deposit's split added stay, and no invalidation,
-  because it only adds translations. hv doesn't scrub a withdrawn page: in v0, it held at most a child's EPT tables,
-  which only mirror the root's own mappings.
+  because it only adds translations. hv doesn't scrub a withdrawn page that held a child's EPT tables, which only
+  mirror the root's own mappings; whether a page that held a VMCS or VP state must be cleared is still open (below).
 - Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
   metadata pages into the pool, not to the root, which withdraws them afterwards
   ([teardown](hypercall-interface.md#tearing-down-a-child)).
@@ -207,7 +208,8 @@ sequenceDiagram
 ## Open points
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
-- The pool's capacity, and how hv picks it at boot (`hv-early`, `smp-bringup`).
+- The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
+  (`hv-early`, `smp-bringup`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
