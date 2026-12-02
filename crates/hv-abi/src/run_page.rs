@@ -9,9 +9,9 @@
 //! - The [`RegisterPage`] caches the VP's registers in the TLFS layout, so the VMM completes most
 //!   exits without a call; `vp` says how hv keeps it coherent.
 //!
-//! The VMM can write the run page at any time, so hv reads each input that it uses once, when a
-//! dispatch starts, into its own memory, and checks it there; it writes its outputs when the
-//! dispatch ends.
+//! The VMM can write the run page at any time, so hv reads each input that it uses once, when the
+//! call that takes it starts, into its own memory, and checks it there; it writes its outputs when
+//! the call or the dispatch ends.
 
 use super::hypercall::PAGE_SIZE;
 use super::message::Message;
@@ -26,13 +26,15 @@ pub struct ControlPage {
     /// An event for hv to inject, or zero: a [`PendingInterruption`] with only its pending bit,
     /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
     /// (vector 2). hv takes it when the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes
-    /// the field when the dispatch ends.
+    /// the field when the dispatch ends. Any other value fails `DISPATCH_VP` with
+    /// `INVALID_PARAMETER`.
     pub injection: PendingInterruption,
     /// Nonzero makes hvdrv return `-EINTR` instead of dispatching. The VMM's kick handler sets it
     /// at any time, and hv never reads it.
     pub immediate_exit: u8,
     /// 1 asks hv to end the dispatch with an `X64_INTERRUPTION_DELIVERABLE` message once the VP
-    /// can take an external interrupt; 0 doesn't.
+    /// can take an external interrupt; 0 doesn't. Other values fail `DISPATCH_VP` with
+    /// `INVALID_PARAMETER`.
     pub interrupt_window: u8,
     /// The same as `interrupt_window`, for an NMI.
     pub nmi_window: u8,
@@ -52,8 +54,8 @@ pub struct RegisterPage {
     pub is_valid: u8,
     /// Zero.
     pub vtl: u8,
-    /// The `DIRTY_` bits of the fields that the VMM changed; hv clears them once it has applied
-    /// the fields.
+    /// The `DIRTY_` bits of the fields that the VMM changed; `vp` says which calls take the fields
+    /// and clear the bits.
     pub dirty: u32,
     /// RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, and R8 to R15: [`Self::DIRTY_GENERAL_PURPOSE`].
     pub gp: [u64; 16],
