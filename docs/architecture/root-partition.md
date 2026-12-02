@@ -114,11 +114,20 @@ sequenceDiagram
 
 ## CPUID policy
 
-- Native, minus VMX and any feature hv can't support.
+- Native, minus what hv owns or can't support for the root:
+  - VMX and SMX: hv owns VMX, and GETSEC raises #UD;
+  - the debug store (BTS and PEBS records go to a linear address that stays in effect while hv runs), SGX (the root
+    has no EPC), Processor Trace (its output addresses are physical, so EPT wouldn't confine them), PCONFIG, and
+    FRED (hv's VMX model assumes that FRED transitions are off);
+  - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
+    nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there.
+- `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
+- The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
+- The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
+  keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.
-- Under nested VMX, MONITOR and MWAIT are hidden too, because HLT, MWAIT, and MONITOR exiting are forced there.
 
 ## Intercepts
 
@@ -140,7 +149,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
 | ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
-| GETSEC | TXT/SMX state affects VMX | Handled per policy |
+| GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
@@ -168,7 +177,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
   from its FADT (`root-vmx`, `acpi-root-view`).
 - Whether the virtual MTRRs are per vCPU or partition-wide; Linux programs the same values on every CPU
   (`root-vmx`).
-- The GETSEC policy, and the `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
+- The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
 - What a root `IA32_DEBUGCTL` write outside LBR and BTF does, such as bus-lock detection, and which CPUID features
   hv hides with those bits (`root-vmx`).
 - How an unexplained NMI that arrives while a child runs reaches the root (`world-switch`).
