@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use super::{entries, module};
+use super::scan::scan;
+use super::{entries, module, repeated};
 
 const TRUSTED: &str = "\
 # Trusted base
@@ -81,4 +82,36 @@ fn files_map_to_their_module_paths() {
     assert_eq!(path("paging.rs"), "hv_hwspec::paging");
     assert_eq!(path("paging/mod.rs"), "hv_hwspec::paging");
     assert_eq!(path("paging/spec.rs"), "hv_hwspec::paging::spec");
+}
+
+#[test]
+fn finds_rows_listed_twice_and_items_that_share_a_path() {
+    let (item, location) = (
+        "hv_x::reset".to_owned(),
+        "crates/hv-x/src/lib.rs".to_owned(),
+    );
+    let markdown = "\
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+| `hv_x::reset` | `crates/hv-x/src/lib.rs` | Port I/O | Tests |
+| `hv_x::read` | `crates/hv-x/src/lib.rs` | Port I/O | Tests |
+| `hv_x::reset` | `crates/hv-x/src/lib.rs` | Port I/O, again | Tests |
+";
+    let rows = entries(markdown);
+    let duplicates = repeated(rows.iter().map(|(item, location)| (item, location)));
+    assert_eq!(duplicates, [((&item, &location), 2)]);
+
+    // Alternatives under cfg are two trusted items with one path, so one row would cover both.
+    let source = r#"
+#[cfg(feature = "fast")]
+#[verifier::external_body]
+fn reset() {}
+
+#[cfg(not(feature = "fast"))]
+#[verifier::external_body]
+fn reset() {}
+"#;
+    let findings = scan(source, &["hv_x".to_owned()]).unwrap();
+    let shared = repeated(findings.iter().map(|finding| (&finding.item, &location)));
+    assert_eq!(shared, [((&item, &location), 2)]);
 }

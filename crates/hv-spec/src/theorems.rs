@@ -1,0 +1,118 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The top-level theorems (§6.2), stated over the abstract model.
+//!
+//! T1–T5 and T10 are predicates over a state, and the invariant implies them; T4's reuse rule
+//! relates the states before and after a step.
+use vstd::prelude::*;
+
+use crate::prim::*;
+use crate::state::*;
+
+pub mod proofs;
+
+verus! {
+
+/// T1, child memory isolation: no frame is ever reachable by two different children, from a CPU
+/// or by DMA.
+pub open spec fn t1_child_memory_isolation(s: State) -> bool {
+    forall|p: PartitionId, q: PartitionId, f: Frame|
+        #![trigger s.reaches(p, f), s.reaches(q, f)]
+        s.is_child(p) && s.is_child(q) && p != q && s.reaches(p, f) ==> !s.reaches(q, f)
+}
+
+/// T2, hv integrity: no address space (EPT) or device domain (IOMMU) translates to an
+/// hv-owned frame.
+pub open spec fn t2_hv_integrity(s: State) -> bool {
+    &&& forall|p: PartitionId, g: Gfn|
+        #![trigger s.aspace(p)[g]]
+        s.partitions.contains_key(p) && s.aspace(p).contains_key(g) ==> !s.hv_owned(
+            s.aspace(p)[g].frame,
+        )
+    &&& forall|d: DomainId, g: Gfn|
+        #![trigger s.domains[d].map[g]]
+        s.domains.contains_key(d) && s.domains[d].map.contains_key(g) ==> !s.hv_owned(
+            s.domains[d].map[g].frame,
+        )
+}
+
+/// The frames the root may reach (T3): root-owned or shared frames, and the `Reserved` ones,
+/// which are the permitted MMIO and the firmware-reserved ranges designated root-accessible (ACPI
+/// tables, RMRRs). Never hv's frames or its pool. The frame table makes the designation: hv passes
+/// the permitted ranges through as `Reserved`, and the ranges and MMIO it keeps, such as the IOMMU
+/// registers, are `Hv`.
+pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
+    s.frames.contains_key(f) && match s.frames[f] {
+        FrameState::Root | FrameState::Shared { .. } | FrameState::Reserved => true,
+        FrameState::Hv | FrameState::HvPool { .. } => false,
+    }
+}
+
+/// T3, root confinement, for the CPU view and the DMA view alike: every translation of the
+/// root's address space (its identity EPT) and every translation of its device domains (VT-d)
+/// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
+/// child RAM stays in the root's identity domain: children trust the root.
+pub open spec fn t3_root_confinement(s: State) -> bool {
+    &&& forall|g: Gfn| #[trigger]
+        s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
+    &&& forall|d: DomainId, g: Gfn|
+        #![trigger s.domains[d].map.contains_key(g)]
+        s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
+            ==> root_may_reach(s, s.domains[d].map[g].frame)
+}
+
+/// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
+/// rights), no CPU and no IOTLB can use a stale translation. A CPU uses the translations it caches
+/// under the partition it runs, and those are current. It may still cache stale translations of a
+/// partition it doesn't run, but only while its flushed generation is behind, so it flushes them
+/// before it runs that partition again: the lazy flush of §4.5. Every transition is atomic, so
+/// this holds whenever a call returns. `t4_tag_reuse` completes T4 with the rule for reusing tags.
+pub open spec fn t4_tlb_safety(s: State) -> bool {
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e) && e.partition == s.running(
+            c,
+        ).partition ==> s.tlb_current(e)
+    &&& forall|c: CpuId, e: TlbEntry|
+        s.cpus.contains_key(c) && #[trigger] s.cpus[c].tlb.contains(e) && !s.tlb_current(e)
+            && s.partitions.contains_key(e.partition) ==> s.cpus[c].flushed_gen(e.partition)
+            < s.partitions[e.partition].ept_gen
+    &&& forall|e: IotlbEntry| #[trigger] s.iotlb.contains(e) ==> s.iotlb_current(e)
+}
+
+/// T4's tag reuse, over a step from `pre` to `post`: a partition that the step creates gets an
+/// identifier under which no CPU caches translations. Identifiers stand for the hardware tags of
+/// a partition's translations (`TlbEntry`), so hv reuses an EPT root or a VPID only after every
+/// CPU has invalidated what it cached under it.
+pub open spec fn t4_tag_reuse(pre: State, post: State) -> bool {
+    forall|p: PartitionId, c: CpuId, e: TlbEntry|
+        #![trigger post.partitions.contains_key(p), pre.cpus[c].tlb.contains(e)]
+        {
+            &&& !pre.partitions.contains_key(p)
+            &&& post.partitions.contains_key(p)
+            &&& pre.cpus.contains_key(c)
+            &&& pre.cpus[c].tlb.contains(e)
+        } ==> e.partition != p
+}
+
+/// T5, interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or
+/// its partition's devices (and the root also from the platform), and interrupt routes deliver
+/// a device's interrupts only to its own partition's VPs.
+pub open spec fn t5_interrupt_isolation(s: State) -> bool {
+    &&& forall|v: VpRef, e: Event|
+        s.has_vp(v) && #[trigger] s.vp(v).events.contains(e) ==> s.permitted_source(v, e.source)
+    &&& forall|r: IrqRoute| #[trigger]
+        s.routes.contains(r) ==> s.devices.contains_key(r.device) && s.device_owner(r.device)
+            == r.target.partition
+}
+
+/// T10, child confinement: a child reaches, from a CPU or by DMA, only frames it owns or that
+/// are `Shared(Root, itself)`. §4.5's frame states give children no frames of their own, so
+/// these are the frames shared with it.
+pub open spec fn t10_child_confinement(s: State) -> bool {
+    forall|p: PartitionId, f: Frame| #[trigger]
+        s.reaches(p, f) && s.is_child(p) ==> s.frames.contains_key(f) && s.frames[f] == (
+        FrameState::Shared { child: p })
+}
+
+} // verus!
