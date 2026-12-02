@@ -270,7 +270,7 @@ codes, and the input and output layouts.
 |---|---|---|---|
 | `GetCapabilities` | none | hv version; feature flags (stage B vLAPIC, `TranslateGva`); maximum VPs; the guest physical address width; the TSC frequency; the XSAVE features and compacted size | `Hypervisor::new_partition`, reference time (§9) |
 | `GetSupportedCpuid` | none (rep) | the CPUID results hv can virtualize for a child: leaf, subleaf (or "any"), EAX–EDX | `Hypervisor::new_partition` |
-| `CreatePartition` | VP count; the APIC stage (VMM's APIC or hv's vLAPIC) | partition ID | `Hypervisor::new_partition` |
+| `CreatePartition` | flags (none yet; stage B adds the APIC choice, §5) | partition ID | `Hypervisor::new_partition` |
 | `SetVpCpuid` | partition, VP index, CPUID results (rep) | none | `ProtoPartition::build` |
 | `FinalizePartition` | partition | none | `ProtoPartition::build` |
 | `DeletePartition` | partition | none | dropping the partition |
@@ -300,7 +300,8 @@ codes, and the input and output layouts.
   and passes the frames, and hv checks that each one is root-owned RAM (PLAN §4.5). A mapping
   that overlaps an existing one fails.
 - `UnmapGpaPages` returns only after the acked TLB shootdown (T4); hvdrv unpins afterwards.
-  OpenVMM requires unmapping to succeed whenever it covers whole earlier mappings, so hv must not
+  OpenVMM's `unmap_range` may cover zero, one, or many earlier mappings, each wholly inside the
+  range, and must not fail. So `UnmapGpaPages` skips pages that aren't mapped, and hv must not
   need memory to unmap: it may use a large page only inside a single `MapGpaPages` range.
 - OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
   it needs no `ProtectGpaPages`.
@@ -312,8 +313,8 @@ codes, and the input and output layouts.
 | `CreateVp` | partition, VP index, the frames of the VP's run page | none | `ProtoPartition::build` |
 | `DeleteVp` | partition, VP index | none | dropping the partition |
 | `DispatchVp` | partition, VP index (fast call from hvdrv, on the current CPU) | exit for the VMM, or interrupted | `Processor::run_vp` |
-| `GetVpRegisters` | partition, VP index, register names (rep) | 128-bit values | `AccessVpState`, INIT |
-| `SetVpRegisters` | partition, VP index, names and values (rep) | none | `AccessVpState`, INIT, the TPR |
+| `GetVpRegisters` | partition, VP index, a count of register names (at most 256) | 128-bit values | `AccessVpState`, INIT |
+| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR |
 | `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
 | `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
 | `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege; set A/D bits) | result code, GPA | optional (§10) |
@@ -323,8 +324,12 @@ codes, and the input and output layouts.
   `DeleteVp`.
 - Register names use the TLFS numbering (`HV_REGISTER_NAME`), so `virt`'s `HvRegisterState`
   conversions (`vmm_core/virt/src/x86/vp.rs`) work unchanged, as in `virt_mshv`.
-- `SetVpRegisters` validates every value against the VM-entry checks, reserved bits, and the CPUID
-  policy, and fails without applying a partial update.
+- `Get/SetVpRegisters` aren't rep calls: one page holds all of their names or values.
+  `SetVpRegisters` checks each value on its own (reserved bits and the CPUID policy) and sets all
+  of the registers or none. The VM-entry checks that tie registers together, such as STI blocking
+  against `RFLAGS.IF`, wait for `DispatchVp`, which fails without entering the VP if they don't
+  hold: `virt`'s `restore_all` sets `Registers` before `Activity`, so the state can be
+  inconsistent between two calls.
 - hv's VP state is authoritative and the register page is a cache of it: before any
   `Get/SetVpRegisters` or `Get/SetVpState`, hv applies the register page's dirty fields, and
   afterwards it refreshes the page.
@@ -336,9 +341,9 @@ codes, and the input and output layouts.
 | State element | Registers |
 |---|---|
 | `Registers` | RAX–R15, RIP, RFLAGS, CR0, CR2, CR3, CR4, CR8, EFER, CS, DS, ES, FS, GS, SS, TR, LDTR, GDTR, IDTR |
-| `Activity` | internal activity state, pending interruption, interrupt state, pending event |
+| `Activity` | pending interruption, interrupt state, pending event; `virt_hv` fills in the internal activity state (`mp_state`) itself, because the VMM owns the halted and wait-for-SIPI states (§5) |
 | `DebugRegisters` | DR0–DR3, DR6, DR7 |
-| `Xcr0`, `Xss`, `Pat`, `Tsc`, `TscAux`, `TscDeadline` | XFEM (XCR0), IA32_XSS, PAT, TSC, TSC_AUX, TSC deadline |
+| `Xcr0`, `Xss`, `Pat`, `Tsc`, `TscAux` | XFEM (XCR0), IA32_XSS, PAT, TSC, TSC_AUX; `TscDeadline` isn't present, because `virt_hv` hides TSC-deadline mode (§5) |
 | `Mtrrs` | the default type, the 11 fixed-range MTRRs, and 8 variable base and mask pairs |
 | `VirtualMsrs` | KERNEL_GS_BASE, SYSENTER_CS/ESP/EIP, STAR, LSTAR, CSTAR, SFMASK |
 | `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
