@@ -154,6 +154,9 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hv"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "hv-abi"
@@ -168,9 +171,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-acpi"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-partition"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
  "vstd",
 ]
 
@@ -200,6 +225,13 @@ dependencies = [
 [[package]]
 name = "hvloader"
 version = "0.1.0"
+
+[[package]]
+name = "hvloader-core"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "indexmap"
@@ -240,6 +272,10 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "payloads"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
@@ -501,6 +537,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
  "serde",
  "serde_json",
  "toml",
