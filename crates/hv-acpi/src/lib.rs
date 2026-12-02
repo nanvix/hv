@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
+pub mod rsdp;
 pub mod sdt;
 #[cfg(test)]
 mod testing;
