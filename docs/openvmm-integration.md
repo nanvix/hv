@@ -222,17 +222,18 @@ events that the VMM selects.
   blocking, the interrupt shadow, a pending interruption, and a pending event, as `virt_whp`'s
   `inject_nmi` checks.
 - If it can, the VMM puts the event in the run page and then acknowledges it in the APIC (IRR to
-  ISR): one event per dispatch. If it can't, it sets `request_interrupt_window` (or
-  `request_nmi_window`), and hv exits with an interruption-deliverable message once the VP can
-  take the event.
-- hv re-checks the event against the live guest state when it dispatches, because VM entry fails
+  ISR): one event per dispatch. If it can't, it sets `request_interrupt_window`, with the waiting
+  interrupt's priority class (0 for ExtINT), or `request_nmi_window`, and hv exits with an
+  interruption-deliverable message once the VP can take the event (§7).
+- hv takes the event when the dispatch starts and zeroes the field, making the event pending as
+  `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
+  re-checks the event against the live guest state before it injects it, because VM entry fails
   otherwise: an external interrupt needs `RFLAGS.IF = 1` and no STI or MOV SS blocking, and an
   NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
   NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
   deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
-  without an exit. hv clears the event's valid bit once it has injected it. hv also re-injects, on
-  its own, an event whose delivery an exit interrupted (IDT-vectoring information), and reports it
-  as the register page's pending interruption.
+  without an exit. hv also re-injects, on its own, an event whose delivery an exit interrupted
+  (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
   (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
@@ -372,8 +373,9 @@ run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or `P
 
 Each VP has a run page: two root pages that hvdrv pins and registers with `CreateVp`, and that the
 VMM maps from the VP's file descriptor. hv accesses them through its mapping of root memory. The
-run page is untrusted input: when a dispatch starts, hv copies every field it uses into its own
-memory exactly once and validates it there, and it writes its outputs when the dispatch ends.
+run page is untrusted input: when a call that takes a field starts (a dispatch, or a call that sets
+VP state), hv copies the field into its own memory exactly once and validates it there, and it
+writes its outputs when the call or the dispatch ends.
 
 As the owner decided (§2), the exit message and the register page use the TLFS layouts, so
 `virt_hv` decodes them with `hvdef`'s types, as `virt_mshv` does. `hv-abi` defines the same
@@ -384,14 +386,19 @@ layouts itself, without dependencies (PLAN §4.8).
 | Field | Written by | Read by | Meaning |
 |---|---|---|---|
 | Exit message (256 bytes) | hv, when it exits to the VMM | VMM | The TLFS `HV_MESSAGE` layout: a 16-byte header and a 240-byte payload (§8) |
-| Injection (8 bytes) | VMM; hv clears the valid bit once it has injected | hv | An external interrupt or an NMI, encoded as the VMX VM-entry interruption-information field (vector, type, valid) (§5) |
+| Injection (8 bytes) | VMM; hv zeroes it when it takes the event, as the dispatch starts | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format (`HvX64PendingInterruptionRegister`: pending, type `HV_X64_PENDING_INTERRUPT` or `HV_X64_PENDING_NMI`, vector), as `virt_whp` injects ExtINT; hv takes it as `AssertInterrupt` would (§5) |
 | `immediate_exit` (1 byte) | VMM, at any time (the kick signal handler) | hvdrv | Return `-EINTR` instead of dispatching (§4) |
-| Interrupt-window request (1 byte) | VMM | hv | Exit with an interruption-deliverable message once the VP can take an external interrupt of the priority class that the request carries, as the TLFS deliverability notification's `InterruptPriority` works: `RFLAGS.IF = 1`, no interrupt shadow, no pending interruption or event, and CR8 below the class. Class 0 asks for no CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
+| Interrupt-window request (1 byte) | VMM | hv | 0 or 1. 1: exit with an interruption-deliverable message once the VP can take an external interrupt of the class in the interrupt priority |
 | NMI-window request (1 byte) | VMM | hv | The same for NMIs |
+| Interrupt priority (1 byte) | VMM | hv | The waiting interrupt's priority class, its vector's high 4 bits, as the TLFS deliverability notification's `InterruptPriority`: the window opens once `RFLAGS.IF = 1`, with no interrupt shadow, no pending interruption or event, and CR8 below the class. Class 0 skips the CR8 check: ExtINT, which the TPR doesn't mask. hv watches CR8 writes for this |
 
-The rest of the page is reserved and must be zero. Exceptions that the instruction emulator
-raises (`#GP`, `#UD`, `#PF` with its address) go through `SetVpRegisters` with the pending-event
-registers, as in `virt_mshv`, so the injection field only carries interrupts and NMIs.
+The rest of the page is reserved: the VMM leaves it zero, and hv doesn't read it. A window request
+above 1, a class above 15, or a malformed injection fails `DispatchVp` with `INVALID_PARAMETER`.
+Exceptions that the instruction emulator raises (`#GP`, `#UD`, `#PF` with its address) go through
+`SetVpRegisters` with `PendingEvent0` only, because ABI v0 has no pending event 1: an exception
+event fits in the first register (the vector, the error code, and the `#PF` address as its
+parameter), and `virt_mshv`'s `inject_pending_event` writes zero to `PendingEvent1` for it. So the
+injection field only carries interrupts and NMIs.
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (`HvX64RegisterPage` in
 `vm/hv1/hvdef/src/lib.rs`), which `virt_mshv` already consumes.
@@ -430,14 +437,21 @@ registers, as in `virt_mshv`, so the injection field only carries interrupts and
 
 ## 8. Exit messages
 
-**Handled in hv** (PLAN §4.6), never forwarded: CPUID (from the VP's CPUID policy), XSETBV, CR
-accesses, the MSRs that hv owns, external interrupts, the preemption timer, the interrupt windows
-that hv opens for its own (re-)injections, and VMX instructions (hv injects `#UD`).
+**Handled in hv** (PLAN §4.6), never forwarded:
+- CPUID (from the VP's CPUID policy), XSETBV, CR accesses, and the MSRs that hv owns;
+- external interrupts, the preemption timer, and the interrupt windows that hv opens for its own
+  (re-)injections;
+- VMX instructions, and MONITOR and MWAIT under nested VMX, where their exits are forced on and
+  the child's CPUID hides them: hv injects `#UD`;
+- `#AC` and `#DB`, which hv always intercepts, whatever the VMM configures, and reflects into the
+  child. Without the intercept, a child that makes delivering one of them raise it again hangs
+  the CPU in a loop with no exit (CVE-2015-5307, CVE-2015-8104); KVM intercepts both for the
+  same reason.
 
 **Forwarded to the VMM** as TLFS messages. Every intercept message starts with the TLFS intercept
-header: the VP index, the instruction length, the access type, the execution state (CPL,
-`CR0.PE`, `EFER.LMA`, a pending interruption, the interrupt shadow), CS, RIP, and RFLAGS. The
-invalid-VP-state message is the exception: it has no intercept header.
+header: the VP index, the instruction length and CR8, the access type, the execution state (CPL,
+`CR0.PE`, `CR0.AM`, `EFER.LMA`, an interrupted event delivery, the interrupt shadow), CS, RIP,
+and RFLAGS. The invalid-VP-state message is the exception: it has no intercept header.
 
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
