@@ -83,6 +83,18 @@ proofs start from: for example, that the memory map is consistent, and that the 
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
 
+## hv's load and link model
+
+hv is a static executable, linked at fixed addresses in the top 2 GiB of the virtual address space, from
+`0xffffffff80000000`. It has one page-aligned segment per permission: code (read and execute), read-only data, and
+data (read and write). hvloader places the segments in one physically contiguous range anywhere in RAM, keeping
+their offsets from each other, and maps them at their link addresses in the initial page tables, next to the
+identity map. BootInfo tells hv where its image lies physically, so hv's early boot can build its own verified page
+tables with the same virtual layout, and later drop the identity map.
+
+A static executable needs no relocations, so the trusted loader applies none, and paging already decouples hv's
+physical placement from its addresses. The linker layout itself is part of the [trusted base](../TRUSTED.md).
+
 ## Root construction
 
 Before the first root VM entry, hv builds:
