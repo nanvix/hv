@@ -119,7 +119,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | Code | Call | Form | Input → output |
 |---|---|---|---|
 | `0001h` | `CreatePartition` | Simple | Flags (zero) → the new child's ID |
-| `0002h` | `DeletePartition` | Fast | RDX: a child |
+| `0002h` | `DeletePartition` | Fast | RDX: an empty child (no mapped guest pages, no VPs) |
 | `0003h` | `GetPartitionProperty` | Simple | Partition, property → value |
 | `0004h` | `SetPartitionProperty` | Simple | Child, property, value |
 | `0005h` | `FinalizePartition` | Fast | RDX: a child |
@@ -148,10 +148,13 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties, policy, and VP set, and lets the VPs run.
-`DeletePartition` needs every VP idle; it deletes the VPs, unmaps the child's memory as `UnmapGpaPages` does, and
-returns the child's metadata to the pool. A child's ID isn't reused while a CPU may still hold translations tagged
-with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the host's plus the offset; it defaults to
-0, and the root's is always 0.
+`DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
+the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `INVALID_PARAMETER` if the child isn't
+empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
+`UnmapGpaPages` over its memory (rep calls, which continue as needed), `DeleteVp` for each VP, `DeletePartition`,
+and then `WithdrawMemory` for the pool frames that the child's metadata freed. A child's ID isn't reused while a CPU
+may still hold translations tagged with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the
+host's plus the offset; it defaults to 0, and the root's is always 0.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
