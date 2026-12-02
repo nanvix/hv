@@ -34,8 +34,9 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
 4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits. Hide MONITOR/MWAIT from
    the root's CPUID under nesting. IA32_VMX_MISC[6] enumerates the HLT activity state, but WHPX fails
    every VM entry in it (exit 33, invalid guest state, qualification 0), as root-smoke found with
-   real-mode guests whose IF was 0 and 1. So under nesting, hv resumes a halted vCPU as active, past
-   its HLT, and the guest retries the HLT.
+   real-mode guests whose IF was 0 and 1. So under nesting, hv-vmx offers no HLT activity state
+   (`Caps::halt_state`), hv resumes a halted vCPU as active, past its HLT, and the guest retries the
+   HLT.
 5. **No APIC virtualization.** These are all missing: virtualize APIC accesses, APIC-register
    virtualization, virtual-interrupt delivery, virtualize x2APIC mode, and posted interrupts. Also
    missing: VMCS shadowing, PML, VMFUNC, EPT-#VE, PAUSE-loop exiting, the monitor trap flag, and
