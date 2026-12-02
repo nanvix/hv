@@ -100,7 +100,7 @@ sequenceDiagram
     V->>D: map this region at a child GPA range
     D->>D: pin the pages long-term
     D->>H: MapGpaPages (batched rep calls)
-    Note over H: under the lock that serializes the partition<br/>and memory calls: every frame must be Root RAM,<br/>then write the EPT entries
+    Note over H: under hv's lock: every frame must be<br/>Root RAM, then write the EPT entries
     H-->>D: success, and the frames are now Shared(Root, P)
     D-->>V: done
 ```
@@ -138,7 +138,7 @@ sequenceDiagram
     participant R as CPUs running P's VPs
     participant I as Other CPUs
     D->>H: unmap a GPA range of P (a rep call)
-    Note over H: take the lock that serializes<br/>the partition and memory calls
+    Note over H: take hv's lock
     loop each rep of this VMCALL execution
         Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
@@ -159,14 +159,16 @@ sequenceDiagram
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
-EPT and can't be used outside P, and EPT and VPID tags are reused only after every CPU has invalidated them (T4).
+EPT root (its EP4TA) and can't be used outside P, and an EPT root is reused only after the retire protocol has
+invalidated it on every CPU (T4). The VPID doesn't keep partitions apart: all children share one
+([world switch](partitions-and-world-switch.md#vmcs-migration)).
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
-  before it releases the lock. In v0 that lock is the one that serializes every partition and memory call
-  ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come later. A
-  frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a table that a
-  rep freed, until the invalidation is done, because every such call holds the lock.
+  before it releases the lock. In v0 that's hv's lock, which serializes every partition, memory, and VP call but
+  `DispatchVp` ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come
+  later. A frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a
+  table that a rep freed, until the invalidation is done, because every such call holds the lock.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
@@ -184,7 +186,7 @@ sequenceDiagram
     participant O as CPUs in root mode
     participant IO as VT-d
     D->>H: deposit pages (a rep call)
-    Note over H: take the lock that serializes<br/>the partition and memory calls
+    Note over H: take hv's lock
     loop each rep of this VMCALL execution
         Note over H: the page must be Root RAM, not shared,<br/>and not a VP's run page: remove it from the identity EPT,<br/>then the root domain, and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end
@@ -218,7 +220,8 @@ sequenceDiagram
 - hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
   stale IOTLB entry may still write it before the drain.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
-  table, the pool's free list, and the root's metadata.
+  table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
+  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
   the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The

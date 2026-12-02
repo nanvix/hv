@@ -51,17 +51,25 @@ The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAP
 root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively.
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
-  leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though its ACPI
-  view has no DMAR, and so no interrupt remapping; without the lock, it would switch back to xAPIC mode during boot.
-  Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
-- The root uses x2APIC physical destination mode: hv appends `x2apic_phys` to the command line that it builds for
-  the root ([boot](boot.md#the-linux-boot-protocol-contract)), since Linux picks that mode by itself only under a
-  hypervisor it recognizes. Without interrupt remapping, a device interrupt (an MSI or an IOAPIC entry) carries only 8
-  destination bits, so in Linux's default cluster mode it couldn't reach a CPU whose x2APIC ID is 8 or more. For the
-  same reason, every root CPU's x2APIC ID must be below 255, Linux's limit without interrupt remapping: in physical
-  mode, the 8-bit destination 255 is the broadcast, so no single CPU can have that ID. hv refuses to start on a
-  platform where an ID is 255 or more. The cost is one intercepted ICR write per destination CPU of a multicast
-  IPI, rather than one per cluster of up to 16.
+  leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
+  interrupt remapping: hv owns VT-d, remaps no interrupts in v0, and leaves the DMAR out of the root's ACPI view.
+  Without the lock, Linux would switch back to xAPIC mode during boot, where hv would have to trap the APIC's MMIO
+  page to intercept the ICR. Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
+- **Physical destination mode, and IDs below 255.** Without interrupt remapping, a device interrupt (an MSI or an
+  I/O APIC entry) carries only 8 destination bits. In Linux's default cluster mode it couldn't reach a CPU whose
+  x2APIC ID is 8 or more, so the root uses physical destination mode, and every root CPU's x2APIC ID must be below
+  255, since in physical mode the destination 255 is the broadcast. hv refuses to start on a platform where an ID is
+  255 or more. The cost is one intercepted ICR write per destination CPU of a multicast IPI, rather than one per
+  cluster of up to 16.
+- **The root kernel's one patch.** Linux 6.18 adapts to x2APIC without remapping that way, with physical mode and
+  APIC IDs of at most 255, only under a hypervisor that it recognizes, and the root sees none: its hypervisor bit is
+  hidden, so that it behaves as on bare metal ([CPUID policy](#cpuid-policy)). With a locked x2APIC, Linux then takes
+  neither that path nor xAPIC mode, and crashes while it sets up the I/O APIC. So `kernel-hv` carries one small
+  patch, bound for upstream: a locked x2APIC without remapping falls back to physical mode with APIC IDs of at most
+  255 ([root-side software](root-software.md)). hv also appends `x2apic_phys` to the command line that it builds for
+  the root ([boot](boot.md#the-linux-boot-protocol-contract)). Until `kernel-hv` carries the patch, test boots add
+  `noapic`, which costs the I/O APIC's pins above 15. Showing the root a hypervisor that Linux recognizes, and giving
+  it a virtual interrupt-remapping unit, were rejected; the second may come later.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
@@ -191,7 +199,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
-| HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
+| HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
 
