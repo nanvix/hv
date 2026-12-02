@@ -71,11 +71,27 @@ pub open spec fn host_segments_ok(caps: VmxCaps, c: VmcsControls, h: VmcsHost) -
     &&& canonical(caps, h.gdtr_base) && canonical(caps, h.idtr_base)
 }
 
+/// Whether the host RIP field is canonical for the paging mode that the host CR4 field selects:
+/// 57-bit canonical if CR4.LA57 (bit 12) is set, and 48-bit canonical otherwise (SDM Vol. 3A
+/// §4.5). §29.2.4 asks for "a canonical address"; the VM exit loads RIP under that CR4, and
+/// loads of RIP check canonicality for the current paging mode (§4.5.2). So, unlike the other
+/// host addresses, RIP isn't checked against the widest linear address, as KVM's checks of a
+/// nested hypervisor's VM entries also assume.
+pub open spec fn host_rip_canonical(h: VmcsHost) -> bool {
+    let width: u64 = if bit(h.cr4, 12) {
+        57
+    } else {
+        48
+    };
+    let high = h.rip >> (width - 1) as u64;
+    high == 0 || high == u64::MAX >> (width - 1) as u64
+}
+
 /// Whether the controls and the host state pass the checks of §29.2.4 for a VM entry from
 /// IA-32e mode, as hv's are: the next VM exit returns to 64-bit mode, with CR4.PAE set and a
-/// canonical RIP.
+/// RIP that is canonical for the host's paging mode.
 pub open spec fn host_address_space_ok(caps: VmxCaps, c: VmcsControls, h: VmcsHost) -> bool {
-    c.host_64() && bit(h.cr4, 5) && canonical(caps, h.rip)
+    c.host_64() && bit(h.cr4, 5) && host_rip_canonical(h)
 }
 
 /// Whether the host-state area passes the checks of §29.2.2 to §29.2.4.
