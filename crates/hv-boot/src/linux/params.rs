@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! The boot parameters (the "zero page", `struct boot_params`) that the root kernel starts with:
-//! its own setup header with the boot loader's fields filled in, the address of the root's RSDP,
-//! and the e820 map (`zero-page.rst` and boot.rst in the kernel tree).
+//! its own setup header with the boot loader's fields filled in, the framebuffer, the address of
+//! the root's RSDP, and the e820 map (`zero-page.rst` and boot.rst in the kernel tree).
 
+use hv_abi_verus::boot::Framebuffer;
 use vstd::prelude::*;
 
 use super::e820::{self, Region};
 use super::header::{SETUP_SECTS, SetupHeader};
 use super::place::Span;
+use super::screen;
 use crate::bytes::{write_bytes, write_u8, write_u16, write_u32, write_u64};
 
 #[cfg(verus_keep_ghost)]
@@ -71,14 +73,15 @@ pub enum Error {
 }
 
 /// Fills in the boot parameters `bp`, which are all zeros, for the kernel `image` whose setup
-/// header is `header`: the header itself, the loader's fields from `ptrs`, the RSDP's address,
-/// and the e820 map's first entries. On an error, `bp` is unchanged.
+/// header is `header`: the header itself, the loader's fields from `ptrs`, the framebuffer `fb`,
+/// the RSDP's address, and the e820 map's first entries. On an error, `bp` is unchanged.
 pub fn write(
     bp: &mut [u8],
     image: &[u8],
     header: &SetupHeader,
     ptrs: Pointers,
     map: &[Region],
+    fb: &Framebuffer,
 ) -> (r: Result<(), Error>)
     requires
         old(bp)@.len() == SIZE,
@@ -87,7 +90,7 @@ pub fn write(
         e820::spec::sorted(map@),
     ensures
         r is Ok <==> map@.len() >= 2,
-        r is Ok ==> spec::valid(final(bp)@, image@, *header, ptrs, map@),
+        r is Ok ==> spec::valid(final(bp)@, image@, *header, ptrs, map@, *fb),
         r is Err ==> final(bp)@ == old(bp)@,
 {
     if map.len() < 2 {
@@ -118,6 +121,7 @@ pub fn write(
     write_u32(bp, EXT_RAMDISK_IMAGE, (initrd >> 32) as u32);
     write_u32(bp, EXT_RAMDISK_SIZE, (size >> 32) as u32);
     write_u32(bp, EXT_CMD_LINE_PTR, (ptrs.cmdline >> 32) as u32);
+    screen::write(bp, fb);
     e820::write_zeropage(bp, map);
     proof {
         assert forall|i: int|

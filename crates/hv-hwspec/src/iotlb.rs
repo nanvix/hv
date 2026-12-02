@@ -20,6 +20,9 @@ use crate::bits::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// A context-cache entry (§6.2.2): the context entry for requests from `source_id`.
@@ -299,6 +302,144 @@ pub open spec fn vtd_evicts(pre: VtdCache, post: VtdCache) -> bool {
     &&& post.context.subset_of(pre.context)
     &&& post.iotlb.subset_of(pre.iotlb)
     &&& post.ss.subset_of(pre.ss)
+}
+
+/// A request that the hardware allowed to access frame `frame` with the tags of domain-id `did`
+/// (see `dma_may_access`), and that hasn't reached memory yet: a non-committed request, which
+/// may still access the frame until it commits (§6.5.4).
+pub struct PendingDma {
+    pub did: u64,
+    pub req: DmaRequest,
+    pub frame: FrameNumber,
+}
+
+/// The granularities of context-cache invalidation (§6.5.1.1, §6.5.2.1).
+pub enum ContextInvalidation {
+    Global,
+    /// Domain-selective: the entries with domain-id `did`.
+    Domain { did: u64 },
+    /// Device-selective: the entries for `source_id` with domain-id `did`. The function mask,
+    /// which can only widen the invalidation, isn't modeled.
+    Device { did: u64, source_id: u16 },
+}
+
+/// Whether context-cache invalidation `inv` covers entry `c` (§6.5.2.1).
+pub open spec fn context_inv_covers(inv: ContextInvalidation, c: ContextCached) -> bool {
+    match inv {
+        ContextInvalidation::Global => true,
+        ContextInvalidation::Domain { did } => context_did(c.ctx) == did,
+        ContextInvalidation::Device { did, source_id } => context_did(c.ctx) == did && c.source_id
+            == source_id,
+    }
+}
+
+/// Whether `post` can follow `pre` through context-cache invalidation `inv`, once it completes
+/// (§6.5.1.1, §6.5.2.1): it invalidates the entries that `inv` covers, and may invalidate
+/// others too. IOTLB entries stay usable by source-id, so software follows it with an IOTLB
+/// invalidation (§6.2.2.1).
+pub open spec fn context_invalidate(
+    pre: VtdCache,
+    post: VtdCache,
+    inv: ContextInvalidation,
+) -> bool {
+    &&& vtd_evicts(pre, post)
+    &&& forall|c: ContextCached| #[trigger] post.context.contains(c) ==> !context_inv_covers(inv, c)
+}
+
+/// The granularities of IOTLB invalidation (§6.5.1.2, §6.5.2.3).
+pub enum IotlbInvalidation {
+    Global,
+    /// Domain-selective: the entries with domain-id `did`.
+    Domain { did: u64 },
+    /// Page-selective-within-domain: the entries with domain-id `did` for the input addresses
+    /// whose bits above 11 + `am` are those of `addr` (Table 22). With the invalidation hint
+    /// `ih`, the paging-structure caches are preserved.
+    Page { did: u64, addr: u64, am: u64, ih: bool },
+}
+
+/// Whether the input addresses whose bits above `shift` are `prefix` lie within the range of
+/// address `addr` and address mask `am`.
+pub open spec fn within_range(prefix: u64, shift: u64, addr: u64, am: u64) -> bool {
+    shift <= 12 + am && prefix >> (12 + am - shift) as u64 == addr >> (12 + am) as u64
+}
+
+/// Whether some of the input addresses whose bits above `shift` are `prefix` lie within that
+/// range.
+pub open spec fn overlaps_range(prefix: u64, shift: u64, addr: u64, am: u64) -> bool {
+    within_range(prefix, shift, addr, am) || (shift > 12 + am && prefix == addr >> shift)
+}
+
+/// Whether IOTLB invalidation `inv` covers IOTLB entry `e` (Table 23). A page-selective
+/// invalidation covers the entries whose page lies within its range; software must use an
+/// address mask that covers each large page (§6.5.2.3, §6.5.3.2). Hardware without PSI, or
+/// with a smaller MAMV, rejects the descriptor.
+pub open spec fn iotlb_inv_covers(caps: VtdCaps, inv: IotlbInvalidation, e: IotlbCached) -> bool {
+    match inv {
+        IotlbInvalidation::Global => true,
+        IotlbInvalidation::Domain { did } => e.did == did,
+        IotlbInvalidation::Page { did, addr, am, .. } => {
+            &&& caps.psi && am <= caps.mamv && e.did == did
+            &&& within_range(e.prefix, e.t.size.shift(), addr, am)
+        },
+    }
+}
+
+/// Whether IOTLB invalidation `inv` covers paging-structure-cache entry `c` (Table 23). A
+/// page-selective invalidation without the hint covers the entries that control the
+/// translation of some address in its range.
+pub open spec fn ss_inv_covers(caps: VtdCaps, inv: IotlbInvalidation, c: SsCached) -> bool {
+    match inv {
+        IotlbInvalidation::Global => true,
+        IotlbInvalidation::Domain { did } => c.did == did,
+        IotlbInvalidation::Page { did, addr, am, ih } => {
+            &&& caps.psi && am <= caps.mamv && c.did == did && !ih
+            &&& overlaps_range(c.prefix, level_shift(c.level), addr, am)
+        },
+    }
+}
+
+/// Whether IOTLB invalidation `inv` drains pending request `p` (§6.5.4): an untranslated
+/// request with the tags of the domain-id, to an address in the range if `inv` is
+/// page-selective. Draining translated requests takes a device-TLB invalidation.
+pub open spec fn iotlb_inv_drains(caps: VtdCaps, inv: IotlbInvalidation, p: PendingDma) -> bool {
+    &&& !p.req.translated
+    &&& match inv {
+        IotlbInvalidation::Global => true,
+        IotlbInvalidation::Domain { did } => p.did == did,
+        IotlbInvalidation::Page { did, addr, am, .. } => {
+            &&& caps.psi && am <= caps.mamv && p.did == did
+            &&& within_range(p.req.addr >> 12, 12, addr, am)
+        },
+    }
+}
+
+/// Whether `post` can follow `pre` through IOTLB invalidation `inv`, once it completes: with
+/// queued invalidation, when the next invalidation wait descriptor completes (§6.5.2.3,
+/// §6.5.2.9). It invalidates the IOTLB and paging-structure-cache entries that `inv` covers,
+/// and may invalidate others too.
+pub open spec fn iotlb_invalidate(
+    caps: VtdCaps,
+    pre: VtdCache,
+    post: VtdCache,
+    inv: IotlbInvalidation,
+) -> bool {
+    &&& vtd_evicts(pre, post)
+    &&& forall|e: IotlbCached| #[trigger] post.iotlb.contains(e) ==> !iotlb_inv_covers(caps, inv, e)
+    &&& forall|c: SsCached| #[trigger] post.ss.contains(c) ==> !ss_inv_covers(caps, inv, c)
+}
+
+/// Whether pending requests `post` can follow `pre` through IOTLB invalidation `inv`, once it
+/// completes (§6.5.4): the hardware drains, that is, commits, the requests that `inv` drains,
+/// and others may commit too. The model assumes VER_REG major version 2 or higher, where the
+/// hardware drains whatever the DR and DW flags say.
+pub open spec fn iotlb_drain(
+    caps: VtdCaps,
+    pre: Set<PendingDma>,
+    post: Set<PendingDma>,
+    inv: IotlbInvalidation,
+) -> bool {
+    &&& post.subset_of(pre)
+    &&& forall|p: PendingDma| #[trigger] post.contains(p) ==> !iotlb_inv_drains(caps, inv, p)
 }
 
 } // verus!

@@ -3,6 +3,7 @@
 
 //! What the boot parameters that hv writes hold.
 
+use hv_abi_verus::boot::Framebuffer;
 use vstd::prelude::*;
 
 use super::{
@@ -14,6 +15,7 @@ use crate::bytes::spec::{le_u16, le_u32, le_u64};
 use crate::linux::e820::spec::entry;
 use crate::linux::e820::{ENTRY_SIZE, Region, ZEROPAGE_COUNT, ZEROPAGE_ENTRIES, ZEROPAGE_TABLE};
 use crate::linux::header::{SETUP_SECTS, SetupHeader};
+use crate::linux::screen;
 
 verus! {
 
@@ -44,9 +46,10 @@ pub open spec fn loader_field(i: int) -> bool {
     ||| SETUP_DATA <= i < SETUP_DATA + 8
 }
 
-/// The bytes that hv writes: the setup header, the RSDP's address, the high halves of the
-/// loader's pointers, and the e820 map's first `count` entries and their number.
+/// The bytes that hv writes: `screen_info`, the setup header, the RSDP's address, the high halves
+/// of the loader's pointers, and the e820 map's first `count` entries and their number.
 pub open spec fn written(i: int, header_end: int, count: int) -> bool {
+    ||| 0 <= i < screen::SIZE
     ||| SETUP_SECTS <= i < header_end
     ||| ACPI_RSDP_ADDR <= i < ACPI_RSDP_ADDR + 8
     ||| EXT_RAMDISK_IMAGE <= i < EXT_CMD_LINE_PTR + 4
@@ -56,17 +59,19 @@ pub open spec fn written(i: int, header_end: int, count: int) -> bool {
 
 /// `bp` holds the boot parameters for the kernel `image` with the setup header `header`: the
 /// image's own header bytes except for the loader's fields, which point at `ptrs` (the 64-bit
-/// pointers split into their low and high halves), the RSDP's address, the first entries of
-/// `map`, and zeros everywhere else.
+/// pointers split into their low and high halves), the `screen_info` of `fb`, the RSDP's address,
+/// the first entries of `map`, and zeros everywhere else.
 pub open spec fn valid(
     bp: Seq<u8>,
     image: Seq<u8>,
     header: SetupHeader,
     ptrs: Pointers,
     map: Seq<Region>,
+    fb: Framebuffer,
 ) -> bool {
     let (initrd, size) = initrd(ptrs);
     &&& bp.len() == SIZE
+    &&& screen::spec::valid(bp, fb)
     &&& forall|i: int|
         SETUP_SECTS <= i < header.header_end && !loader_field(i) ==> #[trigger] bp[i] == image[i]
     &&& le_u16(bp, VID_MODE as int) == NORMAL_VGA
