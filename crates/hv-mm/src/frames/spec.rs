@@ -44,18 +44,24 @@ pub open spec fn moved(
     }
 }
 
-/// A deposit of `frame`: `moved` from the root's frames to the free pool frames, except that it
-/// may also fail with `InsufficientMemory`, on a root frame, changing nothing.
+/// A deposit of `frame` into a pool that can hold `capacity` frames: `moved` from the root's frames
+/// to the free pool frames, except that it fails with `InsufficientMemory`, changing nothing, when
+/// the frame is the root's but the pool already holds `capacity` frames, free or in use.
 pub open spec fn deposited(
     before: Map<Frame, FrameState>,
     after: Map<Frame, FrameState>,
     frame: Frame,
+    capacity: nat,
     result: Result<(), Error>,
 ) -> bool {
     if result == Err::<(), Error>(Error::InsufficientMemory) {
-        before.contains_key(frame) && before[frame] is Root && after == before
+        &&& before.contains_key(frame)
+        &&& before[frame] is Root
+        &&& pool(before).len() == capacity
+        &&& after == before
     } else {
-        moved(before, after, frame, FrameState::Root, FrameState::HvPool { user: None }, result)
+        &&& moved(before, after, frame, FrameState::Root, FrameState::HvPool { user: None }, result)
+        &&& result is Ok ==> pool(before).len() < capacity
     }
 }
 

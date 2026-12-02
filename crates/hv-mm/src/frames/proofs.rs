@@ -52,6 +52,7 @@ pub proof fn lemma_pool_conserved(frames: Frames)
     ensures
         pool(frames@) == free(frames@) + used(frames@),
         free(frames@).disjoint(used(frames@)),
+        pool(frames@).len() == free(frames@).len() + used(frames@).len(),
         pool(frames@).len() <= frames.capacity(),
 {
     assert(pool(frames@) =~= free(frames@) + used(frames@));
