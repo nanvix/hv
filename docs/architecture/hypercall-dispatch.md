@@ -14,7 +14,7 @@ flowchart TB
     G --> D["The verified dispatcher:<br/>checks, one copy in, decoding, one write out"]
     D -- "partition, memory, VP, event,<br/>and policy calls, under hv's lock" --> T["The partition table"]
     D -- "LogRead, Stats" --> DG["The log ring and the counters"]
-    D -- "DispatchVp, without the lock" --> WS["The world switch"]
+    G -- "DispatchVp, whose control word<br/>the dispatcher checks, without the lock" --> WS["The world switch"]
     T --> FT[("The frame ownership table and the pool")]
     T -- "ports" --> AS["The children's address spaces"]
     T -- "ports" --> RE["The root's identity EPT"]
@@ -28,10 +28,11 @@ flowchart TB
   own input and output buffers, and applies the result: a status and the reps completed, with a fast call's outputs
   and RIP past the VMCALL; a new rep start index, with RIP left at the VMCALL, so that the root executes it again;
   or an invalid-opcode fault.
-- **The lock:** the glue takes hv's lock at the dispatcher's first use of the partition table, a page check
-  included, and releases it when the VMCALL execution ends, after its shootdown and drain. So an invalid-opcode
-  fault, a VMCALL that the register checks refuse, and `DispatchVp` never take it
-  ([world switch](partitions-and-world-switch.md#vp-run-ownership)).
+- **The lock:** the glue takes hv's lock at the dispatcher's first use of the partition table and releases it when
+  the VMCALL execution ends, after its shootdown and drain. A page check uses the table, since the table knows which
+  frames are the root's RAM, so every call with pages takes the lock, `LogRead` and `Stats` included, and they read
+  the log under it. Only an invalid-opcode fault, a VMCALL that its registers alone refuse, and `DispatchVp` never
+  take it ([world switch](partitions-and-world-switch.md#vp-run-ownership)).
 - **Root pages:** whether a page is the root's RAM is the partition table's answer, from the frame ownership table.
   hv reads or writes a root page only after that answer, under the same hold of the lock, and it reads each input
   word once.
@@ -39,14 +40,16 @@ flowchart TB
   its transition in the abstract model (T7). It changes what other components own only through **ports**: a child's
   address space, the root's EPT, the root's VT-d domain, the shootdown protocol, and the children's VPs. hv's wiring
   binds each port to its verified component, which refines its own part of the model.
-- **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring, and `Stats` combines the partition
-  table's counts with the log's.
-- **`DispatchVp`** goes to the world switch, which completes the VMCALL when the run ends
-  ([world switch](partitions-and-world-switch.md#the-run-loop)).
+- **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
+  partition table's counts with the log's size, and for a child or one of its VPs, it comes from the table, which
+  fails it if that child or VP doesn't exist.
+- **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
+  which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
+  VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
 
 ## The dispatcher
 
-The dispatcher owns all of the ABI's decoding:
+The dispatcher owns the ABI's decoding for every call but `DispatchVp`, whose arguments the world switch reads:
 
 ```mermaid
 flowchart TD
@@ -78,16 +81,19 @@ flowchart TD
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the
   frame's ownership when it writes, so it never writes a frame that became hv's in the meantime: a root that
   deposits its own output page during the call just loses the output.
-- **`DispatchVp`:** the dispatcher decodes and checks it, then hands the VP to the world switch.
+- **`DispatchVp`:** the dispatcher returns it to the glue after the register checks, and the glue hands it to the
+  world switch.
 
 ## Construction at boot
 
-hv builds the partition table at boot, once VT-d protects hv's memory and before the root runs. It has a slot for
-each partition up to the cap that `hv.toml` sets, the root's included, and each slot comes with its entry in the VP
-directory and its shootdown state ([boot](boot.md), [memory](memory.md#deposits-and-withdrawals)). If hv's boot-time
-memory can't hold them, hv stops. The table never grows after that: a deleted partition's slot serves a new one,
-which it may do at once, because the deletion flushed the slot's tags from every CPU
-([memory](memory.md#unmap-and-tlb-shootdown)).
+hv builds the partition table late in its boot: after the APs are online, since the shootdown protocol and the VP
+directory cover every CPU that hv listed, and after it has logged VT-d's boot-time faults, but before the root's
+vCPUs start. The table takes over the frame ownership table and the deposit pool, the root's EPT, and the root's
+VT-d domain. It has a slot for each partition up to the cap that `hv.toml` sets, the root's included, and each slot
+comes with its entry in the VP directory and its shootdown state ([boot](boot.md),
+[memory](memory.md#deposits-and-withdrawals)). If hv's boot-time memory lacks their share, hv stops, naming the
+settings that size it. The table never grows after that: a deleted partition's slot serves a new one, which it may
+do at once, because the deletion flushed the slot's tags from every CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
 
 ## Design rationale
 
