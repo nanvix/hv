@@ -12,6 +12,8 @@ mod idt;
 mod log;
 mod stop;
 mod validation;
+#[cfg(feature = "test-vmx")]
+mod vmx_smoke;
 
 use core::panic::PanicInfo;
 use core::{slice, str};
@@ -48,6 +50,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The first address past the entry identity map is mapped nowhere.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::run(&layout);
     stop::done()
 }
 

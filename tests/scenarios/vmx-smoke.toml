@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv enters VMX operation on the bootstrap processor (VMXON) and runs a trivial real-mode guest
+# under an identity EPT: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its
+# VMCALL exits (docs/PLAN.md section 9.4, vmx-enable). It needs VT-x, so it runs only on WHPX.
+timeout-secs = 120
+debug-exit = 0x10
+vmx = true
+hv-features = ["test-vmx"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: BootInfo v1",
+    "hv: vmx: VMXON, revision ",
+    "hv: vmx: guest exit 10 after VMLAUNCH",
+    "hv: vmx: guest exit 18 after VMRESUME",
+    "hv: vmx: trivial guest done",
+]

@@ -13,17 +13,19 @@ hv-abi = { path = "../crates/hv-abi" }
 hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
+hv-vmx = { path = "../crates/hv-vmx", optional = true }
 
 [[bin]]
 name = "hv"
 test = false
 bench = false
 
-# Test hooks for the exception scenarios (tests/scenarios/): once it has logged its boot summary,
-# hv raises #UD or #PF on purpose.
+# Test hooks for the scenarios (tests/scenarios/): once it has logged its boot summary, hv raises
+# #UD or #PF on purpose, or runs the VMX smoke test.
 [features]
 test-ud = []
 test-pf = []
+test-vmx = ["dep:hv-vmx"]
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]

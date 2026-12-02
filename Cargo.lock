@@ -159,6 +159,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-vmx",
 ]
 
 [[package]]
