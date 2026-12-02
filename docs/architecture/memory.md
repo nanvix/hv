@@ -51,7 +51,8 @@ RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 
 the first 4 GiB, or up to the end of the memory map if that's higher, holes included. Every frame above the
 span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
-root would reach them as `Reserved`.
+root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
+or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
 
 ```mermaid
 stateDiagram-v2
