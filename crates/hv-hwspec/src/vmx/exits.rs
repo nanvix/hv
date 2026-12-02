@@ -153,16 +153,20 @@ pub open spec fn mov_from_cr8_exits(c: VmcsControls) -> bool {
 
 /// What a guest read of CR0 or CR4 returns, for the register's guest/host mask `mask`, read
 /// shadow `shadow`, and value `cr` (§28.3): the shadow's bits where the mask is set and the
-/// register's elsewhere. MOV from CR0 and from CR4 read all 64 bits. SMSW reads bits 15:0 into
-/// memory or a 16-bit register, whose other bits it leaves alone, bits 31:0 into a 32-bit
-/// register, whose bits 63:32 it clears, and all 64 bits into a 64-bit register.
+/// register's elsewhere. In 64-bit mode, MOV from CR0 and from CR4 read all 64 bits, and SMSW
+/// reads bits 15:0 into memory or a 16-bit register, whose other bits it leaves alone, bits 31:0
+/// into a 32-bit register, whose bits 63:32 it clears, and all 64 bits into a 64-bit register.
+/// Outside 64-bit mode, MOV from CR0 and from CR4 read bits 31:0, and SMSW into a 32-bit register
+/// leaves bits 31:16 of the register undefined (SMSW and MOV CR references).
 pub open spec fn guest_cr_read(mask: u64, shadow: u64, cr: u64) -> u64 {
     (shadow & mask) | (cr & !mask)
 }
 
-/// CR0 or CR4 after a MOV to it with source `value` that neither causes a VM exit nor faults,
-/// for the register's guest/host mask `mask` and value `cr` (§28.3): the bits that the mask sets
-/// keep their values, and the others take `value`'s.
+/// CR0 or CR4 after a MOV to it that neither causes a VM exit nor faults, where `value` is what
+/// the instruction writes to the register, for the register's guest/host mask `mask` and value
+/// `cr` (§28.3): the bits that the mask sets keep their values, and the others take `value`'s.
+/// For CR4, `value` is the source operand. For CR0, it's the source as MOV to CR0 writes it,
+/// which ignores CR0's reserved bits and keeps ET set (SDM Vol. 3A §2.5; `cr::cr0_after_mov`).
 pub open spec fn guest_cr_write(mask: u64, cr: u64, value: u64) -> u64 {
     (cr & mask) | (value & !mask)
 }
