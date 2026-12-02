@@ -168,15 +168,31 @@ const _: () = { #[cfg(test)] fn helper<T, U>() { let _ = || (); } };
 const SHIFTED: H = H { #[cfg(test)] t: 1 << 2, f: || () };
 pub const CALLBACKS: [fn(); 1] = [#[allow(unused)] || ()];
 struct S(#[cfg(test)] [u8; { fn helper() {} 0 }], u8);
+const LET: u8 = { let x = { 1u8 } | 2; x };
+const ASSIGNED: u8 = { let mut x = 0; x = { 1u8 } | 2; x };
+const _: () = { #[cfg(test)] if true {} fn after_if() {} };
+const _: () = { #[cfg(test)] helper_macro! {} fn after_macro() {} };
+struct P { x: u8 }
+const POINT: bool = matches!(P { x: 0 }, P { x: | 0 | 1 });
+const LITERAL_LEN: u8 = { let x: [u8; L { f: || () }.n] = [0]; x[0] };
+unsafe extern "C" { #[cfg(test)] fn test_helper(); fn after() -> [u8; { fn after_test() {} 1 }]; }
+#[cfg(not(test))]
+const TRIED: [fn(); 1] = [#[cfg(test)] probe()? < 0, || ()];
+const AWAITED: [fn(); 1] = [#[cfg(test)] probe.await < 0, || ()];
+const AWAITED_OR: bool = { ready.await || done };
 "#;
     // A test-only field exempts itself alone, but a test-only function's generics hold no field.
-    // A `let`'s type ends at its `=` even after a `>`, glued to it or not. A closure can follow a
-    // range, a label, or an attribute. A shift opens no generic arguments, and a test-only tuple
-    // field ends at its comma.
-    // A literal that starts a statement is an operand, and a foreign declaration's const generic
-    // braces aren't a body. An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
-    // block too, but their types are read. `stringify!`'s braces hold no arms, and an `if let`'s
-    // pattern holds no closure.
+    // A `let`'s type ends at its `=` even after a `>`, glued to it or not, and it's code, unlike
+    // the pattern before it. A closure can follow a range, a label, or an attribute. A shift opens
+    // no generic arguments, and a test-only tuple field ends at its comma, as a test-only foreign
+    // declaration does at its `;`. A `?` or an `.await` ends an operand, so a `<` after it
+    // compares, and a `|` after it is an or. A literal that starts a statement is an operand, and
+    // a foreign declaration's const generic braces aren't a body. A statement ends at its `;`,
+    // past braces that its expression goes on from, as a `let`'s and an assignment's do, or else
+    // at braces, as an inline `const {}`, an `if`, and a macro invocation in braces do. A foreign
+    // block's declarations aren't code, in a block too, but their types are read. `stringify!`'s
+    // braces hold no arms, and a pattern holds no closure, whether an `if let`'s or a struct
+    // pattern's fields.
     let expected = [
         "hv_x::hidden",
         "hv_x::unchecked",
@@ -189,6 +205,56 @@ struct S(#[cfg(test)] [u8; { fn helper() {} 0 }], u8);
         "hv_x::{closure}",
         "hv_x::{closure}",
         "hv_x::{closure}",
+        "hv_x::after_if",
+        "hv_x::after_macro",
+        "hv_x::{closure}",
+        "hv_x::after_test",
+        "hv_x::{closure}",
+        "hv_x::{closure}",
+    ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn test_only_fields_and_statements_exempt_only_themselves() {
+    let source = r#"
+struct Named { #[cfg(test)] f: Result<(), [u8; { fn named_test() {} 0 }]>, live: [u8; { fn named() {} 0 }] }
+struct Tuple(#[cfg(test)] Result<(), [u8; { fn tuple_test() {} 0 }]>, [u8; { fn tuple() {} 0 }]);
+enum Variants {
+    #[cfg(test)] Test(Result<(), [u8; { fn variant_test() {} 0 }]>),
+    Fields { #[cfg(test)] f: Result<(), [u8; { fn field_test() {} 0 }]>, live: [u8; { fn field() {} 0 }] },
+    Valued = { fn discriminant() {} 1 },
+}
+unsafe extern "C" {
+    #[cfg(test)] fn declared_test() -> Result<u8, [u8; { fn returned_test() {} 1 }]>;
+    fn declared(#[cfg(test)] x: Result<(), [u8; { fn parameter_test() {} 1 }]>, y: [u8; { fn parameter() {} 1 }]);
+}
+const _: () = {
+    if let S { x } = s {} #[cfg(test)] fn pattern_test() {} fn after_pattern() {}
+    if a == { b } - 1 {} #[cfg(test)] fn condition_test() {} fn after_condition() {}
+    if a {} else {} #[cfg(test)] fn else_test() {} fn after_else() {}
+    #[cfg(test)] if let S { x } = s { fn body_test() {} } else { fn else_body_test() {} }
+    #[cfg(test)] x = { 1 } | 2;
+    #[cfg(test)] {} { fn after_test_block() {} }
+    #[cfg(test)] if a {} - { fn after_test_if() {} 1 };
+};
+"#;
+    // A field's or a parameter's type is a type, where every `<` opens generic arguments, so their
+    // commas don't end a test-only one. An `if` ends at its last braces, past a struct pattern's,
+    // a block's in its condition, and an `else`, so a test-only item after it exempts itself alone.
+    // A test-only statement takes in only what can't start the next one, such as an `else` or the
+    // `=` after a struct pattern: a block or a `-` after its braces starts another statement.
+    let expected = [
+        "hv_x::named",
+        "hv_x::tuple",
+        "hv_x::field",
+        "hv_x::discriminant",
+        "hv_x::parameter",
+        "hv_x::after_pattern",
+        "hv_x::after_condition",
+        "hv_x::after_else",
+        "hv_x::after_test_block",
+        "hv_x::after_test_if",
     ];
     assert_eq!(unverified(source), expected);
 }

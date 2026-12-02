@@ -90,10 +90,27 @@ const OPAQUE: [&str; 11] = [
 ];
 
 /// The keywords after which an expression starts: a `!` there negates rather than invokes, as in
-/// `if !(...)`, and a `|` opens a closure, as in `&mut || ()`.
-const KEYWORDS: [&str; 18] = [
-    "as", "async", "await", "break", "continue", "dyn", "else", "for", "if", "in", "let", "loop",
-    "match", "move", "mut", "return", "unsafe", "while",
+/// `if !(...)`, and a `|` opens a closure, as in `&mut || ()`. A postfix `.await` ends one instead.
+const KEYWORDS: [&str; 17] = [
+    "as", "async", "break", "continue", "dyn", "else", "for", "if", "in", "let", "loop", "match",
+    "move", "mut", "return", "unsafe", "while",
+];
+
+/// The keywords that start an item, which ends as [`end`] says, rather than a statement, in a
+/// block.
+const ITEMS: [&str; 12] = [
+    "const",
+    "enum",
+    "fn",
+    "impl",
+    "macro_rules",
+    "mod",
+    "static",
+    "struct",
+    "trait",
+    "type",
+    "union",
+    "use",
 ];
 
 /// Whether `name` is one of the standard macros that a declaration may invoke.
@@ -196,34 +213,34 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
         // `const { ... }` in a block is an expression, not a constant that ends at its `;`.
         let inline_const = keyword == "const"
             && matches!(tokens.get(k + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
-        let end = end(
-            tokens,
-            k,
-            !const_fn && !inline_const && matches!(keyword.as_str(), "const" | "static" | "type"),
-            const_fn
-                || matches!(
-                    keyword.as_str(),
-                    "fn" | "impl" | "trait" | "struct" | "enum" | "union"
-                ),
-        );
+        let declares = const_fn
+            || (!inline_const && ITEMS.contains(&keyword.as_str()))
+            || (i..k).any(|q| text(q) == "extern");
+        let end = if scope == Scope::Block && !declares {
+            // A test-only statement exempts no more than itself; another one may hold more code.
+            if test {
+                test_end(tokens, k)
+            } else {
+                statement_end(tokens, k)
+            }
+        } else {
+            end(
+                tokens,
+                k,
+                !const_fn
+                    && !inline_const
+                    && matches!(keyword.as_str(), "const" | "static" | "type"),
+                const_fn
+                    || matches!(
+                        keyword.as_str(),
+                        "fn" | "impl" | "trait" | "struct" | "enum" | "union"
+                    ),
+            )
+        };
         if test {
-            // In braces that hold fields or variants, a test-only one ends at its comma: it
-            // can't exempt the ones after it. An item or a statement ends as `end()` says.
-            let field = !matches!(
-                keyword.as_str(),
-                "fn" | "impl"
-                    | "trait"
-                    | "struct"
-                    | "enum"
-                    | "union"
-                    | "mod"
-                    | "const"
-                    | "static"
-                    | "type"
-                    | "use"
-                    | "macro_rules"
-                    | "let"
-            );
+            // In a struct expression's braces, a test-only field ends at its comma: it can't
+            // exempt the ones after it. An item or a statement ends where `end` says.
+            let field = !declares && keyword != "let";
             let comma = (scope == Scope::Block && field)
                 .then(|| outside_generics(tokens, k, |c| is_punct(tokens, c, ',')))
                 .flatten()
@@ -284,6 +301,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             "impl" => unverified(impl_type(&tokens[k + 1..end]).unwrap_or_default()),
             // A derive generates impls, whose code Verus doesn't see outside `verus!`.
             "struct" | "enum" | "union" if derive => unverified(text(k + 1)),
+            "struct" | "enum" | "union" => definition(&tokens[k..end], place, found),
             "macro_rules" => {}
             // A foreign block, `extern "C" { ... }`, only declares functions and statics, in a
             // module or a block, but their types may hold code, as an array length's block may.
@@ -291,7 +309,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                 && matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) =>
             {
                 if let Some(TokenTree::Group(group)) = tokens.get(k) {
-                    code(
+                    foreign(
                         &group.stream().into_iter().collect::<Vec<_>>(),
                         place,
                         found,
@@ -335,6 +353,130 @@ fn renames(tokens: &[TokenTree]) -> Vec<String> {
     names
 }
 
+/// Scans `tokens`, the definition of a struct, a union, or an enum, for code, as [`code`] does,
+/// apart from its test-only fields and variants: its generics, its where clause, and its fields
+/// or variants, as [`fields`] and [`variants`] read them. They're in its braces outside generic
+/// arguments, or in a tuple struct's parentheses before any `where`.
+fn definition(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let enumeration = is_ident(tokens, 0, "enum");
+    let start = tokens.len().min(2);
+    let clause = outside_type_generics(tokens, start, |w| is_ident(tokens, w, "where"))
+        .unwrap_or(tokens.len());
+    let body = outside_type_generics(tokens, start, |b| {
+        matches!(&tokens[b], TokenTree::Group(group)
+            if group.delimiter() == Delimiter::Brace
+                || (group.delimiter() == Delimiter::Parenthesis && !enumeration && b < clause))
+    });
+    let Some((body, TokenTree::Group(group))) = body.map(|b| (b, &tokens[b])) else {
+        code(tokens, place, found);
+        return;
+    };
+    code(&tokens[..body], place, found);
+    let inner: Vec<_> = group.stream().into_iter().collect();
+    if enumeration {
+        variants(&inner, place, found);
+    } else {
+        fields(&inner, place, found);
+    }
+    code(&tokens[body + 1..], place, found);
+}
+
+/// Scans `tokens`, an enum's variants, for code, apart from the test-only ones: each one's fields,
+/// as [`fields`] reads them, and its discriminant, an expression, as [`code`] does. A variant
+/// ends at its comma outside the discriminant's generic arguments.
+fn variants(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let mut start = 0;
+    while start < tokens.len() {
+        let comma =
+            outside_generics(tokens, start, |c| is_punct(tokens, c, ',')).unwrap_or(tokens.len());
+        let variant = &tokens[start..comma];
+        if !test_only(variant) {
+            // The fields are the group after the name, before any discriminant's `=`.
+            let eq = (0..variant.len())
+                .find(|&e| is_punct(variant, e, '='))
+                .unwrap_or(variant.len());
+            let fields_at = (0..eq).find(|&g| {
+                matches!(&variant[g], TokenTree::Group(group) if group.delimiter() != Delimiter::Bracket)
+            });
+            match fields_at.map(|g| (g, &variant[g])) {
+                Some((g, TokenTree::Group(group))) => {
+                    code(&variant[..g], place, found);
+                    fields(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        place,
+                        found,
+                    );
+                    code(&variant[g + 1..], place, found);
+                }
+                _ => code(variant, place, found),
+            }
+        }
+        start = comma + 1;
+    }
+}
+
+/// Scans `tokens`, the fields of a struct, a union, or an enum's variant, named or not, or a
+/// function's parameters, for the code in their attributes and types, as [`code`] does, apart from
+/// the test-only ones. Each ends at its comma outside its type's generic arguments.
+fn fields(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let mut start = 0;
+    while start < tokens.len() {
+        let comma = outside_type_generics(tokens, start, |c| is_punct(tokens, c, ','))
+            .unwrap_or(tokens.len());
+        if !test_only(&tokens[start..comma]) {
+            code(&tokens[start..comma], place, found);
+        }
+        start = comma + 1;
+    }
+}
+
+/// Scans `tokens`, a foreign block's declarations, for the code in their types, as [`code`] does,
+/// apart from the test-only ones. A declaration ends as an item does, at its `;` or at a macro
+/// invocation's braces, and a function's parameters are read as [`fields`] reads them.
+fn foreign(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let mut start = 0;
+    while start < tokens.len() {
+        let end = end(tokens, start, false, true);
+        let declaration = &tokens[start..end];
+        if !test_only(declaration) {
+            // A function's parameters are its first parentheses outside its generics.
+            let parameters = (0..declaration.len())
+                .find(|&f| is_ident(declaration, f, "fn"))
+                .and_then(|f| {
+                    outside_type_generics(declaration, f + 1, |p| {
+                        matches!(&declaration[p], TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis)
+                    })
+                });
+            match parameters.map(|p| (p, &declaration[p])) {
+                Some((p, TokenTree::Group(group))) => {
+                    code(&declaration[..p], place, found);
+                    fields(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        place,
+                        found,
+                    );
+                    code(&declaration[p + 1..], place, found);
+                }
+                _ => code(declaration, place, found),
+            }
+        }
+        start = end;
+    }
+}
+
+/// Whether the outer attributes that `tokens` start with hold `#[cfg(test)]`.
+fn test_only(tokens: &[TokenTree]) -> bool {
+    let mut j = 0;
+    while is_punct(tokens, j, '#') {
+        match tokens.get(j + 1) {
+            Some(TokenTree::Group(attribute)) if cfg_test(attribute) => return true,
+            Some(TokenTree::Group(_)) => j += 2,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Scans `tokens`, a declaration or a statement outside `verus!`, such as a constant, for the code
 /// in it, at any depth: the items in its blocks, its closures, and its macro invocations other
 /// than the [`standard`] ones.
@@ -367,12 +509,20 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
         match &tokens[j] {
             TokenTree::Group(group) => {
                 let inner: Vec<_> = group.stream().into_iter().collect();
+                // In a pattern, braces right after a path, as in `S { x: | 0 | 1 }`, hold a struct
+                // pattern's fields, which are patterns too. Other braces there are code, such as
+                // an inline `const` block's.
+                let struct_pattern = !closures
+                    && j > 0
+                    && (matches!(&tokens[j - 1], TokenTree::Ident(ident) if ident != "const")
+                        || is_punct(tokens, j - 1, '>'));
                 match group.delimiter() {
+                    Delimiter::Brace if struct_pattern => scan_code(&inner, place, found, false),
                     Delimiter::Brace => items(&inner, place, Scope::Block, found),
                     _ => scan_code(&inner, place, found, closures),
                 }
             }
-            // A test-only element of a list, such as a tuple field, up to its comma.
+            // A test-only element of a list, such as a tuple's or an array's, up to its comma.
             TokenTree::Punct(hash)
                 if hash.as_char() == '#'
                     && matches!(tokens.get(j + 1), Some(TokenTree::Group(attribute)) if attribute.delimiter() == Delimiter::Bracket && cfg_test(attribute)) =>
@@ -393,11 +543,20 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
                 unverified = Some(impl_type(&tokens[j + 1..]).unwrap_or_default());
             }
             TokenTree::Ident(ident) if ident == "trait" => unverified = Some(text(j + 1)),
-            // A `let`'s pattern, in `if let` and `while let` too, up to its `=`.
+            // A `let`'s pattern, in `if let` and `while let` too, up to its type's `:`, which isn't
+            // half of a `::`, or else its `=`. The type is code, as an array length's block is.
             TokenTree::Ident(ident) if ident == "let" => {
                 let eq =
                     outside_generics(tokens, j + 1, |e| binding(tokens, e)).unwrap_or(tokens.len());
-                pattern(&tokens[j + 1..eq], place, found);
+                let colon = (j + 1..eq).find(|&c| {
+                    is_punct(tokens, c, ':')
+                        && !is_punct(tokens, c + 1, ':')
+                        && !is_punct(tokens, c - 1, ':')
+                });
+                pattern(&tokens[j + 1..colon.unwrap_or(eq)], place, found);
+                if let Some(colon) = colon {
+                    code(&tokens[colon + 1..eq], place, found);
+                }
                 j = eq;
             }
             // A `match`: the scrutinee, then the arms, whose patterns hold no closures. The arms
@@ -517,7 +676,7 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
 /// follows an operator, a keyword, or nothing, as in `Result::<(), fn()>` and the qualified path
 /// `<Result<u8, u8>>::Ok`, and take any `<` and `>` until they close, apart from the `>` of a
 /// `->`. A comparison's `<` follows an operand, so it opens nothing, and so does a shift's second
-/// `<`, joint with its first.
+/// `<`, joint with its first. An operand ends with a postfix `?`, as in `probe()? < 0`, too.
 fn outside_generics(
     tokens: &[TokenTree],
     start: usize,
@@ -530,6 +689,7 @@ fn outside_generics(
                 TokenTree::Punct(shift) if shift.as_char() == '<' => {
                     shift.spacing() == Spacing::Alone
                 }
+                TokenTree::Punct(question) if question.as_char() == '?' => false,
                 TokenTree::Punct(_) => true,
                 TokenTree::Ident(ident) => KEYWORDS.contains(&ident.to_string().as_str()),
                 _ => false,
@@ -545,6 +705,114 @@ fn outside_generics(
         }
     }
     None
+}
+
+/// The first position from `start` on in `tokens`, types or declarations with types, where
+/// `wanted` holds, outside generic arguments: in a type, unlike in an expression, every `<` opens
+/// them, as in `Result<(), u8>`, and every `>` closes them, apart from the `>` of a `->`.
+fn outside_type_generics(
+    tokens: &[TokenTree],
+    start: usize,
+    wanted: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut depth = 0usize;
+    for j in start..tokens.len() {
+        if is_punct(tokens, j, '<') {
+            depth += 1;
+        } else if is_punct(tokens, j, '>') && !(j > 0 && is_punct(tokens, j - 1, '-')) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && wanted(j) {
+            return Some(j);
+        }
+    }
+    None
+}
+
+/// Where the statement that starts at `start` in a block ends, at the latest: after its `;`, or
+/// else after braces that the expression doesn't go on from. So `x = { 1 } | 2;` ends at its `;`,
+/// and an `if` at its last braces, past a block or a struct pattern before its body, as in
+/// `if let S { x } = s { ... }`, and past an `else`. It may take in the next statement, which is
+/// scanned as code all the same.
+fn statement_end(tokens: &[TokenTree], start: usize) -> usize {
+    for j in start..tokens.len() {
+        match &tokens[j] {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
+            TokenTree::Group(group)
+                if group.delimiter() == Delimiter::Brace && !goes_on(tokens, j + 1) =>
+            {
+                return j + 1 + usize::from(is_punct(tokens, j + 1, ';'));
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// Whether the token at `j` in `tokens`, after braces, may go on with the expression that they're
+/// in: an operator or other punctuation, apart from a `;` and the `#` and `'` that start the next
+/// statement; a group, such as a call's arguments or the body after a condition; or `as`, `else`,
+/// or `in`. Neither another identifier nor a literal can follow an operand.
+fn goes_on(tokens: &[TokenTree], j: usize) -> bool {
+    match tokens.get(j) {
+        Some(TokenTree::Punct(punct)) => !matches!(punct.as_char(), ';' | '#' | '\''),
+        Some(TokenTree::Group(_)) => true,
+        Some(TokenTree::Ident(ident)) => matches!(ident.to_string().as_str(), "as" | "else" | "in"),
+        Some(TokenTree::Literal(_)) | None => false,
+    }
+}
+
+/// Where the test-only statement that starts at `start` in a block ends, at the earliest: after
+/// its `;`, unless it's an expression with a block. That ends after braces, unless a token that
+/// can't start a statement follows them, which goes on with it: an `else`, the `=` after an
+/// `if let`'s struct pattern, or a binary operator that isn't a prefix one too. Before a `-`, a
+/// group, or another token that may start the next statement, it ends, and what follows is
+/// scanned as code.
+fn test_end(tokens: &[TokenTree], start: usize) -> usize {
+    if !with_block(tokens, start) {
+        return end(tokens, start, true, false);
+    }
+    for j in start..tokens.len() {
+        match &tokens[j] {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
+            TokenTree::Group(group)
+                if group.delimiter() == Delimiter::Brace && !continues(tokens, j + 1) =>
+            {
+                return j + 1 + usize::from(is_punct(tokens, j + 1, ';'));
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// Whether the statement at `k` in a block is an expression with a block, which ends at braces
+/// rather than at a `;`: an `if`, a `match`, a loop, an inline `const` block, a block, a labeled
+/// one, or a macro invocation in braces. A qualifier, such as `unsafe`, comes before `k`.
+fn with_block(tokens: &[TokenTree], k: usize) -> bool {
+    let braces = |j: usize| matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
+    let bang = tokens[k..]
+        .iter()
+        .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '!'));
+    braces(k)
+        || is_punct(tokens, k, '\'')
+        || matches!(tokens.get(k), Some(TokenTree::Ident(ident)) if matches!(ident.to_string().as_str(), "if" | "match" | "while" | "for" | "loop" | "const" | "try"))
+        || (invocation(&tokens[k..]).is_some() && bang.is_some_and(|bang| braces(k + bang + 1)))
+}
+
+/// Whether the token at `j` in `tokens`, after braces, can only go on with the expression that
+/// they're in, and never start a statement: `as`, `else`, or `in`, or punctuation such as `=`, a
+/// method call's `.` (but not a range's `..`), `?`, or a binary operator that isn't a prefix one.
+fn continues(tokens: &[TokenTree], j: usize) -> bool {
+    match tokens.get(j) {
+        Some(TokenTree::Punct(punct)) => {
+            matches!(
+                punct.as_char(),
+                '=' | '?' | '+' | '/' | '%' | '^' | '>' | ','
+            ) || (punct.as_char() == '.' && punct.spacing() == Spacing::Alone)
+        }
+        Some(TokenTree::Ident(ident)) => matches!(ident.to_string().as_str(), "as" | "else" | "in"),
+        _ => false,
+    }
 }
 
 /// Whether the token at `j` in `tokens` is the punctuation `c`.
