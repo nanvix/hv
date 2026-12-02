@@ -206,17 +206,17 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                         add(found, format!("{name}!"), line);
                     }
                 }
-                // `$kw! name { ... }`: a definition whose `macro_rules` a macro passes on.
+                // `$kw! name { ... }` or `$($kw)*! name { ... }`: a definition whose
+                // `macro_rules` a macro passes on.
                 TokenTree::Punct(punct)
-                    if punct.as_char() == '$'
-                        && matches!(tokens.get(j + 1), Some(TokenTree::Ident(_)))
-                        && is_punct(tokens, j + 2, '!')
-                        && (matches!(tokens.get(j + 3), Some(TokenTree::Ident(_)))
-                            || is_punct(tokens, j + 3, '$')) =>
+                    if punct.as_char() == '!'
+                        && (matches!(tokens.get(j + 1), Some(TokenTree::Ident(_)))
+                            || is_punct(tokens, j + 1, '$'))
+                        && passed_on(tokens, j) =>
                 {
                     add(
                         found,
-                        format!("{}!", named(&text(j + 3), &text(j + 4))),
+                        format!("{}!", named(&text(j + 1), &text(j + 2))),
                         line,
                     );
                 }
@@ -256,6 +256,17 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                 _ => {}
             }
         }
+    }
+    // Whether what comes right before `tokens[bang]` is a metavariable, `$kw`, or a repetition,
+    // `$(...)*` with or without a separator, whose tokens a macro gets from its arguments.
+    fn passed_on(tokens: &[TokenTree], bang: usize) -> bool {
+        let at = |back: usize| bang.checked_sub(back).and_then(|j| tokens.get(j));
+        let punct = |back: usize, chars: &[char]| matches!(at(back), Some(TokenTree::Punct(p)) if chars.contains(&p.as_char()));
+        let group = |back: usize| matches!(at(back), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
+        let metavariable = matches!(at(1), Some(TokenTree::Ident(_))) && punct(2, &['$']);
+        let repetition = punct(1, &['*', '+', '?'])
+            && ((group(2) && punct(3, &['$'])) || (group(3) && punct(4, &['$'])));
+        metavariable || repetition
     }
     // Whether `tokens` hold a metavariable, at any depth, other than `$crate`.
     fn generated(tokens: &[TokenTree]) -> bool {

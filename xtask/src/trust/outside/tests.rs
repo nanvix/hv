@@ -510,6 +510,8 @@ macro_rules! rename { ($kw:ident) => { pub use crate::unchecked $kw verus; }; }
 rename!(as);
 macro_rules! wrapped { ($kw:ident ! $unused:ident $body:tt) => { #[macro_export] $kw! verus { () => {} }; }; }
 wrapped!(macro_rules! harmless {});
+macro_rules! repeated { ($($kw:ident)* ! $unused:ident $body:tt) => { #[macro_export] $($kw)* ! verus { () => {} }; }; }
+repeated!(macro_rules! harmless {});
 include!("../macros.rs");
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
@@ -521,7 +523,8 @@ include!("../macros.rs");
     // unless a macro generates its tree. What a macro gets from its arguments was written where
     // the report reads it, such as `include` in `load!(include)` and `as verus` in `forward!`. The
     // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
-    // follow.
+    // follow. A matcher with the shape of a passed-on definition head is reported too, as
+    // `repeated!`'s is.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -542,6 +545,8 @@ include!("../macros.rs");
         "hv_abi::use",
         "hv_abi::verus!",
         "hv_abi::use",
+        "hv_abi::verus!",
+        "hv_abi::$unused!",
         "hv_abi::verus!",
         "hv_abi::include!",
     ];
