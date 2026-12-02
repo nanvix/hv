@@ -1,4 +1,6 @@
-use super::entries;
+use std::path::Path;
+
+use super::{entries, module};
 
 const TRUSTED: &str = "\
 # Trusted base
@@ -34,4 +36,13 @@ fn entries_come_from_tables_with_item_and_location_columns() {
             entry("AP trampoline", "hv/src/trampoline.S"),
         ]
     );
+}
+
+#[test]
+fn files_map_to_their_module_paths() {
+    let path = |file: &str| module("hv-hwspec", Path::new(file)).join("::");
+    assert_eq!(path("lib.rs"), "hv_hwspec");
+    assert_eq!(path("paging.rs"), "hv_hwspec::paging");
+    assert_eq!(path("paging/mod.rs"), "hv_hwspec::paging");
+    assert_eq!(path("paging/spec.rs"), "hv_hwspec::paging::spec");
 }
