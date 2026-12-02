@@ -1,0 +1,232 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Host tests over the UEFI memory maps of QEMU's q35 machine (`tests/fixtures/README.md`): the
+//! frame table that hv builds from each map, its boot-time changes, and the pool at run time.
+
+use hv_mm::frames::Frames;
+use hv_mm::region::{self, Region, RegionKind};
+use hv_mm::table::{Error, FrameTable, Owner};
+
+/// The fixtures, and whether QEMU had an IOMMU.
+const FIXTURES: [(&str, &str, bool); 6] = [
+    ("q35-512m", include_str!("fixtures/q35-512m.txt"), false),
+    ("q35-2g", include_str!("fixtures/q35-2g.txt"), false),
+    ("q35-4g", include_str!("fixtures/q35-4g.txt"), false),
+    (
+        "q35-512m-iommu",
+        include_str!("fixtures/q35-512m-iommu.txt"),
+        true,
+    ),
+    (
+        "q35-2g-iommu",
+        include_str!("fixtures/q35-2g-iommu.txt"),
+        true,
+    ),
+    (
+        "q35-4g-iommu",
+        include_str!("fixtures/q35-4g-iommu.txt"),
+        true,
+    ),
+];
+
+/// The frames below QEMU's default physical-address width, 40 bits.
+const LIMIT: u64 = 1 << 28;
+
+/// The frames that hv's memory takes in these tests: 16 MiB.
+const HV_PAGES: u64 = 0x1000;
+
+/// The first frame of the registers of QEMU's `intel-iommu`, which its DMAR describes.
+const IOMMU: u64 = 0xf_ed90;
+
+/// A descriptor of a memory map: its UEFI memory type, first frame, and number of frames.
+struct Descriptor<'a> {
+    kind: &'a str,
+    start: u64,
+    pages: u64,
+}
+
+fn descriptors(map: &str) -> Vec<Descriptor<'_>> {
+    let hex = |field: &str| u64::from_str_radix(field, 16).unwrap();
+    let mut descriptors: Vec<_> = map
+        .lines()
+        .filter_map(|line| line.strip_prefix("MemoryMap,"))
+        .map(|line| {
+            let fields: Vec<_> = line
+                .split(',')
+                .map(|field| field.trim_matches('"'))
+                .collect();
+            let [kind, start, end, pages, _attributes] = fields[..] else {
+                panic!("malformed descriptor: {line}");
+            };
+            let (start, end, pages) = (hex(start), hex(end), hex(pages));
+            assert_eq!((start % 4096, end + 1 - start), (0, pages * 4096), "{line}");
+            Descriptor {
+                kind,
+                start: start / 4096,
+                pages,
+            }
+        })
+        .collect();
+    descriptors.sort_by_key(|d| d.start);
+    descriptors
+}
+
+/// The region kind of a UEFI memory type, as `RegionKind` documents it.
+fn kind(memory_type: &str) -> RegionKind {
+    match memory_type {
+        "Available" | "LoaderCode" | "LoaderData" | "BootServiceCode" | "BootServiceData" => {
+            RegionKind::Ram
+        }
+        _ => RegionKind::Reserved,
+    }
+}
+
+/// The regions of `map`, with adjacent ones of the same kind merged, and hv's memory at the start
+/// of the largest RAM region.
+fn regions(map: &str) -> Vec<Region> {
+    let mut regions: Vec<Region> = Vec::new();
+    for d in descriptors(map) {
+        let kind = kind(d.kind);
+        match regions.last_mut() {
+            Some(last) if last.kind == kind && last.start + last.pages == d.start => {
+                last.pages += d.pages;
+            }
+            _ => regions.push(Region {
+                start: d.start,
+                pages: d.pages,
+                kind,
+            }),
+        }
+    }
+    let ram = (0..regions.len())
+        .filter(|&i| regions[i].kind == RegionKind::Ram)
+        .max_by_key(|&i| regions[i].pages)
+        .unwrap();
+    let hv = Region {
+        start: regions[ram].start,
+        pages: HV_PAGES,
+        kind: RegionKind::Hv,
+    };
+    regions[ram].start += HV_PAGES;
+    regions[ram].pages -= HV_PAGES;
+    regions.insert(ram, hv);
+    regions
+}
+
+fn owner(kind: RegionKind) -> Owner {
+    match kind {
+        RegionKind::Ram => Owner::Root,
+        RegionKind::Hv => Owner::Hv,
+        RegionKind::Reserved => Owner::Reserved,
+    }
+}
+
+#[test]
+fn the_table_gives_every_frame_its_regions_owner() {
+    for (name, map, _) in FIXTURES {
+        let regions = regions(map);
+        assert!(region::check(&regions, LIMIT), "{name}");
+        let table = FrameTable::new(&regions, LIMIT);
+        let end = regions.last().unwrap().start + regions.last().unwrap().pages;
+        let mut next = 0;
+        for frame in 0..end {
+            while regions[next].start + regions[next].pages <= frame {
+                next += 1;
+            }
+            let expected = if regions[next].start <= frame {
+                owner(regions[next].kind)
+            } else {
+                Owner::Reserved
+            };
+            assert_eq!(table.owner(frame), expected, "{name}: frame {frame:#x}");
+        }
+        for frame in [end, LIMIT - 1] {
+            assert_eq!(table.owner(frame), Owner::Reserved, "{name}");
+        }
+    }
+}
+
+#[test]
+fn boot_reserves_firmware_ranges_and_claims_the_iommu() {
+    for (name, map, iommu) in FIXTURES {
+        let regions = regions(map);
+        let mut table = FrameTable::new(&regions, LIMIT);
+        for d in descriptors(map)
+            .iter()
+            .filter(|d| d.kind.starts_with("ACPI"))
+        {
+            assert_eq!(table.reserve(d.start, d.pages), Ok(()), "{name}");
+        }
+        let hv = regions.iter().find(|r| r.kind == RegionKind::Hv).unwrap();
+        assert_eq!(table.reserve(hv.start, 1), Err(Error::Invalid), "{name}");
+        assert_eq!(
+            table.claim(hv.start + hv.pages, 1),
+            Err(Error::Invalid),
+            "{name}"
+        );
+        if iommu {
+            assert_eq!(table.owner(IOMMU), Owner::Reserved, "{name}");
+            assert_eq!(table.claim(IOMMU, 1), Ok(()), "{name}");
+            assert_eq!(table.owner(IOMMU), Owner::Hv, "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_pool_takes_only_root_ram_and_conserves_frames() {
+    for (name, map, _) in FIXTURES {
+        let regions = regions(map);
+        let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8);
+        let ram = regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Ram && r.pages > 16)
+            .unwrap();
+        let reserved = regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Reserved)
+            .unwrap();
+        assert_eq!(
+            frames.deposit(reserved.start),
+            Err(Error::Invalid),
+            "{name}"
+        );
+        assert_eq!(
+            frames.share(reserved.start, 1),
+            Err(Error::Invalid),
+            "{name}"
+        );
+        for frame in ram.start..ram.start + 8 {
+            assert_eq!(frames.deposit(frame), Ok(()), "{name}");
+        }
+        assert_eq!(
+            frames.deposit(ram.start + 8),
+            Err(Error::InsufficientMemory),
+            "{name}"
+        );
+        assert_eq!(frames.share(ram.start + 8, 1), Ok(()), "{name}");
+        let taken: Vec<_> = (0..8).map(|_| frames.take(2).unwrap()).collect();
+        assert_eq!(frames.take(2), Err(Error::InsufficientMemory), "{name}");
+        for &frame in &taken {
+            assert!((ram.start..ram.start + 8).contains(&frame), "{name}");
+            assert_eq!(
+                frames.table().owner(frame),
+                Owner::Pool { user: Some(2) },
+                "{name}"
+            );
+            assert_eq!(frames.release(frame, 2), Ok(()), "{name}");
+        }
+        let mut withdrawn: Vec<_> = (0..8).map(|_| frames.withdraw().unwrap()).collect();
+        assert_eq!(frames.withdraw(), Err(Error::Invalid), "{name}");
+        assert_eq!(frames.unshare(ram.start + 8, 1), Ok(()), "{name}");
+        withdrawn.sort();
+        assert_eq!(
+            withdrawn,
+            (ram.start..ram.start + 8).collect::<Vec<_>>(),
+            "{name}"
+        );
+        for frame in ram.start..ram.start + ram.pages {
+            assert_eq!(frames.table().owner(frame), Owner::Root, "{name}");
+        }
+    }
+}
