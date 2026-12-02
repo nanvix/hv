@@ -38,7 +38,7 @@ pub open spec fn in_names(n: nat, first: RegisterName, extra: nat) -> bool {
 /// `n` is one of v0's register names.
 pub open spec fn known_register(n: nat) -> bool {
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
-    ||| in_names(n, name::PENDING_INTERRUPTION, 2)
+    ||| in_names(n, name::PENDING_INTERRUPTION, 3)
     ||| in_names(n, name::RAX, 0x11)
     ||| in_names(n, name::XMM0, 15)
     ||| in_names(n, name::CR0, 5)
@@ -355,8 +355,12 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
 const _: () = {
     use core::mem::offset_of;
     use hv_abi_verus::register::RegisterAssoc;
+    use hv_abi_verus::register::register_name::{PENDING_EVENT1, PENDING_INTERRUPTION};
     use hv_abi_verus::run_page::{ControlPage, RegisterPage};
     use hv_abi_verus::vp::{CreateVpInput, VpRegistersHeader, VpStateHeader};
+
+    // `known_register`'s event range ends at pending event 1.
+    assert!(PENDING_EVENT1.0 == PENDING_INTERRUPTION.0 + 3);
 
     assert!(offset_of!(CreateVpInput, vp) == 8 && offset_of!(CreateVpInput, flags) == 12);
     assert!(offset_of!(CreateVpInput, run_page) == 16);
