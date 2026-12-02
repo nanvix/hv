@@ -381,8 +381,12 @@ dependencies = [
 name = "hv-vp"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "hv-hwspec",
+ "hv-hypercall",
+ "hv-mm",
  "hv-partition",
+ "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",
