@@ -3,6 +3,8 @@
 
 //! Little-endian field reads.
 #[cfg(verus_keep_ghost)]
+pub(crate) mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 use vstd::prelude::*;
