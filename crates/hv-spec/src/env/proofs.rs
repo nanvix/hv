@@ -360,4 +360,40 @@ pub proof fn lemma_caches_settle_inv(pre: State, post: State)
     assert(inv_tlbs(post));
 }
 
+/// Nothing having run settles: a state is its own quiescent view.
+pub proof fn lemma_runs_settle_refl(s: State, cpu: CpuId)
+    requires
+        inv(s),
+    ensures
+        runs_settle(s, s, cpu),
+{
+    assert forall|p: PartitionId|
+        #![trigger s.partitions[p]]
+        s.partitions.contains_key(p) implies vps_run(s.partitions[p], s.partitions[p]) by {
+        let part = s.partitions[p];
+        assert forall|i: VpIndex|
+            #![trigger part.vps[i]]
+            part.vps.contains_key(i) implies part.vps[i] == Vp {
+            run: part.vps[i].run,
+            regs: part.vps[i].regs,
+            activity: part.vps[i].activity,
+            events: part.vps[i].events,
+            ..part.vps[i]
+        } by {}
+    }
+}
+
+/// Settling caches is one way for the other CPUs to run, from the view of any CPU.
+pub proof fn lemma_caches_settle_runs(pre: State, post: State, cpu: CpuId)
+    requires
+        inv(pre),
+        caches_settle(pre, post),
+        pre.cpus.contains_key(cpu),
+    ensures
+        runs_settle(pre, post, cpu),
+{
+    lemma_caches_settle_inv(pre, post);
+    lemma_runs_settle_refl(pre, cpu);
+}
+
 } // verus!
