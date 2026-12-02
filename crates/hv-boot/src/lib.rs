@@ -11,8 +11,11 @@ extern crate alloc;
 
 pub mod bump;
 pub mod bytes;
+pub mod info;
 pub mod linux;
 pub mod map;
+#[cfg(test)]
+mod testing;
 
 // The static assertion's expansion has braces that rustc flags as unnecessary.
 #[allow(unused_braces)]
