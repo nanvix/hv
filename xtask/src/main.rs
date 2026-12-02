@@ -1,12 +1,14 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod build;
+mod elf;
 mod esp;
 mod image;
 mod lint;
 mod process;
 mod qemu;
 mod tools;
+mod trust;
 mod verify;
 mod workspace;
 
@@ -39,6 +41,9 @@ enum Command {
     Image(build::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
+    /// List what the verified crates trust (external_body, assume_specification, ...), and check
+    /// it against docs/TRUSTED.md
+    TrustReport,
 }
 
 fn main() -> ExitCode {
@@ -60,5 +65,6 @@ fn run(command: Command) -> Result<()> {
         Command::Verify(args) => verify::run(&workspace, &args),
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
+        Command::TrustReport => trust::run(&workspace),
     }
 }

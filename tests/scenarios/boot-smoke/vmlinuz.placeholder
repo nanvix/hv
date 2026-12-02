@@ -1,0 +1,1 @@
+A placeholder for the root kernel in boot-smoke: hvloader loads it, and nothing runs it.
