@@ -8,8 +8,9 @@ use hv_mm::table::FrameTable;
 use super::*;
 use crate::partition::TSC_OFFSET;
 use crate::ports::mock::{Cpus, Domain, RootMap, Space};
+use crate::ports::vps::mock::Directory;
 
-type Table = Partitions<Space, Cpus, RootMap, Domain>;
+type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, the root's included, over RAM at frames 0..0x100 and hv's memory
 /// at 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x84.
@@ -42,7 +43,14 @@ fn table(capacity: usize) -> Table {
         },
         ..Domain::default()
     };
-    Partitions::new(frames, capacity, Cpus::default(), ept, iommu)
+    Partitions::new(
+        frames,
+        capacity,
+        Cpus::default(),
+        ept,
+        iommu,
+        Directory::default(),
+    )
 }
 
 fn pre() -> Ghost<State> {

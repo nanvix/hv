@@ -21,7 +21,7 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use crate::partition::{Error, Partitions, Reason};
-use crate::ports::{AddressSpace, Iommu, Rights, RootEpt, Shootdown};
+use crate::ports::{AddressSpace, Iommu, Rights, RootEpt, Shootdown, Vps};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -45,6 +45,11 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
         Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
+        Error::Invalid(Reason::VpIndex) => code::INVALID_VP_INDEX,
+        Error::Invalid(Reason::VpState) => code::INVALID_VP_STATE,
+        Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
+        Error::Invalid(Reason::Cpuid) => code::CPUID_FEATURE_VALIDATION_ERROR,
+        Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }
@@ -100,7 +105,13 @@ fn stop()
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Model for Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     open spec fn refines(&self, s: State) -> bool {
         Partitions::refines(self, s)
     }
@@ -110,11 +121,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Model for Partitions<A
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> PartitionCalls for Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls for Partitions<
     A,
     S,
     E,
     I,
+    V,
 > {
     fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>)) {
         let (r, post) = Partitions::create_partition(self, pre);
@@ -220,7 +232,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> PartitionCalls for Par
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> MemoryCalls for Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls for Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     fn begin_reps(&mut self, _s: Ghost<State>) {
         proof {
             self.lemma_begin_reps(_s@);
