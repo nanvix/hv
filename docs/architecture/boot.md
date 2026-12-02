@@ -123,6 +123,10 @@ proofs start from: for example, that the memory map is consistent, and that the 
 without overlapping. The loader is trusted, but validation still guards against loader bugs and inconsistent
 firmware data.
 
+The firmware needn't sort its memory map: OVMF lists the RAM above 4 GiB before the MMIO below it. Validation
+accepts the descriptors in any order as long as no two overlap, and then sorts them into the list of regions that
+hv's frame table starts from, each with the class of memory that it holds.
+
 ## hv's load and link model
 
 hv is a static executable, linked at fixed addresses in the top 2 GiB of the virtual address space, from

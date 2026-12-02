@@ -12,5 +12,6 @@ pub mod bytes;
 pub mod info;
 pub mod linux;
 pub mod map;
+pub mod regions;
 #[cfg(test)]
 mod testing;
