@@ -54,7 +54,15 @@ impl Partition {
         Ok(())
     }
 
-    pub(crate) fn map(&mut self, arg: &uapi::MapGpa) -> io::Result<()> {
+    /// `MAP_GPA`: hvdrv's checks, then hv's. The guest range must be free and within the child's
+    /// `gpa_width`, and the caller's memory mustn't already be `mapped`: hv maps a root frame into
+    /// one child at most once.
+    pub(crate) fn map(
+        &mut self,
+        arg: &mut uapi::MapGpa,
+        gpa_width: u32,
+        mapped: bool,
+    ) -> io::Result<()> {
         let end = range_end(arg.guest_address, arg.size)?;
         range_end(arg.user_address, arg.size)?;
         if !Access(arg.access.into()).is_valid() {
@@ -66,6 +74,14 @@ impl Partition {
             .any(|m| m.overlaps(arg.guest_address, end))
         {
             return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if end > 1u64.checked_shl(gpa_width).unwrap_or(u64::MAX) {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(&mut arg.status, invalid, Status::INVALID_PARAMETER);
+        }
+        if mapped {
+            let exists = io::ErrorKind::AlreadyExists;
+            return fail(&mut arg.status, exists, Status::OBJECT_IN_USE);
         }
         self.mappings.push(Mapping {
             gpa: arg.guest_address,

@@ -88,6 +88,35 @@ fn reports_hvdrvs_errno_without_a_status() {
 }
 
 #[test]
+fn refuses_what_hv_refuses_to_map() {
+    let hv = Hv::with_device(FakeHv::new());
+    let first = hv.create_partition().unwrap();
+    let second = hv.create_partition().unwrap();
+    let mut memory = Box::new(Pages([0; 4 * 4096]));
+    let flags = MapFlags::default();
+    let pointer = memory.0.as_mut_ptr();
+    // The fake's guest addresses have 48 bits.
+    let last = (1 << 48) - 0x1000;
+    // SAFETY: The fake doesn't access the memory, which outlives the partitions.
+    let error = unsafe { first.map_gpa_range(pointer, 0x2000, last, flags) }.unwrap_err();
+    let invalid = (io::ErrorKind::InvalidInput, Some(Status::INVALID_PARAMETER));
+    assert_eq!((error.kind(), error.status()), invalid);
+    // SAFETY: As above.
+    unsafe { first.map_gpa_range(pointer, 0x1000, last, flags).unwrap() };
+    // A root frame maps into one child at most once.
+    let in_use = (io::ErrorKind::AlreadyExists, Some(Status::OBJECT_IN_USE));
+    // SAFETY: As above.
+    let error = unsafe { first.map_gpa_range(pointer, 0x2000, 0, flags) }.unwrap_err();
+    assert_eq!((error.kind(), error.status()), in_use);
+    // SAFETY: As above.
+    let error = unsafe { second.map_gpa_range(pointer, 0x1000, 0, flags) }.unwrap_err();
+    assert_eq!((error.kind(), error.status()), in_use);
+    first.unmap_gpa_range(last, 0x1000).unwrap();
+    // SAFETY: As above.
+    unsafe { second.map_gpa_range(pointer, 0x2000, 0, flags).unwrap() };
+}
+
+#[test]
 fn reports_the_status_of_a_failed_call() {
     let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     partition.finalize().unwrap();
