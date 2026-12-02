@@ -90,7 +90,7 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 4 -m 2G `
   firmware network DMA out of the VT-d checks.
 - To rerun: `tests/probes/vmx-probe/run.ps1 -QemuDir <the 11.2 install> [-Mode all|reset-…]`. The
   script defaults to the 11.1.0 install with `-Cpu host`, which hangs in OVMF (finding 1), so pass
-  `-Cpu host,-vmx` on 11.1.0.
+  `-Cpu 'host,-vmx'` on 11.1.0 (quoted: unquoted, PowerShell passes `host -vmx`).
 
 ## Results
 
