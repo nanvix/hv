@@ -120,7 +120,8 @@ Before the first root VM entry, hv builds:
   DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
-  the root RSDP's address, and the framebuffer description for efifb;
+  the root RSDP's address, the framebuffer description for efifb, and hv's EFI system table, which leads the root
+  to SMBIOS ([below](#the-linux-boot-protocol-contract));
 - **x2APIC mode** on every LAPIC, so the root starts in x2APIC mode and hv needs to intercept only the x2APIC ICR.
 
 The root's runtime contracts (LAPIC, NMIs, memory types, CPUID, intercepts) are on the [root partition](root-partition.md) page.
@@ -227,12 +228,44 @@ acknowledgment means that the target received the request.
 hv implements the Linux x86 boot protocol for one kernel, `kernel-hv`, and a checklist pins every detail of it.
 The setup is verified, and tests cover non-default load addresses, a large initrd, a fragmented e820 map, and SMP.
 
+hv takes a relocatable bzImage with boot protocol 2.12 or later and a 64-bit entry point, and starts it as a 64-bit
+boot loader would. Besides the kernel and the initrd, everything that the kernel reads at its entry lies in two
+blocks of the root's memory below 4 GiB:
+
+```mermaid
+flowchart LR
+    subgraph boot["Boot block: RAM in the e820 map"]
+        BP["Boot parameters"]
+        PT["Identity page tables"]
+        GDT["GDT"]
+        CL["Command line"]
+        EXT["e820 entries past 128,<br/>in a setup_data node"]
+    end
+    subgraph fw["Firmware block: reserved in the e820 map"]
+        ACPI["The root's ACPI view"]
+        ST["EFI system table,<br/>without runtime services"]
+        CT["EFI configuration table"]
+        MM["EFI memory map,<br/>the e820 map's mirror"]
+    end
+    SM["The firmware's<br/>SMBIOS entry points"]
+    BP --> CL
+    BP --> EXT
+    BP --> ACPI
+    BP --> ST
+    BP --> MM
+    ST --> CT
+    CT --> ACPI
+    CT --> SM
+```
+
 | Area | Contract |
 |---|---|
-| Placement | The kernel is relocatable; hv honors its alignment and its `init_size`, and keeps the command line and the initrd within the kernel's address limits |
-| Boot parameters | e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the root's ACPI view are reserved), with `setup_data` for large maps; command line; initrd; the root RSDP's address; framebuffer description |
-| Entry state | The 64-bit entry point, with identity paging, a flat GDT, long-mode CR0/CR4/EFER, the LAPIC in x2APIC mode, interrupts disabled, and RSI pointing at the boot parameters |
-| Not provided | UEFI runtime services: the root has no efivars, and SMBIOS needs its own strategy |
+| Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
+| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
+| Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0`, which override earlier values. hv refuses a command line with a NUL byte or a `--` token, after which Linux would hand hv's parameters to init. The consoles are `hv.toml`'s choice: hv owns COM1, so the root's serial console is COM2 (`console=ttyS1`) |
+| SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
+| Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
+| Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
 
 ## Design rationale
 
@@ -242,10 +275,15 @@ no running firmware to virtualize. The root starts from a small, verified hand-o
 GRUB leave behind. The cost is the loss of UEFI runtime services in the root. hvloader replaces Azure Linux's shim
 and GRUB path, and the root disk keeps its own ESP for recovery boots without hv.
 
+The root gets SMBIOS through an EFI system table of hv's rather than a copy of the SMBIOS entry point in the legacy
+BIOS area at 0xF0000. On EFI boots, Linux reads SMBIOS only from the configuration table. UEFI firmware needn't
+keep that area as writable RAM, since the chipset's shadowing decides what it is. The configuration table also
+carries the root's RSDP, for tools such as kexec that look for it there. The cost is a second memory map, which hv
+keeps identical to the e820 map, and `efi=noruntime` on the command line, because the table has no runtime
+services.
+
 ## Open points
 
-- The SMBIOS strategy: pass the EFI configuration tables with runtime services disabled, or copy the SMBIOS entry
-  point (`linux-direct-boot`).
 - Which lock bits hv checks, the explicit dev-only override that QEMU needs if q35 leaves them open, and how the
   draining check treats QEMU's VT-d, which reports version 1.0 and drains only on request (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
