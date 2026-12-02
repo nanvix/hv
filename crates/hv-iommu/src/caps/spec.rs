@@ -20,6 +20,8 @@ pub open spec fn spec_caps(host_address_width: u8, ver: u32, cap: u64, ecap: u64
         nd: bits(cap, 2, 0),
         rwbf: bit(cap, 4),
         cm: bit(cap, 7),
+        plmr: bit(cap, 5),
+        phmr: bit(cap, 6),
         sagaw: bits(cap, 12, 8),
         mgaw: (bits(cap, 21, 16) + 1) as u64,
         fro: (bits(cap, 33, 24) * 16) as u64,

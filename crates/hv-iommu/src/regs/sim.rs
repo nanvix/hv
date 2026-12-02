@@ -51,6 +51,9 @@ pub struct Sim {
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
     pub fectl: Cell<u32>,
+    /// PMEN_REG, and capabilities that the unit has beyond QEMU's.
+    pub pmen: Cell<u32>,
+    pub extra_cap: Cell<u64>,
 }
 
 impl Sim {
@@ -72,13 +75,14 @@ impl Bus for &Sim {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
             FSTS => self.fsts.get(),
+            PMEN => self.pmen.get(),
             _ => panic!("32-bit read of {offset:#x}"),
         }
     }
 
     fn read64(&self, offset: usize) -> u64 {
         match offset {
-            CAP => QEMU_CAP,
+            CAP => QEMU_CAP | self.extra_cap.get(),
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
@@ -93,6 +97,13 @@ impl Bus for &Sim {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
             FECTL => self.fectl.set(value),
+            PMEN => {
+                assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
+                // PRS follows EPM, unless the unit is stuck.
+                if !self.stuck.get() {
+                    self.pmen.set(value | (value >> 31));
+                }
+            }
             o if o == QEMU_FRCD + 12 => {
                 assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
                 let (lo, hi) = self.frcd.get();

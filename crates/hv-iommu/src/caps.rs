@@ -32,6 +32,10 @@ pub struct Caps {
     pub rwbf: bool,
     /// CAP_REG.CM (bit 7): caching mode, in which the unit may cache entries that fault.
     pub cm: bool,
+    /// CAP_REG.PLMR (bit 5) and PHMR (bit 6): the unit has a protected low or high memory
+    /// region, which firmware may have enabled.
+    pub plmr: bool,
+    pub phmr: bool,
     /// CAP_REG.SAGAW (bits 12:8): bit AW is set if the unit supports address width AW.
     pub sagaw: u64,
     /// CAP_REG.MGAW (bits 21:16) plus one: the maximum guest address width.
@@ -100,6 +104,8 @@ impl Caps {
             nd: cap & 0x7,
             rwbf: cap & (1u64 << 4u64) != 0,
             cm: cap & (1u64 << 7u64) != 0,
+            plmr: cap & (1u64 << 5u64) != 0,
+            phmr: cap & (1u64 << 6u64) != 0,
             sagaw: (cap >> 8u64) & 0x1f,
             mgaw: ((cap >> 16u64) & 0x3f) + 1,
             fro: ((cap >> 24u64) & 0x3ff) * 16,

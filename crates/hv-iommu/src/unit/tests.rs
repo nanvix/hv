@@ -6,7 +6,7 @@ use std::cell::Cell;
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
 use crate::regs::sim::{Pages, QEMU_HAW_FIELD, Sim, Word};
-use crate::regs::{IM, SRTP, TE};
+use crate::regs::{EPM, IM, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
 /// table at 0x7000.
@@ -84,4 +84,18 @@ fn drops_faults_recorded_before_the_takeover() {
         reason: 5,
     };
     assert_eq!(unit.take_fault(), Some(fault));
+}
+
+#[test]
+fn turns_protected_memory_off_once_translating() {
+    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled.
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(start(&sim, &word).unwrap().caps().plmr);
+    assert_eq!(sim.pmen.get(), 0);
+    assert_eq!(sim.gsts.get() & TE, TE);
 }

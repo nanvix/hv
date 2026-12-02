@@ -38,6 +38,8 @@ pub const FSTS: usize = 0x34;
 
 pub const FECTL: usize = 0x38;
 
+pub const PMEN: usize = 0x64;
+
 pub const IQH: usize = 0x80;
 
 pub const IQT: usize = 0x88;
@@ -65,6 +67,11 @@ pub const IRE: u32 = 1 << 25;
 
 /// FECTL_REG.IM: the unit's fault events are masked.
 pub const IM: u32 = 1 << 31;
+
+/// PMEN_REG.EPM and PRS: the protected memory regions are enabled, and the unit enforces them.
+pub const EPM: u32 = 1 << 31;
+
+pub const PRS: u32 = 1 << 0;
 
 /// The number of descriptors in an invalidation queue of one 4-KByte frame (IQA_REG.QS = 0, with
 /// 128-bit descriptors).
@@ -269,6 +276,22 @@ impl<B: Bus> Regs<B> {
             final(self).hw() == old(self).hw(),
     {
         self.bus.write32(FECTL, IM)
+    }
+
+    /// Turns off the protected memory regions that firmware may have enabled (PMEN_REG.EPM):
+    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
+    #[verifier::external_body]
+    pub fn disable_pmr(&mut self)
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write32(PMEN, 0)
+    }
+
+    /// Reads PMEN_REG, which has no side effects.
+    #[verifier::external_body]
+    pub fn pmr_status(&self) -> u32 {
+        self.bus.read32(PMEN)
     }
 
     /// Clears GCMD_REG.IRE, which firmware may have set: hv doesn't remap interrupts.
