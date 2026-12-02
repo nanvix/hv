@@ -5,8 +5,9 @@
 //! expectations that depend on where the payload runs.
 
 mod cpuid;
+mod exceptions;
 
 use crate::harness::Case;
 
 /// Every case, in the order the payload runs them.
-pub const ALL: &[Case] = &[("cpuid", cpuid::run)];
+pub const ALL: &[Case] = &[("cpuid", cpuid::run), ("exceptions", exceptions::run)];
