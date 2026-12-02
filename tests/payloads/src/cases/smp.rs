@@ -51,9 +51,12 @@ pub fn run(h: &mut Harness) {
         smp::release(index);
         let done = smp::reached(index, smp::DONE, DONE_US);
         h.check(format_args!("cpu {id} runs the cases"), done);
-        if done {
-            h.absorb(smp::outcomes(index));
+        if !done {
+            // The AP may still be running them, which the next one's would overlap.
+            h.skip("the remaining APs", "an AP didn't finish the cases");
+            return;
         }
+        h.absorb(smp::outcomes(index));
     }
     let rest = aps.count();
     if rest > 0 {
