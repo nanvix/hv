@@ -1,0 +1,194 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
+
+use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
+use hv_virt::guest::{Reg, Segment};
+use vstd::prelude::*;
+use vstd::set_lib::{lemma_int_range, set_int_range};
+
+use super::{Block, Part};
+use crate::view::spec as view;
+
+verus! {
+
+/// Segment register `s` of guest state `g`.
+pub open spec fn descriptor(g: VmcsGuest, s: Segment) -> Descriptor {
+    match s {
+        Segment::Es => g.es,
+        Segment::Cs => g.cs,
+        Segment::Ss => g.ss,
+        Segment::Ds => g.ds,
+        Segment::Fs => g.fs,
+        Segment::Gs => g.gs,
+        Segment::Ldtr => g.ldtr,
+        Segment::Tr => g.tr,
+    }
+}
+
+/// What hv-virt sees of part `p` of segment register `d`.
+pub open spec fn part(d: Descriptor, p: Part) -> u64 {
+    match p {
+        Part::Selector => d.selector as u64,
+        Part::Base => d.base,
+        Part::Limit => d.limit as u64,
+        Part::Attributes => view::attributes(d.access_rights),
+    }
+}
+
+/// The number of segment register `s`, 0 to 7.
+pub open spec fn segment_number(s: Segment) -> int {
+    match s {
+        Segment::Es => 0,
+        Segment::Cs => 1,
+        Segment::Ss => 2,
+        Segment::Ds => 3,
+        Segment::Fs => 4,
+        Segment::Gs => 5,
+        Segment::Ldtr => 6,
+        Segment::Tr => 7,
+    }
+}
+
+/// The segment register with number `i`.
+pub open spec fn numbered_segment(i: int) -> Segment {
+    match i as u8 {
+        0 => Segment::Es,
+        1 => Segment::Cs,
+        2 => Segment::Ss,
+        3 => Segment::Ds,
+        4 => Segment::Fs,
+        5 => Segment::Gs,
+        6 => Segment::Ldtr,
+        _ => Segment::Tr,
+    }
+}
+
+/// A number for each well-formed register, 0 to 69: the general registers, the debug-address
+/// registers, the parts of the segment registers, then the others.
+pub open spec fn reg_number(r: Reg) -> int {
+    match r {
+        Reg::Gpr(n) => n as int,
+        Reg::Dr(n) => 16 + n,
+        Reg::Selector(s) => 20 + segment_number(s),
+        Reg::Base(s) => 28 + segment_number(s),
+        Reg::Limit(s) => 36 + segment_number(s),
+        Reg::Attributes(s) => 44 + segment_number(s),
+        Reg::Rip => 52,
+        Reg::Rflags => 53,
+        Reg::Cr0 => 54,
+        Reg::Cr2 => 55,
+        Reg::Cr3 => 56,
+        Reg::Cr4 => 57,
+        Reg::Dr6 => 58,
+        Reg::Dr7 => 59,
+        Reg::Efer => 60,
+        Reg::Pat => 61,
+        Reg::DebugCtl => 62,
+        Reg::SysenterCs => 63,
+        Reg::SysenterEsp => 64,
+        Reg::SysenterEip => 65,
+        Reg::GdtrBase => 66,
+        Reg::GdtrLimit => 67,
+        Reg::IdtrBase => 68,
+        Reg::IdtrLimit => 69,
+    }
+}
+
+/// The register with number `i`.
+pub open spec fn numbered_reg(i: int) -> Reg {
+    if i < 16 {
+        Reg::Gpr(i as u8)
+    } else if i < 20 {
+        Reg::Dr((i - 16) as u8)
+    } else if i < 52 {
+        let s = numbered_segment((i - 20) % 8);
+        match ((i - 20) / 8) as u8 {
+            0 => Reg::Selector(s),
+            1 => Reg::Base(s),
+            2 => Reg::Limit(s),
+            _ => Reg::Attributes(s),
+        }
+    } else {
+        match i as u8 {
+            52 => Reg::Rip,
+            53 => Reg::Rflags,
+            54 => Reg::Cr0,
+            55 => Reg::Cr2,
+            56 => Reg::Cr3,
+            57 => Reg::Cr4,
+            58 => Reg::Dr6,
+            59 => Reg::Dr7,
+            60 => Reg::Efer,
+            61 => Reg::Pat,
+            62 => Reg::DebugCtl,
+            63 => Reg::SysenterCs,
+            64 => Reg::SysenterEsp,
+            65 => Reg::SysenterEip,
+            66 => Reg::GdtrBase,
+            67 => Reg::GdtrLimit,
+            68 => Reg::IdtrBase,
+            _ => Reg::IdtrLimit,
+        }
+    }
+}
+
+/// The registers that hv-virt's view of a block maps: every well-formed one (`lemma_regs`), as a
+/// finite set.
+pub open spec fn regs() -> Set<Reg> {
+    set_int_range(0, 70).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
+}
+
+/// The view maps every well-formed register.
+pub proof fn lemma_regs(r: Reg)
+    requires
+        r.wf(),
+    ensures
+        regs().contains(r),
+{
+    lemma_int_range(0, 70);
+    set_int_range(0, 70).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+}
+
+impl Block {
+    /// Guest register `r`, for a well-formed `r`: the general registers but RSP in the shadow's
+    /// array, CR2, DR0 to DR3, and DR6 beside the VMCS, and the others in their VMCS fields. The
+    /// descriptor-table limits have 16 bits.
+    pub open(crate) spec fn reg_view(&self, r: Reg) -> u64 {
+        let g = self.vmcs.checked.guest;
+        let u = self.vmcs.unchecked;
+        match r {
+            Reg::Gpr(n) => if n == 4 {
+                u.rsp
+            } else {
+                self.vmcs.gprs@[n as int]
+            },
+            Reg::Rip => g.rip,
+            Reg::Rflags => g.rflags,
+            Reg::Cr0 => g.cr0,
+            Reg::Cr2 => self.cr2,
+            Reg::Cr3 => g.cr3,
+            Reg::Cr4 => g.cr4,
+            Reg::Dr(n) => self.dr@[n as int],
+            Reg::Dr6 => self.dr6,
+            Reg::Dr7 => g.dr7,
+            Reg::Efer => g.efer,
+            Reg::Pat => g.pat,
+            Reg::DebugCtl => g.debugctl,
+            Reg::SysenterCs => u.guest_sysenter_cs as u64,
+            Reg::SysenterEsp => g.sysenter_esp,
+            Reg::SysenterEip => g.sysenter_eip,
+            Reg::Selector(s) => part(descriptor(g, s), Part::Selector),
+            Reg::Base(s) => part(descriptor(g, s), Part::Base),
+            Reg::Limit(s) => part(descriptor(g, s), Part::Limit),
+            Reg::Attributes(s) => part(descriptor(g, s), Part::Attributes),
+            Reg::GdtrBase => g.gdtr_base,
+            Reg::GdtrLimit => (g.gdtr_limit & 0xffff) as u64,
+            Reg::IdtrBase => g.idtr_base,
+            Reg::IdtrLimit => (g.idtr_limit & 0xffff) as u64,
+        }
+    }
+}
+
+} // verus!
