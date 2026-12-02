@@ -19,6 +19,7 @@ mod cmdline;
 mod console;
 mod exit;
 mod harness;
+mod time;
 mod x86;
 
 use core::panic::PanicInfo;
