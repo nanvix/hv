@@ -13,7 +13,7 @@ publish.workspace = true
 
 [dependencies]
 verus_state_machines_macros = { workspace = true }
-vstd = { workspace = true }
+vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true

@@ -41,6 +41,9 @@ drivers.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence, which no hardware model covers: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
+| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §30.5 and §33.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
 
 ### hv wiring
 
@@ -52,10 +55,46 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, specified with `external_body`.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
+I/O, control-register, segmentation, and XSAVE instructions.
+
+Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
+it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
+callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
+column adds the boot step that runs each one in every QEMU scenario; until hv calls a wrapper, review is its only
+check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
+| `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
+| `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
+| `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
+| `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
+| `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
+| `hv_intrinsics::cr::read_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr3` | Exception diagnostics print it |
+| `hv_intrinsics::cr::write_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr3, r64` | Boot switches to hv's page tables |
+| `hv_intrinsics::cr::read_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr4` | Boot enables SMEP and SMAP |
+| `hv_intrinsics::cr::write_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr4, r64` | Boot enables SMEP and SMAP |
+| `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
+| `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
+| `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
+| `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
+| `hv_intrinsics::segment::load_gdt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lgdt` | Boot loads hv's GDT |
+| `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
+| `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
+| `hv_intrinsics::segment::load_segments` | `crates/hv-intrinsics/src/segment.rs` | Reloads CS with a far return, then DS, ES, SS, FS, and GS | Boot switches to hv's GDT |
+| `hv_intrinsics::vmx::vmxon` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxon` and reports CF and ZF | VMXON on every CPU in `vmx-enable`'s QEMU scenario |
+| `hv_intrinsics::vmx::vmxoff` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxoff` and reports CF and ZF | The same scenario leaves VMX operation |
+| `hv_intrinsics::vmx::vmclear` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmclear` and reports CF and ZF | The same scenario clears each VMCS before its first VMPTRLD |
+| `hv_intrinsics::vmx::vmptrld` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmptrld` and reports CF and ZF | The same scenario loads each CPU's VMCS |
+| `hv_intrinsics::vmx::vmread` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmread` and reports CF and ZF | The same scenario reads the exit reason and the guest state |
+| `hv_intrinsics::vmx::vmwrite` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmwrite` and reports CF and ZF | VM entry checks every field the scenario writes |
+| `hv_intrinsics::vmx::exit_rip` | `crates/hv-intrinsics/src/vmx.rs` | Returns the address of the trampoline's exit path, which hv writes to the host RIP field | Every VM exit in the scenario returns through it |
+| `hv_intrinsics::vmx::vmlaunch` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMLAUNCH | The scenario's trivial guest runs and exits on every CPU |
+| `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME | The scenario's trivial guest resumes after its first exit |
+| `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
+| `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
 
 ### hvloader (the UEFI phase)
 
@@ -95,7 +134,8 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 hv-abi is plain Rust, so `hv-abi-verus` specifies its types for Verus (see that crate's docs). The specifications are
 transparent: Verus sees a type's fields, and accepts such a specification only if they're all public, so it assumes
-nothing about the type beyond what safe Rust allows on it.
+nothing about the type beyond what safe Rust allows on it. They live in private `spec` modules that exist only in
+Verus builds (`cfg(verus_keep_ghost)`): Verus applies them to the types that they specify, so no code names them.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -112,3 +152,69 @@ nothing about the type beyond what safe Rust allows on it.
 | `hv_abi_verus::boot::spec::ExHvMemory` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::HvMemory` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
 | `hv_abi_verus::boot::spec::ExEntryState` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::EntryState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
 | `hv_abi_verus::boot::spec::ExRootPayloads` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::RootPayloads` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExControl` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::Control` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExCallResult` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::CallResult` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExStatus` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::Status` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::hypercall::spec::ExCallCode` | `crates/hv-abi-verus/src/hypercall/spec.rs` | Makes hv-abi's `hypercall::CallCode` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExPartitionId` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::PartitionId` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExProperty` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::Property` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExCreatePartitionInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::CreatePartitionInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExCreatePartitionOutput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::CreatePartitionOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExGetPropertyInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::GetPropertyInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExSetPropertyInput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::SetPropertyInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::partition::spec::ExPropertyOutput` | `crates/hv-abi-verus/src/partition/spec.rs` | Makes hv-abi's `partition::PropertyOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExDepositHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::DepositHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExWithdrawHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::WithdrawHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExGpaPagesHeader` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::GpaPagesHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExAccess` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::Access` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::memory::spec::ExGpaMapping` | `crates/hv-abi-verus/src/memory/spec.rs` | Makes hv-abi's `memory::GpaMapping` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpIndex` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpIndex` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExCreateVpInput` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::CreateVpInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExDispatchOutcome` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::DispatchOutcome` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpRegistersHeader` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpRegistersHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExStateType` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::StateType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpStateHeader` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpStateHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::vp::spec::ExVpStateOutput` | `crates/hv-abi-verus/src/vp/spec.rs` | Makes hv-abi's `vp::VpStateOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExRegisterName` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::RegisterName` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExRegisterAssoc` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::RegisterAssoc` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExSegmentRegister` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::SegmentRegister` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExTableRegister` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::TableRegister` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExPendingInterruption` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::PendingInterruption` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExInterruptState` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::InterruptState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::register::spec::ExPendingException` | `crates/hv-abi-verus/src/register/spec.rs` | Makes hv-abi's `register::PendingException` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExTranslateGvaInput` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::TranslateGvaInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExTranslateFlags` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::TranslateFlags` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExTranslateGvaOutput` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::TranslateGvaOutput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExTranslateResult` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::TranslateResult` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExAssertInterruptInput` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::AssertInterruptInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::event::spec::ExInterruptType` | `crates/hv-abi-verus/src/event/spec.rs` | Makes hv-abi's `event::InterruptType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExSupportedCpuidHeader` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::SupportedCpuidHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExCpuidQuery` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::CpuidQuery` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExCpuidResult` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::CpuidResult` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExVpCpuidHeader` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::VpCpuidHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExCpuidEntry` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::CpuidEntry` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExMsrPolicyHeader` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::MsrPolicyHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::policy::spec::ExMsrRange` | `crates/hv-abi-verus/src/policy/spec.rs` | Makes hv-abi's `policy::MsrRange` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExLogReadInput` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::LogReadInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExLogReadHeader` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::LogReadHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExStatsInput` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::StatsInput` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExStatsScope` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::StatsScope` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExHvStats` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::HvStats` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExPartitionStats` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::PartitionStats` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::diag::spec::ExVpStats` | `crates/hv-abi-verus/src/diag/spec.rs` | Makes hv-abi's `diag::VpStats` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::discovery::spec::ExFeatures` | `crates/hv-abi-verus/src/discovery/spec.rs` | Makes hv-abi's `discovery::Features` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::discovery::spec::ExPrivileges` | `crates/hv-abi-verus/src/discovery/spec.rs` | Makes hv-abi's `discovery::Privileges` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExMessage` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::Message` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExMessageHeader` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::MessageHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExMessageType` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::MessageType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExInterceptHeader` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::InterceptHeader` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExAccessType` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::AccessType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExExecutionState` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::ExecutionState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExIoPortIntercept` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::IoPortIntercept` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExMemoryIntercept` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::MemoryIntercept` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExMsrIntercept` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::MsrIntercept` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExHypercallIntercept` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::HypercallIntercept` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExInterruptionDeliverable` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::InterruptionDeliverable` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::message::spec::ExInvalidVpRegister` | `crates/hv-abi-verus/src/message/spec.rs` | Makes hv-abi's `message::InvalidVpRegister` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::run_page::spec::ExControlPage` | `crates/hv-abi-verus/src/run_page/spec.rs` | Makes hv-abi's `run_page::ControlPage` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
+| `hv_abi_verus::run_page::spec::ExRegisterPage` | `crates/hv-abi-verus/src/run_page/spec.rs` | Makes hv-abi's `run_page::RegisterPage` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
