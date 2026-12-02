@@ -10,6 +10,9 @@ use serde_json::Value;
 
 use crate::process;
 
+/// The target that the verified crates are verified and linted for: hv's.
+pub const VERIFIED_TARGET: &str = "x86_64-unknown-none";
+
 pub struct Workspace {
     pub root: PathBuf,
     pub packages: Vec<Package>,
@@ -24,6 +27,11 @@ pub struct Package {
     pub target: Option<String>,
     /// Whether Verus verifies the package (`[package.metadata.verus] verify = true`).
     pub verified: bool,
+    /// The package's Verus resource limit per query (`[package.metadata.hv] rlimit`).
+    pub rlimit: Option<u64>,
+    /// Whether the package uses VerusSync (`verus_state_machines_macros`), whose state machines
+    /// expand to the `assume`s and `external_body` items that Verus's `--no-cheating` rejects.
+    pub verus_sync: bool,
 }
 
 impl Workspace {
@@ -81,6 +89,9 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
             .as_str()
             .map(str::to_owned),
         verified: package["metadata"]["verus"]["verify"] == true,
+        rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
+        verus_sync: (package["dependencies"].as_array().into_iter().flatten())
+            .any(|dependency| dependency["name"] == "verus_state_machines_macros"),
     };
     Ok(packages.iter().map(package).collect())
 }
