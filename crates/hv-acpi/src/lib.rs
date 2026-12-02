@@ -24,6 +24,7 @@ pub mod rsdp;
 pub mod rsdt;
 pub mod sdt;
 pub mod sleep;
+pub mod srat;
 #[cfg(test)]
 mod testing;
 pub mod xsdt;
