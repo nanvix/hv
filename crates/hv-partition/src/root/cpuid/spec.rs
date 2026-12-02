@@ -52,10 +52,11 @@ pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
     })
 }
 
-/// The leaves that the root sees as zeros: MONITOR and MWAIT's leaf 05H where they're hidden,
-/// the Processor Trace state component (leaf 0DH, subleaf 8), SGX's leaf 12H, and Processor
-/// Trace's leaf 14H.
+/// The leaves that the root sees as zeros: the hypervisor range, which hv's discovery leaves
+/// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; the Processor Trace state
+/// component (leaf 0DH, subleaf 8); SGX's leaf 12H; and Processor Trace's leaf 14H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
+    ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf == 8
     ||| leaf == 0x12
@@ -72,9 +73,8 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
     }
 }
 
-/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root outside the hypervisor range,
-/// on a CPU whose own results are `native`, while the root's CR4 is `cr4`. It's the CPU's own
-/// results, except:
+/// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root, on a CPU whose own results are
+/// `native`, while the root's CR4 is `cr4`. It's the CPU's own results, except:
 /// - VMX belongs to hv, and SMX's GETSEC raises #UD: the root sees neither. Nor does it see the
 ///   hypervisor bit, so that it behaves as on bare metal.
 /// - Features that hv can't support: the debug store, whose BTS and PEBS records go to a linear
@@ -90,6 +90,7 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
 /// - Leaves 0BH and 1FH count the root's logical processors (`Config::topology`), and keep the
 ///   CPU's x2APIC ID, levels, and APIC-ID shifts.
+/// - The `zeroed` leaves, the hypervisor range among them, are zeros.
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
     if zeroed(leaf, subleaf, c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
