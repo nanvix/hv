@@ -19,14 +19,14 @@ pub open spec fn cpuid_frequency(
     if denominator == 0 || numerator == 0 {
         None
     } else if crystal_hz != 0 {
-        let hz = crystal_hz * numerator / denominator as int;
+        let hz = (crystal_hz as int) * (numerator as int) / (denominator as int);
         if hz != 0 {
             Some(hz as u64)
         } else {
             None
         }
     } else if base_mhz != 0 {
-        Some((base_mhz * 1_000_000) as u64)
+        Some(((base_mhz as int) * 1_000_000) as u64)
     } else {
         None
     }
@@ -41,7 +41,7 @@ pub open spec fn measured_frequency(
     if reference_ticks == 0 {
         None
     } else {
-        let hz = tsc_ticks * reference_hz / reference_ticks as int;
+        let hz = (tsc_ticks as int) * (reference_hz as int) / (reference_ticks as int);
         if 0 < hz <= u64::MAX {
             Some(hz as u64)
         } else {
@@ -67,7 +67,7 @@ pub open spec fn counter_ticks(start: int, end: int, modulus: int) -> int {
 
 /// The TSC ticks in `microseconds` at `hz`, rounded down, and at most `u64::MAX`.
 pub open spec fn duration_ticks(hz: u64, microseconds: u64) -> u64 {
-    let ticks = hz * microseconds / 1_000_000;
+    let ticks = (hz as int) * (microseconds as int) / 1_000_000;
     if ticks <= u64::MAX {
         ticks as u64
     } else {

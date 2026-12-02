@@ -27,8 +27,11 @@ pub const PM_TIMER_HZ: u64 = 3_579_545;
 /// The longest HPET counter period that the HPET specification allows (§2.3.4), in femtoseconds.
 pub const HPET_MAX_PERIOD_FS: u32 = 100_000_000;
 
-/// The TSC frequency in Hz that CPUID reports: `denominator`, `numerator`, and `crystal_hz` are
-/// leaf 0x15's EAX, EBX, and ECX, and `base_mhz` is leaf 0x16's EAX, or 0 without that leaf.
+/// The TSC frequency in Hz that CPUID reports. `denominator`, `numerator`, and `crystal_hz` are
+/// leaf 0x15's EAX, EBX, and ECX, and `base_mhz` is leaf 0x16's EAX. Leaf 0x15 must give the
+/// ratio (EAX and EBX nonzero): leaf 0x16's base frequency counts only where leaf 0x15 leaves the
+/// crystal's frequency out. The caller passes zeros for a leaf above CPUID's maximum leaf, whose
+/// registers hold another leaf's values.
 pub fn from_cpuid(denominator: u32, numerator: u32, crystal_hz: u32, base_mhz: u32) -> (hz: Option<
     u64,
 >)
