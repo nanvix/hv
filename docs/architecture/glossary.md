@@ -4,7 +4,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 
 | Term | Meaning |
 |---|---|
-| ABI v0 | The first frozen version of hv's hypercall interface; drafted in [abi.md](../abi.md) |
+| ABI v0 | The first frozen version of hv's hypercall interface, specified in [abi.md](../abi.md) |
 | AP, BSP | Application processor; bootstrap processor (the CPU that runs firmware and the loader) |
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
