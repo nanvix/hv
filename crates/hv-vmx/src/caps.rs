@@ -201,6 +201,54 @@ impl Caps {
     }
 }
 
+/// Whether children's large pages may be single 2 MiB EPT leaves, given the CPUs that hv adds:
+/// only if every one of them enumerates PSCHANGE_MC_NO (`Caps::pschange_mc_no`, iTLB multihit).
+/// hv adds every CPU in VMX operation, as it meets their offers (`offer::meet`), and publishes
+/// `allowed`.
+pub struct LargeLeaves {
+    pub(crate) all: bool,
+    // Ghost state: plain builds erase every read of it.
+    #[allow(dead_code)]
+    pub(crate) seen: Ghost<Seq<bool>>,
+}
+
+impl LargeLeaves {
+    /// No CPU yet.
+    pub fn start() -> (r: LargeLeaves)
+        ensures
+            r.seen() == Seq::<bool>::empty(),
+    {
+        LargeLeaves { all: true, seen: Ghost(Seq::empty()) }
+    }
+
+    /// Adds `cpu`'s capabilities.
+    pub fn add(&mut self, cpu: &Caps)
+        ensures
+            final(self).seen() == old(self).seen().push(cpu.spec_pschange_mc_no()),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let b = cpu.pschange_mc_no();
+        let ghost s = self.seen@;
+        proof {
+            proofs::lemma_every_push(s, b);
+        }
+        *self = LargeLeaves { all: self.all && b, seen: Ghost(s.push(b)) };
+    }
+
+    /// Whether every CPU added enumerates PSCHANGE_MC_NO: none was added, or all were.
+    pub fn allowed(&self) -> (r: bool)
+        ensures
+            r == spec::every(self.seen()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.all
+    }
+}
+
 /// Fills hwspec's `VmxCaps` from `raw` (`spec::vmx_caps`).
 fn vmx_caps(raw: &Raw) -> (vmx: VmxCaps)
     ensures
