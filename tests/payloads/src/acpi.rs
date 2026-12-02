@@ -27,8 +27,10 @@ const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1 << 0;
 /// The most processors that the payload keeps.
 const CPUS_MAX: usize = 64;
-/// The FADT's DSDT and, from ACPI 2.0, X_DSDT fields.
+/// The FADT's FIRMWARE_CTRL and DSDT fields and, from ACPI 2.0, X_FIRMWARE_CTRL and X_DSDT.
+const FADT_FIRMWARE_CTRL: usize = 36;
 const FADT_DSDT: usize = 40;
+const FADT_X_FIRMWARE_CTRL: usize = 132;
 const FADT_X_DSDT: usize = 140;
 /// The AML that a sleep state's package uses (ACPI 6.5, section 20.2): NameOp, the root prefix,
 /// PackageOp, and the constants ZeroOp, OneOp, and BytePrefix.
@@ -64,6 +66,8 @@ pub fn rsdp(given: u64) -> u64 {
 
 /// The system description tables that the RSDP leads to.
 pub struct Acpi {
+    /// The RSDP, over its Length from revision 2.
+    rsdp: &'static [u8],
     /// The XSDT, or the RSDT before ACPI 2.0, and the size of its entries.
     root: &'static [u8],
     entry_size: usize,
@@ -82,7 +86,7 @@ impl Acpi {
         if &v1[..8] != RSDP_SIGNATURE || !sums_to_zero(v1) {
             return Err("the RSDP has a bad signature or checksum");
         }
-        let (root, entry_size, signature) = if v1[15] >= 2 {
+        let (rsdp, root, entry_size, signature) = if v1[15] >= 2 {
             // SAFETY: a revision 2 RSDP is 36 bytes long, at least.
             let v2 = unsafe { bytes(rsdp, RSDP_V2_SIZE) }.ok_or("the RSDP crosses 4 GiB")?;
             let length = le(&v2[20..24]);
@@ -94,9 +98,9 @@ impl Acpi {
             if !sums_to_zero(whole) {
                 return Err("the RSDP has a bad extended checksum");
             }
-            (le(&v2[24..32]), 8, b"XSDT")
+            (whole, le(&v2[24..32]), 8, b"XSDT")
         } else {
-            (le(&v1[16..20]), 4, b"RSDT")
+            (v1, le(&v1[16..20]), 4, b"RSDT")
         };
         // SAFETY: the RSDP points at its root table, in RAM.
         let root = unsafe { table(root) }.ok_or("the root table isn't below 4 GiB")?;
@@ -109,7 +113,11 @@ impl Acpi {
         if !(root.len() - HEADER_SIZE).is_multiple_of(entry_size) {
             return Err("the root table ends partway through an entry");
         }
-        Ok(Self { root, entry_size })
+        Ok(Self {
+            rsdp,
+            root,
+            entry_size,
+        })
     }
 
     /// The tables that the root table lists, or `None` for each one above 4 GiB.
@@ -129,14 +137,41 @@ impl Acpi {
 
     /// The DSDT that the FADT points at: X_DSDT, or DSDT where X_DSDT is 0 or absent.
     pub fn dsdt(&self) -> Option<&'static [u8]> {
+        self.fadt_target(FADT_X_DSDT, FADT_DSDT, b"DSDT")
+    }
+
+    /// The FACS that the FADT points at: X_FIRMWARE_CTRL, or FIRMWARE_CTRL where X_FIRMWARE_CTRL
+    /// is 0 or absent.
+    pub fn facs(&self) -> Option<&'static [u8]> {
+        self.fadt_target(FADT_X_FIRMWARE_CTRL, FADT_FIRMWARE_CTRL, b"FACS")
+    }
+
+    /// Every structure that the RSDP leads to: the RSDP, its root table, the tables that the root
+    /// table lists below 4 GiB, and the DSDT and the FACS that the FADT points at.
+    pub fn structures(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
+        [self.rsdp, self.root]
+            .into_iter()
+            .chain(self.tables().flatten())
+            .chain(self.dsdt())
+            .chain(self.facs())
+    }
+
+    /// The structure with the signature `signature` that the FADT points at through its 64-bit
+    /// field at `extended`, or through its 32-bit field at `legacy` where the first is 0 or absent.
+    fn fadt_target(
+        &self,
+        extended: usize,
+        legacy: usize,
+        signature: &[u8; 4],
+    ) -> Option<&'static [u8]> {
         let fadt = self.find(b"FACP")?;
-        let extended = fadt.get(FADT_X_DSDT..FADT_X_DSDT + 8).map_or(0, le);
-        let address = match extended {
-            0 => le(fadt.get(FADT_DSDT..FADT_DSDT + 4)?),
+        let address = match fadt.get(extended..extended + 8).map_or(0, le) {
+            0 => le(fadt.get(legacy..legacy + 4)?),
             address => address,
         };
-        // SAFETY: the FADT points at the DSDT, in RAM.
-        unsafe { table(address) }.filter(|dsdt| &dsdt[..4] == b"DSDT")
+        // SAFETY: the FADT points at the DSDT and the FACS, in RAM; the FACS's Length is at the
+        // offset of a table's, and it's 64 bytes at least.
+        unsafe { table(address) }.filter(|target| &target[..4] == signature)
     }
 }
 
