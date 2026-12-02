@@ -12,7 +12,7 @@ use hv_abi_verus::boot::{
 use super::{
     BOOT_INFO_SIZE, Frames, IDENTITY_MIN, LARGE_PAGE, LOW_MEMORY_END, LOWER_HALF_END, Layout,
 };
-use crate::map::spec::{count, descriptor, kind};
+use crate::map::spec::{count, descriptor, kind, may_be_ram};
 use crate::map::{Descriptor, Kind};
 
 verus! {
@@ -129,10 +129,10 @@ pub open spec fn in_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     exists|i: int| 0 <= i < count(map, size) && #[trigger] holds(descriptor(map, size, i), frames)
 }
 
-/// No RAM descriptor of `map` holds a frame of `frames`.
+/// No descriptor of `map` whose memory may become the root's RAM holds a frame of `frames`.
 pub open spec fn outside_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     forall|i: int|
-        0 <= i < count(map, size) && (#[trigger] descriptor(map, size, i)).kind() == Kind::Ram
+        0 <= i < count(map, size) && may_be_ram((#[trigger] descriptor(map, size, i)).kind())
             ==> frames.is_empty() || descriptor(map, size, i).end() <= frames.start || frames.end
             <= descriptor(map, size, i).first()
 }
@@ -156,7 +156,8 @@ pub open spec fn framebuffer_frames(fb: Framebuffer) -> Frames {
     covering(fb.memory.base, fb.memory.size as nat)
 }
 
-/// The framebuffer is absent, or a valid mode of 32-bit pixels outside RAM.
+/// The framebuffer is absent, or a valid mode of 32-bit pixels outside the memory that may become
+/// the root's RAM.
 pub open spec fn framebuffer(fb: Framebuffer, map: Seq<u8>, size: nat) -> bool {
     fb.memory.size == 0 || {
         &&& fb.width > 0 && fb.height > 0 && fb.stride >= fb.width
@@ -168,15 +169,15 @@ pub open spec fn framebuffer(fb: Framebuffer, map: Seq<u8>, size: nat) -> bool {
     }
 }
 
-/// The entry identity map is 2 MiB-aligned and covers 4 GiB, every RAM descriptor, and the
-/// framebuffer.
+/// The entry identity map is 2 MiB-aligned and covers 4 GiB, every descriptor whose memory may
+/// become the root's RAM, and the framebuffer.
 pub open spec fn identity(boot: BootInfo, map: Seq<u8>, size: nat) -> bool {
     let end = boot.entry.identity_end as nat;
     &&& end % LARGE_PAGE as nat == 0
     &&& end >= IDENTITY_MIN
     &&& end <= LOWER_HALF_END
     &&& forall|i: int|
-        0 <= i < count(map, size) && (#[trigger] descriptor(map, size, i)).kind() == Kind::Ram
+        0 <= i < count(map, size) && may_be_ram((#[trigger] descriptor(map, size, i)).kind())
             ==> descriptor(map, size, i).end() * PAGE_SIZE as nat <= end
     &&& boot.framebuffer.memory.size == 0 || boot.framebuffer.memory.base as nat
         + boot.framebuffer.memory.size as nat <= end

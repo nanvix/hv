@@ -42,6 +42,8 @@ so it stays mapped in the root while a child uses it. The identity EPT changes r
 withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
 runs the root again: a deposit kicks the CPUs that run the root, and the others flush when they return to it
 ([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it needs none.
+Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by iTLB multihit
+([memory](memory.md#child-ram-pinning-and-mapping)), since the root is trusted for availability.
 
 ## The LAPIC contract
 
@@ -196,7 +198,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
-| HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
+| HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
 
