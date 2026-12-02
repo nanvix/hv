@@ -8,7 +8,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main` | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `crates/hv-abi/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 
@@ -37,7 +37,7 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
 `cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
-`main` and the nightly stability runs check everything.
+`main`, runs on demand, and the nightly stability runs check everything.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each
@@ -48,6 +48,10 @@ success within seconds, so the required checks still appear. Nothing in `lint` a
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
 group would drop the runs of merges that land close together.
+
+`gh workflow run CI --ref <branch>` runs `ci.yml` on demand, on the branch's head. Like a push to `main`, the run
+checks every package, does every job's work, and reports the same six checks, in a concurrency group of its commit.
+It gives `main` a result when GitHub drops the event of a push, as it does during an Actions outage.
 
 `verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
 "Budgets and proof stability"). Its `stability` job runs `cargo xtask verify` once with each of the Z3 seeds 1, 2,
