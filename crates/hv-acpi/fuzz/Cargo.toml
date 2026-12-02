@@ -1,0 +1,83 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-acpi-fuzz"
+description = "cargo-fuzz targets for hv-acpi"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hv-acpi = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+# A workspace of its own: cargo-fuzz needs a nightly toolchain, and the hv workspace pins a stable one.
+[workspace]
+
+[[bin]]
+name = "rsdp"
+path = "fuzz_targets/rsdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rsdt"
+path = "fuzz_targets/rsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xsdt"
+path = "fuzz_targets/xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dmar"
+path = "fuzz_targets/dmar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "madt"
+path = "fuzz_targets/madt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fadt"
+path = "fuzz_targets/fadt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcfg"
+path = "fuzz_targets/mcfg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hpet"
+path = "fuzz_targets/hpet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "srat"
+path = "fuzz_targets/srat.rs"
+test = false
+doc = false
+bench = false
