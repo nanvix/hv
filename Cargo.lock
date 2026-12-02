@@ -359,6 +359,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
  "serde",
  "serde_json",
  "toml",
