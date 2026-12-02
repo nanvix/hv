@@ -58,7 +58,7 @@ pub fn validate(boot: &BootInfo, boot_info: u64) -> Layout {
 pub fn regions(boot: &BootInfo) -> Vec<Region> {
     let map = boot.memory_map;
     // SAFETY: as in `validate`: the memory map is still there, and nothing changes it.
-    let bytes = unsafe { bytes(map.base, map.size) };
+    let bytes = unsafe { bytes(map.base, map.size, readable(boot)) };
     let n = (map.size / u64::from(map.descriptor_size)) as usize;
     let empty = Region {
         start: 0,
