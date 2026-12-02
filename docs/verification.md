@@ -127,6 +127,33 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   break the verification time down; `--profile` reports quantifier instantiations when a query hits its
   rlimit.
 
+## Probes in QEMU
+
+`tests/probes/verus-spike/probe` links the sample crate into both kinds of hv binary: a UEFI application
+(`x86_64-unknown-uefi`), and an ELF that QEMU's `-kernel` boots directly through its Xen PVH note
+(`x86_64-unknown-none`). Each prints one line to COM1 and exits through `isa-debug-exit`, with status 33
+on success and 35 on failure. The probe is its own workspace, so build it from its directory:
+
+```powershell
+cd tests\probes\verus-spike\probe
+cargo build --target x86_64-unknown-none    # target\x86_64-unknown-none\debug\verus-spike-probe
+cargo build --target x86_64-unknown-uefi    # target\x86_64-unknown-uefi\debug\verus-spike-probe.efi
+qemu-system-x86_64 -accel whpx -machine q35 -m 512 -nic none -display none -monitor none -no-reboot `
+  -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial file:probe.log <boot>
+```
+
+- ELF: `<boot>` is `-kernel target\x86_64-unknown-none\debug\verus-spike-probe`.
+- UEFI: copy the `.efi` to `esp\EFI\BOOT\BOOTX64.EFI` and the OVMF variables (`share\edk2-i386-vars.fd`)
+  to `ovmf-vars.fd`; `<boot>` is
+  `-drive if=pflash,format=raw,readonly=on,file=<qemu>\share\edk2-x86_64-code.fd
+  -drive if=pflash,format=raw,file=ovmf-vars.fd
+  -drive if=none,id=esp,format=raw,readonly=on,file=fat:esp -device virtio-blk-pci,drive=esp`.
+  A read-only `fat:` drive needs virtio-blk: q35's default disk refuses it.
+
+Both pass with WHPX and with `-accel tcg`, and print
+`verus-spike-probe (<target>): allocated [Some(0), Some(1), Some(2)], freed 1, reallocated Some(1),
+997 of 1000 frames free: PASS`.
+
 ## Build pipeline
 
 **Builds and tests use plain cargo, which erases the ghost code. `cargo verus verify` is a separate gate
@@ -164,3 +191,35 @@ only direct `verus <file>` runs use them.
 - **Stability:** a proof must not depend on luck. Nightly CI re-verifies every crate with other Z3 seeds
   (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with one solver instance per function
   (`-V spinoff-all`). A proof that fails any of these is fixed before more code builds on it.
+
+## Timings
+
+Measured on 2026-12-01 with the sample crate (24 functions) and `-j 8`, on a 20-thread Intel Alder Lake
+machine that other build jobs kept at 90–100% CPU load, so expect wide variation. Linux ran in the pinned
+Azure Linux 4 image (`mcr.microsoft.com/azurelinux/core:4-2026113001`) on Docker Desktop, through
+`tests/probes/verus-spike/verify-linux.sh`.
+
+| Run | Windows 11, native | Linux, container |
+|---|---|---|
+| Cold: build the dependencies, verify vstd (2,095 functions) and the crate | 183 s | 196 s |
+| The crate alone: wall clock (Verus's `--time` total) | 6.4 s (3.0 s) | 4 s (2.9 s) |
+| Nothing to do | 4 s | 1 s |
+
+- The crate's proofs take 0.5–0.7 s of SMT time and 1.4 million rlimit units in all; its costliest
+  query still passes with `--rlimit 0.2`.
+- Without `VERUS_Z3_PATH`, every run repeats the vstd verification: 2 to 15 minutes, depending on load.
+- `cargo verus focus` builds its own copy of the dependencies in `target/verus-partial`; its first run took
+  4.5 minutes.
+- Building the probe cold with plain cargo took 39 s for `x86_64-unknown-none` (including the host
+  proc-macros), then 9 s for `x86_64-unknown-uefi`; with `cargo verus build`, which verifies vstd and the
+  crate again for each target, 121 s and 85 s. Both pipelines' binaries pass in QEMU, and their ELFs'
+  loadable sections differ by 16 bytes of `.text`.
+
+The Linux run, with the pins from `tools/versions.toml` and named volumes for the caches:
+
+```powershell
+docker run --rm --name hv-verus-spike-linux -v <repo>:/src:ro -v "$env:LOCALAPPDATA\hv\downloads:/downloads:ro" `
+  -v hv-verus-spike-rustup:/root/.rustup -v hv-verus-spike-cargo:/root/.cargo -v hv-verus-spike-target:/target `
+  mcr.microsoft.com/azurelinux/core:4-2026113001 bash /src/tests/probes/verus-spike/verify-linux.sh `
+  /downloads/verus-<version>-x86-linux.zip <rustup> <rustup-init-sha256>
+```
