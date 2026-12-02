@@ -23,7 +23,85 @@
 //! hardware tags that stand for it, can be reused.
 //!
 //! The protocol is a VerusSync tokenized state machine ([`protocol`]), whose invariants give T4.
+//! Its shared state lives in atomic words ([`words`]). The code follows it through ghost atomics,
+//! as hv-smp's protocols do: each atomic carries the tokens of the protocol's fields that it
+//! holds, and the partition table holds the rest under its lock ([`partition`]).
 
 #![no_std]
 
+extern crate alloc;
+
+pub mod partition;
 pub mod protocol;
+pub mod words;
+
+use alloc::vec::Vec;
+use vstd::prelude::*;
+
+use partition::{Counter, Slot};
+#[cfg(verus_keep_ghost)]
+use protocol::ShootdownProtocol;
+
+verus! {
+
+/// The protocol on CPUs 0 to `cpus - 1`: the generations' counter, and the slots of the
+/// partition identifiers 0 to `ids - 1`, all free.
+pub fn new(Ghost(cpus): Ghost<nat>, ids: u16) -> (r: (Counter, Vec<Slot>))
+    requires
+        ids <= words::MAX_PARTITION + 1,
+    ensures
+        r.0.wf(),
+        r.0@ == 0,
+        r.1.len() == ids,
+        forall|p: int|
+            #![trigger r.1[p]]
+            0 <= p < ids ==> {
+                &&& r.1[p].wf()
+                &&& r.1[p].id() == p
+                &&& r.1[p].op() is Free
+                &&& r.1[p].instance_id() == r.0.instance_id()
+                &&& r.1[p].cpus() == Set::<nat>::range(0, cpus)
+            },
+{
+    let tracked (Tracked(instance), Tracked(last), _, _, _, _, _, _, Tracked(ops)) =
+        ShootdownProtocol::Instance::initialize(
+        Set::<nat>::range(0, cpus),
+        Set::<nat>::range(0, ids as nat),
+    );
+    proof {
+        broadcast use vstd::set_lib::range_set_properties;
+
+    }
+    let tracked mut ops = ops;
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut p: u16 = 0;
+    while p < ids
+        invariant
+            p <= ids <= words::MAX_PARTITION + 1,
+            slots.len() == p,
+            ops.instance_id() == instance.id(),
+            instance.cpus() == Set::<nat>::range(0, cpus),
+            forall|q: nat| p <= q < ids ==> #[trigger] ops.dom().contains(q) && ops[q] is Free,
+            forall|q: int|
+                #![trigger slots[q]]
+                0 <= q < p ==> {
+                    &&& slots[q].wf()
+                    &&& slots[q].id() == q
+                    &&& slots[q].op() is Free
+                    &&& slots[q].instance_id() == instance.id()
+                    &&& slots[q].cpus() == Set::<nat>::range(0, cpus)
+                },
+        decreases ids - p,
+    {
+        proof {
+            assert(ops.dom().contains(p as nat));
+        }
+        let tracked op = ops.remove(p as nat);
+        let tracked owner = instance.clone();
+        slots.push(Slot::new(Tracked(op), Tracked(owner)));
+        p += 1;
+    }
+    (Counter::new(Tracked(last), Tracked(instance)), slots)
+}
+
+} // verus!
