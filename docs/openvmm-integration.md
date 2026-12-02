@@ -354,6 +354,10 @@ VMM maps from the VP's file descriptor. hv accesses them through its mapping of 
 run page is untrusted input: when a dispatch starts, hv copies every field it uses into its own
 memory exactly once and validates it there, and it writes its outputs when the dispatch ends.
 
+As the owner decided (§2), the exit message and the register page use the TLFS layouts, so
+`virt_hv` decodes them with `hvdef`'s types, as `virt_mshv` does. `hv-abi` defines the same
+layouts itself, without dependencies (PLAN §4.8).
+
 **Page 0, control:**
 
 | Field | Written by | Read by | Meaning |
