@@ -3,8 +3,9 @@
 Plan: §4.8, with details from the `hv-abi-v0` and `hypercall-core` entries in §9.4. Encodings and per-call details
 are in the [ABI draft](../abi.md).
 
-The root drives hv through hv's own hypercall ABI. Its calling convention, exit messages, and register names follow
-the Hyper-V TLFS, while its calls and their semantics are hv's own. Children get no native hv calls at first.
+The root drives hv through hv's own hypercall ABI. Its calling convention, status values, exit messages, and register
+names follow the Hyper-V TLFS, while its calls and their semantics are hv's own. Children get no native hv calls at
+first.
 
 ## Layers
 
@@ -49,8 +50,9 @@ the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leav
 The convention is the TLFS's, and the [ABI draft](../abi.md#calling-convention) gives its encodings.
 - The instruction is VMCALL, and only `hvdrv`, in the root kernel, issues it.
 - RCX holds a control word: the call code, whether the call is fast, and, for a rep call, a rep count and a rep
-  start index. RDX and R8 hold the GPAs of the input and output pages, or carry a fast call's data. RAX returns the
-  status and the number of reps completed.
+  start index. RDX and R8 hold the GPAs of the input and output pages, which must be page-aligned, or carry a fast
+  call's data. Each call has one form, fast or with pages. RAX returns the status, a TLFS status value, and the
+  number of reps completed.
 - For the root, a GPA is a host-physical address (identity EPT), so hv can reach input and output pages directly.
 - A **rep call** applies one operation to a list of elements, such as the pages of a GPA range. hv bounds the time
   it spends on each VMCALL: when the bound is reached, hv updates the rep start index in RCX and returns to the root
@@ -117,6 +119,9 @@ sequenceDiagram
   operation, and a rep call stops at its time bound and continues when the root executes it again.
 - Unmapping never fails when it covers whole earlier mappings, because hv then needs no memory: it uses a large page
   only within the range of a single map call. So the root can always undo what it mapped.
+- A call fails, with no effect, exactly when its preconditions don't hold. A call whose preconditions hold can fail
+  only for lack of hv memory, and the root then deposits pages and retries. A rep call meets this for each rep: the
+  reps before a failed one keep their effects.
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
 
@@ -129,6 +134,8 @@ codes, input and output layouts, status codes, the run-page layout with its exit
 - hvloader, hv, `libhv`, and `hvdrv` all use it. `hvdrv` compiles it as part of the module's own sources, because
   the kernel build can't use Cargo crates.
 - Its semantics are specified in `hv-spec`'s ABI module, which the dispatcher's proofs target (T7).
+- Verified crates use it through `hv-abi-verus`, which gives Verus specifications of its types and verified copies of
+  its constants, each checked against hv-abi's at compile time.
 - ABI v0 is tagged once it's frozen, and discovery reports the version.
 
 ## Design rationale

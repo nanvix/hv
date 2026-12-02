@@ -75,7 +75,7 @@ flowchart TB
 | Component | Responsibility | Crates |
 |---|---|---|
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader` |
-| Entry and wiring | Entry (trusted assembly), per-CPU setup, composition of the components below | `hv` |
+| Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
@@ -91,7 +91,7 @@ flowchart TB
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
 | Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
-| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root | `hv-abi` |
+| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its Verus view for verified crates | `hv-abi`, `hv-abi-verus` |
 | Specifications | Trusted hardware models; the abstract model, theorems, and ABI semantics | `hv-hwspec`, `hv-spec` |
 
 **Root-partition software** is trusted by the children but not verified (see [root-side software](root-software.md)):
