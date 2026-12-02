@@ -11,7 +11,7 @@ use hv_virt::event::{Injection, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
@@ -65,10 +65,21 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB, #AC, RDPMC, and
-/// CR8 accesses exit.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, and
+/// CR8 accesses exit, and hv owns the child's bits of CR0 and CR4.
 fn child(id: u64) -> Block {
-    Block::for_child(id, caps(true).forced.for_child())
+    let mut block = Block::for_child(id, caps(true).forced.for_child());
+    block.set_cr_ownership(
+        Owned {
+            mask: CHILD_CR0,
+            shadow: 0,
+        },
+        Owned {
+            mask: CHILD_CR4,
+            shadow: 0,
+        },
+    );
+    block
 }
 
 /// A root VP's block: the forced exits, and NMIs, which hv owns.

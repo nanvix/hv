@@ -14,7 +14,7 @@ pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
-use crate::caps::{Caps, PROC2_NATIVE};
+use crate::caps::{Caps, PROC2_NATIVE, PROC2_USER_WAIT};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
@@ -91,6 +91,9 @@ pub struct Choice {
     pub idle_exits: bool,
     /// "IA-32e mode guest": the guest enters in IA-32e mode.
     pub ia32e: bool,
+    /// TPAUSE, UMONITOR, and UMWAIT run natively where the processor allows them: the root's VPs
+    /// do, and children's don't (`caps::PROC2_USER_WAIT`).
+    pub user_wait: bool,
     pub eptp: u64,
     pub vpid: u16,
     pub io_bitmap_a: u64,
@@ -115,8 +118,30 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
 /// allows (`caps::PROC2_NATIVE`), plus `choice`.
-pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
+pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
+    ensures
+        !choice.user_wait ==> c.proc2 & 0x0400_0000 == 0,
+{
     let vmx = caps.vmx();
+    let native = if choice.user_wait {
+        PROC2_NATIVE
+    } else {
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    };
+    proof {
+        // The processor forces no secondary control that hv doesn't set (`caps::PROC2_USED`).
+        use_type_invariant(caps);
+        let f = vmx.procbased2 & 0xffff_ffff;
+        let a = vmx.procbased2 >> 32;
+        if !choice.user_wait {
+            assert(native & 0x0400_0000 == 0) by (bit_vector)
+                requires
+                    native == 0x0410_1008u64 & !0x0400_0000u64,
+            ;
+            assert((f & !0xa2u64 == 0 && native & 0x0400_0000 == 0) ==> (((f | 0xa2u64 | (native
+                & a)) as u32) & 0x0400_0000u32 == 0)) by (bit_vector);
+        }
+    }
     let pin = PIN_ALWAYS | if choice.external_interrupts {
         1
     } else {
@@ -135,7 +160,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
-        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (native & (vmx.procbased2
             >> 32))) as u32,
         exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
         entry: ((vmx.entry & 0xffff_ffff) | entry) as u32,
