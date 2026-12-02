@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Spec functions for the System Description Table header and checksum.
 use super::{HEADER_LEN, SdtHeader};
 use crate::bytes::spec::*;
