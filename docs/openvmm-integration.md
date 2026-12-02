@@ -462,11 +462,13 @@ Their state then moves into `GetVpState`, as in `virt_mshv`.
 
 **Guest memory.** OpenVMM's `GuestMemory` (`vm/vmcore/guestmem`) reaches child RAM through the
 VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5). Devices, the loader, and
-the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM as
-write-back with IPAT clear, leaving the guest's PAT in effect. RAM is mapped before the guest runs,
-so `virt_hv` reports no memory-fault resolution, and the pages stay lockable for the overlay pages
-of `hv1_emulator`. MMIO is any GPA that isn't mapped; ROM and the monitor page are mapped
-read-only.
+the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM
+write-back in the EPT. Whether the guest's PAT still applies is `ept-manager`'s choice: with IPAT
+clear, a guest that maps RAM uncacheable or write-combining aliases the VMM's write-back mapping,
+which only CPUs with self-snoop keep coherent; with IPAT set, as KVM does by default, every access
+is write-back. RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault
+resolution, and the pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA
+that isn't mapped; ROM and the monitor page are mapped read-only.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
