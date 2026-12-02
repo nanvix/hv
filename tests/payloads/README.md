@@ -21,6 +21,7 @@ another page, where it records the state that INIT left, and Linux's sequence, w
 | `env=native` or `env=hv` | Where the payload runs, which sets what each check expects (default `native`) |
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
+| `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
 
 The payload ignores every other word.
 

@@ -6,6 +6,7 @@
 
 mod acpi;
 mod boot;
+mod control;
 mod cpuid;
 mod exceptions;
 mod msr;
@@ -13,6 +14,7 @@ mod mtrr;
 mod nmi;
 mod pio;
 mod sipi;
+mod sleep;
 mod smp;
 
 use crate::harness::Case;
@@ -21,6 +23,7 @@ use crate::harness::Case;
 pub const EVERY_CPU: &[Case] = &[
     ("acpi", acpi::run),
     ("cpuid", cpuid::run),
+    ("control", control::run),
     ("exceptions", exceptions::run),
     ("msr", msr::run),
     ("pio", pio::run),
@@ -28,10 +31,14 @@ pub const EVERY_CPU: &[Case] = &[
     ("nmi", nmi::run),
 ];
 
-/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, and
-/// INIT and SIPI on the APs.
+/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, INIT and
+/// SIPI on the APs, and last the sleep requests, which suspend the machine if they get through.
 pub const BSP: [&[Case]; 3] = [
     &[("boot", boot::run)],
     EVERY_CPU,
-    &[("smp", smp::run), ("sipi", sipi::run)],
+    &[
+        ("smp", smp::run),
+        ("sipi", sipi::run),
+        ("sleep", sleep::run),
+    ],
 ];

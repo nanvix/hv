@@ -3,11 +3,24 @@
 
 //! CPUID. Under hv, the root sees the processor's CPUID minus the features that hv keeps for itself
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
-//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view).
+//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
+//! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
+//! When hv runs nested, it hides MONITOR and MWAIT too.
 
-use crate::cmdline::Env;
+use crate::cmdline::{self, Env};
 use crate::harness::Harness;
 use crate::x86;
+
+/// The features that hv shows, as [`HIDDEN`] lists them. Linux reads IA32_ARCH_CAPABILITIES, whose
+/// bits the msr case checks, only when CPUID enumerates it.
+#[rustfmt::skip]
+const SHOWN: &[(u32, u32, Reg, u32, &str)] = &[
+    (1, 0, Reg::Ecx, 1 << 21, "the x2APIC is shown"),
+    (7, 0, Reg::Edx, 1 << 29, "IA32_ARCH_CAPABILITIES is shown"),
+];
+/// CPUID.1:ECX's MONITOR, for MONITOR and MWAIT, and their leaf.
+const MONITOR: u32 = 1 << 3;
+const LEAF_MONITOR: u32 = 5;
 
 /// The features that hv hides: their CPUID leaves and subleaves, their bits in EAX, EBX, ECX, or
 /// EDX, and their checks.
@@ -88,6 +101,17 @@ pub fn run(h: &mut Harness) {
     for &(leaf, subleaf, reg, bits, what) in HIDDEN {
         let value = read(leaf, subleaf)[reg as usize];
         h.check_under_hv(what, || value & bits == 0);
+    }
+    for &(leaf, subleaf, reg, bits, what) in SHOWN {
+        let value = read(leaf, subleaf)[reg as usize];
+        h.check_under_hv(what, || value & bits == bits);
+    }
+    let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
+    let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
+    match (h.env(), cmdline::has(h.boot().cmdline, b"nested")) {
+        (Env::Hv, true) => h.check(monitor, hidden),
+        (Env::Hv, false) => h.skip(monitor, "only when hv runs nested"),
+        (Env::Native, _) => h.skip(monitor, "only under hv"),
     }
     for &(leaf, what) in EMPTY {
         let values = read(leaf, 0);

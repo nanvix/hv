@@ -18,7 +18,9 @@ pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
 /// The write must not break the payload's memory safety, as a device's DMA could.
 pub unsafe fn outb(port: u16, value: u8) {
     // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack)) };
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags))
+    };
 }
 
 /// Reads the I/O port `port`.
@@ -29,7 +31,9 @@ pub unsafe fn outb(port: u16, value: u8) {
 pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;
     // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
-    unsafe { asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack)) };
+    unsafe {
+        asm!("in al, dx", out("al") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
     value
 }
 
@@ -41,7 +45,35 @@ pub unsafe fn inb(port: u16) -> u8 {
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
-    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack)) };
+    unsafe {
+        asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
+    value
+}
+
+/// Writes `value` to the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outw(port: u16, value: u16) {
+    // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags))
+    };
+}
+
+/// Reads the 16-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The read must not break the payload's memory safety, as a device's side effects could.
+pub unsafe fn inw(port: u16) -> u16 {
+    let value: u16;
+    // SAFETY: the caller guarantees the read is harmless; `in` touches no memory itself.
+    unsafe {
+        asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
     value
 }
 
@@ -70,6 +102,14 @@ pub fn cr0() -> u64 {
     let value;
     // SAFETY: reading CR0 has no side effects.
     unsafe { asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
+}
+
+/// CR4.
+pub fn cr4() -> u64 {
+    let value;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) };
     value
 }
 

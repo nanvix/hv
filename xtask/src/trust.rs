@@ -3,6 +3,7 @@
 
 mod scan;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::mem;
@@ -11,7 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 
 use self::scan::{Finding, scan};
-use crate::workspace::{self, Workspace};
+use crate::workspace::{self, Package, Workspace};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
     let findings = inventory(workspace)?;
@@ -52,35 +53,83 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     for (item, location) in &stale {
         println!("{:<9} {item}  {location}", "STALE");
     }
+    // Each trusted item has exactly one entry, which names its path and file. So no entry may
+    // appear twice, and no two trusted items in one file may share a path: one row would stand for
+    // both.
+    let duplicates = repeated(entries.iter().map(|(item, location)| (item, location)));
+    for ((item, location), count) in &duplicates {
+        println!(
+            "{:<9} {item}  {location}: listed {count} times",
+            "DUPLICATE"
+        );
+    }
+    let trusted_items = (findings.iter())
+        .filter(|(_, finding)| !matches!(finding.kind, "assume" | "admit"))
+        .map(|(location, finding)| (&finding.item, location));
+    let shared = repeated(trusted_items);
+    for ((item, location), count) in &shared {
+        println!("{:<9} {item}  {location}: {count} trusted items", "SHARED");
+    }
     let (trusted, stale) = (findings.len() - calls, stale.len());
-    println!("{trusted} trusted items, {unlisted} unlisted; {stale} stale TRUSTED.md entries");
+    // The items that share an entry, and the rows beyond each entry's first.
+    let sharing: usize = shared.iter().map(|(_, count)| count).sum();
+    let extra: usize = duplicates.iter().map(|(_, count)| count - 1).sum();
+    println!(
+        "{trusted} trusted items, {unlisted} unlisted, {sharing} sharing an entry; {stale} stale \
+         and {extra} duplicate TRUSTED.md rows"
+    );
     ensure!(
         calls == 0,
         "assume and admit aren't allowed on main: {calls} found"
     );
     ensure!(
-        unlisted == 0 && stale == 0,
-        "docs/TRUSTED.md doesn't match the code: add an entry for each UNLISTED item, and fix or \
-         remove each STALE entry"
+        unlisted == 0 && stale == 0 && duplicates.is_empty(),
+        "docs/TRUSTED.md doesn't match the code: add an entry for each UNLISTED item, fix or \
+         remove each STALE entry, and remove each DUPLICATE one"
+    );
+    ensure!(
+        shared.is_empty(),
+        "trusted items that SHARE a path in one file can't each have their own entry: rename \
+         them, or move them apart"
     );
     Ok(())
 }
 
+/// The (item, location) pairs that `pairs` holds more than once, with their counts.
+fn repeated<'a>(
+    pairs: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Vec<((&'a String, &'a String), usize)> {
+    let mut counts = BTreeMap::new();
+    for pair in pairs {
+        *counts.entry(pair).or_insert(0) += 1;
+    }
+    counts.into_iter().filter(|&(_, count)| count > 1).collect()
+}
+
 /// The trust annotations of the verified crates, each with its repository-relative file.
 fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
+    let verified = workspace.packages.iter().filter(|package| package.verified);
+    let per_crate = verified.map(|package| findings(workspace, package));
+    Ok(per_crate
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// The trust annotations of `package`, each with its repository-relative file.
+pub fn findings(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     let mut findings = Vec::new();
-    for package in workspace.packages.iter().filter(|package| package.verified) {
-        let src = package.dir.join("src");
-        for file in workspace::rust_files(&src)? {
-            let module = module(&package.name, file.strip_prefix(&src)?);
-            let source = fs::read_to_string(&file)
-                .with_context(|| format!("failed to read {}", file.display()))?;
-            let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
-            let location = location.replace('\\', "/");
-            let found =
-                scan(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
-            findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
-        }
+    let src = package.dir.join("src");
+    for file in workspace::rust_files(&src)? {
+        let module = module(&package.name, file.strip_prefix(&src)?);
+        let source = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read {}", file.display()))?;
+        let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+        let location = location.replace('\\', "/");
+        let found =
+            scan(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
+        findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
     }
     Ok(findings)
 }

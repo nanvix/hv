@@ -20,6 +20,39 @@ const IA32_LSTAR: u32 = 0xc000_0082;
 const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 /// An MSR that no processor has, outside the ranges that VMX's MSR bitmaps cover.
 const MISSING: u32 = 0x1234_5678;
+const IA32_BIOS_UPDT_TRIG: u32 = 0x79;
+const IA32_CORE_CAPABILITIES: u32 = 0xcf;
+const IA32_MISC_ENABLE: u32 = 0x1a0;
+const IA32_DEBUGCTL: u32 = 0x1d9;
+const IA32_XSS: u32 = 0xda0;
+/// IA32_ARCH_CAPABILITIES's bits that hv clears: 9 to 11, 16, and 23, for controls that it keeps.
+const ARCH_HIDDEN: u64 = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 16 | 1 << 23;
+/// CPUID.(EAX=7,ECX=0):EDX: IA32_CORE_CAPABILITIES exists; and its bit 2, which hv clears.
+const CORE_CAPABILITIES: u32 = 1 << 30;
+const CORE_HIDDEN: u64 = 1 << 2;
+/// The IA32_MISC_ENABLE bits that the root can't flip under hv.
+const MISC_LOCKED: [(u64, &str); 3] = [
+    (
+        1 << 18,
+        "flipping IA32_MISC_ENABLE's MONITOR enable (bit 18) raises #GP",
+    ),
+    (
+        1 << 22,
+        "flipping IA32_MISC_ENABLE's CPUID limit (bit 22) raises #GP",
+    ),
+    (
+        1 << 34,
+        "flipping IA32_MISC_ENABLE's XD disable (bit 34) raises #GP",
+    ),
+];
+/// IA32_DEBUGCTL's LBR and BTF, the only bits that hv lets the root set, and TR, which it doesn't.
+const DEBUGCTL_LBR_BTF: u64 = 1 << 0 | 1 << 1;
+const DEBUGCTL_TR: u64 = 1 << 6;
+/// CPUID leaf 0Dh, whose subleaf 1 lists XSAVES in EAX and IA32_XSS's components in ECX and EDX;
+/// and Intel PT's component, which hv hides.
+const LEAF_XSAVE: u32 = 0xd;
+const XSAVES: u32 = 1 << 3;
+const XSS_PT: u64 = 1 << 8;
 
 /// IA32_APIC_BASE's BSP flag, x2APIC mode, global enable, and base address.
 const APIC_BSP: u64 = 1 << 8;
@@ -91,6 +124,65 @@ pub fn run(h: &mut Harness) {
     h.check_under_hv("disabling the x2APIC raises #GP", || {
         raises_gp(IA32_APIC_BASE, |apic| apic & !(APIC_EN | APIC_EXTD))
     });
+    view(h);
+}
+
+/// The MSRs whose view hv shapes beyond plain access (`root-vmx`): capabilities that it hides,
+/// controls that it keeps, and writes that it drops or refuses.
+fn view(h: &mut Harness) {
+    h.check_under_hv(
+        "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, and 23 clear",
+        || catch::rdmsr(IA32_ARCH_CAPABILITIES).is_ok_and(|caps| caps & ARCH_HIDDEN == 0),
+    );
+    h.check_under_hv(
+        "IA32_CORE_CAPABILITIES has bit 2 clear, or raises #GP without its CPUID bit",
+        || {
+            let core = x86::cpuid(7, 0).edx & CORE_CAPABILITIES != 0;
+            match catch::rdmsr(IA32_CORE_CAPABILITIES) {
+                Ok(caps) => core && caps & CORE_HIDDEN == 0,
+                Err(exception) => !core && exception.vector == GP,
+            }
+        },
+    );
+    h.check_under_hv("writing IA32_CORE_CAPABILITIES raises #GP", || {
+        raises_gp(IA32_CORE_CAPABILITIES, |caps| caps)
+    });
+    for (bit, what) in MISC_LOCKED {
+        h.check_under_hv(what, || raises_gp(IA32_MISC_ENABLE, |misc| misc ^ bit));
+    }
+    h.check_under_hv("IA32_MISC_ENABLE keeps its own value", || {
+        keeps(IA32_MISC_ENABLE, |misc| misc)
+    });
+    h.check_under_hv("IA32_DEBUGCTL takes LBR and BTF", || {
+        let Ok(debugctl) = catch::rdmsr(IA32_DEBUGCTL) else {
+            return false;
+        };
+        // SAFETY: LBR only records branches, and BTF matters only with RFLAGS.TF, which the
+        // payload never sets. The MSR gets its value back.
+        let taken = unsafe { catch::wrmsr(IA32_DEBUGCTL, debugctl | DEBUGCTL_LBR_BTF) }.is_ok();
+        // SAFETY: as above.
+        unsafe { restore(IA32_DEBUGCTL, debugctl) };
+        taken
+    });
+    h.check_under_hv("setting IA32_DEBUGCTL's TR raises #GP", || {
+        raises_gp(IA32_DEBUGCTL, |debugctl| debugctl | DEBUGCTL_TR)
+    });
+    h.check_under_hv("a write to IA32_BIOS_UPDT_TRIG doesn't fault", || {
+        // SAFETY: under hv, which drops the write, a microcode update trigger does nothing.
+        unsafe { catch::wrmsr(IA32_BIOS_UPDT_TRIG, 0) }.is_ok()
+    });
+    h.check_under_hv(
+        "IA32_XSS refuses the components that CPUID doesn't list",
+        || {
+            let xsave = x86::cpuid(LEAF_XSAVE, 1);
+            let listed = u64::from(xsave.ecx) | u64::from(xsave.edx) << 32;
+            if xsave.eax & XSAVES == 0 {
+                raises_gp(IA32_XSS, |xss| xss)
+            } else {
+                listed & XSS_PT != 0 || raises_gp(IA32_XSS, |xss| xss | XSS_PT)
+            }
+        },
+    );
 }
 
 /// The PAT with its last entry switched between UC and UC-. No mapping uses it: the boot page
@@ -129,7 +221,7 @@ fn raises_gp(msr: u32, change: impl Fn(u64) -> u64) -> bool {
 }
 
 /// Writes `value` back to the MSR `msr`. An APIC base in x2APIC mode goes through xAPIC mode,
-/// because a disabled APIC can't enter x2APIC mode directly (SDM Vol. 3A, section 12.12.5).
+/// because a disabled APIC can't enter x2APIC mode directly (SDM Vol. 3A, section 13.12.5).
 ///
 /// # Safety
 ///
