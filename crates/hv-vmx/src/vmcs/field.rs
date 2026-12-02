@@ -37,6 +37,8 @@ pub const MSR_BITMAP: u32 = 0x2004;
 
 pub const EPT_POINTER: u32 = 0x201a;
 
+pub const XSS_EXIT_BITMAP: u32 = 0x202c;
+
 pub const GUEST_PHYSICAL_ADDRESS: u32 = 0x2400;
 
 pub const LINK_POINTER: u32 = 0x2800;
