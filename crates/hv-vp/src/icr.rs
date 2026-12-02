@@ -27,8 +27,9 @@ use spec::*;
 
 verus! {
 
-/// The ICR bits that x2APIC mode reserves: 31:20, 17:16, and 13:12.
-const RESERVED: u64 = 0xfff3_3000;
+/// The ICR bits that x2APIC mode reserves: 31:20, 17:16, and 13. Bit 12, xAPIC mode's delivery
+/// status, is ignored on writes, and hv never forwards it.
+const RESERVED: u64 = 0xfff3_2000;
 
 /// The root wrote a value that sets a reserved ICR bit, for which WRMSR raises #GP.
 #[derive(Debug, PartialEq, Eq)]

@@ -34,7 +34,7 @@ m     0,0,0,0,0,0 0      0xd        2 00000100 00000240 00000000 00000000  00000
 # Only the XSAVE states that hv allows are enumerated, XCR0's 0-2, 5-7, 9, 17, and 18, and
 # IA32_XSS's CET and HWP states; the others' subleaves of leaf 0DH are zeros: MPX's (3, 4),
 # Processor Trace's (8), PASID's (0AH), HDC's (0DH), user interrupts' (0EH), architectural LBRs'
-# (0FH), and APX's (13H). HWP's (10H) stays.
+# (0FH), and APX's (13H). HWP's (10H) and AMX's TILECFG (11H) stay.
 mrixw 0,0,0,0,0,0 0      0xd        0 ffffffff ffffffff ffffffff ffffffff  000602e7 ffffffff ffffffff 00000000
 mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 00011800 00000000
 mrixw 0,0,0,0,0,0 0      0xd        3 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
@@ -46,6 +46,7 @@ mrixw 0,0,0,0,0,0 0      0xd      0xe ffffffff ffffffff ffffffff ffffffff  00000
 mrixw 0,0,0,0,0,0 0      0xd      0xf ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd     0x13 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd     0x10 00000008 00000000 00000001 00000000  00000008 00000000 00000001 00000000
+mrixw 0,0,0,0,0,0 0      0xd     0x11 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Key Locker, without its IWKey backup.
 mrixw 0,0,0,0,0,0 0      0x19       0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffef ffffffff ffffffff
 # Leaves of hidden features are zeros: 05H where MONITOR is hidden, 09H (DCA), 0FH and 10H (RDT),
@@ -70,4 +71,3 @@ mrixw 1,14,0,0,0,0 0     0x1f       2 00000007 00000014 00000502 00000008  00000
 mrixw 1,14,0,0,0,0 0     0xb        3 00000000 00000000 00000003 00000008  00000000 00000000 00000003 00000008
 # Other leaves are the CPU's own.
 -     0,0,0,0,0,0 0      0x0        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
-mrixw 0,0,0,0,0,0 0      0xd     0x11 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
