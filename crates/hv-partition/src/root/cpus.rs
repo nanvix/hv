@@ -82,7 +82,7 @@ fn clashes(ids: &[Option<u32>], cpu: usize) -> (r: bool)
         cpu < ids.len(),
     ensures
         !r == (ids@[cpu as int] != Some(0xffff_ffffu32) && forall|b: int|
-            0 <= b < ids.len() && b != cpu && ids@[cpu as int] is Some ==> ids@[cpu as int]
+            0 <= b < ids.len() && b != cpu as int && ids@[cpu as int] is Some ==> ids@[cpu as int]
                 != ids@[b]),
 {
     let id = match ids[cpu] {
@@ -98,7 +98,7 @@ fn clashes(ids: &[Option<u32>], cpu: usize) -> (r: bool)
             cpu < ids.len(),
             j <= ids.len(),
             ids@[cpu as int] == Some(id),
-            forall|b: int| 0 <= b < j && b != cpu ==> ids@[b] != Some(id),
+            forall|b: int| 0 <= b < j && b != cpu as int ==> ids@[b] != Some(id),
         decreases ids.len() - j,
     {
         if j != cpu && ids[j] == Some(id) {
