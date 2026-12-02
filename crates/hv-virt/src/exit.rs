@@ -79,6 +79,11 @@ pub enum CrOp {
     Lmsw { source: u16 },
 }
 
+/// The reason of the unsupported exit that every backend reports when the CPU's gate held an
+/// entry back: hv had work for the CPU first, so the guest didn't run, and the entry's planned
+/// injection comes back as the interrupted event (`ExitInfo::interrupted`), for hv to redeliver.
+pub const GATED: u32 = u32::MAX - 1;
+
 /// An exit and what the backend saved with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitInfo {
