@@ -5,7 +5,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{Descriptor, Error, FirmwareKind, Kind, check, descriptor, kind};
+use super::{Descriptor, Error, FirmwareKind, Kind, MEMORY_SP, check, descriptor, kind};
 
 /// OVMF's descriptor size: the 40-byte layout plus 8 bytes of padding.
 const SIZE: u32 = 48;
@@ -39,14 +39,35 @@ fn reads_the_descriptors_of_a_sorted_disjoint_map() {
         memory_type: 7,
         physical_start: 0x10_0000,
         pages: 0x700,
+        attribute: 0xf,
     };
     assert_eq!(descriptor(&map, SIZE, 2), third);
     let kinds: Vec<_> = (0..4)
-        .map(|i| kind(descriptor(&map, SIZE, i).memory_type))
+        .map(|i| {
+            let d = descriptor(&map, SIZE, i);
+            kind(d.memory_type, d.attribute)
+        })
         .collect();
     let reserved = Kind::Firmware(FirmwareKind::Reserved);
     let acpi = Kind::Firmware(FirmwareKind::AcpiReclaim);
     assert_eq!(kinds, [Kind::Ram, reserved, Kind::Ram, acpi]);
+}
+
+#[test]
+fn keeps_special_purpose_memory_out_of_ram() {
+    let mut map = map(&[(7, 0, 1), (7, 0x1000, 1), (4, 0x2000, 1)]);
+    let sp = (0xf | MEMORY_SP).to_le_bytes();
+    map[SIZE as usize + 32..SIZE as usize + 40].copy_from_slice(&sp);
+    map[2 * SIZE as usize + 32..2 * SIZE as usize + 40].copy_from_slice(&sp);
+    let kinds: Vec<_> = (0..3)
+        .map(|i| {
+            let d = descriptor(&map, SIZE, i);
+            kind(d.memory_type, d.attribute)
+        })
+        .collect();
+    let soft = Kind::Firmware(FirmwareKind::SoftReserved);
+    assert_eq!(kinds, [Kind::Ram, soft, Kind::Ram]);
+    assert_eq!(kind(15, 0xf), Kind::Firmware(FirmwareKind::Reserved));
 }
 
 #[test]
@@ -74,13 +95,16 @@ fn rejects_overlapping_descriptors_in_any_order() {
 
 #[test]
 fn accepts_disjoint_descriptors_out_of_order() {
-    // As OVMF lists them with 4 GiB of RAM: the RAM above 4 GiB before the MMIO below it.
+    // The end of OVMF's map for q35 with 4 GiB of RAM: the RAM above 4 GiB, then the reserved
+    // and MMIO ranges below it, which EDK2 appends to the map last.
     let ovmf = map(&[
         (7, 0, 0x7_ff00),
+        (10, 0x7ff7_8000, 0x88),
         (7, 0x1_0000_0000, 0x8_0000),
         (0, 0xe000_0000, 0x1_0000),
+        (11, 0xffc0_0000, 0x400),
     ]);
-    assert_eq!(check(&ovmf, SIZE, 1, LIMIT), Ok(3));
+    assert_eq!(check(&ovmf, SIZE, 1, LIMIT), Ok(5));
 }
 
 #[test]
