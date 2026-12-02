@@ -147,18 +147,17 @@ impl Trampoline {
 
 /// Starts the AP with the x2APIC ID `id` in `trampoline`, with the SDM's sequence (Vol. 3A,
 /// section 11.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again. Returns whether the APIC took the
-/// IPIs.
+/// IPIs, and the PM timer timed the waits: a failure stops the sequence.
 pub fn start(id: u32, trampoline: &Trampoline) -> bool {
     let sipi = SIPI | trampoline.vector();
     // SAFETY: INIT and SIPI start the AP in the trampoline, which leads it to its own stack.
-    let sent = unsafe {
-        let init = apic::send(id, INIT);
-        time::delay(10_000);
-        let first = apic::send(id, sipi);
-        time::delay(200);
-        init.and(first).and(apic::send(id, sipi))
-    };
-    sent.is_ok()
+    unsafe {
+        apic::send(id, INIT).is_ok()
+            && time::delay(10_000).is_ok()
+            && apic::send(id, sipi).is_ok()
+            && time::delay(200).is_ok()
+            && apic::send(id, sipi).is_ok()
+    }
 }
 
 /// Waits for the AP with mailbox `index` to reach `state`, for `us` microseconds at most.
