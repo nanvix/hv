@@ -166,7 +166,8 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
-[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md), and the
+[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md),
+[hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md), and the
 [Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
@@ -176,9 +177,10 @@ records, and protocols; invariants, with the theorems they serve; protocols, as 
 trust boundaries; and brief rationale (why this design over the alternatives in PLAN.md §2.2).
 
 **What belongs elsewhere:** plans, status, and decisions go in [PLAN.md](../PLAN.md); ABI encodings in
-[abi.md](../abi.md); verification commands in [verification.md](../verification.md); trusted items in
-[TRUSTED.md](../TRUSTED.md); tests in [testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md);
-implementation details (functions, types, files, data layouts) in the code and its rustdoc.
+[abi.md](../abi.md); `/dev/hv`'s operations in [hvdrv.md](../hvdrv.md); verification commands in
+[verification.md](../verification.md); trusted items in [TRUSTED.md](../TRUSTED.md); tests in
+[testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md); implementation details (functions,
+types, files, data layouts) in the code and its rustdoc.
 
 **Rules:**
 - Update the page in the same PR that changes the architecture. If the page hasn't landed yet, put the text in
