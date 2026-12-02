@@ -26,7 +26,8 @@ use crate::{memory, stop, validation, vtd};
 /// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
 const DEFAULT_SHARE: u64 = 64;
 
-/// Run time's frames: the frame table and the deposit pool; `None` until [`start`] builds them.
+/// Run time's frames: the frame table and the deposit pool, which [`start`] builds. They're handed
+/// over once, to the partition manager, whose lock then serializes every change to them.
 static FRAMES: TicketLock<Option<frames::Frames>, Unconstrained> = TicketLock::new(None);
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
