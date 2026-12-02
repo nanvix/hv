@@ -232,10 +232,32 @@ if (-not $Check) {
 }
 
 New-Item -ItemType Directory -Force -Path $work | Out-Null
-$hello = "use vstd::prelude::*;`n`nverus! {`n`nfn max(a: u64, b: u64) -> (r: u64)`n    ensures`n" +
-    "        r >= a && r >= b,`n        r == a || r == b,`n{`n    if a >= b {`n        a`n    } else {`n" +
-    "        b`n    }`n}`n`nfn main() {`n    let m = max(1, 2);`n    assert(m == 2);`n}`n`n} // verus!`n"
-[IO.File]::WriteAllText((Join-Path $work 'hello.rs'), $hello)
+# The proof gets LF line endings, as verusfmt writes them; this script's own are CRLF.
+$hello = @'
+use vstd::prelude::*;
+
+verus! {
+
+fn max(a: u64, b: u64) -> (r: u64)
+    ensures
+        r >= a && r >= b,
+        r == a || r == b,
+{
+    if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn main() {
+    let m = max(1, 2);
+    assert(m == 2);
+}
+
+} // verus!
+'@ -replace "`r`n", "`n"
+[IO.File]::WriteAllText((Join-Path $work 'hello.rs'), "$hello`n")
 
 $checks = [ordered]@{
     'Windows Hypervisor Platform' = ${function:Test-Whp}
