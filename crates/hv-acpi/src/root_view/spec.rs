@@ -3,7 +3,7 @@
 
 //! The root's view of the ACPI tables.
 use super::madt::spec::{filtered, is_copy};
-use super::{AcpiMemory, RootView};
+use super::{AcpiMemory, COPIES, RootView};
 use crate::bytes::spec::{spec_u32, spec_u64};
 use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
 use crate::rsdp::{Rsdp, V2_LEN};
@@ -242,6 +242,30 @@ pub open spec fn found<M: AcpiMemory>(mem: &M, rsdp: Rsdp, signature: Seq<u8>) -
         },
         None => None,
     }
+}
+
+/// The size of the table `t`, or 0 for none.
+pub open spec fn size(t: Option<Seq<u8>>) -> int {
+    match t {
+        Some(t) => t.len() as int,
+        None => 0,
+    }
+}
+
+/// How much memory the root's view needs at most for the firmware's RSDP `firmware`: the RSDP's
+/// slot, the MADT, and each root table that the firmware has, with up to 7 bytes of padding.
+pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> int {
+    let xsdt = if xsdt_of(firmware) != 0 {
+        7 + size(table(mem, xsdt_of(firmware)))
+    } else {
+        0
+    };
+    let rsdt = if firmware.rsdt_address != 0 {
+        7 + size(table(mem, firmware.rsdt_address as u64))
+    } else {
+        0
+    };
+    COPIES + size(found(mem, firmware, crate::madt::SIGNATURE@)) + xsdt + rsdt
 }
 
 /// The table at the physical address `address` in `out`, which lies at `base`, by its own `Length`.
