@@ -1,0 +1,26 @@
+# hv starts every CPU with INIT-SIPI-SIPI, SMT siblings included, and then kicks each one with an
+# NMI, which it answers through its mailbox (docs/PLAN.md section 9.4, smp-bringup). QEMU gives the
+# guest four cores of two threads each, so hv parks one thread of each core as an SMT sibling.
+timeout-secs = 120
+debug-exit = 0x10
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 8 CPUs, 4 of them SMT siblings",
+    "hv: 8 of 8 CPUs online",
+    "hv: NMI kick round trip on CPU 0,",
+    "hv: NMI kick round trip on CPU 1,",
+    "hv: NMI kick round trip on CPU 2,",
+    "hv: NMI kick round trip on CPU 3,",
+    "hv: NMI kick round trip on CPU 4,",
+    "hv: NMI kick round trip on CPU 5,",
+    "hv: NMI kick round trip on CPU 6,",
+    "hv: NMI kick round trip on CPU 7,",
+]

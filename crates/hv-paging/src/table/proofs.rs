@@ -41,6 +41,33 @@ pub(super) proof fn lemma_walk_level<F: Format>(
     }
 }
 
+/// A walk that reads only well-formed entries finds only pages that the table can hold.
+pub proof fn lemma_walk_leaf<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<F>(mem, table, level, va, max_leaf, max_phys),
+    ensures
+        walk::<F>(mem, table, level, va) matches Some(leaf) ==> page_ok::<F>(
+            leaf,
+            max_leaf,
+            max_phys,
+        ),
+    decreases level,
+{
+    if level > 0 {
+        let entry = mem[table][table_index(va, level) as int];
+        if let Entry::Table { addr } = F::interp(entry, level) {
+            lemma_walk_leaf::<F>(mem, addr, (level - 1) as nat, va, max_leaf, max_phys);
+        }
+    }
+}
+
 /// The 512 pages one level down that cover an aligned page are aligned, and they lie in it.
 pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
     requires
@@ -138,6 +165,28 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             ),
     {
         self.lemma_walk_wf_from(self.root, self.levels as nat, va);
+    }
+
+    /// Every page in the view is one that the table can hold.
+    pub proof fn lemma_leaf(&self, va: u64)
+        requires
+            self.wf(),
+        ensures
+            self@(va) matches Some(leaf) ==> page_ok::<F>(
+                leaf,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        self.lemma_walk_wf(va);
+        lemma_walk_leaf::<F>(
+            self.contents(),
+            self.root,
+            self.levels as nat,
+            va,
+            self.max_leaf as nat,
+            self.max_phys,
+        );
     }
 
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at

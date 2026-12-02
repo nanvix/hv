@@ -1,0 +1,59 @@
+use super::*;
+use crate::gas::SYSTEM_IO;
+use crate::testing::table;
+
+fn put(body: &mut [u8], off: usize, value: &[u8]) {
+    body[off - 36..off - 36 + value.len()].copy_from_slice(value);
+}
+
+fn fadt(len: usize) -> Vec<u8> {
+    let mut body = vec![0; len - 36];
+    put(&mut body, 40, &0x7fb7_8000u32.to_le_bytes());
+    put(&mut body, 64, &0x604u32.to_le_bytes());
+    put(&mut body, 76, &0x608u32.to_le_bytes());
+    put(&mut body, 89, &[2, 0, 4]);
+    put(&mut body, 112, &(TMR_VAL_EXT | RESET_REG_SUP).to_le_bytes());
+    if len >= 244 {
+        put(&mut body, 116, &[SYSTEM_IO, 8, 0, 1]);
+        put(&mut body, 120, &0xcf9u64.to_le_bytes());
+        put(&mut body, 128, &[6]);
+        put(&mut body, 140, &0x1_7fb7_8000u64.to_le_bytes());
+        put(&mut body, 208, &[SYSTEM_IO, 32, 0, 3]);
+        put(&mut body, 212, &0x608u64.to_le_bytes());
+    }
+    table(b"FACP", 3, &body)
+}
+
+#[test]
+fn reads_the_acpi_2_fields() {
+    let f = Fadt::parse(&fadt(244)).unwrap();
+    assert_eq!(f.dsdt, 0x7fb7_8000);
+    assert_eq!((f.pm1a_cnt_blk, f.pm_tmr_blk), (0x604, 0x608));
+    assert_eq!((f.pm1_cnt_len, f.pm_tmr_len), (2, 4));
+    assert_eq!(f.flags, TMR_VAL_EXT | RESET_REG_SUP);
+    let reset = GenericAddress {
+        space_id: SYSTEM_IO,
+        bit_width: 8,
+        bit_offset: 0,
+        access_size: 1,
+        address: 0xcf9,
+    };
+    assert_eq!((f.reset_reg, f.reset_value), (Some(reset), Some(6)));
+    assert_eq!(f.x_dsdt, Some(0x1_7fb7_8000));
+    assert_eq!(f.x_pm_tmr_blk.map(|g| g.address), Some(0x608));
+    assert_eq!((f.sleep_control_reg, f.sleep_status_reg), (None, None));
+}
+
+#[test]
+fn an_acpi_1_fadt_has_no_extended_fields() {
+    let f = Fadt::parse(&fadt(MIN_LEN)).unwrap();
+    assert_eq!((f.reset_reg, f.reset_value, f.x_dsdt), (None, None, None));
+}
+
+#[test]
+fn rejects_a_fadt_shorter_than_acpi_1() {
+    assert_eq!(
+        Fadt::parse(&table(b"FACP", 1, &[0; 79])),
+        Err(Error::Length)
+    );
+}

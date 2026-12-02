@@ -1,0 +1,231 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Per-CPU data. Each CPU's GS base holds the address of its [`PerCpu`], which stays in place for
+//! good. VM exits load the GS base from the VMCS's host-state area, so hv's VMCSs must hold the
+//! same address there.
+//!
+//! The bootstrap processor lists the CPUs once, before it starts the others: itself first, then
+//! the MADT's other enabled processors that run root vCPUs, then the SMT siblings, each group in
+//! the MADT's order. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*.
+
+use core::cell::UnsafeCell;
+use core::slice;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use hv_acpi::madt::{self, Madt, MadtEntry};
+use hv_intrinsics::{cpu, msr};
+use hv_smp::mailbox::Mailbox;
+use hv_smp::topology;
+use hv_smp::x2apic::BROADCAST;
+
+use crate::gdt::{self, CpuTables};
+
+/// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
+const GS_BASE_MSR: u32 = 0xc000_0101;
+
+/// The most CPUs that hv runs on. It doesn't start the others, which keep CR4.MCE clear.
+pub const MAX_CPUS: usize = 64;
+
+/// What a CPU does for the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// It runs a root vCPU: it's the bootstrap processor, or the first hardware thread of
+    /// another core.
+    Root,
+    /// It's another hardware thread of a core, parked in hv for good: SMT is off.
+    Sibling,
+}
+
+/// The data of one CPU.
+#[repr(C)]
+pub struct PerCpu {
+    /// The CPU's index: 0 for the bootstrap processor.
+    pub index: u32,
+    /// The CPU's x2APIC ID.
+    pub apic_id: u32,
+    /// What the CPU does for the root.
+    pub role: Role,
+    /// Whether the CPU runs hv and serves its mailbox.
+    pub online: AtomicBool,
+    /// Whether a kick, an NMI that another CPU sent, is in flight to the CPU: the sender sets it,
+    /// and the CPU consumes it when it takes an NMI (`smp`).
+    pub kick: AtomicBool,
+    /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
+    /// holder included. Only the CPU itself touches it.
+    pub in_nmi: AtomicBool,
+    /// The mailbox that other CPUs post their requests to.
+    pub mailbox: Mailbox,
+    /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
+    tables: UnsafeCell<CpuTables>,
+}
+
+// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, and through
+// its tables, which only that CPU uses.
+unsafe impl Sync for PerCpu {}
+
+impl PerCpu {
+    /// The data of a CPU that isn't listed. It's all zeros, so a static of it lives in `.bss`.
+    const fn new() -> Self {
+        Self {
+            index: 0,
+            apic_id: 0,
+            role: Role::Root,
+            online: AtomicBool::new(false),
+            kick: AtomicBool::new(false),
+            in_nmi: AtomicBool::new(false),
+            mailbox: Mailbox::new(),
+            tables: UnsafeCell::new(CpuTables::new()),
+        }
+    }
+
+    /// The linear address of the CPU's GDT.
+    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
+    pub fn gdt_base(&self) -> u64 {
+        // SAFETY: only the address is taken; the tables stay in place for good.
+        unsafe { (*self.tables.get()).gdt_base() }
+    }
+
+    /// The linear address of the CPU's TSS.
+    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
+    pub fn tss_base(&self) -> u64 {
+        // SAFETY: as above.
+        unsafe { (*self.tables.get()).tss_base() }
+    }
+}
+
+/// Every CPU's data, by index. The first `COUNT` entries are the listed CPUs.
+static mut CPUS: [PerCpu; MAX_CPUS] = [const { PerCpu::new() }; MAX_CPUS];
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The listed CPUs, by index.
+pub fn cpus() -> &'static [PerCpu] {
+    let count = COUNT.load(Ordering::Acquire);
+    // SAFETY: the listed entries don't change once `COUNT` covers them, apart from what `Sync`
+    // allows.
+    unsafe { slice::from_raw_parts(&raw const CPUS as *const PerCpu, count) }
+}
+
+/// Lists the bootstrap processor, which runs this code, as CPU 0, and installs its data.
+///
+/// # Safety
+///
+/// Only the bootstrap processor runs, and it calls this once, first.
+pub unsafe fn install_bsp() {
+    let cpus = &raw mut CPUS;
+    // SAFETY: nothing else references the table yet.
+    let bsp = unsafe { &raw mut (*cpus)[0] };
+    // SAFETY: as above.
+    unsafe { (*bsp).apic_id = apic_id() };
+    COUNT.store(1, Ordering::Release);
+    // SAFETY: the entry stays in place for good, and the caller guarantees that this is its CPU.
+    unsafe { install(&*bsp) };
+}
+
+/// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
+/// [`MAX_CPUS`] in all, with their roles. Returns how many more there were.
+///
+/// # Safety
+///
+/// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
+pub unsafe fn list(madt: &Madt) -> usize {
+    let (bsp, bits) = (apic_id(), thread_bits());
+    let cpus = &raw mut CPUS;
+    let (mut count, mut more) = (1, 0);
+    for pass in [Role::Root, Role::Sibling] {
+        for id in processors(madt).filter(|&id| role(id, bsp, bits) == pass) {
+            // SAFETY: the listed entries are only read here.
+            if (0..count).any(|index| unsafe { (*cpus)[index].apic_id } == id) {
+                continue;
+            }
+            if count == MAX_CPUS {
+                more += 1;
+                continue;
+            }
+            // SAFETY: nothing references the entries past the listed ones.
+            unsafe {
+                let cpu = &raw mut (*cpus)[count];
+                (*cpu).index = count as u32;
+                (*cpu).apic_id = id;
+                (*cpu).role = pass;
+            }
+            count += 1;
+        }
+    }
+    COUNT.store(count, Ordering::Release);
+    more
+}
+
+/// The x2APIC IDs of the MADT's enabled processors.
+fn processors(madt: &Madt) -> impl Iterator<Item = u32> {
+    madt.entries().filter_map(|entry| match entry {
+        // 0xff is the xAPIC's broadcast ID, never a processor's.
+        MadtEntry::LocalApic { apic_id, flags, .. }
+            if apic_id != u8::MAX && flags & madt::ENABLED != 0 =>
+        {
+            Some(u32::from(apic_id))
+        }
+        MadtEntry::LocalX2Apic {
+            x2apic_id, flags, ..
+        } if x2apic_id != BROADCAST && flags & madt::ENABLED != 0 => Some(x2apic_id),
+        _ => None,
+    })
+}
+
+/// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
+/// low `bits` bits number a core's threads: `hv_smp::topology` proves that each core runs at most
+/// one root vCPU.
+fn role(id: u32, bsp: u32, bits: u32) -> Role {
+    if topology::runs_root(id, bsp, bits) {
+        Role::Root
+    } else {
+        Role::Sibling
+    }
+}
+
+/// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, then points
+/// the GS base at it.
+///
+/// # Safety
+///
+/// `cpu` is listed for the CPU that runs this code, which calls this once.
+pub unsafe fn install(cpu: &'static PerCpu) {
+    // SAFETY: the tables stay in place for good, and the caller guarantees that only this CPU
+    // uses them.
+    unsafe { gdt::load(cpu.tables.get()) };
+    // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
+    // have cleared it, came first.
+    unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };
+}
+
+/// The data of the CPU that runs this code.
+pub fn current() -> &'static PerCpu {
+    // SAFETY: reading IA32_GS_BASE has no side effect.
+    let base = unsafe { msr::read(GS_BASE_MSR) };
+    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good.
+    unsafe { &*(base as *const PerCpu) }
+}
+
+/// The x2APIC ID of the processor that runs this code: CPUID leaf 0x0B's EDX, or leaf 1's 8-bit
+/// initial APIC ID where leaf 0x0B doesn't exist (SDM Vol. 2A, CPUID).
+fn apic_id() -> u32 {
+    if cpu::cpuid(0, 0).eax >= 0xb && cpu::cpuid(0xb, 0).ebx & 0xffff != 0 {
+        cpu::cpuid(0xb, 0).edx
+    } else {
+        cpu::cpuid(1, 0).ebx >> 24
+    }
+}
+
+/// The low x2APIC ID bits that number a core's hardware threads: the shift of CPUID leaf 0x0B's
+/// first level if that's the SMT level, else none (SDM Vol. 2A, CPUID).
+fn thread_bits() -> u32 {
+    if cpu::cpuid(0, 0).eax < 0xb {
+        return 0;
+    }
+    let level = cpu::cpuid(0xb, 0);
+    if (level.ecx >> 8) & 0xff == 1 {
+        level.eax & 0x1f
+    } else {
+        0
+    }
+}

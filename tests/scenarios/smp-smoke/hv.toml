@@ -1,0 +1,11 @@
+# hvloader's configuration for smp-smoke; the format is documented in hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+log = "info"
+serial = "com1"
+reserve_mib = 64
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS1,115200 smp-smoke"
