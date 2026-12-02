@@ -216,6 +216,7 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
  "hv-acpi",
+ "hv-boot",
  "hv-console",
  "hv-intrinsics",
  "hv-smp",
