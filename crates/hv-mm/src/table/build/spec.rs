@@ -19,6 +19,12 @@ pub open spec fn kind_state(kind: RegionKind) -> FrameState {
     }
 }
 
+/// Every frame is hv's, the root's, or reserved, as in hv-spec's initial states: the table before
+/// hv allocates anything.
+pub open spec fn booting(m: Map<Frame, FrameState>) -> bool {
+    forall|f: Frame| #[trigger] m.contains_key(f) ==> m[f] is Hv || m[f] is Root || m[f] is Reserved
+}
+
 /// The frame table, over the frames below `limit`, that the first `n` regions describe.
 pub open spec fn described(regions: Seq<Region>, n: int, limit: nat) -> Map<Frame, FrameState>
     decreases n,

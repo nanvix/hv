@@ -71,6 +71,11 @@ impl FrameTable {
         self.limit as nat
     }
 
+    /// The number of frames that have codes: every frame from there to the limit is reserved.
+    pub open(super) spec fn spec_span(&self) -> nat {
+        self.codes@.len()
+    }
+
     /// The owner of frame `f`, which is below the limit.
     pub open(super) spec fn state(&self, f: Frame) -> FrameState {
         if f < self.codes@.len() {
