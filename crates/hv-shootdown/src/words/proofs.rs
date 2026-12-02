@@ -5,7 +5,8 @@
 
 use vstd::prelude::*;
 
-use super::{CLOSED, ID_SHIFT, MAX_GENERATION};
+use super::{CLOSED, ID_SHIFT, MAX_GENERATION, word_of};
+use crate::protocol::Word;
 
 verus! {
 
@@ -49,6 +50,14 @@ pub proof fn lemma_low(w: u64)
     ensures
         w & MAX_GENERATION <= MAX_GENERATION,
 {
+}
+
+/// The zero word, which every CPU shows until it first dispatches, shows no partition.
+pub proof fn lemma_zero()
+    ensures
+        word_of(0) == (Word { partition: None, flushed: 0 }),
+{
+    assert(0u64 >> ID_SHIFT == 0 && 0u64 & MAX_GENERATION == 0) by (bit_vector);
 }
 
 } // verus!
