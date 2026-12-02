@@ -6,6 +6,8 @@
 mod entry;
 mod exception;
 mod gdt;
+#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+mod hooks;
 mod idt;
 mod log;
 mod stop;
@@ -38,6 +40,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     log::init(&boot);
     info!("version {}", env!("CARGO_PKG_VERSION"));
     summarize(&boot);
+    #[cfg(feature = "test-ud")]
+    hooks::raise_undefined_opcode();
+    // The first address past the entry identity map is mapped nowhere.
+    #[cfg(feature = "test-pf")]
+    hooks::raise_page_fault(boot.entry.identity_end);
     stop::done()
 }
 
