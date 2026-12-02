@@ -15,7 +15,7 @@ use super::*;
 use crate::partition::TSC_OFFSET;
 use crate::ports::mock::{Cpus, Domain, RootMap, Space};
 use crate::ports::vps::MAX_VPS;
-use crate::ports::vps::mock::{Directory, HIDDEN_LEAF};
+use crate::ports::vps::mock::{Directory, HIDDEN_LEAF, INVALID};
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
@@ -447,6 +447,66 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     t.directory().running.insert((1, 0), 3);
     let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!(st, code::INVALID_VP_STATE);
+}
+
+/// SET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `assocs`, each a
+/// name, a value, and the reserved field at offset 8 of its `RegisterAssoc`.
+fn set_registers(p: u64, index: u32, count: u32, assocs: &[(u32, u128, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, count.into(), 4);
+    for (k, &(name, value, reserved)) in assocs.iter().enumerate() {
+        let off = 16 + 32 * k;
+        put(&mut page, off, name.into(), 4);
+        put(&mut page, off + 8, reserved.into(), 4);
+        page[off + 16..off + 32].copy_from_slice(&value.to_le_bytes());
+    }
+    page
+}
+
+#[test]
+fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first() {
+    let mut t = child_with_vp(true);
+    let (rax, rbx) = (register_name::RAX.0, register_name::RBX.0);
+    let page = set_registers(1, 0, 3, &[(rax, 1, 0), (rbx, 2, 0), (rax, 3, 0)]);
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, code::SUCCESS);
+    let regs = &t.directory().regs[&(1, 0)];
+    assert_eq!((regs[&rax], regs[&rbx]), (3, 2));
+    let cases = [
+        (set_registers(1, 0, 128, &[]), code::INVALID_PARAMETER),
+        (
+            set_registers(1, 0, 1, &[(rax, 4, 1)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            set_registers(1, 0, 2, &[(rax, 4, 0), (0x0009_9999, 0, 0)]),
+            code::UNKNOWN_REGISTER_NAME,
+        ),
+        (
+            set_registers(2, 0, 1, &[(rax, 4, 0)]),
+            code::INVALID_PARTITION_ID,
+        ),
+        (
+            set_registers(1, 1, 1, &[(rax, 4, 0)]),
+            code::INVALID_VP_INDEX,
+        ),
+        (
+            set_registers(1, 0, 2, &[(rbx, 5, 0), (rax, INVALID, 0)]),
+            code::INVALID_REGISTER_VALUE,
+        ),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, status);
+    }
+    let regs = &t.directory().regs[&(1, 0)];
+    assert_eq!((regs[&rax], regs[&rbx]), (3, 2));
+    t.directory().running.insert((1, 0), 3);
+    let page = set_registers(1, 0, 1, &[(rax, 4, 0)]);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &page).0,
+        code::INVALID_VP_STATE
+    );
 }
 
 #[test]

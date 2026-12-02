@@ -8,7 +8,7 @@ use hv_hypercall::call::spec::simple_ran;
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
-use hv_spec::abi::decode::vp::{dirty_wf, names as decode_names};
+use hv_spec::abi::decode::vp::{assocs, dirty_wf, names as decode_names};
 use hv_spec::abi::decode::{le_u16, le_u32};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::register_values;
@@ -27,10 +27,10 @@ use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
-use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
+use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::names_of;
+use crate::partition::vp::spec::{names_of, regs_of};
 use crate::partition::{Error, Reason};
 use crate::ports::spec::{cpuid_of, msr_set};
 use crate::ports::vps::{CpuidEntry, MAX_VPS};
@@ -343,6 +343,23 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     if n > 0 {
         lemma_names(p, names, (n - 1) as nat);
         assert(names.take(n as int).drop_last() =~= names.take(n - 1));
+    }
+}
+
+/// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of
+/// SET_VP_REGISTERS' input page `p`, are the ones that the page's give.
+pub(super) proof fn lemma_assocs(p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
+    requires
+        n <= pairs.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] pairs[j] == assoc_at(p, j),
+    ensures
+        regs_of(pairs.take(n as int)) == assocs(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_assocs(p, pairs, (n - 1) as nat);
+        assert(pairs.take(n as int).drop_last() =~= pairs.take(n - 1));
+        assert(pairs[n - 1] == assoc_at(p, n - 1));
     }
 }
 

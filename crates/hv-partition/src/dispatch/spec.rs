@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::hypercall::{Status, status as code};
-use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
+use hv_spec::abi::decode::{le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
@@ -55,6 +55,11 @@ pub open spec fn range_at(p: Seq<u8>, k: int) -> (u32, u32) {
 /// The CPUID entry at index `k` of a SET_VP_CPUID input page `p`: its key and its results.
 pub open spec fn entry_at(p: Seq<u8>, k: int) -> (CpuidKey, (nat, nat, nat, nat)) {
     (cpuid_key(p, 16 + 32 * k), cpuid_entry_result(p, 16 + 32 * k))
+}
+
+/// The `RegisterAssoc` at index `k` of a SET_VP_REGISTERS input page `p`: its name and its value.
+pub open spec fn assoc_at(p: Seq<u8>, k: int) -> (u32, u128) {
+    (le_u32(p, 16 + 32 * k), le_u128(p, 16 + 32 * k + 16))
 }
 
 /// The query at index `k` of a GET_SUPPORTED_CPUID input page `p`: its leaf and its subleaf.

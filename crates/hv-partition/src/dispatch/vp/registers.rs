@@ -10,16 +10,16 @@
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::register::{RegisterName, register_name as name};
-use hv_abi_verus::vp::GET_REGISTERS_MAX;
 #[cfg(verus_only)]
-use hv_abi_verus::vp::call_code::GET_VP_REGISTERS;
+use hv_abi_verus::vp::call_code::{GET_VP_REGISTERS, SET_VP_REGISTERS};
+use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::decode::vp::{assoc_reserved_zero, dirty, known_register};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
@@ -34,20 +34,33 @@ use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::tsc_register;
+use hv_spec::hypercall::partition::tsc_offset_property;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
-use hv_spec::prim::VpRef;
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::{Activity, Vp};
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use super::super::spec::assoc_at;
 use super::super::status;
 #[cfg(verus_keep_ghost)]
 use super::proofs;
 use crate::partition::Partitions;
 #[cfg(verus_only)]
+use crate::partition::vp::page::dirty_name;
+use crate::partition::vp::page::read_u128;
+#[cfg(verus_only)]
+use crate::partition::vp::spec::{regs_of, set_registers, valid_all};
+#[cfg(verus_only)]
 use crate::partition::{Error, Reason};
+#[cfg(verus_only)]
+use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE};
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
 verus! {
@@ -294,6 +307,179 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     }
                 }
                 let ghost after = if failed {
+                    lin@
+                } else {
+                    post@
+                };
+                (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@))
+            },
+        }
+    }
+
+    /// SET_VP_REGISTERS from input page `input`, from CPU `me`: the VP that the header names, and
+    /// as many `RegisterAssoc`s after the header as the count at 12 says, up to
+    /// `SET_REGISTERS_MAX`, each with zero reserved fields and a name that v0 knows, where a later
+    /// one for a name replaces an earlier one. It returns what GET_VP_REGISTERS does, with no
+    /// output.
+    pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            r.1 == 0,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            forall|i: Inputs|
+                i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
+                    SET_VP_REGISTERS,
+                ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@),
+    {
+        let mut page = [0u8;4096];
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+            proofs::lemma_zero_page(page@);
+        }
+        let count = read_u32(input, 12);
+        if count > SET_REGISTERS_MAX {
+            return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
+        }
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                runs_settle(pre@, pre@, me as nat),
+                count == le_u32(input@, 12),
+                count <= SET_REGISTERS_MAX,
+                k <= count,
+                forall|j: int| 0 <= j < k ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
+            decreases count - k,
+        {
+            let off = 16 + 32 * k;
+            if read_u32(input, off + 4) != 0 || read_u32(input, off + 8) != 0 || read_u32(
+                input,
+                off + 12,
+            ) != 0 {
+                proof {
+                    assert(!assoc_reserved_zero(input@, 16 + 32 * k));
+                }
+                return (
+                    code::INVALID_PARAMETER,
+                    0,
+                    pre,
+                    Ghost(Output::None),
+                    pre,
+                    pre,
+                    Ghost(page@),
+                );
+            }
+            k += 1;
+        }
+        let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                runs_settle(pre@, pre@, me as nat),
+                count == le_u32(input@, 12),
+                count <= SET_REGISTERS_MAX,
+                k <= count,
+                pairs@.len() == SET_REGISTERS_MAX,
+                forall|j: int|
+                    0 <= j < count ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
+                forall|j: int| 0 <= j < k ==> #[trigger] pairs@[j] == assoc_at(input@, j),
+                forall|j: int|
+                    0 <= j < k ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat),
+            decreases count - k,
+        {
+            let off = 16 + 32 * k;
+            let n = read_u32(input, off);
+            if !known(n) {
+                proof {
+                    assert(!known_register(le_u32(input@, 16 + 32 * k) as nat));
+                }
+                return (
+                    code::UNKNOWN_REGISTER_NAME,
+                    0,
+                    pre,
+                    Ghost(Output::None),
+                    pre,
+                    pre,
+                    Ghost(page@),
+                );
+            }
+            pairs[k] = (n, read_u128(input, off + 16));
+            k += 1;
+        }
+        let all: &[(u32, u128)] = &pairs;
+        let pairs = &all[..count as usize];
+        proof {
+            assert(pairs@ == all@.take(count as int));
+            proofs::lemma_assocs(input@, all@, count as nat);
+            reveal(tsc_register);
+            reveal(tsc_offset_property);
+            assert forall|k: int| 0 <= k < pairs@.len() implies V::known(
+                #[trigger] pairs@[k].0 as nat,
+            ) by {
+                assert(pairs@[k] == assoc_at(input@, k));
+            }
+            assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {
+                assert(known_register(n));
+            }
+            assert(V::known(INTERRUPT_STATE as nat)) by {
+                assert(known_register(INTERRUPT_STATE as nat));
+            }
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
+        let (r, post, lin, out) = self.set_vp_registers(p, index, pairs, &mut page, me, pre);
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost regs = decode::vp::assocs(input@, count as nat);
+        let ghost call = Call::SetVpState {
+            vp: v,
+            regs: if lin@.has_vp(v) {
+                decode::vp::taken(page@, lin@.vp(v))
+            } else {
+                Map::empty()
+            }.union_prefer_right(regs),
+            activity: if regs.contains_key(INTERNAL_ACTIVITY_STATE as nat) {
+                Activity::Active
+            } else {
+                lin@.vp(v).activity
+            },
+        };
+        match r {
+            Ok(()) => {
+                proof {
+                    assert(lin@.has_vp(v));
+                    assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
+                    hv_spec::env::proofs::lemma_pool_moves_refl(post@);
+                }
+                (code::SUCCESS, 0, post, out, lin, post, Ghost(page@))
+            },
+            Err(e) => {
+                let ghost failed = e == Error::Invalid(Reason::VpState);
+                let ghost held = e == Error::Invalid(Reason::RegisterValue) || e == Error::Invalid(
+                    Reason::Parameter,
+                );
+                proof {
+                    if failed {
+                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
+                        proofs::lemma_ran(lin@, lin@, call, Err(e));
+                    } else if e == Error::Invalid(Reason::RegisterValue) {
+                        assert(lin@.has_vp(v));
+                        assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
+                        proofs::lemma_ran(lin@, lin@, call, Err(e));
+                    } else if e == Error::Invalid(Reason::Parameter) {
+                        assert(lin@.has_vp(v));
+                    } else {
+                        proofs::lemma_ran(pre@, post@, call, Err(e));
+                    }
+                }
+                let ghost after = if failed || held {
                     lin@
                 } else {
                     post@

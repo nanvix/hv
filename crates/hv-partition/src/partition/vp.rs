@@ -514,6 +514,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& inv(lin)
                         &&& !valid(lin, call)
                         &&& lin.is_child(p as nat)
+                        &&& lin.vp(v).run is Idle
                         &&& post == lin
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {

@@ -39,7 +39,7 @@ pub open spec fn dirty_name(n: nat) -> bool {
 }
 
 /// The little-endian `u128` at `page[off..off + 16]`.
-fn read_u128(page: &Page, off: usize) -> (v: u128)
+pub fn read_u128(page: &Page, off: usize) -> (v: u128)
     requires
         off + 16 <= PAGE_SIZE,
     ensures
