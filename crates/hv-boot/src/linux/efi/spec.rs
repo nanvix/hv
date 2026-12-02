@@ -3,16 +3,56 @@
 
 //! What hv's EFI tables hold.
 
+use hv_abi_verus::boot::memory_type;
 use vstd::prelude::*;
 
 use super::{
-    ACPI_20_TABLE_GUID, CONFIG, CONFIG_END, CONFIG_ENTRY, FW_VENDOR, Guid, HDR_HEADERSIZE,
-    HDR_REVISION, NR_TABLES, REVISION, SIGNATURE, SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID,
-    SYSTAB_SIZE, TABLES, Tables, VENDOR, VENDOR_NAME,
+    ACPI_20_TABLE_GUID, CONFIG, CONFIG_END, CONFIG_ENTRY, DESC_SIZE, FW_VENDOR, Guid,
+    HDR_HEADERSIZE, HDR_REVISION, Info, MEMMAP, MEMORY_WB, NR_TABLES, REVISION, SIGNATURE,
+    SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID, SYSTAB_SIZE, TABLES, Tables, VENDOR, VENDOR_NAME,
 };
 use crate::bytes::spec::{le_u32, le_u64};
+use crate::linux::e820::{Kind, Region};
+use crate::linux::layout::PAGE;
 
 verus! {
+
+/// The EFI memory type of an e820 kind: the reverse of the EFI stub's mapping.
+pub open spec fn efi_type(kind: Kind) -> u32 {
+    match kind {
+        Kind::Ram => memory_type::CONVENTIONAL.0,
+        Kind::Reserved => memory_type::RESERVED.0,
+        Kind::Acpi => memory_type::ACPI_RECLAIM.0,
+        Kind::Nvs => memory_type::ACPI_NVS.0,
+        Kind::Unusable => memory_type::UNUSABLE.0,
+        Kind::Pmem => memory_type::PERSISTENT.0,
+    }
+}
+
+/// The attributes of a descriptor of `kind`: write-back for RAM, and none for the rest.
+pub open spec fn attribute(kind: Kind) -> u64 {
+    match kind {
+        Kind::Ram => MEMORY_WB,
+        _ => 0,
+    }
+}
+
+/// Every region starts and ends on a page boundary.
+pub open spec fn paged(map: Seq<Region>) -> bool {
+    forall|j: int|
+        0 <= j < map.len() ==> #[trigger] map[j].start % PAGE == 0 && map[j].end % PAGE == 0
+}
+
+/// The memory descriptor at `off` in `b` describes `r`: its type, its address, its number of
+/// pages, and its attributes, with no virtual address.
+pub open spec fn desc(b: Seq<u8>, off: int, r: Region) -> bool {
+    &&& le_u32(b, off) == efi_type(r.kind)
+    &&& le_u32(b, off + 4) == 0
+    &&& le_u64(b, off + 8) == r.start
+    &&& le_u64(b, off + 16) == 0
+    &&& le_u64(b, off + 24) == (r.end - r.start) / PAGE as int
+    &&& le_u64(b, off + 32) == attribute(r.kind)
+}
 
 /// The configuration table entry at `off` in `b` holds `guid` and the address `table`.
 pub open spec fn entry(b: Seq<u8>, off: int, guid: Guid, table: u64) -> bool {
@@ -68,6 +108,19 @@ pub open spec fn systab(b: Seq<u8>, base: u64, t: Tables) -> bool {
     &&& forall|i: int| 0 <= i < SYSTAB_SIZE && !systab_field(i) ==> #[trigger] b[i] == 0
     &&& le_u64(b, VENDOR as int) == VENDOR_NAME
     &&& config(b, t)
+}
+
+/// `b`, at the physical address `base`, holds hv's system table, which lists `t`, and the memory
+/// map of `map`.
+pub open spec fn valid(b: Seq<u8>, base: u64, t: Tables, map: Seq<Region>) -> bool {
+    &&& b.len() == MEMMAP + map.len() * DESC_SIZE
+    &&& systab(b, base, t)
+    &&& forall|j: int| 0 <= j < map.len() ==> #[trigger] desc(b, MEMMAP + j * DESC_SIZE, map[j])
+}
+
+/// Where the tables at `base` put the system table and a memory map of `len` descriptors.
+pub open spec fn info(base: u64, len: nat) -> Info {
+    Info { systab: base, memmap: (base + MEMMAP) as u64, memmap_size: (len * DESC_SIZE) as u32 }
 }
 
 } // verus!

@@ -9,10 +9,12 @@ use std::vec;
 use std::vec::Vec;
 
 use super::{
-    ACPI_20_TABLE_GUID, CONFIG, CONFIG_END, CONFIG_ENTRY, FW_VENDOR, Guid, NR_TABLES,
-    SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID, TABLES, Tables, VENDOR, write_systab,
+    ACPI_20_TABLE_GUID, CONFIG, CONFIG_END, CONFIG_ENTRY, DESC_SIZE, FW_VENDOR, Guid, Info, MEMMAP,
+    NR_TABLES, SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID, TABLES, Tables, VENDOR, size, write,
+    write_systab,
 };
 use crate::bytes::{read_u32, read_u64};
+use crate::linux::e820::{Kind, Region};
 
 const BASE: u64 = 0x7f00_0000;
 
@@ -112,5 +114,51 @@ fn lists_only_the_smbios_entry_points_the_firmware_has() {
             expected.push((text(SMBIOS_TABLE_GUID), smbios));
         }
         assert_eq!(config(&systab(t)), expected);
+    }
+}
+
+#[test]
+fn mirrors_the_e820_map() {
+    let kinds = [
+        (Kind::Ram, 7, 8),
+        (Kind::Reserved, 0, 0),
+        (Kind::Acpi, 9, 0),
+        (Kind::Nvs, 10, 0),
+        (Kind::Unusable, 8, 0),
+        (Kind::Pmem, 14, 0),
+    ];
+    let map: Vec<Region> = (1u64..)
+        .zip(kinds)
+        .map(|(i, (kind, ..))| Region {
+            start: 0x10_0000 * i,
+            end: 0x10_0000 * i + 0x2000 * i,
+            kind,
+        })
+        .collect();
+    let t = Tables {
+        acpi_rsdp: 0x7f01_0000,
+        smbios3: 0,
+        smbios: 0,
+    };
+    let mut b = vec![0; size(map.len())];
+    let info = write(&mut b, BASE, t, &map);
+    assert_eq!(b.len(), MEMMAP + 6 * DESC_SIZE);
+    assert_eq!(config(&b), [(text(ACPI_20_TABLE_GUID), t.acpi_rsdp)]);
+    assert_eq!(
+        info,
+        Info {
+            systab: BASE,
+            memmap: BASE + 0xc8,
+            memmap_size: 6 * 40,
+        }
+    );
+    for (j, (r, (_, efi_type, attribute))) in map.iter().zip(kinds).enumerate() {
+        let at = MEMMAP + j * DESC_SIZE;
+        assert_eq!(read_u32(&b, at), efi_type);
+        assert_eq!(read_u32(&b, at + 4), 0);
+        assert_eq!(read_u64(&b, at + 8), r.start);
+        assert_eq!(read_u64(&b, at + 16), 0);
+        assert_eq!(read_u64(&b, at + 24), 2 * (j as u64 + 1));
+        assert_eq!(read_u64(&b, at + 32), attribute);
     }
 }

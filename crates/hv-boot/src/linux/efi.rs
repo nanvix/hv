@@ -9,19 +9,28 @@
 //! leads to its runtime services, which the root can't have: hv owns the machine from
 //! ExitBootServices on. So hv hands the root a system table of its own, without runtime or boot
 //! services, whose configuration table lists the root's RSDP and the firmware's SMBIOS entry
-//! points; the root's command line turns runtime services off (`efi=noruntime`).
+//! points, and an EFI memory map that mirrors the e820 map, which Linux's KASLR reads instead of
+//! it. The boot parameters' `efi_info` points at both, and the root's command line turns runtime
+//! services off (`efi=noruntime`).
 //!
 //! The tables lie in the firmware block, which the e820 map reserves: the system table, the
-//! firmware vendor's name, and the configuration table, in that order.
+//! firmware vendor's name, the configuration table, and the memory map, in that order.
 
+use hv_abi_verus::boot::memory_type;
 use vstd::prelude::*;
 
+use super::e820::{Kind, Region};
+use super::layout::PAGE;
 use crate::bytes::{write_u32, write_u64};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_only)]
+use super::e820::{self, MAX_ENTRIES};
 #[cfg(verus_only)]
 use crate::bytes::spec::unchanged;
 
@@ -63,6 +72,15 @@ pub const CONFIG_ENTRY: usize = 24;
 /// The end of the configuration table, with room for three entries.
 pub const CONFIG_END: usize = 0xc8;
 
+/// Where the memory map lies: right after the configuration table.
+pub const MEMMAP: usize = CONFIG_END;
+
+/// The size of a memory descriptor (`efi_memory_desc_t`).
+pub const DESC_SIZE: usize = 40;
+
+/// `EFI_MEMORY_WB`: the memory can be cached write-back.
+pub const MEMORY_WB: u64 = 0x8;
+
 /// A GUID, as the two little-endian `u64`s of its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Guid {
@@ -88,6 +106,44 @@ pub struct Tables {
     pub smbios3: u64,
     /// The firmware's SMBIOS 2 entry point (`_SM_`), or 0 for none.
     pub smbios: u64,
+}
+
+/// Where the system table and the memory map are, as the boot parameters' `efi_info` tells the
+/// root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub systab: u64,
+    pub memmap: u64,
+    /// The memory map's size in bytes.
+    pub memmap_size: u32,
+}
+
+/// The bytes that the tables take, with a memory map of `entries` descriptors.
+pub fn size(entries: usize) -> (r: usize)
+    requires
+        entries <= MAX_ENTRIES,
+    ensures
+        r == MEMMAP + entries * DESC_SIZE,
+{
+    proof {
+        proofs::lemma_offsets(entries as int, entries as int);
+    }
+    MEMMAP + entries * DESC_SIZE
+}
+
+/// The EFI memory type of an e820 kind: the reverse of the EFI stub's mapping.
+fn efi_type(kind: Kind) -> (r: u32)
+    ensures
+        r == spec::efi_type(kind),
+{
+    match kind {
+        Kind::Ram => memory_type::CONVENTIONAL.0,
+        Kind::Reserved => memory_type::RESERVED.0,
+        Kind::Acpi => memory_type::ACPI_RECLAIM.0,
+        Kind::Nvs => memory_type::ACPI_NVS.0,
+        Kind::Unusable => memory_type::UNUSABLE.0,
+        Kind::Pmem => memory_type::PERSISTENT.0,
+    }
 }
 
 /// Writes the configuration table entry at `at` in `b`: `guid`, then the address `table`.
@@ -141,6 +197,99 @@ pub fn write_systab(b: &mut [u8], base: u64, tables: Tables)
         1
     };
     write_u64(b, NR_TABLES, count);
+}
+
+/// Writes `map`, whose regions are page-aligned, as consecutive memory descriptors at [`MEMMAP`]
+/// in `b`.
+fn write_memmap(b: &mut [u8], map: &[Region])
+    requires
+        map.len() <= MAX_ENTRIES,
+        MEMMAP + map.len() * DESC_SIZE <= old(b).len(),
+        e820::spec::sorted(map@),
+        spec::paged(map@),
+    ensures
+        unchanged(old(b)@, final(b)@, MEMMAP as int, map.len() * DESC_SIZE),
+        forall|j: int|
+            0 <= j < map.len() ==> #[trigger] spec::desc(
+                final(b)@,
+                MEMMAP + j * DESC_SIZE,
+                map@[j],
+            ),
+{
+    let ghost start = b@;
+    let mut j = 0;
+    while j < map.len()
+        invariant
+            j <= map.len() <= MAX_ENTRIES,
+            MEMMAP + map.len() * DESC_SIZE <= b.len(),
+            e820::spec::sorted(map@),
+            spec::paged(map@),
+            unchanged(start, b@, MEMMAP as int, j * DESC_SIZE),
+            forall|k: int|
+                0 <= k < j ==> #[trigger] spec::desc(b@, MEMMAP + k * DESC_SIZE, map@[k]),
+        decreases map.len() - j,
+    {
+        proof {
+            proofs::lemma_offsets(j as int, map.len() as int);
+        }
+        let at = MEMMAP + j * DESC_SIZE;
+        let region = map[j];
+        let ghost before = b@;
+        write_u32(b, at, efi_type(region.kind));
+        write_u32(b, at + 4, 0);
+        write_u64(b, at + 8, region.start);
+        write_u64(b, at + 16, 0);
+        write_u64(b, at + 24, (region.end - region.start) / PAGE);
+        write_u64(
+            b,
+            at + 32,
+            match region.kind {
+                Kind::Ram => MEMORY_WB,
+                _ => 0,
+            },
+        );
+        proof {
+            assert(unchanged(before, b@, at as int, DESC_SIZE as int));
+            assert forall|k: int| 0 <= k < j implies #[trigger] spec::desc(
+                b@,
+                MEMMAP + k * DESC_SIZE,
+                map@[k],
+            ) by {
+                proofs::lemma_offsets(k, j as int);
+                proofs::lemma_desc_unchanged(
+                    before,
+                    b@,
+                    at as int,
+                    MEMMAP + k * DESC_SIZE,
+                    map@[k],
+                );
+            }
+        }
+        j += 1;
+    }
+}
+
+/// Writes the system table, the vendor's name, the configuration table that lists `tables`, and
+/// the memory map of `map`, whose regions are page-aligned, into `b`, which is all zeros and lies
+/// at the physical address `base`. Returns where the system table and the memory map are.
+pub fn write(b: &mut [u8], base: u64, tables: Tables, map: &[Region]) -> (info: Info)
+    requires
+        map.len() <= MAX_ENTRIES,
+        old(b)@.len() == MEMMAP + map.len() * DESC_SIZE,
+        forall|i: int| 0 <= i < old(b)@.len() ==> #[trigger] old(b)@[i] == 0,
+        base + MEMMAP + map.len() * DESC_SIZE <= u64::MAX,
+        e820::spec::sorted(map@),
+        spec::paged(map@),
+    ensures
+        spec::valid(final(b)@, base, tables, map@),
+        info == spec::info(base, map@.len()),
+{
+    proof {
+        proofs::lemma_offsets(map.len() as int, map.len() as int);
+    }
+    write_systab(b, base, tables);
+    write_memmap(b, map);
+    Info { systab: base, memmap: base + MEMMAP as u64, memmap_size: (map.len() * DESC_SIZE) as u32 }
 }
 
 } // verus!
