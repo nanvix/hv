@@ -93,6 +93,7 @@ pub open spec fn model_exit(
         | Exit::Pause
         | Exit::Invd
         | Exit::Wbinvd
+        | Exit::Rdpmc
         | Exit::Getsec => Some(
             if root {
                 model::Exit::RootIntercept

@@ -95,6 +95,7 @@ fn hv_handles_the_rest_itself() {
         Exit::Xsetbv,
         cr4,
         Exit::Mwait,
+        Exit::Rdpmc,
         Exit::VirtInstruction,
     ] {
         assert_eq!(child(exit), Disposition::Handle);

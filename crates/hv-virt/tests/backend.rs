@@ -29,6 +29,7 @@ fn caps(halt_state: bool) -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     let forced = Intercepts {
@@ -43,6 +44,7 @@ fn caps(halt_state: bool) -> Caps {
             external_interrupt: true,
             nmi: true,
             pause: true,
+            rdpmc: true,
             exceptions: u32::MAX,
             ..forced
         },
@@ -61,9 +63,21 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB, #AC, and RDPMC
+/// exit.
 fn child(id: u64) -> Block {
     Block::for_child(id, caps(true).forced.for_child())
+}
+
+/// A root VP's block: the forced exits, and NMIs, which hv owns.
+fn root_block(id: u64, caps: Caps) -> Block {
+    Block::new(
+        id,
+        Intercepts {
+            nmi: true,
+            ..caps.forced
+        },
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -231,7 +245,7 @@ fn the_filter_and_cr_ownership_decide_which_accesses_exit() {
     assert!(filter.port_io(0x3f6, 4) && !filter.port_io(0x3f0, 4));
     assert!(filter.port_io(0xffff, 2), "port I/O that wraps exits");
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     root.set_filter(&filter);
     let vmxe = Owned {
         mask: 1 << 13,
@@ -433,7 +447,7 @@ fn hv_returns_a_child_to_the_root_after_a_run_of_handled_exits() {
     );
     // The root has no other partition to return to.
     let mut cpu = Cpu::new(1, caps(true));
-    let mut root = Block::new(0x2000, caps(true).forced);
+    let mut root = root_block(0x2000, caps(true));
     cpu.load(&mut root);
     cpu.script(cpuids());
     cpu.script([Run::exit(Exit::Hypercall, 3)]);
@@ -465,7 +479,7 @@ fn a_gated_entry_runs_nothing_and_keeps_the_injection_for_later() {
     );
     // At the root, hv serves its mailbox and enters again.
     let mut cpu = Cpu::new(1, caps(true));
-    let mut root = Block::new(0x2000, caps(true).forced);
+    let mut root = root_block(0x2000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
@@ -511,7 +525,7 @@ fn hv_enters_only_blocks_that_pass_the_check() {
 #[test]
 fn a_halted_root_resumes_halted_where_the_backend_can() {
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Hlt, 1), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
@@ -521,7 +535,7 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
     assert_eq!(root.entered, [Activity::Active, Activity::Halted]);
 
     let mut cpu = Cpu::new(0, caps(false));
-    let mut root = Block::new(0x1000, caps(false).forced);
+    let mut root = root_block(0x1000, caps(false));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
     assert_eq!(
