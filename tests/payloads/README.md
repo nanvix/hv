@@ -10,7 +10,9 @@ build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, a
 boots its flat image, a bzImage, through the Linux boot protocol.
 
 The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
-trampoline in the highest free page of RAM below the EBDA.
+trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
+`sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
+another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
 
 ## Command line
 
@@ -26,8 +28,10 @@ The payload ignores every other word.
 ## Output
 
 Each check prints one line on the console: `PASS: <case>: <check>`, `FAIL: <case>: <check>`, or
-`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. Then come
-`SUMMARY: <n> passed, <n> failed, <n> skipped` and `payloads: passed` or `payloads: failed`.
+`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. An AP's
+checks name it after the outcome, by x2APIC ID: `PASS: cpu <n>: <case>: <check>`. Then come
+`SUMMARY: <n> passed, <n> failed, <n> skipped`, over every CPU, and `payloads: passed` or
+`payloads: failed`.
 
 The run ends through QEMU's isa-debug-exit device: 0x20 when every check passed, 0x21 otherwise
 (QEMU then exits with 65 or 67). The codes differ from hv's own, 0x10 and 0x11.
@@ -53,6 +57,7 @@ payload boot it.
 
 ## Adding a case
 
-A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in `cases::ALL`. It
-reports each check with `Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and
-asks `Harness::env` for the expectations that depend on where it runs.
+A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in
+`cases::EVERY_CPU`, which every CPU runs, or in `cases::BSP`. It reports each check with
+`Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and asks `Harness::env` for
+the expectations that depend on where it runs, and `Harness::bsp` for those that depend on the CPU.

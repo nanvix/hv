@@ -38,60 +38,104 @@ pub mod protocol;
 pub mod words;
 
 use alloc::vec::Vec;
+use vstd::atomic_ghost::AtomicU64;
 use vstd::prelude::*;
 
 use cpu::{Dispatcher, Words};
-use partition::{Counter, Slot};
-#[cfg(verus_keep_ghost)]
+use partition::{Counter, Generation, Slot};
 use protocol::ShootdownProtocol;
 
 verus! {
 
-/// What [`new`] returns: the generations' counter, each CPU's words and dispatcher, and the slot
-/// of each partition identifier.
-pub type Parts = (Counter, Vec<Words>, Vec<Dispatcher>, Vec<Slot>);
+struct_with_invariants! {
+    /// The protocol's instance, with the counter of purge rounds, which every CPU reads before
+    /// it purges.
+    pub struct Shootdown {
+        pub(crate) rounds: AtomicU64<_, ShootdownProtocol::rounds, _>,
+        // Only ghost code reads it, and plain builds erase ghost code.
+        #[allow(dead_code)]
+        pub(crate) instance: Tracked<ShootdownProtocol::Instance>,
+    }
 
-/// The protocol on CPUs 0 to `cpus - 1`: the generations' counter, each CPU's words and
-/// dispatcher, and the slots of the partition identifiers 0 to `ids - 1`, all free.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn wf(&self) -> bool {
+        invariant on rounds with (instance) is (v: u64, g: ShootdownProtocol::rounds) {
+            g.instance_id() == instance@.id() && g.value() == v as nat
+        }
+    }
+}
+
+impl Shootdown {
+    pub open(crate) spec fn instance_id(&self) -> vstd::tokens::InstanceId {
+        self.instance@.id()
+    }
+}
+
+/// What [`new`] returns.
+pub struct Parts {
+    /// The protocol's instance and purge rounds, which the CPUs share.
+    pub shootdown: Shootdown,
+    /// The generations' counter, which the partition table holds under its lock.
+    pub counter: Counter,
+    /// Each CPU's words, which the CPUs share.
+    pub words: Vec<Words>,
+    /// Each CPU's dispatcher, which only the CPU uses.
+    pub dispatchers: Vec<Dispatcher>,
+    /// Each partition identifier's slot, which the partition table holds under its lock.
+    pub slots: Vec<Slot>,
+    /// Each partition identifier's generation word, which the CPUs share and read outside the
+    /// table's lock.
+    pub generations: Vec<Generation>,
+}
+
+/// The protocol on CPUs 0 to `cpus - 1`, with the partition identifiers 0 to `ids - 1`, all
+/// free.
 pub fn new(cpus: usize, ids: u16) -> (r: Parts)
     requires
         ids <= words::MAX_PARTITION + 1,
     ensures
-        r.0.wf(),
-        r.0@ == 0,
-        r.1.len() == cpus,
-        r.2.len() == cpus,
+        r.counter.wf(),
+        r.counter@ == 0,
+        r.counter.instance_id() == r.shootdown.instance_id(),
+        r.words.len() == cpus,
+        r.dispatchers.len() == cpus,
         forall|c: int|
-            #![trigger r.1[c]]
-            0 <= c < cpus ==> r.1[c].cpu() == c && r.1[c].instance_id() == r.0.instance_id(),
+            #![trigger r.words[c]]
+            0 <= c < cpus ==> r.words[c].cpu() == c && r.words[c].instance_id()
+                == r.shootdown.instance_id(),
         forall|c: int|
-            #![trigger r.2[c]]
+            #![trigger r.dispatchers[c]]
             0 <= c < cpus ==> {
-                &&& r.2[c].wf()
-                &&& r.2[c].cpu() == c
-                &&& r.2[c].ids() == ids
-                &&& r.2[c].instance_id() == r.0.instance_id()
-                &&& r.2[c].local() == protocol::Local::idle()
+                &&& r.dispatchers[c].wf()
+                &&& r.dispatchers[c].cpu() == c
+                &&& r.dispatchers[c].ids() == ids
+                &&& r.dispatchers[c].instance_id() == r.shootdown.instance_id()
+                &&& r.dispatchers[c].local() == protocol::Local::idle()
             },
-        r.3.len() == ids,
+        r.slots.len() == ids,
+        r.generations.len() == ids,
         forall|p: int|
-            #![trigger r.3[p]]
+            #![trigger r.slots[p]]
             0 <= p < ids ==> {
-                &&& r.3[p].wf()
-                &&& r.3[p].id() == p
-                &&& r.3[p].op() is Free
-                &&& r.3[p].instance_id() == r.0.instance_id()
-                &&& r.3[p].cpus() == Set::<nat>::range(0, cpus as nat)
+                &&& r.slots[p].wf()
+                &&& r.slots[p].id() == p
+                &&& r.slots[p].op() is Free
+                &&& r.slots[p].instance_id() == r.shootdown.instance_id()
+                &&& r.slots[p].cpus() == Set::<nat>::range(0, cpus as nat)
             },
+        forall|p: int|
+            #![trigger r.generations[p]]
+            0 <= p < ids ==> r.generations[p].partition() == p && r.generations[p].instance_id()
+                == r.shootdown.instance_id(),
 {
     let tracked (
         Tracked(instance),
         Tracked(last),
-        _,
-        _,
-        _,
+        Tracked(rounds),
+        Tracked(gens),
+        Tracked(closed),
         Tracked(word),
-        _,
+        Tracked(purged),
         Tracked(local),
         Tracked(ops),
     ) = ShootdownProtocol::Instance::initialize(
@@ -104,6 +148,7 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
         words::proofs::lemma_zero();
     }
     let tracked mut word = word;
+    let tracked mut purged = purged;
     let tracked mut local = local;
     let mut all: Vec<Words> = Vec::new();
     let mut dispatchers: Vec<Dispatcher> = Vec::new();
@@ -115,9 +160,11 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
             all.len() == c,
             dispatchers.len() == c,
             word.instance_id() == instance.id(),
+            purged.instance_id() == instance.id(),
             local.instance_id() == instance.id(),
             forall|d: nat|
                 c <= d < cpus ==> #[trigger] word.dom().contains(d) && word[d] == words::word_of(0),
+            forall|d: nat| c <= d < cpus ==> #[trigger] purged.dom().contains(d) && purged[d] == 0,
             forall|d: nat|
                 c <= d < cpus ==> #[trigger] local.dom().contains(d) && local[d]
                     == protocol::Local::idle(),
@@ -137,26 +184,36 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
     {
         proof {
             assert(word.dom().contains(c as nat));
+            assert(purged.dom().contains(c as nat));
             assert(local.dom().contains(c as nat));
         }
         let tracked w = word.remove(c as nat);
+        let tracked u = purged.remove(c as nat);
         let tracked l = local.remove(c as nat);
         let tracked owner = instance.clone();
-        all.push(Words::new(Tracked(w), Tracked(owner)));
+        all.push(Words::new(Tracked(w), Tracked(u), Tracked(owner)));
         let tracked owner = instance.clone();
         dispatchers.push(Dispatcher::new(Tracked(l), Tracked(owner), ids));
         c += 1;
     }
     let tracked mut ops = ops;
+    let tracked mut gens = gens;
+    let tracked mut closed = closed;
     let mut slots: Vec<Slot> = Vec::new();
+    let mut generations: Vec<Generation> = Vec::new();
     let mut p: u16 = 0;
     while p < ids
         invariant
             p <= ids <= words::MAX_PARTITION + 1,
             slots.len() == p,
+            generations.len() == p,
             ops.instance_id() == instance.id(),
+            gens.instance_id() == instance.id(),
+            closed.instance_id() == instance.id(),
             instance.cpus() == Set::<nat>::range(0, cpus as nat),
             forall|q: nat| p <= q < ids ==> #[trigger] ops.dom().contains(q) && ops[q] is Free,
+            forall|q: nat| p <= q < ids ==> #[trigger] gens.dom().contains(q) && gens[q] == 0,
+            forall|q: nat| p <= q < ids ==> #[trigger] closed.dom().contains(q) && closed[q],
             forall|q: int|
                 #![trigger slots[q]]
                 0 <= q < p ==> {
@@ -166,17 +223,34 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                     &&& slots[q].instance_id() == instance.id()
                     &&& slots[q].cpus() == Set::<nat>::range(0, cpus as nat)
                 },
+            forall|q: int|
+                #![trigger generations[q]]
+                0 <= q < p ==> generations[q].partition() == q && generations[q].instance_id()
+                    == instance.id(),
         decreases ids - p,
     {
         proof {
             assert(ops.dom().contains(p as nat));
+            assert(gens.dom().contains(p as nat));
+            assert(closed.dom().contains(p as nat));
         }
         let tracked op = ops.remove(p as nat);
+        let tracked g = gens.remove(p as nat);
+        let tracked k = closed.remove(p as nat);
         let tracked owner = instance.clone();
         slots.push(Slot::new(p, Tracked(op), Tracked(owner)));
+        let tracked owner = instance.clone();
+        generations.push(Generation::new(Tracked(g), Tracked(k), Tracked(owner)));
         p += 1;
     }
-    (Counter::new(Tracked(last), Tracked(instance)), all, dispatchers, slots)
+    let tracked owner = instance.clone();
+    let counter = Counter::new(Tracked(last), Tracked(owner));
+    let instance = Tracked(instance);
+    let shootdown = Shootdown {
+        rounds: AtomicU64::new(Ghost(instance), 0, Tracked(rounds)),
+        instance,
+    };
+    Parts { shootdown, counter, words: all, dispatchers, slots, generations }
 }
 
 } // verus!
