@@ -265,6 +265,9 @@ sequenceDiagram
 - The deposit pool's capacity and the boot-time pool's share for split tables, and how hv picks them at boot
   (`hv-early`, `smp-bringup`, `hypercall-core`).
 - The memory types of child mappings (`ept-manager`).
+- Guard pages for hv's stacks: the boot and IST stacks are statics in the image's bss, with no unmapped page
+  between them, so an overflow runs silently into the next one. The builder can map each stack as a segment of
+  its own above an unmapped page (`hv-early`, `smp-bringup`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).
