@@ -22,7 +22,9 @@ fn line(user: &[u8], max: u64) -> Result<Vec<u8>, Error> {
 fn appends_hvs_parameters_and_a_nul() {
     let user = b"root=PARTUUID=0123 ro console=ttyS1,115200";
     let mut want = user.to_vec();
-    want.extend_from_slice(b" efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate\0");
+    want.extend_from_slice(
+        b" efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys\0",
+    );
     assert_eq!(line(user, MAX), Ok(want));
     assert_eq!(line(b"", MAX).unwrap(), [SUFFIX.as_slice(), b"\0"].concat());
 }

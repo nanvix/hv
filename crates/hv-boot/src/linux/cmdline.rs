@@ -23,8 +23,12 @@ verus! {
 /// the SMBIOS entry points, has none. hv's cross-CPU kicks are NMIs, so the root's NMI watchdog
 /// stays off. hv lets the root enter no ACPI sleep state but S5 (poweroff), and a refused
 /// request hangs the root, so suspend stays in s2idle, and hibernation, whose image a freshly
-/// booted hv couldn't resume anyway, is off.
-pub const SUFFIX: &[u8; 66] = b" efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate";
+/// booted hv couldn't resume anyway, is off. The root has no interrupt remapping, so a device
+/// interrupt carries an 8-bit destination, which in x2APIC cluster mode reaches only the CPUs
+/// with IDs below 8: the root uses physical destination mode, and hv requires every root CPU's
+/// x2APIC ID to be below 255.
+pub const SUFFIX: &[u8; 78] =
+    b" efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys";
 
 /// Why hv refuses a command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
