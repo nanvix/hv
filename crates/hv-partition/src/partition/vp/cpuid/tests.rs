@@ -1,0 +1,122 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use alloc::vec::Vec;
+
+use super::*;
+use crate::partition::tests::{Table, table};
+use crate::ports::vps::mock::HIDDEN_LEAF;
+
+/// An entry for leaf `leaf`, for subleaf `subleaf` if there's one, whose EAX is `eax`.
+fn entry(leaf: u32, subleaf: Option<u32>, eax: u32) -> CpuidEntry {
+    CpuidEntry {
+        leaf,
+        subleaf: subleaf.unwrap_or(0),
+        significant: subleaf.is_some(),
+        result: [eax, 0, 0, 0],
+    }
+}
+
+fn set_vp_cpuid(t: &mut Table, p: u64, index: u32, entries: &[CpuidEntry]) -> Result<(), Error> {
+    t.set_vp_cpuid(p, index, entries, Ghost::assume_new()).0
+}
+
+/// A table with child 1 in setup and its VP 0, whose pool has `pool` frames left.
+fn vp(pool: u64) -> Table {
+    let mut t = table(4, pool + 4);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    let created = t.create_vp(1, 0, [0x30, 0x31], Ghost::assume_new());
+    assert_eq!(created.0, Ok(()));
+    t
+}
+
+/// VP 0's CPUID table: each key, with the result's EAX.
+fn table_of(t: &Table) -> Vec<((u32, Option<u32>), u32)> {
+    match t.vps.cpuid.get(&(1, 0)) {
+        Some(table) => table
+            .iter()
+            .map(|(&key, result)| (key, result[0]))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+#[test]
+fn supported_cpuid_gives_nothing_in_the_hypervisor_leaves() {
+    let t = vp(0);
+    let mut results = [[u32::MAX; 4]; 4];
+    t.get_supported_cpuid(&[(0, 0), (7, 1), (0x4000_0000, 0)], &mut results);
+    assert_eq!(results, [[0; 4], [7, 1, 0, 0], [0; 4], [u32::MAX; 4]]);
+}
+
+#[test]
+fn entries_merge_into_the_vps_table() {
+    let mut t = vp(1);
+    let first = [entry(1, None, 1), entry(7, Some(0), 2)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &first), Ok(()));
+    // The VMM's hypervisor leaves take any results.
+    let second = [
+        entry(1, None, 3),
+        entry(7, Some(1), 4),
+        entry(0x4000_0000, None, 5),
+    ];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &second), Ok(()));
+    assert_eq!(
+        table_of(&t),
+        [
+            ((1, None), 3),
+            ((7, Some(0)), 2),
+            ((7, Some(1)), 4),
+            ((0x4000_0000, None), 5)
+        ]
+    );
+}
+
+#[test]
+fn a_table_that_finds_no_pool_frame_changes_nothing() {
+    let mut t = vp(0);
+    assert_eq!(
+        set_vp_cpuid(&mut t, 1, 0, &[entry(1, None, 1)]),
+        Err(Error::InsufficientMemory)
+    );
+    assert!(table_of(&t).is_empty());
+}
+
+#[test]
+fn entries_refuse_features_that_hv_cannot_virtualize() {
+    let mut t = vp(1);
+    let hidden = [entry(1, None, 1), entry(HIDDEN_LEAF, None, 0)];
+    assert_eq!(
+        set_vp_cpuid(&mut t, 1, 0, &hidden),
+        Err(Error::Invalid(Reason::Cpuid))
+    );
+    // AMX's tile data, an XSAVE component that hv doesn't switch.
+    assert_eq!(
+        set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, Some(0), 1 << 17)]),
+        Err(Error::Invalid(Reason::CpuidXsave))
+    );
+    assert!(table_of(&t).is_empty());
+}
+
+#[test]
+fn tables_are_set_while_a_child_is_in_setup() {
+    let mut t = vp(1);
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            set_vp_cpuid(&mut t, p, 0, &[]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            set_vp_cpuid(&mut t, 1, index, &[]),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        set_vp_cpuid(&mut t, 1, 0, &[entry(1, None, 1)]),
+        Err(Error::Invalid(Reason::State))
+    );
+    assert!(table_of(&t).is_empty());
+}

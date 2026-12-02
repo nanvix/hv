@@ -25,6 +25,11 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
         Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
+        Error::Invalid(Reason::VpIndex) => code::INVALID_VP_INDEX,
+        Error::Invalid(Reason::VpState) => code::INVALID_VP_STATE,
+        Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
+        Error::Invalid(Reason::Cpuid) => code::CPUID_FEATURE_VALIDATION_ERROR,
+        Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }
@@ -61,7 +66,8 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
 pub open spec fn rep_refused(s: State, r: Rep, reason: Reason) -> bool {
     match r {
         Rep::Deposit { frame } => match reason {
-            Reason::InUse => s.frames.contains_key(frame) && s.frames[frame] is Shared,
+            Reason::InUse => (s.frames.contains_key(frame) && s.frames[frame] is Shared)
+                || s.in_run_page(frame),
             Reason::Access => !root_ram(s, frame),
             _ => false,
         },

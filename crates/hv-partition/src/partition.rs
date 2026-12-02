@@ -38,6 +38,7 @@ use hv_spec::system::init;
 use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
 
 pub mod memory;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -79,6 +80,12 @@ pub enum Reason {
     VpIndex,
     /// The VP that the call needs idle runs.
     VpState,
+    /// A register can't hold the value that the call gives it.
+    RegisterValue,
+    /// A CPUID entry sets a feature that hv can't virtualize.
+    Cpuid,
+    /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
+    CpuidXsave,
 }
 
 /// Why a call failed.

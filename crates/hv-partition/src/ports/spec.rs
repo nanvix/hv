@@ -22,6 +22,55 @@ pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
 }
 
+/// The MSRs of the MSR ranges `ranges`, each from its first MSR to its last (hv-spec's
+/// `decode::policy::msr_ranges`).
+pub open spec fn msr_set(ranges: Seq<(u32, u32)>) -> Set<nat>
+    decreases ranges.len(),
+{
+    if ranges.len() == 0 {
+        Set::empty()
+    } else {
+        let (first, last) = ranges.last();
+        msr_set(ranges.drop_last()).union(Set::<nat>::range(first as nat, last as nat + 1))
+    }
+}
+
+impl View for vps::CpuidEntry {
+    type V = (CpuidKey, (nat, nat, nat, nat));
+
+    open spec fn view(&self) -> (CpuidKey, (nat, nat, nat, nat)) {
+        (
+            CpuidKey {
+                leaf: self.leaf as nat,
+                subleaf: if self.significant {
+                    Some(self.subleaf as nat)
+                } else {
+                    None
+                },
+            },
+            (
+                self.result[0] as nat,
+                self.result[1] as nat,
+                self.result[2] as nat,
+                self.result[3] as nat,
+            ),
+        )
+    }
+}
+
+/// The CPUID results that `entries` give, by key: a later entry for a key replaces an earlier one
+/// (hv-spec's `decode::policy::cpuid_entries`).
+pub open spec fn cpuid_of(entries: Seq<vps::CpuidEntry>) -> Map<CpuidKey, (nat, nat, nat, nat)>
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        Map::empty()
+    } else {
+        let (key, result) = entries.last()@;
+        cpuid_of(entries.drop_last()).insert(key, result)
+    }
+}
+
 /// The first guest frame of the large page that holds guest frame `g`.
 pub open spec fn large_base(g: Gfn) -> Gfn {
     (g - g % (LARGE_PAGE as nat)) as nat

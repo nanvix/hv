@@ -127,6 +127,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -237,14 +238,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
-    /// are the VP directory's, as the lock holder sees them.
+    /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
+    /// default. Its VPs are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
             phase: c.phase@,
             props: props(c.tsc_offset),
-            policy: Policy { msrs: default_msrs() },
+            policy: Policy {
+                msrs: match self.vps.msrs(p) {
+                    Some(msrs) => msrs,
+                    None => default_msrs(),
+                },
+            },
             aspace: c.space.view(),
             large: c.space.large(),
             vps: self.vps.vps(p),

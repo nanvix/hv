@@ -22,12 +22,12 @@ use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, CpuidKey, Event, Phase, RunState, Vp};
+use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
 use super::NoMemory;
 #[cfg(verus_only)]
-use super::spec::{pool_of, retabled};
+use super::spec::{cpuid_of, msr_set, pool_of, retabled};
 
 #[cfg(test)]
 pub mod mock;
@@ -41,10 +41,31 @@ pub const MAX_VPS: u32 = 256;
 /// child's TSC offset, which writing it sets, for all the child's VPs.
 pub const TSC: u32 = 0x0008_0000;
 
+/// RIP's register name (hv-abi's `RegisterName::RIP`).
+pub const RIP: u32 = 0x0002_0010;
+
+/// The interrupt state's register name (hv-abi's `RegisterName::INTERRUPT_STATE`). Its bit 0 is the
+/// STI or MOV SS interrupt shadow.
+pub const INTERRUPT_STATE: u32 = 0x0001_0003;
+
+/// The internal activity state's register name (hv-abi's
+/// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
+pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
+
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Running {
     pub cpu: u32,
+}
+
+/// An entry of a VP's CPUID table (hv-abi's `CpuidEntry`): the results of leaf `leaf`, for
+/// subleaf `subleaf` if `significant`, else for every subleaf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuidEntry {
+    pub leaf: u32,
+    pub subleaf: u32,
+    pub significant: bool,
+    pub result: [u32; 4],
 }
 
 /// The VP directory.
@@ -65,6 +86,24 @@ pub trait Vps: Sized {
     /// The TSC offset of the child in slot `p`, which its VPs' dispatches load without the lock:
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
+
+    /// The MSR policy of the child in slot `p`, if its VMM set one: the MSRs that hv handles for
+    /// the child, by passing them through or switching them, while its VPs' accesses to every
+    /// other MSR exit to the VMM. A child whose VMM set none has hv-abi's default policy.
+    spec fn msrs(&self, p: nat) -> Option<Set<nat>>;
+
+    /// The MSRs that hv can handle for a child (hv-abi's `handleable_msrs`).
+    spec fn handleable() -> Set<nat>;
+
+    /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
+    /// `cpuid_allowed`): any results in the hypervisor leaves, which the VMM emulates, and
+    /// elsewhere only features that hv can virtualize.
+    spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool;
+
+    /// What hv can virtualize for CPUID leaf and subleaf `query` (hv-abi's `supported_cpuid`): the
+    /// CPU's results, but for the features whose state hv doesn't switch or that a child must not
+    /// see, and nothing in the hypervisor leaves, which are the VMM's.
+    spec fn supported(query: (nat, nat)) -> (nat, nat, nat, nat);
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
@@ -96,6 +135,8 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == 0,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).msrs(p as nat) is None,
+            forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// The setup of child `p` ends: its VPs can run.
@@ -111,6 +152,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -127,6 +169,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// Whether child `p` has no VPs.
@@ -180,6 +223,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
@@ -229,6 +273,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
@@ -270,6 +315,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
@@ -303,6 +349,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
@@ -328,6 +375,21 @@ pub trait Vps: Sized {
     /// The host's TSC, now.
     fn tsc(&self) -> u64;
 
+    /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
+    /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
+    /// still, would in the VP's state: the walk's result code (hv-abi's `TranslateResult`) and, if
+    /// it succeeds, the guest-physical page. The walk reads the VP's guest page tables through the
+    /// child's EPT and changes nothing, not even their accessed and dirty bits.
+    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            flags < 16,
+    ;
+
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
     fn set_tsc_offset(&mut self, p: u16, offset: u64)
         requires
@@ -338,6 +400,7 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == offset,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
@@ -379,6 +442,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
     ;
 
@@ -404,7 +468,124 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+    ;
+
+    /// Asserts an interrupt with vector `vector`, or an NMI if it's 2, for VP `i` of child `p`,
+    /// whatever the VP does: the event is pending, from the VMM, and the VP's next entry injects it
+    /// once the VP can take it. A dispatch that runs the VP sees it at its next entry.
+    fn assert(&mut self, p: u16, i: u32, vector: u32)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            vector == 2 || 16 <= vector <= 255,
+        ensures
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { events: vp.events.insert(e), ..vp },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Whether hv can handle every MSR from `first` to `last`.
+    fn handles(&self, first: u32, last: u32) -> (r: bool)
+        requires
+            first <= last,
+        ensures
+            r == forall|m: nat| first <= m <= last ==> #[trigger] Self::handleable().contains(m),
+    ;
+
+    /// Sets the MSR policy of child `p`, which is in setup, to the MSRs of `ranges`, each from its
+    /// first MSR to its last, which hv can handle. Its VPs don't run before it's finalized.
+    fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)])
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup),
+            forall|k: int| 0 <= k < ranges@.len() ==> #[trigger] ranges@[k].0 <= ranges@[k].1,
+            msr_set(ranges@) <= Self::handleable(),
+        ensures
+            final(self).wf(),
+            final(self).msrs(p as nat) == Some(msr_set(ranges@)),
+            forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
+    fn allowed(&self, entry: CpuidEntry) -> (r: bool)
+        ensures
+            r == Self::cpuid_allowed(entry@.0, entry@.1),
+    ;
+
+    /// What hv can virtualize for CPUID leaf `leaf` and subleaf `subleaf`: EAX, EBX, ECX, and EDX.
+    fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> (r: [u32; 4])
+        ensures
+            Self::supported((leaf as nat, subleaf as nat)) == (
+                r[0] as nat,
+                r[1] as nat,
+                r[2] as nat,
+                r[3] as nat,
+            ),
+    ;
+
+    /// Merges `entries`, whose keys are distinct, into the CPUID table of VP `i` of child `p`,
+    /// which is in setup. The table is in pool frames, which a growing table takes from the free
+    /// pool; when it finds none, nothing changes, and the frames are as they were.
+    fn set_cpuid(&mut self, frames: &mut Frames, p: u16, i: u32, entries: &[CpuidEntry]) -> (r:
+        Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(frames).wf(),
+            0 < p < PARTITIONS,
+            old(self).phase(p as nat) == Some(Phase::Setup),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
+        ensures
+            final(self).wf(),
+            final(frames).wf(),
+            final(frames).capacity() == old(frames).capacity(),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            match r {
+                Ok(()) => {
+                    let vp = old(self).vps(p as nat)[i as nat];
+                    &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                        i as nat,
+                        Vp { cpuid: vp.cpuid.union_prefer_right(cpuid_of(entries@)), ..vp },
+                    )
+                    &&& old(self).metadata(p as nat) <= final(self).metadata(p as nat)
+                    &&& retabled(
+                        old(frames)@,
+                        final(frames)@,
+                        p as nat,
+                        old(self).metadata(p as nat),
+                        final(self).metadata(p as nat),
+                    )
+                },
+                Err(_) => {
+                    &&& final(self).vps(p as nat) == old(self).vps(p as nat)
+                    &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
+                    &&& final(frames)@ == old(frames)@
+                },
+            },
     ;
 }
 

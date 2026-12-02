@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::vp::{create, delete};
+use hv_spec::hypercall::partition::tsc_offset_property;
+use hv_spec::hypercall::vp::{create, delete, set_state, tsc_register};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -11,7 +12,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{names_of, refreshed, regs_of};
+use super::spec::{last, names_of, only_vps, refreshed, regs_of};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -32,6 +33,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -75,6 +77,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -203,6 +206,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -356,6 +360,104 @@ pub(super) proof fn lemma_regs_of_last(pairs: Seq<(u32, u128)>, k: int, n: RegId
     }
 }
 
+/// A register that `regs_of` gives has a last pair that names it, `k`, which gives its value.
+pub(super) proof fn lemma_regs_of_present(pairs: Seq<(u32, u128)>, n: RegId) -> (k: int)
+    requires
+        regs_of(pairs).contains_key(n),
+    ensures
+        0 <= k < pairs.len(),
+        pairs[k].0 as nat == n,
+        last(pairs, k),
+        regs_of(pairs)[n] == pairs[k].1 as int,
+    decreases pairs.len(),
+{
+    let rest = pairs.drop_last();
+    assert(pairs.last() == pairs[pairs.len() - 1]);
+    if pairs.last().0 as nat == n {
+        (pairs.len() - 1) as int
+    } else {
+        let k = lemma_regs_of_present(rest, n);
+        assert(rest[k] == pairs[k]);
+        assert forall|j: int| #![trigger pairs[j]] k < j < pairs.len() implies pairs[j].0
+            != pairs[k].0 by {
+            if j < pairs.len() - 1 {
+                assert(rest[j] == pairs[j]);
+            }
+        }
+        k
+    }
+}
+
+/// `regs_of` gives every register that a pair names.
+pub(super) proof fn lemma_regs_of_named(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs).contains_key(pairs[k].0 as nat),
+    decreases pairs.len(),
+{
+    let rest = pairs.drop_last();
+    if k < pairs.len() - 1 {
+        assert(rest[k] == pairs[k]);
+        lemma_regs_of_named(rest, k);
+    }
+}
+
+/// `regs_of` of a list with pair `x` first: `x`'s register, below the others.
+pub(super) proof fn lemma_regs_of_first(x: (u32, u128), rest: Seq<(u32, u128)>)
+    ensures
+        regs_of(seq![x] + rest) == Map::<RegId, int>::empty().insert(
+            x.0 as nat,
+            x.1 as int,
+        ).union_prefer_right(regs_of(rest)),
+    decreases rest.len(),
+{
+    let first = Map::<RegId, int>::empty().insert(x.0 as nat, x.1 as int);
+    if rest.len() == 0 {
+        let s = seq![x] + rest;
+        assert(s =~= seq![x]);
+        assert(s.drop_last() =~= Seq::<(u32, u128)>::empty());
+        assert(s.last() == x);
+        assert(regs_of(s.drop_last()) == Map::<RegId, int>::empty());
+        assert(regs_of(rest) == Map::<RegId, int>::empty());
+        assert(regs_of(s) =~= first.union_prefer_right(regs_of(rest)));
+    } else {
+        let s = seq![x] + rest;
+        assert(s.drop_last() =~= seq![x] + rest.drop_last());
+        assert(s.last() == rest.last());
+        lemma_regs_of_first(x, rest.drop_last());
+        assert(regs_of(s) =~= first.union_prefer_right(regs_of(rest)));
+    }
+}
+
+/// `regs_of` of the pairs from `k` on: pair `k`'s register, below the later pairs'.
+pub(super) proof fn lemma_regs_of_skip(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs.skip(k)) == Map::<RegId, int>::empty().insert(
+            pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ).union_prefer_right(regs_of(pairs.skip(k + 1))),
+{
+    assert(pairs.skip(k) =~= seq![pairs[k]] + pairs.skip(k + 1));
+    lemma_regs_of_first(pairs[k], pairs.skip(k + 1));
+}
+
+/// `regs_of` of the first `k + 1` pairs: the first `k` pairs', with pair `k`'s over them.
+pub(super) proof fn lemma_regs_of_take(pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+    ensures
+        regs_of(pairs.take(k + 1)) == regs_of(pairs.take(k)).insert(
+            pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ),
+{
+    assert(pairs.take(k + 1).drop_last() =~= pairs.take(k));
+    assert(pairs.take(k + 1).last() == pairs[k]);
+}
+
 /// A state is itself with any of its VPs refreshed to what it was.
 pub(super) proof fn lemma_unrefreshed(s: State, v: VpRef)
     requires
@@ -390,6 +492,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -462,6 +565,239 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         assert(before.live(q));
         if q == p {
             assert(lin.partitions[q].vps =~= after.vps.vps(q));
+        }
+    }
+}
+
+/// Once the lock holder held VP `v`, `pre` with the VP refreshed from its record is where a call on
+/// the VP takes effect, and it meets the invariant.
+pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+)
+    requires
+        before.refines(pre),
+        inv(pre),
+        before.live(v.partition),
+        before.vps.vps(v.partition).contains_key(v.index),
+        ({
+            let (b, a) = (before.vps.vps(v.partition), mid.vps.vps(v.partition));
+            let vp = a[v.index];
+            &&& a == b.insert(v.index, vp)
+            &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+        }),
+    ensures
+        refreshed(pre, pre.with_vp(v, mid.vps.vps(v.partition)[v.index]), v),
+        inv(pre.with_vp(v, mid.vps.vps(v.partition)[v.index])),
+{
+    let p = v.partition;
+    let vp = mid.vps.vps(p)[v.index];
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(pre.vp(v) == before.vps.vps(p)[v.index]);
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
+        v,
+        e.source,
+    ) by {}
+    lemma_vp_update(pre, v, vp);
+    assert(pre.with_vp(v, vp).vp(v) == vp);
+}
+
+/// A table whose VP directory gave VP `v` the registers `regs`, but the TSC, over those of `vp`,
+/// where the call found it, and the activity `activity`, and whose child `v.partition` has TSC
+/// offset `offset` if it's set, refines the state after SetVpState on `pre` with the VP as found,
+/// with output offset `o`.
+pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+    vp: Vp,
+    regs: Regs,
+    activity: Activity,
+    offset: Option<u64>,
+    o: int,
+)
+    requires
+        before.refines(pre),
+        before.live(v.partition),
+        before.vps.vps(v.partition).contains_key(v.index),
+        vp.run == before.vps.vps(v.partition)[v.index].run,
+        tsc_register() == TSC as nat,
+        tsc_offset_property() == TSC_OFFSET as nat,
+        after == (Partitions { children: after.children, vps: after.vps, ..before }),
+        after.children@ == before.children@.update(
+            v.partition as int,
+            after.children@[v.partition as int],
+        ),
+        after.live(v.partition),
+        after.child(v.partition) == (Child {
+            tsc_offset: if offset is Some {
+                offset
+            } else {
+                before.child(v.partition).tsc_offset
+            },
+            ..before.child(v.partition)
+        }),
+        after.vps.wf(),
+        after.vps.held() == before.vps.held(),
+        forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
+        forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
+        forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
+        forall|q: nat|
+            q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
+        after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
+            v.index,
+            Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp },
+        ),
+        regs.contains_key(TSC as nat) == offset is Some,
+        offset is Some ==> o == offset->0 as int,
+    ensures
+        after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
+{
+    let p = v.partition;
+    let lin = pre.with_vp(v, vp);
+    let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
+    let post = set_state(lin, v, regs, activity, o);
+    let written = pre.with_vp(v, x);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(lin.vp(v) == vp);
+    assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
+    assert(lin.with_vp(v, x).partitions =~= written.partitions);
+    assert(post.partitions.dom() =~= pre.partitions.dom());
+    assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    assert forall|q: PartitionId|
+        #![trigger after.vps.vps(q)]
+        after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
+        if q == p {
+            assert(after.vps.vps(q).contains_key(v.index));
+        }
+    }
+    assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
+        q,
+    ).is_empty() by {
+        assert(!before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId, i: nat|
+        #![trigger after.vps.vps(q)[i]]
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        if q != p || i != v.index {
+            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        }
+    }
+    assert forall|q: PartitionId|
+        #![trigger after.vps.tsc_offset(q)]
+        after.live(q) implies after.vps.tsc_offset(q) == tsc_offset_of(
+        after.child(q).tsc_offset,
+    ) by {
+        if q != p {
+            assert(before.live(q));
+            assert(before.vps.tsc_offset(q) == tsc_offset_of(before.child(q).tsc_offset));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q == p {
+            assert(post.partitions[q].vps =~= after.vps.vps(q));
+            if offset is Some {
+                assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
+            }
+        } else {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+}
+
+/// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
+/// with the VP so.
+pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+    vp: Vp,
+)
+    requires
+        before.refines(pre),
+        before.live(v.partition),
+        before.vps.vps(v.partition).contains_key(v.index),
+        after == (Partitions { vps: after.vps, ..before }),
+        only_vps(before.vps, after.vps, v.partition),
+        after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(v.index, vp),
+        vp.run == before.vps.vps(v.partition)[v.index].run,
+    ensures
+        after.refines(pre.with_vp(v, vp)),
+{
+    let p = v.partition;
+    let post = pre.with_vp(v, vp);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    assert forall|q: PartitionId|
+        #![trigger after.vps.vps(q)]
+        after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
+        if q == p {
+            assert(after.vps.vps(q).contains_key(v.index));
+        }
+    }
+    assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
+        q,
+    ).is_empty() by {
+        assert(!before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId, i: nat|
+        #![trigger after.vps.vps(q)[i]]
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        if q != p || i != v.index {
+            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q == p {
+            assert(post.partitions[q].vps =~= after.vps.vps(q));
         }
     }
 }
