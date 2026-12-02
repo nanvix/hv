@@ -10,8 +10,9 @@ One VMM process in the root drives it. Its VPs run only when the root dispatches
 
 Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `DispatchVp` hypercall, through
 `hvdrv`, on its current CPU. hv runs the VP on that CPU until an exit needs the root.
-- Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, overcommit comes from the Linux
-  scheduler, and SMT isolation comes from core scheduling.
+- Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, and overcommit comes from the
+  Linux scheduler. SMT is off by default; with the explicit SMT opt-in, isolation between siblings comes from core
+  scheduling.
 - hv has no scheduler and no run queues.
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
@@ -109,8 +110,10 @@ WHPX misreports).
 ## Speculation mitigations
 
 Every partition change applies IBPB, VERW where needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the
-BHI mitigation. SMT isolation comes from Linux core scheduling of the VP threads, so it's part of the root's
-configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
+BHI mitigation. SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling
+after starting it once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit
+opt-in, and then isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the
+root's configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
@@ -132,7 +135,7 @@ stateDiagram-v2
   on any CPU.
 - Launch state (VMLAUNCH versus VMRESUME) is tracked per VMCS. A VMCS may only be loaded on a new CPU after the
   old CPU acknowledges its VMCLEAR.
-- An explicit INVVPID policy covers VPID reuse.
+- A VPID is reused only after every CPU has invalidated it (T4); an explicit INVVPID policy implements that.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
   the old CPU's mailbox; the acknowledgment rule stays the same.
 
