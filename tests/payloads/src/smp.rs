@@ -32,6 +32,11 @@ pub const ONLINE: u32 = 1;
 const GO: u32 = 2;
 pub const DONE: u32 = 3;
 const PARK: u32 = 4;
+/// The BSP has an AP halt with interrupts on, and the AP does.
+const LISTEN: u32 = 5;
+const LISTENING: u32 = 6;
+/// How long the BSP waits for an AP to listen before it repeats the NMI, in microseconds.
+const WAKE_US: u64 = 1_000;
 const STACK_SIZE: usize = 16 * 1024;
 /// The ICR's INIT, asserted and de-asserted (both level-triggered), and its SIPI, whose vector is
 /// the page number.
@@ -318,6 +323,24 @@ pub fn park(index: usize) {
     STATES[index].store(PARK, Ordering::Release);
 }
 
+/// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off, halt
+/// with them on instead, to take interrupts, and returns whether it does within `us`
+/// microseconds. An NMI wakes it for that. One that arrives after the AP checked its mailbox, but
+/// before it halted, is lost, so the BSP repeats the NMI until the AP listens.
+pub fn listen(index: usize, id: u32, us: u64) -> bool {
+    STATES[index].store(LISTEN, Ordering::Release);
+    for _ in 0..us.div_ceil(WAKE_US) {
+        // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt loop.
+        if unsafe { apic::send(id, apic::NMI) }.is_err() {
+            return false;
+        }
+        if reached(index, LISTENING, WAKE_US) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The outcomes of the AP with mailbox `index`, once it's done.
 pub fn outcomes(index: usize) -> Summary {
     let [passed, failed, skipped] = OUTCOMES[index]
@@ -342,17 +365,22 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     let go = loop {
         match STATES[index].load(Ordering::Acquire) {
             GO => break true,
-            PARK => break false,
+            // The BSP may move a parked AP on to LISTEN before the AP has seen PARK.
+            PARK | LISTEN => break false,
             _ => hint::spin_loop(),
         }
     };
     if go {
         run(index, id);
     }
-    loop {
+    while STATES[index].load(Ordering::Acquire) != LISTEN {
         x86::cli_hlt();
         // If an NMI woke the AP, its handler has returned.
         RETURNED[index].store(nmi::taken(id), Ordering::Release);
+    }
+    STATES[index].store(LISTENING, Ordering::Release);
+    loop {
+        x86::sti_hlt();
     }
 }
 
