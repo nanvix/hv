@@ -1,0 +1,107 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The system as a transition system: its steps, its initial states, and its step relation.
+use vstd::prelude::*;
+
+use crate::exit::{Exit, ExitInfo};
+use crate::hypercall::{Hypercall, Outcome};
+use crate::prim::*;
+use crate::state::*;
+#[cfg(verus_only)]
+use crate::{env, exit, hypercall, invariant::inv_platform};
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+verus! {
+
+/// A step of the system. Every input and every result is part of the step, so the step
+/// relation is deterministic: a state and a step determine the next state.
+pub enum Step {
+    /// The root VP on `cpu` executes VMCALL, a hypercall.
+    Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome },
+    /// The VP that `cpu` runs takes a VM exit, which the VMCS reports with `info`.
+    Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
+    /// hv injects a pending event into the VP that `cpu` runs.
+    Inject { cpu: CpuId, event: Event },
+    /// The VP that `cpu` runs executes.
+    Run { cpu: CpuId, regs: Regs },
+    TlbFill { cpu: CpuId, gfn: Gfn },
+    TlbEvict { cpu: CpuId, tlb_entry: TlbEntry },
+    /// hv flushes a partition on `cpu` ahead of time.
+    Flush { cpu: CpuId, partition: PartitionId },
+    IotlbFill { domain: DomainId, gfn: Gfn },
+    IotlbEvict { iotlb_entry: IotlbEntry },
+    DeviceInterrupt { route: IrqRoute },
+    PlatformNmi { cpu: CpuId },
+    Ipi { cpu: CpuId, target: VpRef, vector: nat },
+    PoolTake { partition: PartitionId, frame: Frame },
+    PoolRelease { frame: Frame },
+}
+
+/// `step` takes the system from `pre` to `post`.
+pub open spec fn next(pre: State, post: State, step: Step) -> bool {
+    match step {
+        Step::Hypercall { cpu, call, outcome } => hypercall::hypercall(
+            pre,
+            post,
+            cpu,
+            call,
+            outcome,
+        ),
+        Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
+        Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
+        Step::Run { cpu, regs } => env::run(pre, post, cpu, regs),
+        Step::TlbFill { cpu, gfn } => env::tlb_fill(pre, post, cpu, gfn),
+        Step::TlbEvict { cpu, tlb_entry } => env::tlb_evict(pre, post, cpu, tlb_entry),
+        Step::Flush { cpu, partition } => env::flush(pre, post, cpu, partition),
+        Step::IotlbFill { domain, gfn } => env::iotlb_fill(pre, post, domain, gfn),
+        Step::IotlbEvict { iotlb_entry } => env::iotlb_evict(pre, post, iotlb_entry),
+        Step::DeviceInterrupt { route } => env::device_interrupt(pre, post, route),
+        Step::PlatformNmi { cpu } => env::platform_nmi(pre, post, cpu),
+        Step::Ipi { cpu, target, vector } => env::ipi(pre, post, cpu, target, vector),
+        Step::PoolTake { partition, frame } => env::pool_take(pre, post, partition, frame),
+        Step::PoolRelease { frame } => env::pool_release(pre, post, frame),
+    }
+}
+
+/// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
+/// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
+/// and reserved frames. The only partition is the root, and the only domain is its identity
+/// domain. The root is finalized, with the default properties, the identity address space, and
+/// one running VP per CPU, without run pages or pending events. Its identity domain is the
+/// identity map, with DMA rights, over the same frames, and every device uses it. There are no
+/// routes, nothing is cached or flushed yet, and every CPU runs its root VP.
+pub open spec fn init(s: State) -> bool {
+    &&& inv_platform(s)
+    &&& forall|f: Frame| #[trigger]
+        s.frames.contains_key(f) ==> s.frames[f] is Hv || s.frames[f] is Root
+            || s.frames[f] is Reserved
+    &&& s.partitions.dom() == set![ROOT]
+    &&& s.domains.dom() == set![ROOT_DOMAIN]
+    &&& {
+        let root = s.partitions[ROOT];
+        &&& root.phase is Finalized
+        &&& root.props == hypercall::partition::default_props()
+        &&& root.aspace == root_identity(s.frames, Perms::all())
+        &&& root.vps.dom() == s.cpus.dom()
+        &&& forall|c: CpuId| #[trigger]
+            root.vps.contains_key(c) ==> root.vps[c].run == (RunState::Running { cpu: c })
+                && root.vps[c].events.is_empty() && root.vps[c].run_page.is_empty()
+        &&& root.ept_gen <= s.last_gen
+    }
+    &&& s.domains[ROOT_DOMAIN].owner == ROOT
+    &&& s.domains[ROOT_DOMAIN].map == root_identity(s.frames, Perms::dma())
+    &&& forall|d: DeviceId| #[trigger] s.devices.contains_key(d) ==> s.devices[d] == ROOT_DOMAIN
+    &&& s.routes.is_empty()
+    &&& forall|c: CpuId| #[trigger]
+        s.cpus.contains_key(c) ==> s.cpus[c] == (Cpu {
+            mode: CpuMode::Root,
+            flushed: Map::empty(),
+            tlb: Set::empty(),
+        })
+    &&& s.iotlb.is_empty()
+}
+
+} // verus!

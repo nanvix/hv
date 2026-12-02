@@ -1,0 +1,125 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use super::*;
+use crate::invariant::*;
+
+verus! {
+
+/// The initial states satisfy the invariant.
+pub proof fn lemma_init(s: State)
+    requires
+        init(s),
+    ensures
+        inv(s),
+{
+    // The boot preconditions are part of `init`.
+    assert(inv_platform(s));
+    // The root's VPs, one per CPU, run on their CPUs.
+    assert(inv_root(s));
+    // No frame is shared or in the pool, and no VP has a run page.
+    assert(inv_frames(s));
+    // There are no children.
+    assert(inv_children(s));
+    // The only domain is the root's identity domain, and every device uses it.
+    assert(inv_domains(s));
+    // Every CPU runs its root VP.
+    assert(inv_vps(s));
+    // There are no routes and no pending events.
+    assert(inv_interrupts(s));
+    // Nothing is cached or flushed yet.
+    assert(inv_tlbs(s));
+}
+
+/// The model has initial states, so the invariant isn't vacuous: here, one CPU, an hv frame, a
+/// root frame, and a device, on a locked platform with SMT off.
+pub proof fn lemma_init_exists()
+    ensures
+        exists|s: State| init(s),
+{
+    let cpu: CpuId = 0;
+    let core: nat = 0;
+    let hv_frame: Frame = 0;
+    let root_frame: Frame = 1;
+    let device: DeviceId = 0;
+    let frames = map![hv_frame => FrameState::Hv, root_frame => FrameState::Root];
+    let vp = Vp {
+        run: RunState::Running { cpu },
+        activity: Activity::Active,
+        regs: Map::empty(),
+        events: Set::empty(),
+        cpuid: Map::empty(),
+        run_page: Set::empty(),
+    };
+    let root = Partition {
+        phase: Phase::Finalized,
+        props: crate::hypercall::partition::default_props(),
+        policy: Policy { msrs: Set::empty() },
+        aspace: root_identity(frames, Perms::all()),
+        vps: map![cpu => vp],
+        ept_gen: 0,
+    };
+    let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
+    let s = State {
+        frames,
+        partitions: map![ROOT => root],
+        domains: map![ROOT_DOMAIN => domain],
+        devices: map![device => ROOT_DOMAIN],
+        routes: Set::empty(),
+        cpus: map![cpu => Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() }],
+        iotlb: Set::empty(),
+        last_gen: 0,
+        platform: Platform { locked: true, smt: false, cores: map![cpu => core] },
+    };
+    assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
+    assert(s.partitions.dom() =~= set![ROOT]);
+    assert(s.domains.dom() =~= set![ROOT_DOMAIN]);
+    assert(root.vps.dom() =~= s.cpus.dom());
+    assert(init(s));
+}
+
+/// Every step preserves the invariant.
+pub proof fn lemma_next(pre: State, post: State, step: Step)
+    requires
+        inv(pre),
+        next(pre, post, step),
+    ensures
+        inv(post),
+{
+    match step {
+        Step::Hypercall { cpu, call, outcome } => hypercall::proofs::lemma_hypercall(
+            pre,
+            post,
+            cpu,
+            call,
+            outcome,
+        ),
+        Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
+        Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
+        Step::Run { cpu, regs } => env::proofs::lemma_run(pre, post, cpu, regs),
+        Step::TlbFill { cpu, gfn } => env::proofs::lemma_tlb_fill(pre, post, cpu, gfn),
+        Step::TlbEvict { cpu, tlb_entry } => env::proofs::lemma_tlb_evict(
+            pre,
+            post,
+            cpu,
+            tlb_entry,
+        ),
+        Step::Flush { cpu, partition } => env::proofs::lemma_flush(pre, post, cpu, partition),
+        Step::IotlbFill { domain, gfn } => env::proofs::lemma_iotlb_fill(pre, post, domain, gfn),
+        Step::IotlbEvict { iotlb_entry } => env::proofs::lemma_iotlb_evict(pre, post, iotlb_entry),
+        Step::DeviceInterrupt { route } => env::proofs::lemma_device_interrupt(pre, post, route),
+        Step::PlatformNmi { cpu } => env::proofs::lemma_platform_nmi(pre, post, cpu),
+        Step::Ipi { cpu, target, vector } => env::proofs::lemma_ipi(pre, post, cpu, target, vector),
+        Step::PoolTake { partition, frame } => env::proofs::lemma_pool_take(
+            pre,
+            post,
+            partition,
+            frame,
+        ),
+        Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
+    }
+}
+
+} // verus!
