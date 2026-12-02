@@ -11,6 +11,7 @@ use hv_abi_verus::boot::{
 };
 
 use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
+use crate::map::MEMORY_SP;
 use crate::testing::{DESCRIPTOR_SIZE, memory_map};
 
 const LIMIT: u64 = 1 << 24;
@@ -56,6 +57,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             image: range(0x20_0000, 0x40_0000),
             pool: range(0x100_0000, 0x40_0000),
             ap_trampoline: range(0x9_e000, 0x1000),
+            deposit_limit: 0,
         },
         entry: EntryState {
             page_tables: range(0x60_0000, 0x4000),
@@ -238,6 +240,28 @@ fn rejects_an_identity_map_that_doesnt_cover_ram() {
     assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
     let (mut boot, mut map, cmdline) = platform();
     map.extend(memory_map(&[(7, 0x1_0000_0000, 0x4_0000)]));
+    boot.memory_map.size = map.len() as u64;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.entry.identity_end = 0x1_4000_0000;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}
+
+/// A descriptor of special-purpose memory: conventional memory with `EFI_MEMORY_SP`.
+fn special_purpose(start: u64, pages: u64) -> Vec<u8> {
+    let mut map = memory_map(&[(7, start, pages)]);
+    map[32..40].copy_from_slice(&(0xf | MEMORY_SP).to_le_bytes());
+    map
+}
+
+#[test]
+fn treats_special_purpose_memory_as_ram_for_the_framebuffer_and_the_identity_map() {
+    // Linux's drivers can add special-purpose memory to the root's RAM.
+    let (mut boot, mut map, cmdline) = platform();
+    map.extend(special_purpose(0x8000_0000, 0x400));
+    boot.memory_map.size = map.len() as u64;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    let (mut boot, mut map, cmdline) = platform();
+    map.extend(special_purpose(0x1_0000_0000, 0x4_0000));
     boot.memory_map.size = map.len() as u64;
     assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
     boot.entry.identity_end = 0x1_4000_0000;
