@@ -106,7 +106,7 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::ExternalInterrupt
         | Exit::Nmi
         | Exit::TripleFault
-        | Exit::PortIo
+        | Exit::PortIo { .. }
         | Exit::Hlt
         | Exit::Deliverable => {
             lemma_to_root(pre, cpu, e, info);
