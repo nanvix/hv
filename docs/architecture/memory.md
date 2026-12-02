@@ -39,22 +39,29 @@ The table covers all RAM, and every frame is in exactly one state. It's the core
 
 | State | Meaning | Reachable by |
 |---|---|---|
-| `Hv` | hv's image and the memory reserved for it at boot | hv only |
-| `HvPool` | Pages the root deposited, which hold hv metadata | hv only |
+| `Hv` | hv's image, the memory reserved for it at boot, and the MMIO it keeps from the root (the IOMMU registers) | hv only |
+| `HvPool` | Pages the root deposited, free or holding metadata of one partition | hv only |
 | `Root` | The root's RAM | The root (identity EPT) and its devices (VT-d) |
 | `Shared(Root, P)` | Root RAM mapped into child P | The root, its devices, and child P |
-| `Reserved` / MMIO | Firmware regions (RMRRs, ACPI) and MMIO | The root through its identity mappings, except the IOMMU registers |
+| `Reserved` / MMIO | Firmware regions (RMRRs, ACPI), MMIO, and every frame that no RAM backs | The root through its identity mappings |
+
+hv builds the table at boot, before it allocates anything. It starts from the firmware's memory map, once
+validated: RAM is the root's, hv's own memory is `Hv`, and everything else is `Reserved`. Then it marks the
+RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 bytes per frame of the first
+4 GiB and of the memory map's span; every frame above is `Reserved`, so holes cost nothing, and 64 GiB of RAM
+takes 32 MiB.
 
 ```mermaid
 stateDiagram-v2
     direction LR
     state "Shared(Root, P)" as Shared
     state "Reserved / MMIO" as Reserved
-    [*] --> Hv: boot, hv image and reserved memory
+    [*] --> Hv: boot, hv's memory and the MMIO it keeps
     [*] --> Reserved: boot, RMRR, ACPI, and MMIO ranges
     [*] --> Root: boot, all other RAM
     Root --> HvPool: deposit
-    HvPool --> Root: withdraw, unused pages only
+    HvPool --> HvPool: metadata taken or freed
+    HvPool --> Root: withdraw, free pages only
     Root --> Shared: map into child P
     Shared --> Root: unmap completes
 ```
@@ -144,7 +151,14 @@ sequenceDiagram
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
   until they're withdrawn. That keeps the root's own drivers correct; the IOTLB drain is what keeps hv safe from
   any DMA still in flight.
-- A withdrawal returns unused `HvPool` pages: hv maps them back into the identity EPT and the root domain.
+- Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
+  table, the pool's free list, and the root's metadata.
+- The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
+  hypercall path never allocates, and returning a page to the pool can't fail. A deposit beyond the capacity
+  fails with an insufficient-memory status, and so does a call that needs metadata when no page is free: the
+  root deposits more and retries.
+- A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
+  domain.
 - Deleting a partition returns its metadata pages to the pool, not to the root.
 
 ## Design rationale
@@ -161,7 +175,7 @@ sequenceDiagram
 - How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
   (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
-- How an exhausted pool is reported, so the root can deposit and retry (`hv-abi-v0`).
+- The pool's capacity, and how hv picks it at boot (`hv-early`, `smp-bringup`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
