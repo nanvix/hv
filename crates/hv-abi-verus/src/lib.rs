@@ -19,3 +19,14 @@
 #![no_std]
 
 pub mod boot;
+pub mod diag;
+pub mod discovery;
+pub mod event;
+pub mod hypercall;
+pub mod memory;
+pub mod message;
+pub mod partition;
+pub mod policy;
+pub mod register;
+pub mod run_page;
+pub mod vp;

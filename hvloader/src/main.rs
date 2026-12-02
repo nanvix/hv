@@ -30,8 +30,15 @@ use crate::volume::Volume;
 /// hvloader's configuration, on the boot volume.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
-/// The highest address that the AP startup pages may include.
-const TRAMPOLINE_LIMIT: u64 = 0xf_ffff;
+/// The highest address that the AP startup pages may include: below the top 1 KiB of the 640 KiB
+/// of base memory, which Linux reads when it looks for an MP table, and which the root can't read
+/// if hv keeps it.
+const TRAMPOLINE_LIMIT: u64 = 0x9_efff;
+
+/// The highest address that hv's reserve should include. A VT-d unit ignores address bits at or
+/// above its host address width (HAW, from the DMAR), and hv's VT-d queues and status words come
+/// from the reserve, so it goes below 2^39, the narrowest HAW of real hardware.
+const RESERVE_LIMIT: u64 = (1u64 << 39) - 1;
 
 #[entry]
 fn main() -> Status {
@@ -72,17 +79,34 @@ fn run() -> Result<Infallible> {
         cmdline: cmdline(&mut handover, &config.root.cmdline)?,
     };
     drop(volume);
-    let pool = Pages::allocate(u64::from(config.hv.reserve_mib) << 20)?;
+    let reserve = config.hv.reserve();
+    // If the firmware can't place the reserve below the limit, whatever its reason, the reserve goes
+    // anywhere: hv then refuses a VT-d unit whose width can't reach it, rather than this loader
+    // refusing the machine. If the firmware can't place it at all, that error stops the boot.
+    let pool = Pages::allocate_below(reserve, Some(RESERVE_LIMIT)).or_else(|error| {
+        println!(
+            "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
+            (RESERVE_LIMIT + 1) >> 30
+        );
+        Pages::allocate(reserve)
+    })?;
     // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
     let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
         image,
         pool: handover.add(pool),
         ap_trampoline: handover.add(trampoline),
+        deposit_limit: config.hv.deposit_mib.map_or(0, |mib| u64::from(mib) << 20),
+        partitions: config.hv.partitions,
+        reserved: 0,
     };
     println!(
-        "hvloader: reserved {} MiB at {:#x}, AP trampoline at {:#x}, cmdline at {:#x}",
-        config.hv.reserve_mib, hv.pool.base, hv.ap_trampoline.base, root.cmdline.base
+        "hvloader: reserved {} KiB at {:#x} ({} partitions), AP trampoline at {:#x}, cmdline at {:#x}",
+        reserve >> 10,
+        hv.pool.base,
+        config.hv.partitions,
+        hv.ap_trampoline.base,
+        root.cmdline.base
     );
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
