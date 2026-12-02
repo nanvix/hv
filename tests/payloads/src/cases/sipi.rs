@@ -15,7 +15,7 @@ use crate::acpi::{self, Acpi, Cpus};
 use crate::cmdline::Env;
 use crate::harness::Harness;
 use crate::smp::{self, InitState, Sequence, Trampoline};
-use crate::{apic, nmi, time, x86};
+use crate::{apic, nmi, time};
 
 /// How long an AP may take to come online, or to take an NMI, in microseconds.
 const ONLINE_US: u64 = 1_000_000;
@@ -72,7 +72,7 @@ pub fn run(h: &mut Harness) {
         if !probe(h, index, id, &first, &second) {
             h.skip(
                 "the remaining APs",
-                "an AP didn't end up halted, and may still enter a trampoline",
+                "an AP didn't end up back in its halt loop, so the trampolines aren't safe to reuse",
             );
             return;
         }
@@ -80,8 +80,8 @@ pub fn run(h: &mut Harness) {
 }
 
 /// Signals the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off.
-/// Returns whether it ends up halted again. If not, it may still enter a trampoline, which the next
-/// AP would share.
+/// Returns whether it ends up back in its halt loop. If not, it may still enter a trampoline,
+/// which the next AP would share.
 fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Trampoline) -> bool {
     second.prepare(index, id);
     let ignored = second.signal(Sequence::Sipi) && quiet(second);
@@ -93,8 +93,12 @@ fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Tr
     let taken = nmi::taken(id);
     // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt.
     let sent = unsafe { apic::send(id, apic::NMI) }.is_ok();
-    let nmi = sent && time::wait_for(ONLINE_US, || nmi::taken(id) > taken);
+    // The handler must have returned to the halt loop before INIT comes.
+    let nmi = sent && time::wait_for(ONLINE_US, || smp::nmis_returned(index) > taken);
     h.check(format_args!("cpu {id} takes an NMI as it halts"), nmi);
+    if !nmi {
+        return false;
+    }
     let waits = second.signal(Sequence::Init) && quiet(second);
     h.check(format_args!("cpu {id} waits for a SIPI after INIT"), waits);
     if !waits {
@@ -124,11 +128,12 @@ fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Tr
         return false;
     }
     smp::park(index);
+    let once = time::delay(QUIET_US).is_ok() && first.starts() == 1;
     h.check(
         format_args!("Linux's second SIPI doesn't restart cpu {id}"),
-        time::delay(QUIET_US).is_ok() && first.starts() == 1,
+        once,
     );
-    true
+    once
 }
 
 /// Whether no AP enters `trampoline` during a wait, which the PM timer must time.
@@ -139,10 +144,9 @@ fn quiet(trampoline: &Trampoline) -> bool {
 /// Checks the state that INIT left in the AP with the x2APIC ID `id`, which a SIPI with `vector`
 /// then started.
 fn check_init_state(h: &mut Harness, id: u32, init: InitState, vector: u32) {
-    let signature = x86::cpuid(1, 0).eax;
     h.check(
-        format_args!("after INIT, cpu {id} has EDX = CPUID.1:EAX"),
-        init.edx == signature,
+        format_args!("after INIT, cpu {id} has EDX = its CPUID.1:EAX"),
+        init.edx == init.signature,
     );
     h.check(
         format_args!("after INIT, cpu {id} has EFLAGS = 2"),
