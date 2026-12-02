@@ -55,14 +55,29 @@ impl Scenario {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let scenario: Self =
-            toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
+    }
+
+    /// Parses and checks a scenario, with its hv features sorted and deduplicated, so that equal
+    /// sets build hv the same way.
+    pub(super) fn parse(text: &str) -> Result<Self> {
+        let mut scenario: Self = toml::from_str(text)?;
         // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
         ensure!(
             (1..0x80).contains(&scenario.debug_exit),
-            "{}: debug-exit must be in 0x01..=0x7f",
-            path.display()
+            "debug-exit must be in 0x01..=0x7f"
         );
+        for feature in &scenario.hv_features {
+            ensure!(
+                !feature.is_empty()
+                    && feature
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        scenario.hv_features.sort();
+        scenario.hv_features.dedup();
         Ok(scenario)
     }
 }
