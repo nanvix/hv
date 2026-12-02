@@ -67,9 +67,9 @@ the regions, and `linux::overlay` gives a range one type over the others.
 
 | Memory | e820 type | Source |
 |---|---|---|
-| RAM that the root owns, including the kernel's window, the initrd, and the boot block | RAM (1) | *glue*, from the frame table's region list (`hv_boot::regions`) |
-| hv's memory: its image, pool, AP trampoline, and entry page tables, plus the loader's stack, the BootInfo record, and the memory-map buffer | RESERVED (2) | *glue*, from the same list |
-| The firmware's memory: ACPI reclaim, ACPI NVS, unusable, persistent, and everything else (MMIO, runtime services, reserved) | ACPI (3), NVS (4), UNUSABLE (5), PMEM (7), RESERVED (2), as the EFI stub maps them | *glue*, from the same list |
+| RAM that the root owns, including the kernel's window, the initrd, and the boot block | RAM (1) | *glue*, from the frame table's owner runs (`hv_mm::table::FrameTable::runs`) |
+| hv's memory: its image, pool, AP trampoline, and entry page tables, plus the loader's stack, the BootInfo record, and the memory-map buffer | RESERVED (2) | *glue*, from the frame table's `Hv` and `Pool` runs |
+| The firmware's memory: ACPI reclaim, ACPI NVS, unusable, persistent, specific-purpose (`EFI_MEMORY_SP`), and everything else (MMIO, runtime services, reserved) | ACPI (3), NVS (4), UNUSABLE (5), PMEM (7), SOFT_RESERVED (`0xefffffff`), RESERVED (2), as the EFI stub maps them | *glue*, from the memory map's regions (`hv_boot::regions`) |
 | The DMAR's RMRRs | RESERVED (2) | *glue*, from `hv_acpi::root_view::reserved` |
 | The root's ACPI view, at the firmware block's start | ACPI (3) | *glue*, from `root_view::reserved` |
 | hv's EFI tables, the rest of the firmware block | RESERVED (2) | *glue* |
@@ -137,7 +137,7 @@ view.
 |---|---|
 | The system table (`efi_system_table_64_t`) | Signature `IBI SYST`, revision 2.10, header size `0x78`, and no CRC. Its firmware vendor is `hv`, and its `tables` field points at the configuration table. Every other field is zero: there's no console, and there are no runtime or boot services |
 | The configuration table | `ACPI_20_TABLE_GUID` with the root's RSDP. `SMBIOS3_TABLE_GUID` with the firmware's `_SM3_` entry point, and `SMBIOS_TABLE_GUID` with its `_SM_` entry point, each only if BootInfo has it |
-| The memory map | A mirror of the e820 map: one 40-byte descriptor of version 1 per entry, with the UEFI type that the EFI stub maps back to the entry's type, and write-back for RAM. Linux's KASLR reads it instead of the e820 map |
+| The memory map | A mirror of the e820 map: one 40-byte descriptor of version 1 per entry, with the UEFI type and attributes that the EFI stub maps back to the entry's type: write-back for RAM, and write-back with `EFI_MEMORY_SP` for soft-reserved memory, whose type is conventional. Linux's KASLR reads it instead of the e820 map |
 
 hv doesn't copy the SMBIOS anchor to the legacy F-segment, which depends on the chipset's PAM and ROM shadowing.
 
