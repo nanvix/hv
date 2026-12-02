@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Lemmas for DMAR device scopes.
 use vstd::prelude::*;
 
