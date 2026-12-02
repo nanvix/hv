@@ -1,11 +1,15 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The model's primitive vocabulary: identifiers, frame numbers, and access rights.
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
 mod spec;
 
 verus! {
 
-/// A partition. [`ROOT`] is the root partition; every other partition is a child.
+/// A partition. `ROOT` is the root partition; every other partition is a child.
 pub type PartitionId = nat;
 
 /// The root partition.

@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use vstd::prelude::*;
 
 use super::*;
@@ -31,10 +34,12 @@ impl Perms {
         }
     }
 
-    /// Valid for a present EPT entry: readable or executable, and writable only if readable.
+    /// Valid for a translation that hv creates: readable. Writable but not readable is an EPT
+    /// misconfiguration, and execute-only, which needs IA32_VMX_EPT_VPID_CAP bit 0, is one too on
+    /// processors without it (SDM §29.3.3.1, "EPT Misconfigurations", and App. A.10); hv doesn't
+    /// use execute-only translations.
     pub open spec fn wf(self) -> bool {
-        &&& self.read || self.execute
-        &&& self.write ==> self.read
+        self.read
     }
 }
 
