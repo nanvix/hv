@@ -48,6 +48,10 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
+    /// goes there as a bzImage.
+    #[serde(default)]
+    pub kernels: BTreeMap<String, String>,
 }
 
 /// A bare-metal package whose ELF QEMU's `-kernel` boots through its PVH note, under QEMU's own
@@ -58,6 +62,9 @@ pub struct Kernel {
     pub package: String,
     /// The command line, which QEMU passes in the PVH start info.
     pub cmdline: Option<String>,
+    /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
+    /// first module.
+    pub initrd: Option<String>,
 }
 
 impl Scenario {
@@ -76,7 +83,8 @@ impl Scenario {
         );
         let esp = &scenario.esp;
         ensure!(
-            scenario.kernel.is_none() || (esp.boot.is_none() && esp.files.is_empty()),
+            scenario.kernel.is_none()
+                || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
             "a [kernel] scenario boots without an ESP"
         );
         Ok(scenario)

@@ -1,7 +1,7 @@
 //! hv's ABI: the boot protocol between hvloader and hv ([`boot`]), and the hypercall interface
-//! between the root kernel and hv: its calling convention ([`hypercall`]) and its calls, by class
-//! ([`partition`], [`memory`], [`vp`], [`event`]), and the VP registers that they name
-//! ([`register`]).
+//! between the root kernel and hv: its discovery leaves ([`discovery`]), its calling convention
+//! ([`hypercall`]) and its calls, by class ([`partition`], [`memory`], [`vp`], [`event`],
+//! [`policy`], [`diag`]), and the VP registers that they name ([`register`]).
 //!
 //! This crate is plain Rust with no dependencies, because hv, hvloader, `libhv`, and `hvdrv` all
 //! share it. `hvdrv` includes its modules with `#[path]` and builds them with the kernel's rustc and
@@ -13,9 +13,12 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod diag;
+pub mod discovery;
 pub mod event;
 pub mod hypercall;
 pub mod memory;
 pub mod partition;
+pub mod policy;
 pub mod register;
 pub mod vp;

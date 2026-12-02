@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use self::scenario::{Kernel, Scenario, Serial};
 use crate::workspace::Workspace;
-use crate::{build, esp, process, tools};
+use crate::{build, elf, esp, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
@@ -70,7 +70,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
     match &scenario.kernel {
-        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release)?,
+        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release, &dir)?,
         None => boot_esp(
             &mut command,
             workspace,
@@ -186,14 +186,25 @@ fn boot_kernel(
     workspace: &Workspace,
     kernel: &Kernel,
     release: bool,
+    dir: &Path,
 ) -> Result<()> {
     let images = build::build(workspace, release)?;
-    let image = images
-        .get(&kernel.package)
-        .with_context(|| format!("{} isn't a bare-metal package", kernel.package))?;
-    command.arg("-kernel").arg(image);
+    let image = |package: &str| {
+        images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))
+    };
+    command.arg("-kernel").arg(image(&kernel.package)?);
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
+    }
+    if let Some(package) = &kernel.initrd {
+        let path = image(package)?;
+        let data = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let flat =
+            elf::flatten(&data).with_context(|| format!("failed to flatten {}", path.display()))?;
+        fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
+        command.args(["-initrd", "initrd.img"]);
     }
     Ok(())
 }
@@ -226,12 +237,22 @@ fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Pa
     let images = build::build(workspace, release)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
+    let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
     for (path, source) in &scenario.esp.files {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
-        let path = path.replace('\\', "/");
-        files.push((path.trim_start_matches('/').to_owned(), data));
+        files.push((esp_path(path), data));
+    }
+    for (path, package) in &scenario.esp.kernels {
+        let image = images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))?;
+        let data =
+            fs::read(image).with_context(|| format!("failed to read {}", image.display()))?;
+        let flat = elf::flatten(&data)
+            .with_context(|| format!("failed to flatten {}", image.display()))?;
+        files.push((esp_path(path), flat));
     }
     fs::write(dir.join("esp.img"), esp::build(&files)?).context("failed to write the ESP image")
 }
