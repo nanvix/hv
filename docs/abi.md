@@ -31,9 +31,10 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 ## Discovery
 
 CPUID leaves from `4000_0000h` describe hv. Only the root sees them, even though its hypervisor bit (CPUID.1:ECX
-bit 31) stays hidden. A child's hypervisor leaves, `4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them
-from the child's CPUID table, such as with the HV#1 leaves of OpenVMM's emulator. The leaves ignore the subleaf, and
-registers or leaves not listed read as zero.
+bit 31) stays hidden, so hvdrv probes `4000_0000h` directly and checks the signature. A child's hypervisor leaves,
+`4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them from the child's CPUID table, such as with the HV#1
+leaves of OpenVMM's emulator. For the root, the leaves ignore the subleaf, and registers or leaves not listed read as
+zero.
 
 | Leaf | Contents |
 |---|---|
@@ -188,13 +189,16 @@ the highest vector, once the VP can take it, opening the interrupt or NMI window
 answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
 table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
+leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
+follows CR4.OSXSAVE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and
+IA32_XSS. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
 The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
-position counts the bytes logged before it: `LogRead` returns bytes from the position, or from the oldest kept byte
-if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call. `Stats`
+position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
+kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
+until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).

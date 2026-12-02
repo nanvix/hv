@@ -1,0 +1,122 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Diagnostics calls (class 5): read hv's log and its counters.
+//!
+//! hv's log is a stream of UTF-8 text, one line per record, of which hv keeps the latest bytes in
+//! a ring. A position in the log counts the bytes that hv logged before it.
+
+use super::hypercall::{CallCode, PAGE_SIZE};
+use super::partition::PartitionId;
+use super::vp::VpIndex;
+
+impl CallCode {
+    /// [`LogReadInput`]; the output holds a [`LogReadHeader`] and then the log bytes that it
+    /// counts, up to the end of the log or of the page. They start at the position, or at the
+    /// oldest byte that hv keeps if the ring has overwritten it, or at the end of the log if the
+    /// position is past it. A reader passes each call's `next` to its next one.
+    pub const LOG_READ: Self = Self(0x0501);
+    /// [`StatsInput`]; the output holds the scope's counters: [`HvStats`], [`PartitionStats`], or
+    /// [`VpStats`]. Fails with `INVALID_PARAMETER` (an unknown scope, or a nonzero partition or VP
+    /// that the scope doesn't take), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
+    pub const STATS: Self = Self(0x0502);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogReadInput {
+    /// Where to start; zero starts at the oldest byte that hv keeps. A call returns at most
+    /// [`LOG_READ_MAX`] bytes, so a reader calls again from `next` until `length` is zero.
+    pub position: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogReadHeader {
+    /// The position after the bytes returned. A read at or past the end of the log returns no
+    /// bytes, and the end of the log here.
+    pub next: u64,
+    /// The bytes from the position on that the ring overwrote before the first byte returned:
+    /// zero unless the position is older than every byte that hv keeps.
+    pub lost: u64,
+    /// The number of bytes returned, at most [`LOG_READ_MAX`].
+    pub length: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+/// The most log bytes that `LOG_READ` returns: they fill the output page after the header.
+pub const LOG_READ_MAX: u32 = (PAGE_SIZE - size_of::<LogReadHeader>()) as u32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatsInput {
+    /// The child, for [`StatsScope::PARTITION`] and [`StatsScope::VP`]; zero for
+    /// [`StatsScope::HV`].
+    pub partition: PartitionId,
+    /// The VP, for [`StatsScope::VP`]; zero for the others.
+    pub vp: VpIndex,
+    pub scope: StatsScope,
+}
+
+/// Whose counters `STATS` reads.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StatsScope(pub u32);
+
+impl StatsScope {
+    /// hv's: [`HvStats`].
+    pub const HV: Self = Self(0);
+    /// A child's: [`PartitionStats`].
+    pub const PARTITION: Self = Self(1);
+    /// A child's VP's: [`VpStats`].
+    pub const VP: Self = Self(2);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HvStats {
+    /// The children.
+    pub partitions: u64,
+    /// The frames that the root has deposited and not withdrawn.
+    pub pool_frames: u64,
+    /// The pool frames that hold no metadata.
+    pub pool_free: u64,
+    /// The bytes that hv has logged: the position at the end of the log.
+    pub log_bytes: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartitionStats {
+    /// The child's VPs.
+    pub vps: u64,
+    /// The guest pages that the child's memory maps.
+    pub mapped_pages: u64,
+    /// The pool frames that hold the child's metadata.
+    pub pool_frames: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VpStats {
+    /// The `DISPATCH_VP` calls that entered the VP.
+    pub dispatches: u64,
+    /// The dispatches that ended with an exit for the VMM.
+    pub vmm_exits: u64,
+    /// The dispatches that a physical interrupt ended.
+    pub interrupted: u64,
+    /// The exits that hv handled without ending a dispatch.
+    pub hv_exits: u64,
+}
+
+const _: () = {
+    assert!(size_of::<LogReadInput>() == 8);
+    assert!(size_of::<LogReadHeader>() == 24);
+    assert!(LOG_READ_MAX == 4072);
+    assert!(size_of::<StatsInput>() == 16);
+    assert!(size_of::<StatsScope>() == 4);
+    assert!(size_of::<HvStats>() == 32);
+    assert!(size_of::<PartitionStats>() == 24);
+    assert!(size_of::<VpStats>() == 32);
+};
