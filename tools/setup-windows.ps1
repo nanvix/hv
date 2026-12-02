@@ -39,12 +39,14 @@ $targets = Get-ToolchainList targets
 $buildImage = "$(Get-HvPin azurelinux build-image -Versions $versions)@$(Get-HvPin azurelinux build-image-digest -Versions $versions)"
 $images = $buildImage, (Get-HvPin azurelinux image-customizer -Versions $versions)
 
-function Invoke-Native([string] $Exe, [string[]] $Arguments) {
-    # Native stderr must not turn into terminating errors, which Windows PowerShell 5.1 does with
-    # $ErrorActionPreference = 'Stop'.
-    $ErrorActionPreference = 'Continue'
-    $output = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String
-    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output.Trim() }
+function Get-ProbeOutput([string] $Exe, [string[]] $Arguments) {
+    # The trimmed output of a tool that must start and succeed; otherwise the check fails with
+    # Invoke-HvProbe's reason, which carries the exit code and the output.
+    $probe = Invoke-HvProbe $Exe $Arguments
+    if ($probe.Problem) {
+        throw $probe.Problem
+    }
+    $probe.Output.Trim()
 }
 
 function Get-ToolExe([string] $Tool, [string] $RelativePath) {
@@ -86,15 +88,15 @@ public static extern int WHvGetCapability(uint code, byte[] buffer, uint size, o
 function Get-RustToolchain {
     # The host's $rust toolchain, with its installed targets and components, or $null if it's
     # missing. Only the exact, host-qualified name keeps rustup from installing a toolchain on demand.
-    $hostTriple = [regex]::Match((Invoke-Native rustup 'show').Output, '(?m)^Default host: (\S+)').Groups[1].Value
+    $hostTriple = [regex]::Match((Get-ProbeOutput rustup 'show'), '(?m)^Default host: (\S+)').Groups[1].Value
     if (-not $hostTriple) {
         throw "rustup show doesn't name the default host"
     }
     $name = "$rust-$hostTriple"
-    if ((Invoke-Native rustup 'toolchain', 'list').Output -notmatch "(?m)^$([regex]::Escape($name))(\s|$)") {
+    if ((Get-ProbeOutput rustup 'toolchain', 'list') -notmatch "(?m)^$([regex]::Escape($name))(\s|$)") {
         return $null
     }
-    $installed = { param($kind) (Invoke-Native rustup $kind, 'list', '--installed', '--toolchain', $name).Output -split '\r?\n' }
+    $installed = { param($kind) (Get-ProbeOutput rustup $kind, 'list', '--installed', '--toolchain', $name) -split '\r?\n' }
     [pscustomobject]@{
         Name = $name
         Targets = & $installed target
@@ -125,16 +127,18 @@ function Test-Rust {
 function Test-Verus {
     $exe = Get-ToolExe verus 'verus-x86-win\verus.exe'
     $version = Get-HvPin verus version -Versions $versions
-    if ((Invoke-Native $exe '--version').Output -notmatch "Version: $([regex]::Escape($version))\s") {
-        throw "verus --version doesn't report $version"
+    $output = Get-ProbeOutput $exe '--version'
+    if ($output -notmatch "Version: $([regex]::Escape($version))\s") {
+        throw "verus --version doesn't report $($version): $output"
     }
     $z3 = Get-HvPin verus z3 -Versions $versions
-    if ((Invoke-Native (Get-ToolExe verus 'verus-x86-win\z3.exe') '--version').Output -notmatch "Z3 version $([regex]::Escape($z3))\s") {
-        throw "the bundled z3 --version doesn't report $z3"
+    $output = Get-ProbeOutput (Get-ToolExe verus 'verus-x86-win\z3.exe') '--version'
+    if ($output -notmatch "Z3 version $([regex]::Escape($z3))\s") {
+        throw "the bundled z3 --version doesn't report $($z3): $output"
     }
-    $result = Invoke-Native $exe (Join-Path $work 'hello.rs')
-    if ($result.ExitCode -ne 0 -or $result.Output -notmatch 'verification results:: (\d+) verified, 0 errors') {
-        throw "the hello-world proof doesn't verify: $($result.Output)"
+    $result = Invoke-HvProbe $exe (Join-Path $work 'hello.rs')
+    if ($result.Problem -or $result.Output -notmatch 'verification results:: (\d+) verified, 0 errors') {
+        throw "the hello-world proof doesn't verify: $(if ($result.Problem) { $result.Problem } else { $result.Output.Trim() })"
     }
     "$version with Z3 $z3; the hello-world proof verifies"
 }
@@ -142,12 +146,13 @@ function Test-Verus {
 function Test-Verusfmt {
     $exe = Get-ToolExe verusfmt 'verusfmt.exe'
     $version = Get-HvPin verusfmt version -Versions $versions
-    if ((Invoke-Native $exe '--version').Output -ne "verusfmt $version") {
-        throw "verusfmt --version doesn't report $version"
+    $output = Get-ProbeOutput $exe '--version'
+    if ($output -ne "verusfmt $version") {
+        throw "verusfmt --version doesn't report $($version): $output"
     }
-    $result = Invoke-Native $exe '--check', (Join-Path $work 'hello.rs')
-    if ($result.ExitCode -ne 0) {
-        throw "verusfmt --check rejects the hello-world proof: $($result.Output)"
+    $result = Invoke-HvProbe $exe '--check', (Join-Path $work 'hello.rs')
+    if ($result.Problem) {
+        throw "verusfmt --check rejects the hello-world proof: $($result.Problem)"
     }
     "$version; accepts the hello-world proof"
 }
@@ -155,10 +160,11 @@ function Test-Verusfmt {
 function Test-Qemu {
     $exe = Get-ToolExe qemu 'qemu-system-x86_64.exe'
     $expected = "version $(Get-HvPin qemu version -Versions $versions) ($(Get-HvPin qemu build -Versions $versions))"
-    if (-not (Invoke-Native $exe '--version').Output.Contains($expected)) {
-        throw "qemu-system-x86_64 --version doesn't report $expected"
+    $output = Get-ProbeOutput $exe '--version'
+    if (-not $output.Contains($expected)) {
+        throw "qemu-system-x86_64 --version doesn't report $($expected): $output"
     }
-    $accelerators = (Invoke-Native $exe '-accel', 'help').Output -split '\r?\n' | ForEach-Object { $_.Trim() }
+    $accelerators = (Get-ProbeOutput $exe '-accel', 'help') -split '\r?\n' | ForEach-Object { $_.Trim() }
     $missing = 'whpx', 'tcg' | Where-Object { $accelerators -notcontains $_ }
     if ($missing) {
         throw "-accel help doesn't list $($missing -join ', ')"
@@ -194,7 +200,7 @@ function Test-Ovmf {
             }
             Start-Sleep -Milliseconds 500
         }
-        $why = if ($qemu.HasExited) { "QEMU exited with code $($qemu.ExitCode)" } else { 'no boot manager in 120 s' }
+        $why = if ($qemu.HasExited) { "QEMU exited with $(Format-HvExitCode $qemu.ExitCode)" } else { 'no boot manager in 120 s' }
     } finally {
         if (-not $qemu.HasExited) {
             Stop-Process -Id $qemu.Id -Force
@@ -205,18 +211,19 @@ function Test-Ovmf {
 }
 
 function Test-Docker {
-    $result = Invoke-Native docker 'version', '--format', '{{.Server.Os}} {{.Server.Version}}'
-    if ($result.ExitCode -ne 0) {
-        throw "the Docker engine doesn't respond; start Docker Desktop: $($result.Output)"
+    $result = Invoke-HvProbe docker 'version', '--format', '{{.Server.Os}} {{.Server.Version}}'
+    if ($result.Problem) {
+        throw "the Docker engine doesn't respond; start Docker Desktop: $($result.Problem)"
     }
-    if ($result.Output -notmatch '^linux ') {
-        throw "Docker runs the $($result.Output) engine; switch Docker Desktop to Linux containers"
+    $engine = $result.Output.Trim()
+    if ($engine -notmatch '^linux ') {
+        throw "Docker runs the $engine engine; switch Docker Desktop to Linux containers"
     }
-    "Linux engine $($result.Output -replace '^linux ', '')"
+    "Linux engine $($engine -replace '^linux ', '')"
 }
 
 function Test-DockerImages {
-    $missing = $images | Where-Object { (Invoke-Native docker 'image', 'inspect', $_).ExitCode -ne 0 }
+    $missing = $images | Where-Object { (Invoke-HvProbe docker 'image', 'inspect', $_).ExitCode -ne 0 }
     if ($missing) {
         throw "not pulled: $($missing -join ', '); run tools\setup-windows.ps1 to pull them"
     }
@@ -228,25 +235,30 @@ function Test-LoopDevice {
     # that install failed; dnf5's errors stay on stderr.
     $script = 'dnf5 install -y -q --setopt=install_weak_deps=False util-linux-core >/dev/null || exit 3; ' +
         'truncate -s 16M /tmp/loop.img && dev=$(losetup --find --show /tmp/loop.img) && losetup --detach $dev && echo $dev'
-    $result = Invoke-Native docker 'run', '--rm', '--privileged', '--name', "hv-setup-check-$PID", $buildImage, 'sh', '-c', $script
+    $result = Invoke-HvProbe docker 'run', '--rm', '--privileged', '--name', "hv-setup-check-$PID", $buildImage, 'sh', '-c', $script
+    $output = $result.Output.Trim()
     if ($result.ExitCode -eq 3) {
-        throw "the container couldn't install losetup (util-linux-core) with dnf5: $($result.Output)"
+        throw "the container couldn't install losetup (util-linux-core) with dnf5: $output"
     }
-    $device = [regex]::Match($result.Output, '/dev/loop\d+')
-    if ($result.ExitCode -ne 0 -or -not $device.Success) {
-        throw "a privileged container can't attach a loop device; allow privileged containers in Docker Desktop: $($result.Output)"
+    $device = [regex]::Match($output, '/dev/loop\d+')
+    if ($result.Problem -or -not $device.Success) {
+        throw "a privileged container can't attach a loop device; allow privileged containers in Docker Desktop: $(if ($result.Problem) { $result.Problem } else { $output })"
     }
     "a privileged $($buildImage -replace '@.*$', '') container attached and detached $($device.Value)"
 }
 
 function Test-GitConfig {
-    # git config --get exits with 1 when the key isn't set; Invoke-Native trims the value.
-    $result = Invoke-Native git '-C', $repo, 'config', '--local', '--get', 'core.autocrlf'
+    # git config --get exits with 1 when the key isn't set.
+    $result = Invoke-HvProbe git '-C', $repo, 'config', '--local', '--get', 'core.autocrlf'
     if ($result.ExitCode -eq 1) {
         throw "core.autocrlf isn't set in the clone's config, so the global one applies; run tools\setup-windows.ps1 to set it to false"
     }
-    if ($result.Output -ne 'false') {
-        throw "core.autocrlf is '$($result.Output)' in the clone's config; run tools\setup-windows.ps1 to set it to false"
+    if ($result.Problem) {
+        throw $result.Problem
+    }
+    $value = $result.Output.Trim()
+    if ($value -ne 'false') {
+        throw "core.autocrlf is '$value' in the clone's config; run tools\setup-windows.ps1 to set it to false"
     }
     'core.autocrlf = false in the clone, so .gitattributes alone decides line endings'
 }
@@ -276,19 +288,19 @@ function Install-Missing {
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
-    # Pulls stream their progress to the console, so they don't go through Invoke-Native, which
+    # Pulls stream their progress to the console, so they don't go through Invoke-HvProbe, which
     # captures output; without a redirection, stderr doesn't become an error in Windows PowerShell.
     foreach ($image in $images) {
-        if ((Invoke-Native docker 'image', 'inspect', $image).ExitCode -ne 0) {
+        if ((Invoke-HvProbe docker 'image', 'inspect', $image).ExitCode -ne 0) {
             & docker pull $image
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "docker pull $image failed; the checks below say why"
             }
         }
     }
-    $result = Invoke-Native git '-C', $repo, 'config', '--local', 'core.autocrlf', 'false'
-    if ($result.ExitCode -ne 0) {
-        Write-Warning "git couldn't set core.autocrlf in the clone: $($result.Output)"
+    $result = Invoke-HvProbe git '-C', $repo, 'config', '--local', 'core.autocrlf', 'false'
+    if ($result.Problem) {
+        Write-Warning "git couldn't set core.autocrlf in the clone: $($result.Problem)"
     }
 }
 
