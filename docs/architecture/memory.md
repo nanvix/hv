@@ -77,6 +77,8 @@ The invariants:
   `Shared` state always names exactly one child.
 - A child reaches only frames it owns or `Shared(Root, itself)` (T10). v0 has no child-owned frames: all child RAM
   is `Shared(Root, P)`.
+- A frame maps into a child at most once: a map call takes only `Root` frames, so a `Shared` frame can't be mapped
+  again, at another GPA or into another child.
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
@@ -156,9 +158,10 @@ sequenceDiagram
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
   page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
-  metadata when no page is free fails the same way; the root deposits more and retries, which works while the
-  pool is below its capacity. A pool at capacity with every page in use needs metadata freed first, for
-  example by deleting a partition.
+  metadata when no page is free fails the same way, without effect; a rep call keeps the reps it completed. The
+  root deposits more and retries, a rep call from the rep that failed, which works while the pool is below its
+  capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
+  partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain.
 - Deleting a partition returns its metadata pages to the pool, not to the root.
@@ -173,7 +176,6 @@ sequenceDiagram
 
 ## Open points
 
-- Whether a frame may be mapped at several GPAs of the same child (`spec-model`, `hv-abi-v0`).
 - How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
   (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
