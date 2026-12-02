@@ -181,6 +181,9 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                     segments[b].virt,
                     segments[b].pages,
                 ),
+            forall|a: int, b: int|
+                #![trigger segments[a], segments[b]]
+                0 <= a < i && 0 <= b < i ==> spec::no_writable_alias(segments[a], segments[b]),
         decreases segments.len() - i,
     {
         let s = &layout.segments[i];
@@ -202,10 +205,16 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                         s.virt,
                         s.pages,
                     ),
+                forall|b: int|
+                    0 <= b < j ==> spec::no_writable_alias(#[trigger] segments[b], *s)
+                        && spec::no_writable_alias(*s, segments[b]),
             decreases i - j,
         {
             let t = &layout.segments[j];
             if !apart(t.virt, t.pages, s.virt, s.pages) {
+                return false;
+            }
+            if aliased(t, s) || aliased(s, t) {
                 return false;
             }
             j += 1;
@@ -230,8 +239,20 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                     segments[b].virt,
                     segments[b].pages,
                 ),
+            forall|a: int, b: int|
+                #![trigger segments[a], segments[b]]
+                0 <= a < segments.len() && 0 <= b < segments.len() ==> spec::no_writable_alias(
+                    segments[a],
+                    segments[b],
+                ),
             forall|c: int| 0 <= c < k ==> spec::range_ok(#[trigger] ranges[c], max),
             forall|c: int| 0 < c < k ==> spec::sorted(ranges[c - 1], #[trigger] ranges[c]),
+            forall|a: int, c: int|
+                #![trigger segments[a], ranges[c]]
+                0 <= a < segments.len() && 0 <= c < k ==> spec::no_direct_alias(
+                    segments[a],
+                    ranges[c],
+                ),
         decreases ranges.len() - k,
     {
         let r = &layout.direct[k];
@@ -244,9 +265,45 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                 return false;
             }
         }
+        let mut i: usize = 0;
+        while i < layout.segments.len()
+            invariant
+                segments == layout.segments@,
+                ranges == layout.direct@,
+                k < ranges.len(),
+                *r == ranges[k as int],
+                spec::range_ok(*r, max),
+                i <= segments.len(),
+                forall|a: int|
+                    0 <= a < segments.len() ==> spec::segment_ok(#[trigger] segments[a], max),
+                forall|a: int| 0 <= a < i ==> spec::no_direct_alias(#[trigger] segments[a], *r),
+            decreases segments.len() - i,
+        {
+            let s = &layout.segments[i];
+            if matches!(s.access, Access::ReadExecute) && !apart(s.phys, s.pages, r.phys, r.pages) {
+                return false;
+            }
+            i += 1;
+        }
         k += 1;
     }
     true
+}
+
+/// Whether segment `w` is a writable alias of a frame of segment `s`, which is executable.
+fn aliased(s: &Segment, w: &Segment) -> (r: bool)
+    requires
+        0 < s.pages <= 0x8_0000_0000,
+        0 < w.pages <= 0x8_0000_0000,
+    ensures
+        r == !spec::no_writable_alias(*s, *w),
+{
+    matches!(s.access, Access::ReadExecute) && matches!(w.access, Access::ReadWrite) && !apart(
+        s.phys,
+        s.pages,
+        w.phys,
+        w.pages,
+    )
 }
 
 /// Why `build` failed.
@@ -408,6 +465,86 @@ pub fn build<M: TableMem, A: FrameAlloc>(layout: &Layout, caps: Caps, mem: M, al
         proofs::lemma_maps(t@, segments, ranges, caps);
     }
     Ok(t)
+}
+
+/// The regions of `span` bytes that the `size` bytes from `virt` reach.
+fn reached(virt: u64, size: u64, span: u64) -> (n: u64)
+    requires
+        0 < size <= 0x8000_0000_0000,
+        span == 0x20_0000 || span == 0x4000_0000 || span == 0x80_0000_0000,
+    ensures
+        n <= 0x800_0000,
+{
+    (virt % span + size - 1) / span + 1
+}
+
+/// A bound on the tables that `map_range` adds to map the `pages` pages from `virt` onto the
+/// frames from `phys`: at each level, one for each region of a table's span that the pages reach;
+/// but where the addresses allow pages of a table's span, only the two at the ends.
+fn tables(virt: u64, phys: u64, pages: u64, page_1g: bool) -> u64
+    requires
+        0 < pages <= 0x8_0000_0000,
+{
+    let size = pages * 0x1000;
+    let offset = virt.wrapping_sub(phys);
+    let pdpts = reached(virt, size, 0x80_0000_0000);
+    let pds = reached(virt, size, 0x4000_0000);
+    let pds = if page_1g && offset & 0x3fff_ffff == 0 && pds > 2 {
+        2
+    } else {
+        pds
+    };
+    let pts = reached(virt, size, 0x20_0000);
+    let pts = if offset & 0x1f_ffff == 0 && pts > 2 {
+        2
+    } else {
+        pts
+    };
+    pdpts + pds + pts
+}
+
+/// A bound on the frames that `build` takes from its allocator for `layout` on a processor with
+/// `caps`, or `None` if `check` rejects the layout. hv sets that many frames aside for its tables
+/// before it builds them. Tested rather than verified: `build` with a [`crate::mem::Bump`] of that
+/// many frames doesn't run out.
+pub fn frames_needed(layout: &Layout, caps: Caps) -> (n: Option<u64>)
+    ensures
+        n is Some ==> spec::valid(layout.segments@, layout.direct@, caps),
+        !spec::valid(layout.segments@, layout.direct@, caps) ==> n is None,
+{
+    if !check(layout, caps) {
+        return None;
+    }
+    let mut n: u64 = 1;
+    let mut i: usize = 0;
+    while i < layout.segments.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.segments.len() - i,
+    {
+        let s = &layout.segments[i];
+        let m = tables(s.virt, s.phys, s.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < layout.direct.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.direct.len() - k,
+    {
+        let r = &layout.direct[k];
+        let m = tables(DIRECT_BASE + r.phys, r.phys, r.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        k += 1;
+    }
+    Some(n)
 }
 
 } // verus!

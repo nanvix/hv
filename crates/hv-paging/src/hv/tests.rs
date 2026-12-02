@@ -136,6 +136,26 @@ fn check_wants_disjoint_segments() {
 }
 
 #[test]
+fn check_wants_no_writable_alias_of_code() {
+    let alias = Segment {
+        virt: 0xffff_ffff_9000_0000,
+        phys: TEXT.phys + 0x1000,
+        ..DATA
+    }
+    .with_pages(1);
+    assert!(!segments_ok(&[TEXT, alias]));
+    assert!(!segments_ok(&[alias, TEXT]));
+    let constants = Segment {
+        access: Access::Read,
+        ..alias
+    };
+    assert!(segments_ok(&[TEXT, constants]));
+    assert!(!ranges_ok(&[range(0x9000, TEXT.phys + 0x1000)]));
+    assert!(!ranges_ok(&[range(0, 0x9000)]));
+    assert!(ranges_ok(&[range(RODATA.phys, DATA.phys + 0x1000)]));
+}
+
+#[test]
 fn check_wants_sorted_disjoint_ranges_in_the_direct_map() {
     let [a, b, c] = ram();
     assert!(!ranges_ok(&[a, c, b]));
@@ -301,5 +321,108 @@ fn build_checks_the_layout_and_needs_frames() {
             arena.build(&IMAGE, &[], CAPS).err(),
             Some(Error::OutOfMemory)
         );
+    }
+}
+
+/// Builds the layout with as many frames as `frames_needed` says, and checks the first and last
+/// address of each segment and range. Returns that number.
+fn build_with_frames_needed(segments: &[Segment], direct: &[Range], caps: Caps) -> u64 {
+    let needed = frames_needed(&Layout { segments, direct }, caps).unwrap();
+    let arena = Arena::new(needed);
+    let (table, used) = arena.build(segments, direct, caps).unwrap();
+    let pa = |va| translate(&table, va).map(|(pa, ..)| pa);
+    for s in segments {
+        let last = s.pages * 0x1000 - 1;
+        assert_eq!(pa(s.virt), Some(s.phys));
+        assert_eq!(pa(s.virt + last), Some(s.phys + last));
+    }
+    for r in direct {
+        let last = r.phys + r.pages * 0x1000 - 1;
+        assert_eq!(pa(super::direct(r.phys)), Some(r.phys));
+        assert_eq!(pa(super::direct(last)), Some(last));
+    }
+    assert!(used <= needed);
+    needed
+}
+
+#[test]
+fn frames_needed_covers_hvs_layout() {
+    assert!(build_with_frames_needed(&IMAGE, &direct_map(), CAPS) <= 32);
+    let caps = Caps {
+        page_1g: false,
+        ..CAPS
+    };
+    build_with_frames_needed(&IMAGE, &direct_map(), caps);
+    let overlap = Layout {
+        segments: &[TEXT, TEXT],
+        direct: &[],
+    };
+    assert_eq!(frames_needed(&overlap, CAPS), None);
+}
+
+/// xorshift64*: pseudo-random numbers, the same in every run.
+struct Random(u64);
+
+/// Where random layouts put the frames of executable segments: above the other segments' frames
+/// and the direct map's ranges.
+const CODE: u64 = 0x40_0000_0000;
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    }
+
+    /// 4 KiB, 2 MiB, or 1 GiB.
+    fn alignment(&mut self) -> u64 {
+        [0x1000, 0x20_0000, 0x4000_0000][self.below(3) as usize]
+    }
+}
+
+/// Segments in 8 GiB slots above the direct map, and sorted ranges, at random alignments; some
+/// of the time, a segment's addresses share an offset into larger pages. The frames of executable
+/// segments lie above everything writable, in 8 GiB slots from [`CODE`].
+fn random_layout(random: &mut Random) -> (std::vec::Vec<Segment>, std::vec::Vec<Range>) {
+    let segments = (0..random.below(6))
+        .map(|slot| {
+            let (align, shared) = (random.alignment(), random.below(512) * 0x1000);
+            let virt = DIRECT_END + slot * 0x2_0000_0000 + random.below(4) * align + shared;
+            let access = [Access::ReadExecute, Access::Read, Access::ReadWrite][slot as usize % 3];
+            let phys = match access {
+                Access::ReadExecute => {
+                    CODE + slot * 0x2_0000_0000 + random.below(4) * align + shared
+                }
+                _ => random.below(0x40_0000_0000 / align) * align + shared,
+            };
+            segment(virt, phys, 1 + random.below(0x8000), access)
+        })
+        .collect();
+    let mut next = 0;
+    let direct = (0..random.below(6))
+        .map(|_| {
+            let align = random.alignment();
+            let phys = (next + random.below(4) * align).next_multiple_of(align);
+            let phys = phys + random.below(512) * 0x1000;
+            let pages = 1 + random.below(0x8_0000);
+            next = phys + pages * 0x1000;
+            Range {
+                phys,
+                pages,
+                cache: Cache::WriteBack,
+            }
+        })
+        .collect();
+    (segments, direct)
+}
+
+#[test]
+fn frames_needed_covers_random_layouts() {
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..40 {
+        let (segments, direct) = random_layout(&mut random);
+        let page_1g = random.below(2) == 0;
+        build_with_frames_needed(&segments, &direct, Caps { page_1g, ..CAPS });
     }
 }
