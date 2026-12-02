@@ -23,7 +23,8 @@ pub enum Entry<A> {
 }
 
 /// The size in bytes of the pages that entries at `level` map: 4 KiB at level 1, 2 MiB at level
-/// 2, and 1 GiB at level 3.
+/// 2, and 1 GiB at level 3. No entry maps pages at other levels, where the size is 4 KiB below
+/// level 1 and 1 GiB above level 3, so that the function is total.
 pub open spec fn page_size(level: nat) -> nat {
     if level <= 1 {
         0x1000
