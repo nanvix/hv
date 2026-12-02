@@ -7,6 +7,15 @@ use vstd::prelude::*;
 
 use crate::prim::*;
 
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+#[cfg(verus_keep_ghost)]
+pub use spec::*;
+
 verus! {
 
 /// Who owns a host frame (§4.5). The frame table covers RAM and MMIO; the deposited pool is
@@ -108,6 +117,9 @@ pub struct Partition {
     pub policy: Policy,
     /// The partition's address space (its EPT): guest frames to host frames.
     pub aspace: Map<Gfn, Mapping>,
+    /// The first guest frames of its large pages. Each maps the whole aligned 2 MiB range from
+    /// there as one EPT leaf, and only unmapping the whole range removes it.
+    pub large: Set<Gfn>,
     pub vps: Map<VpIndex, Vp>,
     /// The EPT generation, renewed whenever a translation is removed or loses rights (§4.5).
     pub ept_gen: nat,
@@ -169,8 +181,8 @@ pub struct Platform {
     /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
     /// IOMMUs.
     pub locked: bool,
-    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then brings up one
-    /// hardware thread per core.
+    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
+    /// thread once and parks it, so only one hardware thread per core runs partitions.
     pub smt: bool,
     /// The physical core of each CPU.
     pub cores: Map<CpuId, nat>,
@@ -178,7 +190,10 @@ pub struct Platform {
 
 /// The abstract state of the system.
 pub struct State {
-    /// The frame ownership table (§4.5).
+    /// The frame ownership table (§4.5). It has a state for every frame below the CPU's
+    /// physical-address limit (MAXPHYADDR), so that MMIO above RAM has one too. hv's table stores
+    /// only the frames below max(4 GiB, the end of the memory map), and the refinement maps every
+    /// frame above that to `Reserved`.
     pub frames: Map<Frame, FrameState>,
     pub partitions: Map<PartitionId, Partition>,
     pub domains: Map<DomainId, Domain>,
