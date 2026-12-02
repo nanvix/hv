@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
 hv-partition = { path = "../hv-partition" }
+hv-shootdown = { path = "../hv-shootdown" }
 hv-virt = { path = "../hv-virt" }
 verus_state_machines_macros = { workspace = true }
 vstd = { workspace = true, features = ["alloc"] }

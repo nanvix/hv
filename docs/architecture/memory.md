@@ -245,7 +245,7 @@ sequenceDiagram
     loop each rep of this VMCALL execution
         Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
-    H->>R: mailbox request and NMI kick
+    H->>R: NMI kick
     Note over R: leave the child, INVEPT for P
     R-->>H: ack
     Note over I: compare P's generation at their next<br/>dispatch of P, and INVEPT if it moved
@@ -275,8 +275,15 @@ Process teardown follows the same path.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
-  the child, in one mailbox round, so the tags of its cached translations, its identifier and its EPT root, can be
+  the child, in one purge round, so the tags of its cached translations, its identifier and its EPT root, can be
   reused at once (T4).
+- A CPU acks from hv's NMI handler too, which refreshes the partition that the CPU publishes: the root, from a
+  root exit until the next entry, so a CPU that waits in hv, for the lock for example, still acks. The CPU that
+  waits serves itself rather than kick itself, and an NMI that interrupts a CPU's own check before an entry
+  leaves its work to the CPU, which does it right after. In v0 a CPU that is behind invalidates all of its EPT
+  translations (INVEPT, all contexts), since hv keeps no CPU's EPT roots at hand. A purge round asks each CPU with
+  a flag and a kick, and the deleting CPU purges for a CPU that wasn't online when hv started the protocol, which
+  never runs a partition.
 
 ## Deposits and withdrawals
 
@@ -293,7 +300,7 @@ sequenceDiagram
     loop each rep of this VMCALL execution
         Note over H: the page must be Root RAM, not shared,<br/>and not a VP's run page: remove it from the identity EPT,<br/>then the root domain, and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end
-    H->>O: mailbox request and NMI kick
+    H->>O: NMI kick
     O-->>H: ack after INVEPT
     Note over H: CPUs that run a child INVEPT for the root<br/>when they return to it, since its generation moved
     H->>IO: invalidate the root domain's IOTLB, with drain

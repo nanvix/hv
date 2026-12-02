@@ -32,6 +32,9 @@ mod percpu;
 )]
 mod ports;
 mod root;
+mod shootdown;
+#[cfg(feature = "test-shootdown")]
+mod shootdown_smoke;
 mod sipi;
 mod smp;
 mod stop;
@@ -160,6 +163,8 @@ extern "C" fn main(boot_info: u64) -> ! {
         );
     }
     vtd::log_faults(&mut vtd);
+    #[cfg(feature = "test-shootdown")]
+    shootdown_smoke::run();
     root::share(
         ept.as_ref().map(root::RootSpace::root),
         root::Facts {

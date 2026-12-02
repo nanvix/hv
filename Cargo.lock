@@ -221,6 +221,7 @@ dependencies = [
  "hv-mm",
  "hv-paging",
  "hv-partition",
+ "hv-shootdown",
  "hv-smp",
  "hv-spec",
  "hv-virt",
@@ -382,6 +383,7 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-partition",
+ "hv-shootdown",
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",

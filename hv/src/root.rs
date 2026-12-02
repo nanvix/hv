@@ -48,7 +48,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stop, vmx};
+use crate::{apic, shootdown, sipi, stop, vmx};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -229,6 +229,10 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         return;
     };
     let index = cpu.index as usize;
+    if !shootdown::admits(cpu) {
+        error!("root vCPU {index}: none, the CPU takes no part in the EPT invalidation protocol");
+        return;
+    }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
     // that the CPUs share before it published the record, and only this loop holds the CPU's VMX
     // state from now on.
@@ -299,6 +303,11 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             local.nmi = false;
         }
         block.set_plan(plan);
+        // The CPU publishes the root before it checks the root's EPT generation, which an unmap
+        // bumps before it reads the CPUs' words (`shootdown`).
+        if !shootdown::enter(hv_vp::shootdown::ROOT) {
+            reset(index, "the root's partition identifier is closed");
+        }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
