@@ -143,9 +143,10 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
@@ -160,10 +161,11 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
         if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         self.held = Some((p, i));

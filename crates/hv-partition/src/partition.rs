@@ -175,7 +175,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|s: State|
                 #![trigger table.refines(s)]
                 init(s) && s.frames == frames@ && s.last_gen == cpus.last()
-                    && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0 ==> table.refines(s),
+                    && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0 && s.cpus.dom()
+                    == Set::<nat>::range(0, vps.cpus()) ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -192,9 +193,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert forall|s: State|
                 #![trigger table.refines(s)]
                 init(s) && s.frames == table.frames@ && s.last_gen == table.cpus.last()
-                    && s.partitions[ROOT].ept_gen == table.cpus.generation(
-                    ROOT,
-                )->0 implies table.refines(s) by {
+                    && s.partitions[ROOT].ept_gen == table.cpus.generation(ROOT)->0 && s.cpus.dom()
+                    == Set::<nat>::range(0, table.vps.cpus()) implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }

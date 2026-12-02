@@ -84,6 +84,9 @@ pub trait Vps: Sized {
     /// The VP that the lock holder holds, if any: no dispatch runs it until `release`.
     spec fn held(&self) -> Option<VpRef>;
 
+    /// hv's CPUs, fixed at boot: their indices are below it. A dispatch runs a VP on one of them.
+    spec fn cpus(&self) -> nat;
+
     /// The TSC offset of the child in slot `p`, which its VPs' dispatches load without the lock:
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
@@ -127,6 +130,7 @@ pub trait Vps: Sized {
             0 < p < PARTITIONS,
             old(self).phase(p as nat) is None,
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).phase(p as nat) == Some(Phase::Setup),
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -146,6 +150,7 @@ pub trait Vps: Sized {
             old(self).wf(),
             old(self).phase(p as nat) == Some(Phase::Setup),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).phase(p as nat) == Some(Phase::Finalized),
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -163,6 +168,7 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) is Some,
             old(self).vps(p as nat).is_empty(),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).phase(p as nat) is None,
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -237,6 +243,7 @@ pub trait Vps: Sized {
             run_page[0] != run_page[1],
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
@@ -278,8 +285,9 @@ pub trait Vps: Sized {
 
     /// Deletes VP `i` of child `p` unless a dispatch runs it, and returns its records to the pool.
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
-    /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes.
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> (r: Result<(), Running>)
+    /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
+    /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
             old(frames).wf(),
@@ -287,6 +295,7 @@ pub trait Vps: Sized {
             old(self).vps(p as nat).contains_key(i as nat),
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
@@ -311,8 +320,9 @@ pub trait Vps: Sized {
                         final(self).metadata(p as nat),
                     )
                 },
-                Err(_) => {
+                Err(Running { cpu }) => {
                     &&& old(self).phase(p as nat) == Some(Phase::Finalized)
+                    &&& cpu < old(self).cpus() && cpu != me
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                     &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
                     &&& final(frames)@ == old(frames)@
@@ -324,14 +334,16 @@ pub trait Vps: Sized {
     /// it: no dispatch runs the VP until `release`. A dispatch that only checks the VP holds it
     /// briefly, and the hold waits for it. The VP's view is then exact: its registers, activity,
     /// and pending events are refreshed from its record, and its pending events come from the
-    /// VMM. If the VP runs, nothing changes. A VP of a child in setup needs no hold.
-    fn hold(&mut self, p: u16, i: u32) -> (r: Result<(), Running>)
+    /// VMM. If the VP runs, nothing changes, and the CPU that runs it isn't `me`, the caller's,
+    /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold.
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
             old(self).held() is None,
             old(self).phase(p as nat) == Some(Phase::Finalized),
             old(self).vps(p as nat).contains_key(i as nat),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
@@ -352,8 +364,9 @@ pub trait Vps: Sized {
                     })
                     &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
                 },
-                Err(_) => {
+                Err(Running { cpu }) => {
                     &&& final(self).held() is None
+                    &&& cpu < old(self).cpus() && cpu != me
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                 },
             },
@@ -365,6 +378,7 @@ pub trait Vps: Sized {
             old(self).wf(),
             old(self).held() is Some,
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).held() is None,
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -418,6 +432,7 @@ pub trait Vps: Sized {
             old(self).wf(),
             old(self).phase(p as nat) is Some,
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).tsc_offset(p as nat) == offset,
             forall|q: nat|
@@ -452,6 +467,7 @@ pub trait Vps: Sized {
             name != TSC,
             Self::value_valid(old(self).vps(p as nat)[i as nat].cpuid, name as nat, value as int),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -478,6 +494,7 @@ pub trait Vps: Sized {
                 VpRef { partition: p as nat, index: i as nat },
             ),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -503,6 +520,7 @@ pub trait Vps: Sized {
             old(self).vps(p as nat).contains_key(i as nat),
             vector == 2 || 16 <= vector <= 255,
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -537,6 +555,7 @@ pub trait Vps: Sized {
             forall|k: int| 0 <= k < ranges@.len() ==> #[trigger] ranges@[k].0 <= ranges@[k].1,
             msr_set(ranges@) <= Self::handleable(),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(self).msrs(p as nat) == Some(msr_set(ranges@)),
             forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
@@ -577,6 +596,7 @@ pub trait Vps: Sized {
             old(self).vps(p as nat).contains_key(i as nat),
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
+            final(self).cpus() == old(self).cpus(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),

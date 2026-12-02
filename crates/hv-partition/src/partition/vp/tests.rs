@@ -9,6 +9,9 @@ use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
 use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
 
+/// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
+const ME: u32 = 0;
+
 fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
     t.create_vp(p, index, run_page, Ghost::assume_new()).0
 }
@@ -131,7 +134,7 @@ fn delete_partition_refuses_a_child_with_a_vp() {
 }
 
 fn delete_vp(t: &mut Table, p: u64, index: u32) -> Result<(), Error> {
-    t.delete_vp(p, index, Ghost::assume_new()).0
+    t.delete_vp(p, index, ME, Ghost::assume_new()).0
 }
 
 #[test]
@@ -194,7 +197,7 @@ fn get_vp_registers(
 ) -> Result<Vec<u128>, Error> {
     let mut values = Vec::new();
     values.resize(names.len() + 1, u128::MAX);
-    let r = t.get_vp_registers(p, index, names, dirty, &mut values, Ghost::assume_new());
+    let r = t.get_vp_registers(p, index, names, dirty, &mut values, ME, Ghost::assume_new());
     assert!(t.vps.held.is_none());
     assert_eq!(values[names.len()], u128::MAX);
     r.0.map(|()| values[..names.len()].to_vec())
@@ -280,7 +283,7 @@ fn set_vp_registers(
     pairs: &[(u32, u128)],
     dirty: &[(u32, u128)],
 ) -> Result<(), Error> {
-    let r = t.set_vp_registers(p, index, pairs, dirty, Ghost::assume_new());
+    let r = t.set_vp_registers(p, index, pairs, dirty, ME, Ghost::assume_new());
     assert!(t.vps.held.is_none());
     r.0
 }
@@ -459,7 +462,7 @@ fn interrupts_refuse_missing_children_and_vps() {
 }
 
 fn translate_gva(t: &mut Table, p: u64, index: u32, gva_page: u64) -> Result<(u32, u64), Error> {
-    let r = t.translate_gva(p, index, gva_page, 0b1011, Ghost::assume_new());
+    let r = t.translate_gva(p, index, gva_page, 0b1011, ME, Ghost::assume_new());
     assert!(t.vps.held.is_none());
     r.0
 }
