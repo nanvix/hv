@@ -166,6 +166,18 @@ impl Caps {
     {
         &self.vmx
     }
+
+    /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
+    /// VMCS start with (A.1).
+    pub fn revision(&self) -> (r: u32)
+        ensures
+            r as u64 == self@.basic & 0x7fff_ffff,
+    {
+        proof {
+            proofs::lemma_revision(self.vmx.basic);
+        }
+        (self.vmx.basic & 0x7fff_ffff) as u32
+    }
 }
 
 /// Fills hwspec's `VmxCaps` from `raw` (`spec::vmx_caps`).
