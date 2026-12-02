@@ -89,9 +89,11 @@ pub open spec fn map_refused(
                 in_page(g, x) && #[trigger] s.aspace(p).contains_key(x)
             ||| exists|h: Frame|
                 in_page(f, h) && #[trigger] s.frames.contains_key(h) && s.frames[h] is Shared
+            ||| exists|h: Frame| in_page(f, h) && #[trigger] s.in_run_page(h)
         } else {
             ||| s.is_child(p) && s.aspace(p).contains_key(g)
             ||| s.frames.contains_key(f) && s.frames[f] is Shared
+            ||| s.in_run_page(f)
         },
         Reason::Access => if large {
             exists|h: Frame| in_page(f, h) && !#[trigger] root_ram(s, h)
@@ -100,6 +102,31 @@ pub open spec fn map_refused(
         },
         _ => false,
     }
+}
+
+/// The TSC offset of a child whose VMM set `tsc_offset`, if it did: 0 until then.
+pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
+    match tsc_offset {
+        Some(value) => value,
+        None => 0,
+    }
+}
+
+/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
+/// changed but `p`'s TSC offset.
+pub open spec fn rephased<V: Vps>(
+    before: V,
+    after: V,
+    p: PartitionId,
+    phase: Option<hv_spec::state::Phase>,
+) -> bool {
+    &&& after.wf()
+    &&& after.phase(p) == phase
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
+    &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
+    &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
+    &&& after.held() == before.held()
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -127,7 +154,7 @@ pub open spec fn retyped(s: State) -> State {
     s.shrunk(ROOT, a).shrunk(ROOT, a)
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -137,20 +164,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.children@[p as int]->0
     }
 
-    /// The pool frames that hold partition `p`'s metadata: its address space's tables.
+    /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'
+    /// records.
     pub open(super) spec fn metadata(&self, p: PartitionId) -> Set<Frame> {
         if self.live(p) {
-            self.child(p).space.tables()
+            self.child(p).space.tables() + self.vps.metadata(p)
         } else {
             Set::empty()
         }
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
-    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
-    /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
-    /// partitions with generations, and only the pending invalidation is pending in the protocol.
+    /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
+    /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
+    /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
+    /// children are the partitions with generations, and only the pending invalidation is pending
+    /// in the protocol. The VP directory holds the children's phases and TSC offsets, and only
+    /// children have VPs, whose records hold metadata. Every VP is idle in the lock holder's view:
+    /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the
+    /// lock holder holds no VP.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -166,6 +198,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|p: PartitionId| #[trigger]
             self.cpus.generation(p) is Some <==> (p == ROOT || self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
+        &&& self.vps.wf()
+        &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            self.vps.vps(p).is_empty() ==> self.vps.metadata(p).is_empty()
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            !self.live(p) ==> self.vps.vps(p).is_empty()
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
+        &&& forall|p: PartitionId, i: nat|
+            #![trigger self.vps.vps(p)[i]]
+            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
+        &&& self.vps.held() is None
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.tsc_offset(p)]
+            self.live(p) ==> self.vps.tsc_offset(p) == tsc_offset_of(self.child(p).tsc_offset)
+    }
+
+    /// The phase of the child in slot `p`, if there's one.
+    pub open(super) spec fn phase(&self, p: PartitionId) -> Option<hv_spec::state::Phase> {
+        if self.live(p) {
+            Some(self.child(p).phase@)
+        } else {
+            None
+        }
     }
 
     /// The root's EPT and identity domain hid frame `f`.
@@ -179,8 +237,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy, and it
-    /// has no VPs until hv implements CreateVp.
+    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
+    /// are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -189,7 +247,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
             large: c.space.large(),
-            vps: Map::empty(),
+            vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
         }
     }

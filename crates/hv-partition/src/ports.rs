@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The interfaces through which the partition and memory calls change what other components own:
-//! a child's address space (its EPT), the root's EPT and identity device domain, and what the CPUs
-//! and IOMMUs cache of them.
+//! The interfaces through which the partition, memory, and VP calls change what other components
+//! own: a child's address space (its EPT), the root's EPT and identity device domain, what the
+//! CPUs and IOMMUs cache of them, and the children's VPs.
 //!
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
@@ -19,6 +19,9 @@ use vstd::prelude::*;
 pub mod mock;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod vps;
+
+pub use vps::Vps;
 
 verus! {
 

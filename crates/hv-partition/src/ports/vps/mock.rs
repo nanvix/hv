@@ -1,0 +1,178 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A double of the VP directory for host tests: the phase and TSC offset of each slot that holds a
+//! child, and the VPs, by partition and index, with their run pages, the pool frames of their
+//! records, their registers, and whether they're active; the VP that the lock holder holds; and
+//! the host's TSC.
+
+extern crate std;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::vec::Vec;
+
+use super::*;
+use crate::partition::Phase;
+
+/// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
+/// XSAVE area, and its child's EPT root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub frames: Vec<u64>,
+    pub ept: u64,
+}
+
+#[derive(Default)]
+pub struct Directory {
+    pub phases: BTreeMap<u16, Phase>,
+    pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
+    pub records: BTreeMap<(u16, u32), Record>,
+    /// The VPs that a dispatch runs, and their CPUs.
+    pub running: BTreeMap<(u16, u32), u32>,
+    /// The registers that the VPs' records hold, by name; the others read as their reset values.
+    pub regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
+    /// The VPs that aren't active, such as halted ones.
+    pub halted: BTreeSet<(u16, u32)>,
+    /// The VP that the lock holder holds.
+    pub held: Option<(u16, u32)>,
+    /// The host's TSC.
+    pub tsc: u64,
+    /// The children's TSC offsets.
+    pub tsc_offsets: BTreeMap<u16, u64>,
+}
+
+/// RIP's register name (hv-abi's `RegisterName::RIP`).
+pub const RIP: u32 = 0x0002_0010;
+/// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
+pub const RFLAGS: u32 = 0x0002_0011;
+/// A value that the double's registers never hold.
+pub const INVALID: u128 = u128::MAX;
+
+/// What register `name` reads as in the power-up state, for the double: RIP and RFLAGS have their
+/// architectural values, and the others are zero.
+pub fn reset_value(name: u32) -> u128 {
+    match name {
+        RIP => 0xfff0,
+        RFLAGS => 2,
+        _ => 0,
+    }
+}
+
+impl Vps for Directory {
+    fn open(&mut self, p: u16) {
+        assert!(self.phases.insert(p, Phase::Setup).is_none());
+        self.tsc_offsets.insert(p, 0);
+    }
+
+    fn finalize(&mut self, p: u16) {
+        assert_eq!(self.phases.insert(p, Phase::Finalized), Some(Phase::Setup));
+    }
+
+    fn close(&mut self, p: u16) {
+        assert!(self.is_empty(p));
+        assert!(self.phases.remove(&p).is_some());
+    }
+
+    fn is_empty(&self, p: u16) -> bool {
+        !self.run_pages.keys().any(|&(q, _)| q == p)
+    }
+
+    fn exists(&self, p: u16, i: u32) -> bool {
+        self.run_pages.contains_key(&(p, i))
+    }
+
+    fn in_run_page(&self, frame: u64) -> bool {
+        self.run_pages.values().any(|pages| pages.contains(&frame))
+    }
+
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        ept: u64,
+        run_page: [u64; 2],
+    ) -> Result<(), NoMemory> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
+        let mut taken = Vec::new();
+        while taken.len() < 3 {
+            match frames.take(p) {
+                Ok(frame) => taken.push(frame),
+                Err(_) => {
+                    for frame in taken {
+                        frames.release(frame, p).unwrap();
+                    }
+                    return Err(NoMemory);
+                }
+            }
+        }
+        self.run_pages.insert((p, i), run_page);
+        self.records.insert((p, i), Record { frames: taken, ept });
+        Ok(())
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+        if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            return Err(Running { cpu });
+        }
+        assert!(self.run_pages.remove(&(p, i)).is_some());
+        self.regs.remove(&(p, i));
+        if let Some(record) = self.records.remove(&(p, i)) {
+            for frame in record.frames {
+                frames.release(frame, p).unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+        assert!(self.exists(p, i) && self.held.is_none());
+        if let Some(&cpu) = self.running.get(&(p, i)) {
+            return Err(Running { cpu });
+        }
+        self.held = Some((p, i));
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        assert!(self.held.take().is_some());
+    }
+
+    fn get(&self, p: u16, i: u32, name: u32) -> u128 {
+        assert!(self.exists(p, i) && name != TSC);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
+            Some(&value) => value,
+            None => reset_value(name),
+        }
+    }
+
+    fn tsc(&self) -> u64 {
+        self.tsc
+    }
+
+    fn set_tsc_offset(&mut self, p: u16, offset: u64) {
+        assert!(self.phases.contains_key(&p));
+        self.tsc_offsets.insert(p, offset);
+    }
+
+    fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {
+        assert!(self.exists(p, i));
+        value != INVALID
+    }
+
+    fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
+        assert!(self.exists(p, i) && name != TSC && value != INVALID);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        self.regs.entry((p, i)).or_default().insert(name, value);
+    }
+
+    fn activate(&mut self, p: u16, i: u32) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        self.halted.remove(&(p, i));
+    }
+}

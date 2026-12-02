@@ -39,7 +39,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Between calls, the table refines its state between reps too, before the first rep of an
     /// execution.
     pub proof fn lemma_begin_reps(&self, s: State)
@@ -95,6 +95,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
             final(self).root == old(self).root,
+            final(self).vps == old(self).vps,
             final(self).pending == Some(p),
             final(self).cpus.last() == old(self).cpus.last() + 1,
             final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
@@ -189,6 +190,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
             _ => return (Err(Error::Invalid(Reason::Access)), pre),
         }
+        proof {
+            super::proofs::lemma_run_pages(*self, pre@);
+        }
+        if self.vps.in_run_page(frame) {
+            proof {
+                assert(pre@.in_run_page(frame as nat));
+            }
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        proof {
+            assert(!pre@.in_run_page(frame as nat));
+        }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
         let mapped = child.space.map(&mut self.frames, i as u16, gfn, frame, rights);
@@ -276,7 +289,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         let ghost start = *self;
         proof {
             assert(pre@.partitions[p] == self.child_view(p));
-            proofs::lemma_no_run_pages(*self, pre@);
+            super::proofs::lemma_run_pages(*self, pre@);
         }
         if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
             || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
@@ -310,13 +323,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 table@ == pre@.frames,
                 forall|h: nat|
                     frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
-                        && pre@.frames[h] is Root,
+                        && pre@.frames[h] is Root && !pre@.in_run_page(h),
             decreases LARGE_PAGE - k,
         {
             let h = frame + k;
             proof {
                 assert(in_page(frame as nat, h as nat));
                 assert(pre@.frames.contains_key(h as nat));
+                super::proofs::lemma_run_pages(*self, pre@);
             }
             let owner = table.owner(h);
             match owner {
@@ -333,7 +347,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     return (Err(Error::Invalid(Reason::Access)), pre);
                 },
             }
+            if self.vps.in_run_page(h) {
+                proof {
+                    assert(pre@.in_run_page(h as nat));
+                }
+                return (Err(Error::Invalid(Reason::InUse)), pre);
+            }
+            proof {
+                assert(!pre@.in_run_page(h as nat));
+            }
             k += 1;
+        }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root && !pre@.in_run_page(h) by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
         }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();

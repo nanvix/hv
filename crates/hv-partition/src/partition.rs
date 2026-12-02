@@ -18,7 +18,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::ports::spec::pool_of;
-use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
@@ -46,6 +46,7 @@ pub mod retype;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+pub mod vp;
 
 verus! {
 
@@ -65,13 +66,19 @@ pub enum Reason {
     /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
     /// address width, or an unmapped guest frame to protect.
     Parameter,
-    /// What the call would use is in use: the guest frame is mapped, the frame is shared, or the
-    /// child to delete still maps guest frames or has VPs.
+    /// What the call would use is in use: the guest frame is mapped, the frame is shared or a
+    /// VP's run page, the child to delete still maps guest frames or has VPs, or the VP to create
+    /// exists.
     InUse,
     /// The frame isn't the root's RAM.
     Access,
     /// The pool has no free frame to withdraw.
     NoResources,
+    /// The VP index is at or above the most VPs that a child can have, or the child has no such
+    /// VP.
+    VpIndex,
+    /// The VP that the call needs idle runs.
+    VpState,
 }
 
 /// Why a call failed.
@@ -110,9 +117,10 @@ pub struct Root<E, I> {
     drain: bool,
 }
 
-/// The partition table, with hv's frames, the root's memory, and the EPT generations and the
-/// invalidation of what the CPUs cache, which the partition and memory calls change together.
-pub struct Partitions<A, S, E, I> {
+/// The partition table, with hv's frames, the root's memory, the EPT generations and the
+/// invalidation of what the CPUs cache, and the VP directory, which the partition and memory calls
+/// change together.
+pub struct Partitions<A, S, E, I, V> {
     frames: Frames,
     /// The slot of each identifier; the root's, 0, stays empty.
     children: Vec<Option<Child<A>>>,
@@ -121,15 +129,17 @@ pub struct Partitions<A, S, E, I> {
     /// The partition whose invalidation the reps of the current VMCALL execution leave for its
     /// end.
     pending: Option<u16>,
+    /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
+    vps: V,
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The table at boot, with slots for `capacity` identifiers, the root's included; the root's
     /// EPT and identity domain: identity maps over the frames that the root may access, which hid
-    /// the pool's frames, with no IOTLB caching a hidden frame; and the generations, where only
-    /// the root has one. It refines every initial state of hv-spec with hv's frames and those
-    /// generations.
-    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
+    /// the pool's frames, with no IOTLB caching a hidden frame; the generations, where only the
+    /// root has one; and the VP directory, with no child. It refines every initial state of hv-spec
+    /// with hv's frames and those generations.
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
@@ -144,6 +154,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     && iommu.hidden().contains(f),
             forall|p: nat| #[trigger] cpus.generation(p) is Some <==> p == ROOT,
             forall|p: nat| !#[trigger] cpus.pending(p),
+            vps.wf(),
+            vps.held() is None,
+            forall|p: nat| #[trigger] vps.phase(p) is None,
+            forall|p: nat| #[trigger] vps.vps(p).is_empty(),
+            forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
@@ -160,7 +175,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             children.push(None);
         }
         let root = Root { ept, iommu, drain: false };
-        let table = Partitions { frames, children, root, cpus, pending: None };
+        let table = Partitions { frames, children, root, cpus, pending: None, vps };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
@@ -272,6 +287,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             },
         };
         self.cpus.create(id as u16);
+        self.vps.open(id as u16);
         self.children[id] = Some(Child { phase: Phase::Setup, space, tsc_offset: None });
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
@@ -380,6 +396,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
@@ -425,6 +442,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { phase: Phase::Finalized, ..child });
+        self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             proofs::lemma_finalize(before, *self, pre@, p as nat);
@@ -465,16 +483,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
-        if !self.child_at(i).space.is_empty() {
+        if !self.child_at(i).space.is_empty() || !self.vps.is_empty(i as u16) {
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
         proof {
             self.child(p as nat).space.lemma_empty();
+            assert(self.vps.metadata(p as nat) =~= Set::empty());
+            assert(self.metadata(p as nat) =~= self.child(p as nat).space.tables());
             assert(pool_of(pre@.frames, p as nat) == self.metadata(p as nat));
         }
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.cpus.retire(i as u16);
+        self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
             proofs::lemma_delete(before, *self, child, pre@, p as nat);

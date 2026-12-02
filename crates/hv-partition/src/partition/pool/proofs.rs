@@ -18,9 +18,9 @@ verus! {
 /// A rep that leaves what hv-spec sees as it was, such as one that hides a frame, fails, and
 /// reveals it again, leaves the table refining the same state: the root's maps still hide every
 /// pool frame, and the IOTLBs cache no more hidden frames than they did.
-pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -30,6 +30,7 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.children == before.children,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view(),
@@ -72,8 +73,8 @@ proof fn lemma_drop_identity(frames: Map<Frame, FrameState>, perms: Perms, f: Fr
 
 /// The root's EPT and identity domain translate root frame `f` to itself, as the identity maps
 /// that the invariant says the root's address space and identity domain are.
-pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     s: State,
     f: Frame,
 )
@@ -98,10 +99,10 @@ pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 /// the pool, refines hv-spec's deposit: the root has the next generation, and the CPUs that run
 /// it flush once the pending invalidation is done. The IOTLBs may cache `f` until the pending
 /// drain.
-pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     f: Frame,
 )
@@ -110,11 +111,13 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         inv(pre),
         pre.frames.contains_key(f),
         pre.frames[f] is Root,
+        !pre.in_run_page(f),
         mid.frames.wf(),
         mid.frames@ == before.frames@.insert(f, FrameState::HvPool { user: None }),
         mid.children == before.children,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.root.drain,
         mid.root.ept.wf(),
         mid.root.ept.view() == before.root.ept.view().remove(f),
@@ -126,6 +129,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.children == mid.children,
         after.root == mid.root,
         after.pending == Some(0u16),
+        after.vps == mid.vps,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(ROOT) == Some(after.cpus.last()),
         forall|q: nat| q != ROOT ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
@@ -164,9 +168,9 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
 /// A withdraw rep that returns free pool frame `f` to the root, and reveals it in the root's EPT
 /// and identity domain, refines hv-spec's withdraw: the root's address space and identity domain
 /// translate `f` again.
-pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     f: Frame,
 )
@@ -178,6 +182,7 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.children == before.children,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view().insert(
