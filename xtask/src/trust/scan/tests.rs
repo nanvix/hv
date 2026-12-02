@@ -206,6 +206,11 @@ macro_rules! generic {
     };
 }
 
+// Or close the generic arguments that the macro opens, and give the rest.
+macro_rules! tail {
+    ($($tail:tt)*) => { pub assume_specification< $($tail)* };
+}
+
 // A field of that name specifies nothing, accessed or declared.
 macro_rules! field {
     ($x:expr) => { $x.assume_specification + $x.assume_specification[0] };
@@ -221,6 +226,7 @@ trusted!(first);
         ("assume", "hv_x::trusted!"),
         ("assume_specification", "hv_x::trusted!"),
         ("assume_specification", "hv_x::generic!"),
+        ("assume_specification", "hv_x::tail!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

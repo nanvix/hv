@@ -86,12 +86,12 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 // trusts `external_body`, with no attribute in the source.
                 "axiom" if text(i + 1) == "fn" => found("axiom", item(path, Some(text(i + 2)))),
                 // A specification, `assume_specification<...>[ path ](...)`, rather than a field:
-                // its brackets come right after it, or after its generic arguments.
+                // its brackets come right after it, or after its generic arguments. `after` is
+                // `None` when those don't close in these tokens.
                 "assume_specification" if previous(1) != "." => {
-                    let mut after = i + 1;
-                    if text(after) == "<" {
+                    let after = if text(i + 1) == "<" {
                         let mut depth = 0usize;
-                        for (k, token) in tokens.iter().enumerate().skip(after) {
+                        (tokens.iter().enumerate().skip(i + 1)).find_map(|(k, token)| {
                             match token {
                                 TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
                                 TokenTree::Punct(p) if p.as_char() == '>' && text(k - 1) != "-" => {
@@ -99,29 +99,32 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                                 }
                                 _ => {}
                             }
-                            if depth == 0 {
-                                after = k + 1;
-                                break;
-                            }
-                        }
-                    }
+                            (depth == 0).then_some(k + 1)
+                        })
+                    } else {
+                        Some(i + 1)
+                    };
                     // In a macro's body, like any annotation there, it's the macro's, and there a
-                    // metavariable or a repetition may give it its generics and its brackets.
+                    // metavariable or a repetition may give it its generics and its brackets, or
+                    // close the generics that it opens, as in `assume_specification< $($tail)*`.
                     let in_macro = path.iter().any(|scope| scope.ends_with('!'));
-                    match tokens.get(after) {
-                        Some(TokenTree::Group(group))
+                    match after.map(|after| tokens.get(after)) {
+                        Some(Some(TokenTree::Group(group)))
                             if group.delimiter() == Delimiter::Bracket && !in_macro =>
                         {
                             found("assume_specification", render(group.stream()));
                         }
-                        Some(TokenTree::Group(group))
+                        Some(Some(TokenTree::Group(group)))
                             if group.delimiter() == Delimiter::Bracket =>
                         {
                             found("assume_specification", item(path, None));
                         }
-                        Some(TokenTree::Punct(punct)) if punct.as_char() == '$' && in_macro => {
+                        Some(Some(TokenTree::Punct(punct)))
+                            if punct.as_char() == '$' && in_macro =>
+                        {
                             found("assume_specification", item(path, None));
                         }
+                        None if in_macro => found("assume_specification", item(path, None)),
                         _ => {}
                     }
                 }
