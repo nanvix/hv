@@ -158,7 +158,8 @@ fn start_aps(boot: &BootInfo) {
         Ok(trampoline) => trampoline,
         Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
     };
-    // SAFETY: the CPUs are listed, and this processor is set up.
+    // SAFETY: the CPUs are listed, this processor is set up, and the entry page tables, which the
+    // APs keep, stay in place.
     unsafe { ap::start(&trampoline) };
     let cpus = percpu::cpus();
     let mut online = 0;
