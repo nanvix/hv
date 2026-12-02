@@ -4,7 +4,7 @@
 use super::*;
 
 extern crate std;
-use hv_paging::mem::DirectMem;
+use hv_paging::mem::{DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
 use std::vec::Vec;
 
@@ -74,6 +74,13 @@ impl Pool {
         // SAFETY: the pool hands out only the buffer's frames, which the tables alone use.
         let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
         ChildEpt::new(mem, self, MAXPHYADDR, guest_pat, large_leaves)
+    }
+
+    /// Loads through the mapping of the children's tables.
+    fn loads(&self) -> DirectLoad {
+        // SAFETY: the memory adopts no frame, and the tests walk only the tables of children whose
+        // frames come from the buffer.
+        unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)).loads() }
     }
 
     /// The number of frames that tables hold.
@@ -362,4 +369,42 @@ fn maps_any_says_whether_a_large_pages_frames_are_mapped() {
     assert!(!ept.maps_any(0) && !ept.maps_any(1536) && !ept.maps_any(MAX_GFN));
     ept.unmap(&mut pool, 700).unwrap();
     assert!(!ept.maps_any(512) && ept.maps_any(1024));
+}
+
+/// An instruction fetch: an access that needs only execute.
+const FETCH: Rights = Rights {
+    read: false,
+    write: false,
+    execute: true,
+};
+
+#[test]
+fn allows_says_whether_the_ept_grants_an_access() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(true).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    assert!(!allows(&loads, root, 0x5000, R));
+    ept.map(&mut pool, 5, 0x1234, RW).unwrap();
+    assert!(allows(&loads, root, 0x5abc, R) && allows(&loads, root, 0x5000, RW));
+    assert!(!allows(&loads, root, 0x5000, FETCH) && !allows(&loads, root, 0x6000, R));
+    ept.protect(5, R);
+    assert!(allows(&loads, root, 0x5fff, R) && !allows(&loads, root, 0x5fff, RW));
+    ept.unmap(&mut pool, 5).unwrap();
+    assert!(!allows(&loads, root, 0x5000, R) && !allows(&loads, root, 1 << 48, R));
+}
+
+#[test]
+fn allows_walks_both_forms_of_a_large_page() {
+    for large_leaves in [true, false] {
+        let mut pool = Pool::new(4);
+        let mut ept = pool.child_with(true, large_leaves).unwrap();
+        let (loads, root) = (pool.loads(), ept.root());
+        ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
+        assert!(allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x3f_ffff, RW));
+        assert!(!allows(&loads, root, 0x40_0000, R));
+        ept.protect_large(512, R);
+        assert!(!allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x2b_c123, R));
+        ept.unmap_large(&mut pool, 512).unwrap();
+        assert!(!allows(&loads, root, 0x2b_c123, R));
+    }
 }

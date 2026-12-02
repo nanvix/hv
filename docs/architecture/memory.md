@@ -109,6 +109,12 @@ alike through hardware's walk, to the same host address with the same rights and
 what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what processors
 cache: the partition's generation and the shootdown do (below).
 
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
+`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
+filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
+unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.

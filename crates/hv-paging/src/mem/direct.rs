@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::TableMem;
+use super::{Load, TableMem};
 
 verus! {
 
@@ -17,6 +17,13 @@ pub struct DirectMem {
     offset: u64,
     #[allow(dead_code)]
     contents: Ghost<Map<u64, Seq<u64>>>,
+}
+
+/// Loads of entries through the mapping of a [`DirectMem`], from tables that other processors may
+/// be changing: what a walk that takes no lock reads. Trusted (docs/TRUSTED.md).
+#[derive(Clone, Copy)]
+pub struct DirectLoad {
+    offset: u64,
 }
 
 impl DirectMem {
@@ -34,6 +41,31 @@ impl DirectMem {
             mem.contents() == Map::<u64, Seq<u64>>::empty(),
     {
         DirectMem { offset, contents: Ghost::assume_new() }
+    }
+
+    /// Loads through the same mapping as the memory.
+    ///
+    /// # Safety
+    ///
+    /// Each frame that a load reaches must be RAM, mapped at its address plus the offset. A walk
+    /// of a partition's EPT reaches only its tables, or tables that it unlinked meanwhile, which
+    /// stay in the pool: hv must keep the pool from handing them out again before the walk ends.
+    /// The CPU that walks does that by withholding its shootdown refresh, so that no call that
+    /// unlinks a table can finish its wait, and release the lock, before the walk ends.
+    #[verifier::external_body]
+    pub unsafe fn loads(&self) -> DirectLoad {
+        DirectLoad { offset: self.offset }
+    }
+}
+
+impl Load for DirectLoad {
+    #[verifier::external_body]
+    fn load(&self, frame: u64, index: u64) -> (entry: u64) {
+        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *const u64;
+        // SAFETY: the frame is RAM mapped at `frame + offset` (`DirectMem::loads`), and
+        // `index < 512` keeps the entry in it. The load is a single aligned 8-byte one, so it
+        // reads the entry whole even while another processor stores it.
+        unsafe { entry.read_volatile() }
     }
 }
 

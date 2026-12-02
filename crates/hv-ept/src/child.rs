@@ -7,10 +7,10 @@
 use vstd::prelude::*;
 
 use hv_paging::ept::{Attrs, Ept};
-use hv_paging::mem::{FrameAlloc, TableMem};
-use hv_paging::table::PageTable;
+use hv_paging::format::{Entry, Format};
+use hv_paging::mem::{FrameAlloc, Load, TableMem};
+use hv_paging::table::{PageTable, index};
 
-#[cfg(verus_only)]
 use crate::root::GPA_END;
 #[cfg(verus_only)]
 use hv_paging::table::{Leaf, spec::same_page};
@@ -846,6 +846,45 @@ impl<M: TableMem> ChildEpt<M> {
         alloc.release(self.table.root());
         proof {
             assert(alloc.used() =~= old(alloc).used().difference(self.tables()));
+        }
+    }
+}
+
+/// Whether the child's EPT, whose root table is at `root`, lets it access `gpa` with every right in
+/// `access`: whether the walk of `gpa` ends in a page whose rights include them. It loads one entry
+/// per level from `mem` and takes no lock, for the child's VP to tell whether an EPT violation
+/// is spurious while other processors change the tables.
+///
+/// The answer is what the EPT said when the walk loaded its last entry. That holds because:
+/// - each entry of a child's EPT changes in one store;
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, so every
+///   table on the walk's path still holds the next link or the page then;
+/// - the caller keeps the pool from handing out an unlinked table again before the walk ends
+///   ([`hv_paging::mem::DirectMem::loads`]).
+pub fn allows<L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
+    if gpa >= GPA_END {
+        return false;
+    }
+    let mut table = root;
+    let mut level: u64 = 4;
+    loop
+        invariant
+            1 <= level <= 4,
+        decreases level,
+    {
+        match Ept::decode(mem.load(table, index(gpa, level)), level) {
+            Entry::Page { attrs, .. } => {
+                return (attrs.read || !access.read) && (attrs.write || !access.write) && (
+                attrs.execute || !access.execute);
+            },
+            Entry::Absent => return false,
+            Entry::Table { addr } => {
+                if level == 1 {
+                    return false;
+                }
+                table = addr;
+                level -= 1;
+            },
         }
     }
 }

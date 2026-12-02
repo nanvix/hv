@@ -51,6 +51,8 @@ which hv reaches its page tables, specified with `external_body`.
 | `hv_paging::mem::direct::DirectMem::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host tests |
 | `hv_paging::mem::direct::DirectMem::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host tests |
 | `hv_paging::mem::direct::DirectMem::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review |
+| `hv_paging::mem::direct::DirectMem::loads` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that every frame its loads reach is RAM mapped at its address plus the offset. In hv, the CPU that walks a partition's EPT withholds its shootdown refresh, so the pool can't hand out a table that the walk may reach before it ends | Review; host tests (`mem::tests`) |
+| `<hv_paging::mem::direct::DirectLoad as Load>::load` | `crates/hv-paging/src/mem/direct.rs` | A volatile, aligned 8-byte load of an entry at the frame's address plus the offset, which reads the entry whole while other processors store it. It assumes nothing about the value | Review; host tests |
 
 ### hvloader (the UEFI phase)
 
