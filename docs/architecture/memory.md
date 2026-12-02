@@ -172,12 +172,14 @@ sequenceDiagram
   any DMA still in flight.
 - A page is `HvPool` as soon as its rep completes, but nothing takes it before the invalidation and the drain
   finish, because every call that takes pool pages holds the lock. If an IOMMU doesn't finish the drain in time,
-  hv can't show that DMA to the pages has ended, and it stops.
-- Removing a page from the identity EPT or the root domain may split a large page. The new table comes from hv's
-  boot-time pool, never from deposits, because the root may still reach the pages it deposited until the
-  invalidation. When the boot-time pool has no table left, the rep fails with an insufficient-memory status and has
-  no effect. Unlike a full deposit pool, that doesn't clear when the root deletes a partition or withdraws pages,
-  because split tables stay, so hv must size its boot-time pool for the splits it allows (below).
+  hv can't show that DMA to the pages has ended, and it stops. The drain is a domain-selective IOTLB invalidation
+  of the root domain, with both drain hints, followed by a wait, on every unit.
+- Removing a page from the identity EPT or the root domain may split a large page that holds it (on VT-d, down to
+  4 KiB pages). The new tables come from hv's boot-time pool, never from deposits, because the root and its devices
+  may still reach the pages it deposited until the invalidation and the drain. When the boot-time pool has no table
+  left, the rep fails with an insufficient-memory status and has no effect. Unlike a full deposit pool, that
+  doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
+  its boot-time pool for the splits it allows (below).
 - hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
   stale IOTLB entry may still write it before the drain.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
@@ -190,9 +192,11 @@ sequenceDiagram
   capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
   partition.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
-  domain. This needs no memory, because the tables that the deposit's split added stay, and no invalidation,
-  because it only adds translations. hv doesn't scrub a withdrawn page that held a child's EPT tables, which only
-  mirror the root's own mappings; whether a page that held a VMCS or VP state must be cleared is still open (below).
+  domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
+  split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
+  nor the IOMMU caches non-present entries: hv refuses VT-d units in caching mode ([boot](boot.md#vt-d-first)).
+  hv doesn't scrub a withdrawn page that held a child's EPT tables, which only mirror the root's own mappings;
+  whether a page that held a VMCS or VP state must be cleared is still open (below).
 - Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
   metadata pages into the pool, not to the root, which withdraws them afterwards
   ([teardown](hypercall-interface.md#tearing-down-a-child)).

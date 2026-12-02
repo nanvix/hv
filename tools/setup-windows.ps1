@@ -174,10 +174,11 @@ function Test-Ovmf {
     $stderr = Join-Path $work 'ovmf-stderr.log'
     Copy-Item -Force -LiteralPath (Join-Path $share 'edk2-i386-vars.fd') -Destination $vars
     Remove-Item -Force -LiteralPath $serial -ErrorAction SilentlyContinue
-    # QEMU splits -drive values at commas, so commas in the paths are doubled.
+    # hv needs a guest with VMX: with +vmx,enforce, QEMU exits at once if WHPX can't expose it. QEMU
+    # splits -drive values at commas, so commas in the paths are doubled.
     $code = (Join-Path $share 'edk2-x86_64-code.fd') -replace ',', ',,'
-    $arguments = '-accel', 'whpx', '-machine', 'q35', '-m', '512', '-nic', 'none', '-display', 'none',
-        '-monitor', 'none', '-no-reboot', '-serial', "file:$serial",
+    $arguments = '-accel', 'whpx', '-machine', 'q35', '-cpu', 'host,+vmx,enforce', '-m', '512', '-nic', 'none',
+        '-display', 'none', '-monitor', 'none', '-no-reboot', '-serial', "file:$serial",
         '-drive', "if=pflash,format=raw,readonly=on,file=$code",
         '-drive', "if=pflash,format=raw,file=$($vars -replace ',', ',,')"
     $quoted = ($arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
@@ -187,19 +188,20 @@ function Test-Ovmf {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         while ($timer.Elapsed.TotalSeconds -lt 120 -and -not $qemu.HasExited) {
-            if ((Test-Path -LiteralPath $serial) -and (Get-Content -Raw -LiteralPath $serial) -match 'Shell>') {
-                return "OVMF reaches the UEFI shell under WHPX in $([int] $timer.Elapsed.TotalSeconds) s"
+            # OVMF builds without the UEFI shell stop in the boot manager when nothing is bootable.
+            if ((Test-Path -LiteralPath $serial) -and (Get-Content -Raw -LiteralPath $serial) -match 'Shell>|BdsDxe: No bootable option') {
+                return "OVMF reaches its boot manager under WHPX with -cpu host and VMX, in $([int] $timer.Elapsed.TotalSeconds) s"
             }
             Start-Sleep -Milliseconds 500
         }
-        $why = if ($qemu.HasExited) { "QEMU exited with code $($qemu.ExitCode)" } else { 'no shell prompt in 120 s' }
+        $why = if ($qemu.HasExited) { "QEMU exited with code $($qemu.ExitCode)" } else { 'no boot manager in 120 s' }
     } finally {
         if (-not $qemu.HasExited) {
             Stop-Process -Id $qemu.Id -Force
         }
         $qemu.WaitForExit()
     }
-    throw "OVMF didn't reach the UEFI shell under WHPX ($why): $((Get-Content -Raw -LiteralPath $stderr) -replace '\s+', ' ')"
+    throw "OVMF didn't reach its boot manager under WHPX with -cpu host,+vmx,enforce ($why): $((Get-Content -Raw -LiteralPath $stderr) -replace '\s+', ' ')"
 }
 
 function Test-Docker {
