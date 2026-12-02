@@ -65,10 +65,20 @@ fn caps() -> Caps {
 /// A child's VP, loaded on a CPU that runs `script`.
 fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     let mut cpu = Cpu::new(0, caps());
-    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    let mut rec = Record::new(block());
     cpu.load(&mut rec.block);
     cpu.script(script);
     (cpu, rec)
+}
+
+/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
+/// bits of CR0 and CR4.
+fn block() -> Block {
+    use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
+    let mut block = Block::for_child(0x1000, caps().forced.for_child());
+    let owned = |mask| Owned { mask, shadow: 0 };
+    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block
 }
 
 /// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
@@ -393,7 +403,7 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
     assert!(!frame.is_null());
-    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    let mut rec = Record::new(block());
     vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };
