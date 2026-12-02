@@ -8,8 +8,9 @@ use vstd::prelude::*;
 
 use super::{
     ACPI_20_TABLE_GUID, CONFIG, CONFIG_END, CONFIG_ENTRY, DESC_SIZE, FW_VENDOR, Guid,
-    HDR_HEADERSIZE, HDR_REVISION, Info, MEMMAP, MEMORY_WB, NR_TABLES, REVISION, SIGNATURE,
-    SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID, SYSTAB_SIZE, TABLES, Tables, VENDOR, VENDOR_NAME,
+    HDR_HEADERSIZE, HDR_REVISION, Info, MEMMAP, MEMORY_SP, MEMORY_WB, NR_TABLES, REVISION,
+    SIGNATURE, SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID, SYSTAB_SIZE, TABLES, Tables, VENDOR,
+    VENDOR_NAME,
 };
 use crate::bytes::spec::{le_u32, le_u64};
 use crate::linux::e820::{Kind, Region};
@@ -26,13 +27,16 @@ pub open spec fn efi_type(kind: Kind) -> u32 {
         Kind::Nvs => memory_type::ACPI_NVS.0,
         Kind::Unusable => memory_type::UNUSABLE.0,
         Kind::Pmem => memory_type::PERSISTENT.0,
+        Kind::SoftReserved => memory_type::CONVENTIONAL.0,
     }
 }
 
-/// The attributes of a descriptor of `kind`: write-back for RAM, and none for the rest.
+/// The attributes of a descriptor of `kind`: write-back for RAM, write-back and specific-purpose
+/// for soft-reserved memory, as the EFI stub expects it, and none for the rest.
 pub open spec fn attribute(kind: Kind) -> u64 {
     match kind {
         Kind::Ram => MEMORY_WB,
+        Kind::SoftReserved => MEMORY_WB | MEMORY_SP,
         _ => 0,
     }
 }

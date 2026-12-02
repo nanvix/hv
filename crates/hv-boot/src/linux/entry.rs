@@ -17,6 +17,7 @@ use vstd::prelude::*;
 use super::layout::END_4G;
 use super::place::Span;
 use crate::bytes::write_u64;
+pub use crate::linux::header::ENTRY_64;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -26,9 +27,6 @@ pub mod spec;
 mod tests;
 
 verus! {
-
-/// The 64-bit entry point's offset from the kernel's load address.
-pub const ENTRY_64: u64 = 0x200;
 
 /// `__BOOT_CS`: the selector of the kernel's code segment.
 pub const BOOT_CS: u16 = 0x10;
