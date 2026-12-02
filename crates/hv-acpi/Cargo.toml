@@ -1,3 +1,6 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 [package]
 name = "hv-acpi"
 description = "Verified parsers for the ACPI tables hv reads at boot"
