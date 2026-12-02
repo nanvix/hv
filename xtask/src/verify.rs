@@ -23,6 +23,9 @@ pub struct Args {
     /// SMT resource limit per query, roughly in seconds (Verus --rlimit; docs/PLAN.md section 6.5)
     #[arg(long, default_value_t = 60)]
     rlimit: u32,
+    /// More options for Verus, after `--`: for example `-- -V spinoff-all`
+    #[arg(last = true, value_name = "VERUS_OPTIONS")]
+    verus_options: Vec<String>,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -52,6 +55,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         if let Some(module) = &args.verify_module {
             cargo.args(["--verify-module", module]);
         }
+        cargo.args(&args.verus_options);
         cargo
     });
     process::run_all(commands.collect())
