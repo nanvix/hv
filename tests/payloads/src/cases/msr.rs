@@ -133,12 +133,14 @@ fn view(h: &mut Harness) {
         "IA32_ARCH_CAPABILITIES has bits 9, 10, 11, 16, and 23 clear",
         || catch::rdmsr(IA32_ARCH_CAPABILITIES).is_ok_and(|caps| caps & ARCH_HIDDEN == 0),
     );
-    let core = x86::cpuid(7, 0).edx & CORE_CAPABILITIES != 0;
     h.check_under_hv(
         "IA32_CORE_CAPABILITIES has bit 2 clear, or raises #GP without its CPUID bit",
-        || match catch::rdmsr(IA32_CORE_CAPABILITIES) {
-            Ok(caps) => core && caps & CORE_HIDDEN == 0,
-            Err(exception) => !core && exception.vector == GP,
+        || {
+            let core = x86::cpuid(7, 0).edx & CORE_CAPABILITIES != 0;
+            match catch::rdmsr(IA32_CORE_CAPABILITIES) {
+                Ok(caps) => core && caps & CORE_HIDDEN == 0,
+                Err(exception) => !core && exception.vector == GP,
+            }
         },
     );
     h.check_under_hv("writing IA32_CORE_CAPABILITIES raises #GP", || {
@@ -168,11 +170,11 @@ fn view(h: &mut Harness) {
         // SAFETY: under hv, which drops the write, a microcode update trigger does nothing.
         unsafe { catch::wrmsr(IA32_BIOS_UPDT_TRIG, 0) }.is_ok()
     });
-    let xsave = x86::cpuid(LEAF_XSAVE, 1);
-    let listed = u64::from(xsave.ecx) | u64::from(xsave.edx) << 32;
     h.check_under_hv(
         "IA32_XSS refuses the components that CPUID doesn't list",
         || {
+            let xsave = x86::cpuid(LEAF_XSAVE, 1);
+            let listed = u64::from(xsave.ecx) | u64::from(xsave.edx) << 32;
             if xsave.eax & XSAVES == 0 {
                 raises_gp(IA32_XSS, |xss| xss)
             } else {
