@@ -55,8 +55,8 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM, and hv's boot runs them
-in every QEMU scenario.
+callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
+boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
