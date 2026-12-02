@@ -315,9 +315,11 @@ fn the_guests_efer_decides_its_ia32e_mode() {
 }
 
 #[test]
-fn only_the_roots_blocks_run_user_waits_natively() {
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
     let (_, child) = block_of(true);
     let (_, root) = block();
     let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
     assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
 }

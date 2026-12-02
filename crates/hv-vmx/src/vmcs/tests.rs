@@ -18,6 +18,7 @@ fn unchecked() -> Unchecked {
         cr4_mask: 0,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     }
 }
 

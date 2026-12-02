@@ -42,6 +42,12 @@ pub struct Unchecked {
     /// What the guest's reads of the time-stamp counter add to it: "use TSC offsetting" is always
     /// on (§27.6.5).
     pub tsc_offset: u64,
+    /// The XSS-exiting bitmap: the supervisor state components whose XSAVES and XRSTORS exit while
+    /// IA32_XSS enables them (§27.6.20). None in the root's VMCSs, and all in children's: hv's
+    /// world switch keeps a child's IA32_XSS at 0, so these never exit, unless the switch ever
+    /// left the root's IA32_XSS in place, when they exit rather than reach the root's supervisor
+    /// state.
+    pub xss_exiting: u64,
 }
 
 /// hv's copy of a VMCS.
