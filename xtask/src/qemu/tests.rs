@@ -12,6 +12,12 @@ fn exit_codes_map_to_outcomes() {
     assert!(error(Some(0)).contains("without writing"));
     assert!(error(Some(1)).contains("QEMU failed"));
     assert!(error(None).contains("QEMU failed"));
+    // STATUS_ACCESS_VIOLATION is odd too, but it's QEMU crashing, not the guest's isa-debug-exit.
+    let crash = error(Some(0xc000_0005_u32.cast_signed()));
+    assert!(
+        crash.contains("QEMU failed (exit code 0xc0000005)"),
+        "{crash}"
+    );
 }
 
 #[test]
