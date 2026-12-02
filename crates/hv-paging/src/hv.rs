@@ -8,6 +8,10 @@
 
 use vstd::prelude::*;
 
+use crate::mem::{FrameAlloc, TableMem};
+use crate::table::PageTable;
+use crate::x64::{Attrs, X64};
+
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -243,6 +247,167 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
         k += 1;
     }
     true
+}
+
+/// Why `build` failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `check` rejects the layout.
+    InvalidLayout,
+    /// The allocator ran out of frames for the tables.
+    OutOfMemory,
+}
+
+/// The attributes of hv's entries for pages with `access` and `cache`, global if `global`.
+fn attrs(access: Access, cache: Cache, global: bool) -> (a: Attrs)
+    ensures
+        a == spec::attrs(access, cache, global),
+{
+    Attrs {
+        writable: matches!(access, Access::ReadWrite),
+        user: false,
+        no_execute: !matches!(access, Access::ReadExecute),
+        global,
+        pat: if matches!(cache, Cache::WriteBack) {
+            0
+        } else {
+            3
+        },
+    }
+}
+
+/// Builds hv's page tables for `layout` in `mem`, which holds no table, with frames from `alloc`:
+/// 4-level tables that map exactly the layout ([`spec::maps`]), with 1 GiB pages if `caps` has
+/// them and 2 MiB pages wherever the addresses of a segment or range allow. hv loads the root of
+/// the tables it returns into CR3. Their frames come from `alloc`, which held none of them before.
+pub fn build<M: TableMem, A: FrameAlloc>(layout: &Layout, caps: Caps, mem: M, alloc: &mut A) -> (r:
+    Result<PageTable<X64, M>, Error>)
+    requires
+        mem.inv(),
+        mem.contents().dom() =~= Set::<u64>::empty(),
+        old(alloc).inv(),
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(t) => {
+                &&& spec::valid(layout.segments@, layout.direct@, caps)
+                &&& t.wf()
+                &&& t.spec_levels() == 4
+                &&& t.spec_max_leaf() == if caps.page_1g {
+                    3u64
+                } else {
+                    2u64
+                }
+                &&& t.spec_max_phys() == spec::max_phys(caps)
+                &&& spec::maps(t@, layout.segments@, layout.direct@)
+                &&& t.frames() <= final(alloc).used()
+                &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
+            },
+            Err(Error::InvalidLayout) => !spec::valid(layout.segments@, layout.direct@, caps),
+            Err(Error::OutOfMemory) => spec::valid(layout.segments@, layout.direct@, caps),
+        },
+{
+    if !check(layout, caps) {
+        return Err(Error::InvalidLayout);
+    }
+    let ghost (segments, ranges) = (layout.segments@, layout.direct@);
+    let max = 1u64 << caps.maxphyaddr;
+    proof {
+        proofs::lemma_max_phys(caps);
+    }
+    let max_leaf: u64 = if caps.page_1g {
+        3
+    } else {
+        2
+    };
+    let mut t = match PageTable::new(mem, alloc, 4, max_leaf, max) {
+        Ok(t) => t,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    proof {
+        assert(alloc.used().difference(t.frames()) =~= old(alloc).used());
+    }
+    let mut i: usize = 0;
+    while i < layout.segments.len()
+        invariant
+            segments == layout.segments@,
+            ranges == layout.direct@,
+            spec::valid(segments, ranges, caps),
+            max == spec::max_phys(caps),
+            max_leaf == if caps.page_1g {
+                3u64
+            } else {
+                2u64
+            },
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            i <= segments.len(),
+            spec::mapped(t@, segments, ranges, i as int, 0),
+        decreases segments.len() - i,
+    {
+        let s = &layout.segments[i];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_segment(*s, max);
+            proofs::lemma_segment_unmapped(t@, segments, ranges, caps, i as int);
+        }
+        match t.map_range(alloc, s.virt, s.phys, s.pages, attrs(s.access, s.cache, s.global)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_segment(pre@, t@, segments, ranges, caps, i as int);
+        }
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < layout.direct.len()
+        invariant
+            segments == layout.segments@,
+            ranges == layout.direct@,
+            spec::valid(segments, ranges, caps),
+            max == spec::max_phys(caps),
+            max_leaf == if caps.page_1g {
+                3u64
+            } else {
+                2u64
+            },
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            k <= ranges.len(),
+            spec::mapped(t@, segments, ranges, segments.len() as int, k as int),
+        decreases ranges.len() - k,
+    {
+        let r = &layout.direct[k];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_range(*r, max);
+            proofs::lemma_range_unmapped(t@, segments, ranges, caps, k as int);
+        }
+        let va = DIRECT_BASE + r.phys;
+        match t.map_range(alloc, va, r.phys, r.pages, attrs(Access::ReadWrite, r.cache, false)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_range(pre@, t@, segments, ranges, caps, k as int);
+        }
+        k += 1;
+    }
+    proof {
+        proofs::lemma_maps(t@, segments, ranges, caps);
+    }
+    Ok(t)
 }
 
 } // verus!
