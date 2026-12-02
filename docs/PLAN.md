@@ -130,7 +130,7 @@ What the requirements mean here:
 | Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
 | QEMU | **11.2.0-rc0** (installer `20261201`, plus the files it lacks, copied from 11.1.0) until the first complete 11.2 installer ships, then that one. 11.1.0 works only with `-cpu host,-vmx` (§7.2, §7.4) |
 | Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8) |
-| Verus pipeline | Plain cargo builds and tests, with the ghost code erased; `cargo verus verify` is the CI gate. vstd comes from crates.io, and each crate states its rlimit budget (§6.5). Recommended by `verus-toolchain-spike` and implemented; reversible |
+| Verus pipeline | Plain cargo builds and tests, with the ghost code erased. The CI gate verifies each crate on its own (`cargo verus focus`), under that crate's rlimit budget (owner, 2026-12-02). vstd comes from crates.io (§6.5). Recommended by `verus-toolchain-spike` and implemented; reversible |
 
 ### 2.2 Decision log: alternatives considered
 
@@ -190,6 +190,12 @@ What the requirements mean here:
 | Partition deletion (2026-12-02, owner) | `DeletePartition` takes only an empty child, with no mapped guest pages and no VPs; `hvdrv` unmaps, deletes the VPs, deletes the partition, then withdraws (§4.8) | A deletion that unmaps and deletes the VPs itself | Every call does bounded work, and hv has no "deleting" state |
 | Large child pages (2026-12-02, owner) | `MapGpaPages` has a large-page flag, as the TLFS's `HV_MAP_GPA_LARGE_PAGE`: each rep entry then maps one 2 MiB-aligned, physically contiguous root range to a 2 MiB-aligned GPA (§4.5) | 4 KiB entries only | One call holds at most 509 page entries, so without the flag child RAM never got large pages. A large page is one whole mapping, so unmapping it never splits or needs memory |
 | Root x2APIC destination mode (2026-12-02) | Physical: hv appends `x2apic_phys` to the root's command line, and every root CPU's x2APIC ID must be below 255 (§4.3) | Linux's default cluster mode | Without interrupt remapping, cluster mode programs MSIs and IOAPIC entries with only 8 destination bits, so device interrupts can't reach x2APIC IDs of 8 and up. Multicast IPIs cost one intercepted ICR write per destination CPU |
+| TSC offset (2026-12-02, owner) | Writing any VP's TSC register sets the partition-wide TSC offset, as in Hyper-V: all VPs of a partition share one offset (§4.8) | The offset set only as a partition property during setup | |
+| Verification gate (2026-12-02, owner) | CI verifies each crate on its own (`cargo verus focus`), under that crate's rlimit budget (§6.5) | One `cargo verus verify` run over the workspace, with one global `--rlimit` | In one run, verified dependencies get Verus's default rlimit instead of their own budget, and shared ones are verified again for each dependent (`docs/verification.md`) |
+| Locking in v0 (2026-12-02, owner) | One lock serializes all partition and memory hypercalls (§4.5) | A mapping lock per partition (the approved plan), which comes later | |
+| Root sleep (2026-12-02, owner) | Only S5 (poweroff) is allowed, and S3 and S4 are refused. Without an S5 value in the DSDT, hv refuses every sleep request (§4.3) | | Fails closed |
+| `TranslateGva` in v0 (2026-12-02, owner) | Rejects the "set accessed/dirty bits" option with `INVALID_PARAMETER`; the verified walker only reads guest memory (§4.8) | Setting the bits, as an access would | `docs/abi.md` drops the option |
+| Azure Linux images (2026-12-02, owner) | Accepted as built: `kernel-hv` packages with a `.hv` build ID, from the exact kernel source RPM, pinned; serial autologin plus an SSH key generated at build time, with no password; a 4 GiB root disk (§4.9, §7.3) | | As `azurelinux-images` built them |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -397,7 +403,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `IA32_APIC_BASE` writes, reads of `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS`, and the x2APIC
     ICR (the LAPIC contract);
   - microcode loads (blocked; hv-managed early microcode comes later);
-  - ACPI sleep requests for S3/S4 (refused);
+  - ACPI sleep requests: only S5 (poweroff) passes, and S3 and S4 are refused; without an S5 value in the DSDT,
+    hv refuses every sleep request (fails closed);
   - VMCALL: hypercalls from the root kernel, and #UD from root user mode (CPL 3);
   - CR, XSETBV, INVD, and GETSEC.
 - **Under nested VMX** (§7.5):
@@ -460,7 +467,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   children trust the root, and OpenVMM's backends can do zero-copy I/O. No device reaches `Hv` or `HvPool`
   frames.
 - **Unmap protocol** (verified, T4):
-  1. Take the partition's mapping lock.
+  1. Take the lock that serializes every partition and memory hypercall in v0 (owner, 2026-12-02); per-partition
+     mapping locks come later.
   2. Clear the EPT entries and bump the partition's EPT generation.
   3. Kick every CPU running one of the partition's VPs and wait for acks. Those CPUs run INVEPT before they
      re-enter; idle CPUs flush lazily on their next dispatch, using generation checks.
@@ -546,7 +554,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     down with unmap, delete for each VP, delete, and then withdraw;
   - memory: deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls);
   - vCPUs: create and delete VPs; `DispatchVp`; get/set registers and state (XSAVE, APIC);
-  - `TranslateGva`, assert interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
+  - `TranslateGva` (read only: v0 rejects the "set accessed/dirty bits" option with `INVALID_PARAMETER`), assert
+    interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
   - `LogRead`, `Stats`.
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
@@ -559,7 +568,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - OpenVMM's user-mode APIC has no TSC-deadline mode, so `virt_hv` hides it in CPUID.
   - Emulation walks guest page tables in user mode, so `TranslateGva` is optional (a debugger aid and a
     differential-testing oracle for the verified walker).
-  - Reference time needs the TSC frequency and a per-partition TSC offset.
+  - Reference time needs the TSC frequency and a per-partition TSC offset. Writing any VP's TSC register sets that
+    partition-wide offset, as in Hyper-V, so all VPs of a partition share one offset (owner, 2026-12-02).
 - **The `hv-abi` crate** is plain Rust: no dependencies, no Verus macros, `no_std`, and an MSRV at or below the
   kernel's rustc (1.94.1). Verified code sees it through the dedicated `hv-abi-verus` crate, whose constants are
   checked against `hv-abi` at compile time (decided 2026-12-01).
@@ -593,10 +603,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   `virt_mshv`. It's built in the Azure Linux container (glibc 2.42) as the `openvmm-hv` RPM. We aim to upstream
   it.
 - **Images**, built by the Azure Linux Image Customizer (a privileged container on Docker Desktop):
-  - **Root disk:** Azure Linux 4 plus `kernel-hv`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv`.
-    - The kernel command line includes `nmi_watchdog=0`, the console settings, `mem_sleep_default=s2idle`, and
-      optionally `isolcpus`/`nohz_full`.
-    - Serial and SSH login, and the systemd units.
+  - **Root disk:** Azure Linux 4 plus `kernel-hv`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv`, on a 4 GiB disk.
+    - The kernel command line includes `nmi_watchdog=0`, the console settings, `mem_sleep_default=s2idle`,
+      `nohibernate`, and optionally `isolcpus`/`nohz_full`.
+    - Serial autologin, and SSH with a key generated at build time; no password. The systemd units.
     - The disk keeps its own ESP with Azure Linux's normal boot path, for recovery boots without hv.
   - **Bare-metal USB image:** an ESP holding `hvloader`, hv, `vmlinuz`, the initramfs, and `hv.toml`, plus the root
     partition.
@@ -739,21 +749,23 @@ Checked by `verus-toolchain-spike` on 2026-12-01 against Verus `0.2026.11.29.f82
 the source of truth.
 - **Opt in per crate** with `[package.metadata.verus] verify = true` in its `Cargo.toml`. The other keys are
   hyphenated in this release: `no-vstd`, `is-vstd`, `is-core`, `is-builtin`, `is-builtin-macros`.
-- **Run:** `cargo verus verify -p <crate> --check-toolchain --fwd-verus-args-to roots --target x86_64-unknown-none
-  -- --expand-errors --rlimit <budget>`. cargo-verus's options come first, then cargo's, then `--` and Verus's.
-  - `--verify-module <module>` needs `cargo verus focus` instead of `verify`, and `--verify-function <name>` also
-    needs `--verify-only-module <module>`.
-  - `--fwd-verus-args-to roots` keeps the Verus options away from vstd, which every new option set would
-    otherwise re-verify.
+- **Run:** `cargo verus focus -p <crate> --check-toolchain --target x86_64-unknown-none -- --expand-errors
+  --rlimit <budget>`, as `cargo xtask verify` does for each verified crate (the gate, decided on 2026-12-02).
+  cargo-verus's options come first, then cargo's, then `--` and Verus's.
+  - `focus` verifies the crate alone: it builds its dependencies, vstd included, without verifying them, and
+    passes the Verus options to the crate only. Each verified dependency gets its own run, under its own budget.
+  - `--verify-module <module>` narrows a run to one module, and `--verify-function <name>` also needs
+    `--verify-only-module <module>`.
 - **Set `VERUS_Z3_PATH`** to the release's Z3. Otherwise every run re-verifies vstd (minutes) and every verified
   crate.
 - **How it works:** `cargo verus verify` runs `cargo check` with `RUSTC_WRAPPER=verus`; `cargo verus build` also
   compiles, in a second rustc pass. Verified crates export `.vir` files next to their `.rlib` for verified
   dependents.
 - **Pipeline** (recommended by the spike and implemented; reversible): plain cargo builds and tests, with the
-  ghost code erased by the `verus!` macro, and `cargo verus verify` is the CI gate. vstd comes from crates.io
-  (`=0.0.0-2026-11-29-0413`) as a workspace dependency, built `no_std` for each target. Each crate states its
-  budget as `[package.metadata.hv] rlimit` (default 10), instead of one global `--rlimit=60`.
+  ghost code erased by the `verus!` macro, and the CI gate verifies each crate on its own with `cargo verus focus`
+  (owner, 2026-12-02). vstd comes from crates.io (`=0.0.0-2026-11-29-0413`) as a workspace dependency, built
+  `no_std` for each target. Each crate states its budget as `[package.metadata.hv] rlimit` (default 10), instead
+  of one global `--rlimit=60`.
 - **Ghost-only modules** (`spec.rs`, `proofs.rs`) are declared under `#[cfg(verus_keep_ghost)]`.
   `#[cfg(verus_only)]` is only for ghost-only imports in modules that also hold executable code.
 - **Edition 2024** works. Standalone `verus` runs need `--edition=2024` to match the crates (edition 2024 reserves
@@ -810,8 +822,8 @@ the source of truth.
   (decided 2026-12-01).
 - **Outputs:** the `kernel-hv` / `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, and `openvmm-hv` RPMs go into a
   local repo.
-- **`kernel-hv` packaging:** rebuild the Azure Linux 4 kernel source RPM with the config overlay. Either rename
-  the package to `kernel-hv` or keep `kernel` with a `.hv` release tag; decide in `azurelinux-images`.
+- **`kernel-hv` packaging** (accepted 2026-12-02): the Azure Linux 4 kernel source RPM, pinned exactly, rebuilt
+  with the config overlay into `kernel-hv` packages with a `.hv` build ID.
 - **Out-of-tree Rust modules** need `kernel-hv-devel` to ship the kernel's Rust build artifacts: `rust/*.rmeta`,
   `libmacros.so`, the generated bindings, and the matching `scripts/` pieces. They also need the identical rustc
   and bindgen.
@@ -1201,7 +1213,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - ~~Create the GitHub repo.~~ Done: public `nanvix/hv`.
   - Actions on hosted Linux runners:
     - build all targets; clippy, fmt, and `verusfmt` checks;
-    - `cargo verus verify` for all verified crates, with Verus cached;
+    - `cargo xtask verify`: one `cargo verus focus` per verified crate, under its budget, with Verus cached;
     - host tests and the trust-report diff gate;
     - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
       change, and nightly.
@@ -1226,8 +1238,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - The packages go into a local RPM repo.
   - **Images:** `images/azurelinux` holds Image Customizer configs that produce the root disk (raw, for a QEMU
     NVMe/virtio disk).
-    - The root disk contains `kernel-hv`, the systemd units, the kernel command line (§4.9), and serial plus SSH
-      login.
+    - The 4 GiB root disk contains `kernel-hv`, the systemd units, the kernel command line (§4.9), serial
+      autologin, and SSH with a key generated at build time, with no password.
     - xtask extracts `vmlinuz` and the dracut initramfs for the hv ESP.
     - The Azure Linux 4 child image is built the same way.
   - **Minimal child:** `images/minimal` holds a minimal direct-boot child kernel and initramfs for fast CI.
@@ -1385,7 +1397,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - virtualized MTRR reads and writes, with a rendezvous plus INVEPT;
   - the CPUID policy: VMX and the hypervisor bit hidden (MONITOR/MWAIT too under nested VMX); the discovery leaves
     present;
-  - MSR and I/O bitmaps: microcode loads blocked, S3/S4 refused, COM1 hidden (§4.7);
+  - MSR and I/O bitmaps: microcode loads blocked, sleep requests other than S5 refused, COM1 hidden (§4.3, §4.7);
   - the x2APIC switch, its lock, and the ICR intercept, and the verified INIT/SIPI state machine with parked APs
     on every platform, re-INIT included (§4.2);
   - exit handlers for CPUID, MSR, CR, XSETBV, INVD/WBINVD, GETSEC, VMX instructions (#UD), VMCALL from root user
@@ -1493,7 +1505,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - **Partition manager:** create, delete, properties, finalize.
   - **Deposit and withdraw:** only pages from the dedicated `hvdrv` allocator are accepted. They're removed from
     the root's EPT and IOMMU domain, with invalidation on all CPUs and an IOTLB drain.
-  - **GPA map, unmap, and protect,** with a per-partition mapping lock and the acked unmap protocol (§4.5).
+  - **GPA map, unmap, and protect,** under the v0 lock that serializes the partition and memory calls, with the
+    acked unmap protocol (§4.5).
   - **VPs and policy:** VP create and delete; get/set registers and state; `TranslateGva`; assert interrupt /
     inject event; the CPUID/MSR policy.
   - **Diagnostics:** `LogRead` and `Stats`.
@@ -1775,9 +1788,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    INIT and SIPI, the hv-abi details, the frame table, the hv-early and hardware-model details, and the minor
    ones), and the autonomous PR workflow: decided on 2026-12-01, all as recommended (§2.1, §2.2). From then on,
    the owner decides design questions only.
-8. Settled on 2026-12-02 (§2.2): partition deletion takes only an empty child, and `MapGpaPages` gets a
-   large-page flag (owner); children always intercept #AC and #DB, and the root uses x2APIC physical destination
-   mode.
+8. Settled on 2026-12-02 (§2.2): partition deletion takes only an empty child, `MapGpaPages` gets a large-page
+   flag, writing a VP's TSC sets the partition's offset, CI verifies each crate on its own, one lock serializes the
+   partition and memory calls in v0, the root may only enter S5, `TranslateGva` only reads, and the Azure Linux
+   images are accepted as built (owner); children always intercept #AC and #DB, and the root uses x2APIC physical
+   destination mode.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
