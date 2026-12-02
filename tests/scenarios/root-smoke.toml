@@ -5,9 +5,13 @@
 # every CPU with the root role runs its root vCPU in a VMCS of its own, with the root's identity
 # EPT and the root's CPUID, MSR, I/O, and CR policies. The bootstrap processor's vCPU checks that
 # CPUID hides the hypervisor and VMX and shows hv's discovery leaves, then starts the root APs'
-# vCPUs as Linux does, through the x2APIC ICR, which hv emulates. Each AP's vCPU counts itself in,
-# and once all have, the guest ends the run with 0x20, or with 0x21 if a check failed. It needs
-# VT-x, so it runs only on WHPX.
+# vCPUs as Linux does, through the x2APIC ICR, which hv emulates. Each AP's vCPU counts itself in
+# and halts with interrupts off, as Linux leaves a CPU that it took offline. Then the bootstrap
+# processor's vCPU brings each AP back as Linux's CPU hotplug does, with INIT, INIT de-assert,
+# SIPI, and SIPI to its x2APIC ID, at a second page: hv takes each running vCPU out, resets it,
+# and parks it until the SIPI. Each AP's vCPU checks that INIT reset its registers and counts
+# itself in again, and once all have, the guest ends the run with 0x20, or with 0x21 if a check
+# failed. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true
@@ -24,6 +28,8 @@ com1 = [
     "hv: root EPT: ",
     "hv: 4 of 4 CPUs online",
     "hv: root-smoke: the program at ",
+    "hv: root-smoke: the restart page at ",
     "hv: starting the root",
     "hv: root vCPU 1: SIPI to ",
+    "hv: root vCPU 1: INIT",
 ]
