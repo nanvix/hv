@@ -109,16 +109,19 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
      --disable-telemetry
    ```
 
-3. `images.sh finish` in the build container: checks the images and publishes them to `/out`.
+3. `images.sh finish` in the build container: checks the images, builds the minimal child, and
+   publishes them to `/out`.
 
 | Output (`<repo>\target\images`) | Contents |
 |---|---|
 | `root.raw` | The root disk: GPT with an ESP (shim and GRUB) and an ext4 root with `kernel-hv` |
 | `root-boot\` | The root's `vmlinuz`, `initramfs.img`, and kernel `config` and `release`, plus `cmdline`: the disk's own command line, with `root=PARTUUID=…`. These go on the hv ESP |
+| `child.raw` | An Azure Linux 4 child's disk, with the stock kernel, booted through UEFI |
+| `minimal\` | The minimal direct-boot child's `vmlinuz` and `initramfs.img` (`images/minimal/`) |
 | `ssh\` | The SSH key pair that the images authorize for root |
 
 The root's serial console is COM2 (`ttyS1`, with root logged in automatically), because COM1
-belongs to hv.
+belongs to hv. The children's console is their COM1.
 
 ### `openvmm`
 
