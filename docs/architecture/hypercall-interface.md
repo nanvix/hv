@@ -124,6 +124,9 @@ sequenceDiagram
   re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
   returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
   EPT and one IOTLB drain for deposits.
+- In v0, one lock serializes every partition and memory call. It covers the partition table, hv's pool, and the
+  root's EPT and VT-d domain, and a call holds it for a whole VMCALL execution, its shootdown and drain included.
+  Per-partition locks come later.
 - Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: neither splits
   a 2 MiB large page, which is one whole mapping ([memory](memory.md#child-ram-pinning-and-mapping)), and unmapping
   only frees tables. Unmapping also skips pages that aren't mapped, so the root can always undo what it mapped.

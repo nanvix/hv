@@ -146,9 +146,10 @@ EPT and can't be used outside P, and EPT and VPID tags are reused only after eve
 Process teardown follows the same path.
 
 - The reps of one VMCALL execution share one invalidation, which hv carries out before the execution returns and
-  before it releases the lock. A frame is the root's again as soon as its rep completes, but no call can map or
-  deposit it, or take a table that a rep freed, until the invalidation is done, because every such call holds the
-  lock.
+  before it releases the lock. In v0 that lock is the one that serializes every partition and memory call
+  ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)); per-partition locks come later. A
+  frame is the root's again as soon as its rep completes, but no call can map or deposit it, or take a table that a
+  rep freed, until the invalidation is done, because every such call holds the lock.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
