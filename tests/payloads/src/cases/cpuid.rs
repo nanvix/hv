@@ -11,27 +11,26 @@ use crate::x86;
 
 /// The features that hv hides: their CPUID leaves and subleaves, their bits in EAX, EBX, ECX, or
 /// EDX, and their checks.
+#[rustfmt::skip]
 const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
     (1, 0, Reg::Ecx, 1 << 31, "the hypervisor bit is hidden"),
     (1, 0, Reg::Ecx, 1 << 5, "VMX is hidden"),
     (1, 0, Reg::Ecx, 1 << 6, "SMX is hidden"),
     (1, 0, Reg::Ecx, 1 << 2, "DTES64 is hidden"),
+    (1, 0, Reg::Ecx, 1 << 4, "DS_CPL is hidden"),
     (1, 0, Reg::Ecx, 1 << 11, "SDBG is hidden"),
     (1, 0, Reg::Ecx, 1 << 18, "DCA is hidden"),
     (1, 0, Reg::Edx, 1 << 21, "DS is hidden"),
-    (
-        6,
-        0,
-        Reg::Edx,
-        u32::MAX,
-        "leaf 6's EDX, for HFI and Thread Director, is 0",
-    ),
+    (6, 0, Reg::Eax, 1 << 13 | 1 << 18 | 1 << 19 | 1 << 23, "HDC, fast HWP, HFI, and ITD are hidden"),
+    (6, 0, Reg::Ecx, 0xff << 8, "leaf 6's ECX[15:8], for Thread Director, is 0"),
+    (6, 0, Reg::Edx, u32::MAX, "leaf 6's EDX, for HFI and Thread Director, is 0"),
     (7, 0, Reg::Ebx, 1 << 2, "SGX is hidden"),
     (7, 0, Reg::Ebx, 1 << 12 | 1 << 15, "RDT is hidden"),
     (7, 0, Reg::Ebx, 1 << 14, "MPX is hidden"),
     (7, 0, Reg::Ebx, 1 << 25, "Intel PT is hidden"),
     (7, 0, Reg::Ecx, 1 << 24, "bus-lock detection is hidden"),
     (7, 0, Reg::Ecx, 1 << 29, "ENQCMD is hidden"),
+    (7, 0, Reg::Ecx, 1 << 30, "SGX launch control is hidden"),
     (7, 0, Reg::Edx, 1 << 5, "UINTR is hidden"),
     (7, 0, Reg::Edx, 1 << 13, "TSX force-abort is hidden"),
     (7, 0, Reg::Edx, 1 << 18, "PCONFIG is hidden"),
@@ -42,19 +41,15 @@ const HIDDEN: &[(u32, u32, Reg, u32, &str)] = &[
     (7, 1, Reg::Ebx, 1 << 0, "PPIN is hidden"),
     (7, 1, Reg::Ecx, 1 << 5, "MSR_IMM is hidden"),
     (7, 1, Reg::Edx, 1 << 21, "APX is hidden"),
-    (
-        0x19,
-        0,
-        Reg::Ebx,
-        1 << 4,
-        "Key Locker's IWKey backup is hidden",
-    ),
+    (0x19, 0, Reg::Ebx, 1 << 4, "Key Locker's IWKey backup is hidden"),
 ];
 /// The leaves of hidden features, which read zeros under hv.
 const EMPTY: &[(u32, &str)] = &[
     (0x9, "leaf 0x9, DCA's, reads zeros"),
     (0xf, "leaf 0xf, RDT monitoring's, reads zeros"),
     (0x10, "leaf 0x10, RDT allocation's, reads zeros"),
+    (0x12, "leaf 0x12, SGX's, reads zeros"),
+    (0x14, "leaf 0x14, Intel PT's, reads zeros"),
     (0x1b, "leaf 0x1b, PCONFIG's, reads zeros"),
     (0x1c, "leaf 0x1c, arch LBR's, reads zeros"),
     (0x20, "leaf 0x20, HRESET's, reads zeros"),
