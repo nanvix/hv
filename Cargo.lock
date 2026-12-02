@@ -203,6 +203,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-shootdown"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
 name = "hv-smp"
 version = "0.1.0"
 dependencies = [
