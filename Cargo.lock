@@ -164,6 +164,14 @@ name = "hv-abi"
 version = "0.1.0"
 
 [[package]]
+name = "hv-console"
+version = "0.1.0"
+dependencies = [
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
