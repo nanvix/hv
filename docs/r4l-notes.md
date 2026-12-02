@@ -87,6 +87,10 @@ chunks whose frames are contiguous and aligned (out of 2):
   folio orders, and use a large-page entry for each 2 MiB chunk that passes, 4 KiB entries otherwise.
   `openvmm-virt-hv` must align guest RAM to 2 MiB and back it with THP-eligible or hugetlb memory;
   which kind OpenVMM allocates on Linux is still to be checked there.
+- Guest RAM can't be a shared mapping of a regular file: `FOLL_LONGTERM` with `FOLL_WRITE` refuses
+  it (`EFAULT`, checked on ext4), as the kernel refuses every shared file mapping that needs dirty
+  tracking. Anonymous memory, memfd, and hugetlbfs pin; a private file mapping pins too, as
+  anonymous copies.
 
 ## Other findings
 
