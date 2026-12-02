@@ -452,7 +452,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - CPUID (a per-VP policy table pushed by the VMM, because some leaves carry the VP's APIC ID);
   - XSETBV, CR accesses, and policy-bound MSRs;
   - external interrupts, the preemption timer, and interrupt/NMI windows. Nested VMX has no preemption timer, so
-    hv needs another way to bound guest time there (§7.5);
+    the root's own LAPIC timer bounds guest time there: any physical interrupt ends a dispatch (§4.4, §7.5);
   - VMX instructions (inject #UD);
   - triple faults (reported to the VMM).
 - **Forwarded to the VMM in the per-VP run page:**
@@ -463,7 +463,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - VMCALL (Hyper-V hypercalls, handled by OpenVMM's `hv1` emulator);
   - HLT, which hv completes before it exits.
 - **Child interrupts, stage A:** OpenVMM's user-mode LAPIC (`virt_support_apic`) plus its IOAPIC, PIC, PIT, and RTC
-  emulation. hv injects events at dispatch time and supports interrupt-window exits.
+  emulation. hv injects events at dispatch time. The VMM gets an interrupt- or NMI-window exit only when it asks
+  for one; hv opens the windows its own injections need.
   - **Run cancellation:** an `immediate_exit` flag in the run page, plus a signal or IPI to the VP thread. The
     physical interrupt forces a child exit, and `hvdrv` returns `-EINTR`.
   - Device threads assert interrupts into the user-mode APIC and then kick the target VP.
@@ -500,7 +501,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `RDX` and `R8` hold the input and output page GPAs, or carry fast-call register data.
   - `RAX` returns the status plus the number of reps completed.
   - Rep calls are time-bounded: when the time is up, hv returns to the root without advancing RIP, with the start
-    index updated, so the same VMCALL resumes the call. When the call completes, hv advances RIP past the VMCALL.
+    index updated, so the same VMCALL resumes the call; hv copies and checks the input again each time. When the
+    call completes, hv advances RIP past the VMCALL. The bound is a TSC deadline about 50 µs after the exit, which
+    hv checks after each completed rep; it stops there only while reps remain and once it has completed at least
+    one rep, so every re-execution makes progress (`docs/architecture/hypercall-interface.md`).
   - Only `hvdrv`, in the root kernel, calls hv: a VMCALL from root user mode (CPL 3) gets #UD.
 - **Layouts:** the exit messages in the run page and the register names use the TLFS layouts, so `virt_hv` reuses
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
@@ -866,7 +870,7 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 8 -m 16G `
     remapping, with a blocked DMA that faults; guest reset, with the caveats below; VMCS migration between CPUs;
     4 vCPUs running L2 at once.
   - **Mandatory fallbacks under nesting:**
-    - no VMX preemption timer: hv needs another way to bound guest time;
+    - no VMX preemption timer: the root's own LAPIC timer bounds guest time instead (§4.6);
     - no wait-for-SIPI activity state, and an INIT IPI to a CPU that runs L2 is dropped: hv parks APs and
       intercepts the root's ICR writes, re-INIT included (§4.2);
     - HLT, MWAIT, and MONITOR exiting are forced on: hv resumes the root in the HLT activity state and hides
@@ -1764,6 +1768,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
   - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
+- **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
+  mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
+  line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
   write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
   so that every access is write-back; the run page is two root pages that `CreateVp` registers; and an exhausted
@@ -1771,7 +1778,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner, 2026-12-01). The
   root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
   such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
-  (`docs/architecture/boot.md`).
+  (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
+  (`docs/architecture/hypercall-interface.md`, and §4.8).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
