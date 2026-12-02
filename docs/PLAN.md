@@ -129,7 +129,7 @@ What the requirements mean here:
 | Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, presents it as locked so the root stays in x2APIC mode, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping. The root uses physical destination mode (`x2apic_phys`), because it has no interrupt remapping |
 | Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
 | QEMU | **11.2.0-rc0** (installer `20261201`, plus the files it lacks, copied from 11.1.0) until the first complete 11.2 installer ships, then that one. 11.1.0 works only with `-cpu host,-vmx` (§7.2, §7.4) |
-| Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8) |
+| Hypercall ABI | **TLFS-style** calling convention, and TLFS layouts for the exit messages and register names, so `virt_hv` reuses `virt_mshv`'s decoding. Call codes and semantics stay hv's own (§4.8). Tagged `abi-v0` on 2026-12-02: later changes are additive, or go into a later version |
 | Verus pipeline | Plain cargo builds and tests, with the ghost code erased. The CI gate verifies each crate on its own (`cargo verus focus`), under that crate's rlimit budget (owner, 2026-12-02). vstd comes from crates.io (§6.5). Recommended by `verus-toolchain-spike` and implemented; reversible |
 
 ### 2.2 Decision log: alternatives considered
@@ -196,6 +196,10 @@ What the requirements mean here:
 | Root sleep (2026-12-02, owner) | Only S5 (poweroff) is allowed, and S3 and S4 are refused. Without an S5 value in the DSDT, hv refuses every sleep request (§4.3) | | Fails closed |
 | `TranslateGva` in v0 (2026-12-02, owner) | Rejects the "set accessed/dirty bits" option with `INVALID_PARAMETER`; the verified walker only reads guest memory (§4.8) | Setting the bits, as an access would | `docs/abi.md` drops the option |
 | Azure Linux images (2026-12-02, owner) | Accepted as built: `kernel-hv` packages with a `.hv` build ID, from the exact kernel source RPM, pinned; serial autologin plus an SSH key generated at build time, with no password; a 4 GiB root disk (§4.9, §7.3) | | As `azurelinux-images` built them |
+| Exception-delivery loops (2026-12-02, owner) | After hv reflects an exception whose exit interrupted another event delivery (IDT-vectoring information valid), it returns the CPU to the root instead of re-entering the child. As defense in depth, it also returns to the root after 64 consecutive exits that it handled itself (§4.4) | Re-entering the child after every exit that hv handles | The forced #AC and #DB intercepts turn the CVE-2015-5307 and CVE-2015-8104 loops into exits, but without these rules hv would re-enter the child forever. With them, a child can never pin a physical CPU in hv, and the normal path costs nothing |
+| ABI v0 (2026-12-02, owner) | Tagged `abi-v0`, with the remaining ABI choices accepted as implemented. Later changes are additive (calls, fields, and message types that feature bits announce) or go into a later version, and `docs/abi.md` says which (§4.8) | | |
+| Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
+| Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -421,6 +425,12 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 - The child exits back to the root on any VMM-bound intercept or on **any physical interrupt**. External-interrupt
   exiting is on and acknowledge-on-exit is off, so the interrupt stays pending and the root takes it natively when
   it re-enables interrupts. This matches KVM's semantics, and signals, IPIs, and rescheduling just work.
+- **Bounded time in hv** (owner, 2026-12-02): a dispatch also returns to the root after hv reflects an exception
+  whose exit interrupted another event delivery (IDT-vectoring information valid), and after 64 consecutive exits
+  that hv handled itself. Returning to the root doesn't change the child's state, except that a reflected event
+  stays pending for its next entry, and the run loop below takes interrupts, signals, and rescheduling before it
+  dispatches again. So a child can never pin a physical CPU in hv, even in an exception-delivery loop
+  (CVE-2015-5307, CVE-2015-8104), and the normal path costs nothing.
 - **Run-loop protocol in `hvdrv`:**
   1. Disable preemption, then interrupts.
   2. Check pending signals, `need_resched`, and the `immediate_exit` / kick flags.
@@ -454,7 +464,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 ### 4.5 Memory model
 - **Frame ownership table** covering all RAM. States: `Hv`, `Root`, `Shared(Root, P)`, `HvPool` (deposited by
   the root), and `Reserved`/MMIO. This table is the core verified invariant. It takes 2 bytes per frame up to
-  max(4 GiB, the end of the memory map), and every frame above that is `Reserved`.
+  max(4 GiB, the end of the memory map's last RAM or hv region); every frame above that is `Reserved`, and MMIO
+  that hv keeps above it makes hv refuse to start (2026-12-02, #546).
 - **Child RAM** is memory OpenVMM allocates in the root. `hvdrv` pins it (`pin_user_pages`, `FOLL_LONGTERM`), and
   `MapGpaPages` places it in the child's EPT. hv checks that every frame is root-owned RAM. With the large-page flag
   (as the TLFS's `HV_MAP_GPA_LARGE_PAGE`), each rep entry maps one 2 MiB-aligned, physically contiguous root range
@@ -478,7 +489,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
   Process teardown follows the same path.
 - **hv metadata** (EPT tables, VMCS, VP state) comes from a boot-time pool plus **pages the root deposits**.
-  Children's metadata comes only from deposits, and free frames sit on a fixed-capacity stack.
+  Children's metadata comes only from deposits, and free frames sit on a fixed-capacity stack. Its capacity is 1/64
+  of the root's RAM frames by default (with 64 GiB of RAM, up to 1 GiB of pool pages), and an `hv.toml` key
+  overrides it (2026-12-02).
   - Deposits are accepted only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped and stay
     allocated until they are withdrawn.
   - On deposit, hv removes the pages from the root's EPT, invalidates the root context on all CPUs (lazy
@@ -494,7 +507,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     (inject #UD);
   - #AC and #DB, which hv always intercepts for children, whatever the VMM configures, and reflects back: without
     the intercept, a guest can hang the CPU in an exception-delivery loop with no exit (CVE-2015-5307,
-    CVE-2015-8104);
+    CVE-2015-8104). With it, every delivery exits to hv, and hv returns the CPU to the root after the reflection
+    (§4.4);
   - triple faults (reported to the VMM).
 - **Forwarded to the VMM in the per-VP run page:**
   - port I/O;
@@ -534,8 +548,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
 ### 4.8 Hypercall ABI v0 (hv's own, TLFS-style)
 - **Discovery:** CPUID `0x4000_0000..` returns the vendor signature, version, features, and privileges. Only the
-  root sees these leaves: for a child, leaves `0x4000_0000`–`0x4000_00FF` belong to its VMM, which puts the HV#1
-  leaves there.
+  root sees these leaves: for a child, the hypervisor leaves `0x4000_0000`–`0x4FFF_FFFF` belong to its VMM, which
+  puts the HV#1 leaves there.
+- **Versioning:** ABI v0 is tagged `abi-v0` (owner, 2026-12-02). Later changes are additive (calls, fields, and
+  message types that feature bits announce) or go into a later version, and `docs/abi.md` says which.
 - **Calling convention** (TLFS style, decided 2026-12-01): VMCALL.
   - `RCX` is the control word: the call code in bits 0–15, the fast flag in bit 16, the rep count in bits 32–43,
     and the rep start index in bits 48–59.
@@ -1487,7 +1503,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Done when:**
   - `hv-abi` compiles under rustc 1.94.1 (the in-kernel `#[path]` build) and under 1.100.0.
   - The spec verifies.
-  - The user has reviewed `docs/abi.md`, and the ABI is tagged v0.
+  - The user has reviewed `docs/abi.md`, and the ABI is tagged v0. *Met on 2026-12-02: the tag `abi-v0`.*
 
 #### `guest-pt-walker` — Verifying the guest page-table walker
 - **Depends on:** `spec-model`, `ept-manager`
@@ -1527,11 +1543,15 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - VMCLEAR on return, with acked release by the old CPU and launch-state tracking; the INVVPID policy.
   - State-switch obligations generated from the CPUID/MSR allowlist; PT, LBR, and the PMU stay masked.
   - Event injection and interrupt/NMI windows.
+  - Bounded time in hv (owner, 2026-12-02; §4.4): return to the root after reflecting an exception whose exit
+    interrupted another event delivery (IDT-vectoring information valid), and after 64 consecutive exits that hv
+    handled itself.
   - Speculation mitigations: IBPB, VERW, RSB fill, BHI.
   - Verified state isolation (T6).
 - **Done when:**
   - `DispatchVp` runs a child test payload from the root.
   - Physical interrupts that arrive while the child runs reach the root.
+  - A child test payload in an exception-delivery loop (#AC or #DB) doesn't keep its CPU from the root.
   - A VP migrates correctly between CPUs.
   - T6 verifies, and the mitigations are applied on every partition change.
 
@@ -1792,9 +1812,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    the owner decides design questions only.
 8. Settled on 2026-12-02 (§2.2): partition deletion takes only an empty child, `MapGpaPages` gets a large-page
    flag, writing a VP's TSC sets the partition's offset, CI verifies each crate on its own, one lock serializes the
-   partition and memory calls in v0, the root may only enter S5, `TranslateGva` only reads, and the Azure Linux
-   images are accepted as built (owner); children always intercept #AC and #DB, and the root uses x2APIC physical
-   destination mode.
+   partition and memory calls in v0, the root may only enter S5, `TranslateGva` only reads, the Azure Linux
+   images are accepted as built, a child can't pin a CPU in hv with an exception-delivery loop, and ABI v0 is
+   tagged (owner); children always intercept #AC and #DB, and the root uses x2APIC physical destination mode.
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
