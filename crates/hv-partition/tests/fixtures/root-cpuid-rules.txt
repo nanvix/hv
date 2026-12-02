@@ -15,8 +15,9 @@ mrixw 0,0,0,0,0,0 400000 0x7        0 00000000 00000000 00000000 00000000  00000
 mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  fffdffff ffffffff ffffffff ffffffff
 mrixw 0,0,0,0,0,0 0      0x7        2 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
 # Instructions that the backend doesn't enable: INVPCID, WAITPKG, XSAVES with its IA32_XSS states,
-# and RDTSCP. Processor Trace's IA32_XSS state is always hidden.
-m     0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffbfb bfffffdf fffbffff
+# and RDTSCP with RDPID. Processor Trace's IA32_XSS state is always hidden.
+m     0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffbfb bfbfffdf fffbffff
+mixw  0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdfffffb bfbfffff fffbffff
 m     0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  fffffff7 ffffffff 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff fffffeff ffffffff
 m     0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff f7ffffff
