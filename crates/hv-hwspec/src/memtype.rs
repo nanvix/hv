@@ -29,7 +29,8 @@ pub enum MemType {
     Wp,
     /// Write-back.
     Wb,
-    /// Uncached: UC, except that an MTRR type of WC or WP overrides it. Only the PAT encodes it.
+    /// Uncached: UC, except that an MTRR type of WC or WP makes it WC (Table 14-7). Only the PAT
+    /// encodes it.
     UcMinus,
 }
 
@@ -122,8 +123,11 @@ pub open spec fn fixed_range_type(m: Mtrrs, pa: u64) -> u64
 
 /// Whether variable range `range`, a pair (IA32_MTRR_PHYSBASEn, IA32_MTRR_PHYSMASKn), maps `pa`:
 /// its valid flag (bit 11 of the mask) is set, and `pa` AND PhysMask equals PhysBase AND PhysMask
-/// (§14.11.2.3).
-pub open spec fn variable_range_maps(m: Mtrrs, range: (u64, u64), pa: u64) -> bool {
+/// (§14.11.2.3). PhysBase and PhysMask are bits MAXPHYADDR-1:12, so MAXPHYADDR is above 12.
+pub open spec fn variable_range_maps(m: Mtrrs, range: (u64, u64), pa: u64) -> bool
+    recommends
+        13 <= m.maxphyaddr <= 52,
+{
     let field = mask((m.maxphyaddr - 1) as u64, 12);
     bit(range.1, 11) && pa & range.1 & field == range.0 & range.1 & field
 }
@@ -175,10 +179,11 @@ pub open spec fn ept_structure_memory_type(cd: bool, eptp: u64) -> Option<MemTyp
     }
 }
 
-/// The effective memory type of an access through EPT translation `t`, given the access's PAT
-/// memory type: WB while the guest's CR0.PG = 0, otherwise the type that the guest's IA32_PAT
-/// selects (§31.3.7.2). It's UC with CR0.CD = 1, the EPT memory type if the leaf sets IPAT, and
-/// otherwise the EPT memory type combined with the PAT memory type. The MTRRs have no effect.
+/// The effective memory type of an access through EPT translation `t`, where `pat` is the
+/// access's PAT memory type: WB while the guest's CR0.PG = 0, and otherwise the type that the
+/// guest's IA32_PAT selects (§31.3.7.2). It's UC with CR0.CD = 1, the EPT memory type if the
+/// leaf sets IPAT, and otherwise the EPT memory type combined with the PAT memory type. The MTRRs
+/// have no effect.
 pub open spec fn ept_memory_type(cd: bool, t: EptTranslation, pat: MemType) -> MemType
     recommends
         mtrr_type(t.memory_type) is Some,
