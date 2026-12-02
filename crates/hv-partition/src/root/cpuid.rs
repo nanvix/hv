@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! The root's CPUID view (docs/architecture/root-partition.md): the CPU's own results, minus VMX,
-//! SMX, the hypervisor bit, and the features that hv can't support for the root. In the
-//! hypervisor range, hv's discovery leaves (hv-abi) answer instead. `spec::view` gives the
-//! reasons; bit names follow the SDM, Vol. 2A, CPUID.
+//! SMX, the hypervisor bit, the features that hv can't support for the root, and those whose MSRs
+//! the root's MSR policy denies. In the hypervisor range, hv's discovery leaves (hv-abi) answer
+//! instead. `spec::view` gives the reasons; bit names follow the SDM, Vol. 2A, CPUID.
 
 use vstd::prelude::*;
 
@@ -15,7 +15,8 @@ pub mod spec;
 
 verus! {
 
-/// CPUID.01H:ECX bits: DTES64, MONITOR, DS-CPL, VMX, SMX, OSXSAVE, and the hypervisor bit.
+/// CPUID.01H:ECX bits: DTES64, MONITOR, DS-CPL, VMX, SMX, silicon debug (SDBG), direct cache
+/// access (DCA), OSXSAVE, and the hypervisor bit.
 pub const DTES64: u32 = 1 << 2;
 
 pub const MONITOR: u32 = 1 << 3;
@@ -26,6 +27,10 @@ pub const VMX: u32 = 1 << 5;
 
 pub const SMX: u32 = 1 << 6;
 
+pub const SDBG: u32 = 1 << 11;
+
+pub const DCA: u32 = 1 << 18;
+
 pub const OSXSAVE: u32 = 1 << 27;
 
 pub const HYPERVISOR: u32 = 1 << 31;
@@ -33,35 +38,94 @@ pub const HYPERVISOR: u32 = 1 << 31;
 /// CPUID.01H:EDX[21]: the debug store.
 pub const DS: u32 = 1 << 21;
 
-/// CPUID.(EAX=07H,ECX=0):EBX bits: SGX, INVPCID, and Intel Processor Trace.
+/// CPUID.06H:EAX bits: hardware duty cycling (HDC), fast IA32_HWP_REQUEST access, the hardware
+/// feedback interface (HFI), and Intel Thread Director.
+pub const HDC: u32 = 1 << 13;
+
+pub const FAST_HWP_REQUEST: u32 = 1 << 18;
+
+pub const HFI: u32 = 1 << 19;
+
+pub const THREAD_DIRECTOR: u32 = 1 << 23;
+
+/// CPUID.06H:ECX[15:8]: the number of Thread Director classes.
+pub const THREAD_DIRECTOR_CLASSES: u32 = 0xff << 8;
+
+/// CPUID.(EAX=07H,ECX=0):EBX bits: SGX, INVPCID, RDT monitoring, MPX, RDT allocation, and Intel
+/// Processor Trace.
 pub const SGX: u32 = 1 << 2;
 
 pub const INVPCID: u32 = 1 << 10;
 
+pub const RDT_M: u32 = 1 << 12;
+
+pub const MPX: u32 = 1 << 14;
+
+pub const RDT_A: u32 = 1 << 15;
+
 pub const PT: u32 = 1 << 25;
 
-/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, and SGX
-/// launch control.
+/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, bus-lock
+/// detection, ENQCMD, and SGX launch control.
 pub const OSPKE: u32 = 1 << 4;
 
 pub const WAITPKG: u32 = 1 << 5;
 
 pub const RDPID: u32 = 1 << 22;
 
+pub const BUS_LOCK_DETECT: u32 = 1 << 24;
+
+pub const ENQCMD: u32 = 1 << 29;
+
 pub const SGX_LC: u32 = 1 << 30;
 
-/// CPUID.(EAX=07H,ECX=0):EDX bits: PCONFIG and IA32_ARCH_CAPABILITIES.
+/// CPUID.(EAX=07H,ECX=0):EDX bits: user interrupts, TSX force-abort, PCONFIG, architectural LBRs,
+/// and IA32_ARCH_CAPABILITIES.
+pub const UINTR: u32 = 1 << 5;
+
+pub const TSX_FORCE_ABORT: u32 = 1 << 13;
+
 pub const PCONFIG: u32 = 1 << 18;
+
+pub const ARCH_LBR: u32 = 1 << 19;
 
 pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
-/// CPUID.(EAX=07H,ECX=1):EAX[17]: FRED.
+/// CPUID.(EAX=07H,ECX=1): EAX[17] FRED, EAX[22] HRESET, and EAX[27] MSRLIST (RDMSRLIST and
+/// WRMSRLIST); EBX[0] the protected processor inventory number (PPIN); and ECX[5] MSR_IMM, the
+/// immediate forms of RDMSR and WRMSRNS.
 pub const FRED: u32 = 1 << 17;
 
-/// CPUID.(EAX=0DH,ECX=1): EAX[3], XSAVES and XRSTORS; ECX[8], IA32_XSS's Processor Trace state.
+pub const HRESET: u32 = 1 << 22;
+
+pub const MSRLIST: u32 = 1 << 27;
+
+pub const PPIN: u32 = 1 << 0;
+
+pub const MSR_IMM: u32 = 1 << 5;
+
+/// CPUID.(EAX=0DH,ECX=1):EAX[3]: XSAVES and XRSTORS.
 pub const XSAVES: u32 = 1 << 3;
 
+/// XSAVE state components, as bits of XCR0 (CPUID.(EAX=0DH,ECX=0):EAX) and of IA32_XSS
+/// (CPUID.(EAX=0DH,ECX=1):ECX): MPX's BNDREGS and BNDCSR; and Processor Trace, PASID, HDC, user
+/// interrupts, and architectural LBRs.
+pub const XCR0_BNDREGS: u32 = 1 << 3;
+
+pub const XCR0_BNDCSR: u32 = 1 << 4;
+
 pub const XSS_PT: u32 = 1 << 8;
+
+pub const XSS_PASID: u32 = 1 << 10;
+
+pub const XSS_HDC: u32 = 1 << 13;
+
+pub const XSS_UINTR: u32 = 1 << 14;
+
+pub const XSS_LBR: u32 = 1 << 15;
+
+/// CPUID.19H:EBX[4]: Key Locker's IWKey backup.
+pub const IWKEY_BACKUP: u32 = 1 << 4;
 
 /// CPUID.80000001H:EDX[27]: RDTSCP.
 pub const RDTSCP: u32 = 1 << 27;
@@ -71,10 +135,25 @@ pub const CR4_OSXSAVE: u64 = 1 << 18;
 
 pub const CR4_PKE: u64 = 1 << 22;
 
-/// The bits of CPUID.01H:ECX and CPUID.(EAX=07H,ECX=0):EBX that the root never sees.
-pub const LEAF1_ECX_HIDDEN: u32 = DTES64 | DS_CPL | VMX | SMX | HYPERVISOR;
+/// The bits that the root never sees, by leaf and register.
+pub const LEAF1_ECX_HIDDEN: u32 = DTES64 | DS_CPL | VMX | SMX | SDBG | DCA | HYPERVISOR;
 
-pub const LEAF7_EBX_HIDDEN: u32 = SGX | PT;
+pub const LEAF6_EAX_HIDDEN: u32 = HDC | FAST_HWP_REQUEST | HFI | THREAD_DIRECTOR;
+
+pub const LEAF7_EBX_HIDDEN: u32 = SGX | RDT_M | MPX | RDT_A | PT;
+
+pub const LEAF7_ECX_HIDDEN: u32 = BUS_LOCK_DETECT | ENQCMD | SGX_LC;
+
+pub const LEAF7_EDX_HIDDEN: u32 = UINTR | TSX_FORCE_ABORT | PCONFIG | ARCH_LBR;
+
+pub const LEAF7_1_EAX_HIDDEN: u32 = FRED | HRESET | MSRLIST;
+
+pub const XCR0_HIDDEN: u32 = XCR0_BNDREGS | XCR0_BNDCSR;
+
+pub const XSS_HIDDEN: u32 = XSS_PT | XSS_PASID | XSS_HDC | XSS_UINTR | XSS_LBR;
+
+/// The XSAVE state components that the root never sees, whose subleaves of leaf 0DH are zeros.
+pub const HIDDEN_STATES: u32 = XCR0_HIDDEN | XSS_HIDDEN;
 
 /// CPUID's results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,8 +202,7 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
 {
     let c = config;
     let supervisor_state = leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0;
-    if hypervisor_leaf(leaf) || (leaf == 5 && c.hide_monitor) || (leaf == 0xd && subleaf == 8)
-        || leaf == 0x12 || leaf == 0x14 || (supervisor_state && !c.xsaves) {
+    if zeroed(leaf, subleaf, &c) || (supervisor_state && !c.xsaves) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
         let hidden = if c.hide_monitor {
@@ -134,6 +212,9 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         };
         let ecx = set_bits(native.ecx & !hidden, OSXSAVE, cr4 & CR4_OSXSAVE != 0);
         Regs { ecx, edx: native.edx & !DS, ..native }
+    } else if leaf == 6 {
+        let eax = native.eax & !LEAF6_EAX_HIDDEN;
+        Regs { eax, ecx: native.ecx & !THREAD_DIRECTOR_CLASSES, edx: 0, ..native }
     } else if leaf == 7 && subleaf == 0 {
         let ebx_hidden = if c.invpcid {
             LEAF7_EBX_HIDDEN
@@ -150,18 +231,23 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             RDPID
         };
-        let ecx_hidden = SGX_LC | wait_hidden | rdpid_hidden;
+        let ecx_hidden = LEAF7_ECX_HIDDEN | wait_hidden | rdpid_hidden;
         let ecx = set_bits(native.ecx & !ecx_hidden, OSPKE, cr4 & CR4_PKE != 0);
-        let edx = (native.edx & !PCONFIG) | ARCH_CAPABILITIES;
+        let edx = (native.edx & !LEAF7_EDX_HIDDEN) | ARCH_CAPABILITIES;
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
     } else if leaf == 7 && subleaf == 1 {
-        Regs { eax: native.eax & !FRED, ..native }
+        let eax = native.eax & !LEAF7_1_EAX_HIDDEN;
+        Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, ..native }
+    } else if leaf == 0xd && subleaf == 0 {
+        Regs { eax: native.eax & !XCR0_HIDDEN, ..native }
     } else if leaf == 0xd && subleaf == 1 {
         if c.xsaves {
-            Regs { ecx: native.ecx & !XSS_PT, ..native }
+            Regs { ecx: native.ecx & !XSS_HIDDEN, ..native }
         } else {
             Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
         }
+    } else if leaf == 0x19 {
+        Regs { ebx: native.ebx & !IWKEY_BACKUP, ..native }
     } else if leaf == 0xb || leaf == 0x1f {
         let count = topology_count(&c, (native.ecx >> 8) & 0xff);
         if count != 0 {
@@ -185,6 +271,17 @@ fn set_bits(value: u32, mask: u32, on: bool) -> (r: u32)
     } else {
         value & !mask
     }
+}
+
+fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
+    ensures
+        r == spec::zeroed(leaf, subleaf, *c),
+{
+    let monitor = leaf == 5 && c.hide_monitor;
+    let state = leaf == 0xd && subleaf < 32 && HIDDEN_STATES & (1u32 << subleaf) != 0;
+    let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
+        == 0x1b || leaf == 0x1c || leaf == 0x20;
+    hypervisor_leaf(leaf) || monitor || state || features
 }
 
 fn topology_count(c: &Config, level_type: u32) -> (n: u16)

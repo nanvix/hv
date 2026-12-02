@@ -41,7 +41,7 @@ pub open spec fn leaf7_ebx_hidden(c: Config) -> u32 {
 }
 
 pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
-    SGX_LC | (if c.user_wait {
+    LEAF7_ECX_HIDDEN | (if c.user_wait {
         0
     } else {
         WAITPKG
@@ -53,14 +53,17 @@ pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
 }
 
 /// The leaves that the root sees as zeros: the hypervisor range, which hv's discovery leaves
-/// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; the Processor Trace state
-/// component (leaf 0DH, subleaf 8); SGX's leaf 12H; and Processor Trace's leaf 14H.
+/// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; leaf 0DH's subleaves for
+/// the XSAVE state components that it never sees (`HIDDEN_STATES`), as the CPU reports a state
+/// that neither XCR0 nor IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's
+/// 0FH and 10H, SGX's 12H, Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, and
+/// HRESET's 20H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
-    ||| leaf == 0xd && subleaf == 8
-    ||| leaf == 0x12
-    ||| leaf == 0x14
+    ||| leaf == 0xd && subleaf < 32 && HIDDEN_STATES & (1u32 << subleaf) != 0
+    ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
+    ||| leaf == 0x1c || leaf == 0x20
 }
 
 /// Whether leaf 0DH, subleaf `subleaf`, describes an IA32_XSS state component that the root
@@ -89,9 +92,19 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   Processor Trace, whose output addresses are physical, so EPT wouldn't confine them, with its
 ///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; and FRED, since hv's
 ///   VMX model assumes FRED transitions are off.
+/// - Features whose MSRs the root's MSR policy denies (`msr`), or that would load such MSRs:
+///   silicon debug; direct cache access; hardware duty cycling, fast IA32_HWP_REQUEST access, and
+///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
+///   MPX, whose IA32_BNDCFGS no VM exit switches, with its XCR0 states; bus-lock detection (an
+///   IA32_DEBUGCTL bit outside hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX
+///   force-abort; architectural LBRs; HRESET; PPIN; Key Locker's IWKey backup; and the IA32_XSS
+///   states of PASID, HDC, user interrupts, and architectural LBRs, whose XRSTORS would load
+///   their MSRs.
 /// - Instructions that would raise #UD in the root, because the backend doesn't enable them
 ///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS (and the IA32_XSS states with
 ///   them), and WAITPKG. MONITOR and MWAIT, with their leaf 05H, where their exits are forced.
+///   And instructions whose MSR exits hv doesn't model: RDMSRLIST and WRMSRLIST (MSRLIST), and
+///   the immediate forms of RDMSR and WRMSRNS (MSR_IMM).
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
@@ -108,21 +121,37 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             edx: native.edx & !DS,
             ..native
         }
+    } else if leaf == 6 {
+        Regs {
+            eax: native.eax & !LEAF6_EAX_HIDDEN,
+            ecx: native.ecx & !THREAD_DIRECTOR_CLASSES,
+            edx: 0,
+            ..native
+        }
     } else if leaf == 7 && subleaf == 0 {
         Regs {
             ebx: native.ebx & !leaf7_ebx_hidden(c),
             ecx: set_bits(native.ecx & !leaf7_ecx_hidden(c), OSPKE, cr4 & CR4_PKE != 0),
-            edx: (native.edx & !PCONFIG) | ARCH_CAPABILITIES,
+            edx: (native.edx & !LEAF7_EDX_HIDDEN) | ARCH_CAPABILITIES,
             ..native
         }
     } else if leaf == 7 && subleaf == 1 {
-        Regs { eax: native.eax & !FRED, ..native }
+        Regs {
+            eax: native.eax & !LEAF7_1_EAX_HIDDEN,
+            ebx: native.ebx & !PPIN,
+            ecx: native.ecx & !MSR_IMM,
+            ..native
+        }
+    } else if leaf == 0xd && subleaf == 0 {
+        Regs { eax: native.eax & !XCR0_HIDDEN, ..native }
     } else if leaf == 0xd && subleaf == 1 {
         if c.xsaves {
-            Regs { ecx: native.ecx & !XSS_PT, ..native }
+            Regs { ecx: native.ecx & !XSS_HIDDEN, ..native }
         } else {
             Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
         }
+    } else if leaf == 0x19 {
+        Regs { ebx: native.ebx & !IWKEY_BACKUP, ..native }
     } else if (leaf == 0xb || leaf == 0x1f) && topology_count(c, (native.ecx >> 8) & 0xff) != 0 {
         Regs {
             ebx: (native.ebx & 0xffff_0000) | topology_count(c, (native.ecx >> 8) & 0xff) as u32,
