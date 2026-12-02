@@ -20,6 +20,9 @@ use crate::ept::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// A guest-physical mapping (§31.4.1): the state of a walk of the EPT paging structures tagged
