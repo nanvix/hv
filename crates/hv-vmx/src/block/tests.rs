@@ -50,3 +50,82 @@ fn an_unusable_segment_reads_as_not_present() {
     block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
     assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0x02);
 }
+
+/// `block()`, with the root's translation: an EPT at 2 MiB and VPID 1.
+fn translated() -> (Caps, Block) {
+    let (caps, mut block) = block();
+    assert!(!block.vmcs.check(&caps));
+    block.vmcs.checked.controls.eptp = 0x20_001e;
+    block.vmcs.checked.controls.vpid = 1;
+    assert!(block.vmcs.check(&caps));
+    (caps, block)
+}
+
+#[test]
+fn registers_read_back_what_was_written() {
+    let (_, mut block) = block();
+    let writes = [
+        (Reg::Gpr(4), 0x7000),
+        (Reg::Gpr(3), 0x1234),
+        (Reg::Cr2, 0xdead_0000),
+        (Reg::Dr(2), 0x10),
+        (Reg::Selector(Segment::Gs), 0x18),
+        (Reg::Limit(Segment::Gs), 0xffff_ffff),
+        (Reg::GdtrLimit, 0x37),
+    ];
+    for (r, v) in writes {
+        block.write(r, v);
+    }
+    for (r, v) in writes {
+        assert_eq!(block.read(r), v);
+    }
+    assert_eq!(block.vmcs.unchecked.rsp, 0x7000);
+    // A segment that isn't present is unusable, and reads back as written.
+    block.write(Reg::Attributes(Segment::Ldtr), 0);
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0000);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0);
+}
+
+#[test]
+fn an_ap_enters_at_its_sipi_vector_as_after_init() {
+    // SDM Table 12-1 after INIT, then a SIPI with vector 9Ah: CS's attributes are 93h, a data
+    // type, which VM entry allows with unrestricted guest.
+    let (caps, mut block) = translated();
+    for s in [
+        Segment::Ss,
+        Segment::Ds,
+        Segment::Es,
+        Segment::Fs,
+        Segment::Gs,
+    ] {
+        block.write(Reg::Attributes(s), 0x93);
+    }
+    let writes = [
+        (Reg::Selector(Segment::Cs), 0x9a00),
+        (Reg::Base(Segment::Cs), 0x9_a000),
+        (Reg::Limit(Segment::Cs), 0xffff),
+        (Reg::Attributes(Segment::Cs), 0x93),
+        (Reg::Attributes(Segment::Ldtr), 0x82),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+        (Reg::Rip, 0),
+        (Reg::Rflags, 0x2),
+        (Reg::Efer, 0),
+    ];
+    for (r, v) in writes {
+        block.write(r, v);
+    }
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn blocking_holds_a_single_step_trap_back() {
+    let (caps, mut block) = translated();
+    // Blocking by STI, then RFLAGS.TF: the trap waits in BS of the pending debug exceptions.
+    block.vmcs.checked.guest.interruptibility = 1;
+    block.write(Reg::Rflags, 0x302);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    block.write(Reg::Rflags, 0x202);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(block.vmcs.check(&caps));
+}
