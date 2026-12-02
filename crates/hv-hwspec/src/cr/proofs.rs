@@ -50,6 +50,24 @@ pub proof fn lemma_mov_to_cr0_consistent(s: CrState, value: u64)
     assert((efer & !0x400u64) & (1u64 << 10u64) == 0) by (bit_vector);
 }
 
+/// A guest that writes CR0 without a VM exit reads back its source where the CR0 guest/host mask
+/// is set, where the read shadow equals it, and what MOV to CR0 wrote elsewhere: the source in
+/// CR0's defined bits, with ET set.
+pub proof fn lemma_guest_cr0_reads_back(mask: u64, shadow: u64, cr0: u64, value: u64)
+    requires
+        !mov_to_cr_exits(mask, shadow, value),
+    ensures
+        guest_cr_read(mask, shadow, guest_cr0_after_mov(mask, cr0, value)) == (value & mask) | (
+        cr0_after_mov(value) & !mask),
+{
+    let w = cr0_after_mov(value);
+    assert((shadow & mask) | (((cr0 & mask) | (w & !mask)) & !mask) == (value & mask) | (w & !mask))
+        by (bit_vector)
+        requires
+            (value ^ shadow) & mask == 0,
+    ;
+}
+
 /// Linux's CR0 in 64-bit mode, PE, MP, ET, NE, WP, AM, and PG, can be written there.
 pub proof fn lemma_linux_cr0()
     ensures

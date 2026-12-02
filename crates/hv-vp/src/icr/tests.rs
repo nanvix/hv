@@ -147,7 +147,7 @@ fn logical_destinations_name_clusters_and_skip_siblings() {
 #[test]
 fn reserved_bits_raise_gp_and_do_nothing() {
     for icr in [
-        0x1000 | 0xfb | to(2),
+        0x2000 | 0xfb | to(2),
         0x10_0000 | 0xc500 | to(2),
         0x2_0000 | 0x402,
     ] {
@@ -155,6 +155,15 @@ fn reserved_bits_raise_gp_and_do_nothing() {
         assert_eq!(write(&CPUS, 0, icr, &mut log), Err(Reserved));
         assert_eq!(log.0, vec![]);
     }
+}
+
+#[test]
+fn delivery_status_bit_is_ignored_and_not_forwarded() {
+    assert_eq!(
+        emulate(0, 0x1000 | 0xfb | to(2)),
+        vec![Done::Send(0xfb | to(2))]
+    );
+    assert_eq!(emulate(0, 0x1000 | 0xc500 | to(2)), vec![Done::Init(2)]);
 }
 
 #[test]
