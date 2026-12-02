@@ -71,8 +71,16 @@ grep -q '^    cp -a --parents rust/\*\.rmeta' "$spec"
 # The patches go in through the spec's hook for local patches: its %prep
 # git-applies linux-kernel-test.patch, which the source RPM leaves empty.
 grep -q '^ApplyOptionalPatch linux-kernel-test\.patch$' "$spec"
-[[ ! -s linux-kernel-test.patch ]]
-cat "$here"/patches/*.patch > linux-kernel-test.patch
+if [[ -s linux-kernel-test.patch ]]; then
+    echo "build.sh: the source RPM's linux-kernel-test.patch isn't empty: merge it with patches/" >&2
+    exit 1
+fi
+shopt -s nullglob
+patches=("$here"/patches/*.patch)
+shopt -u nullglob
+if ((${#patches[@]})); then
+    cat "${patches[@]}" > linux-kernel-test.patch
+fi
 
 for f in kernel-*.config; do
     mv "$f" "kernel-hv-${f#kernel-}"
