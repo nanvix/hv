@@ -178,6 +178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
@@ -191,6 +199,9 @@ version = "0.1.0"
 [[package]]
 name = "hvloader-core"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "indexmap"
@@ -397,6 +408,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
+name = "verus-spike-bitmap"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "verus_builtin"
 version = "0.0.0-2026-11-22-0344"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -489,6 +507,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
  "serde",
  "serde_json",
  "toml",
