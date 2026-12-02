@@ -25,9 +25,8 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
-use hv_spec::prim::Frame;
 #[cfg(verus_only)]
-use hv_spec::prim::{Perms, ROOT};
+use hv_spec::prim::{Frame, Perms, ROOT};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::root_identity;
@@ -102,17 +101,15 @@ pub struct Child<A> {
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
-/// its EPT generation, and the drain of the IOTLBs that the reps of the current VMCALL execution
-/// leave for its end.
+/// its EPT generation, and whether the reps of the current VMCALL execution leave a drain of the
+/// IOTLBs for its end.
 pub struct Root<E, I> {
     ept: E,
     iommu: I,
     /// The EPT generation, renewed whenever a translation of the root is removed.
     generation: u64,
-    /// Whether the reps deposited frames, whose translations the IOTLBs may still cache.
+    /// Whether the reps hid frames that the IOTLBs may still cache.
     drain: bool,
-    /// The frames that the reps deposited.
-    undrained: Ghost<Set<Frame>>,
 }
 
 /// The partition table, with hv's frames, the root's memory, and the CPUs' view of the address
@@ -147,8 +144,8 @@ fn next(generation: u64) -> (next: u64)
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
     /// The table at boot, with slots for `capacity` identifiers, the root's included, and the
     /// root's EPT and identity domain: identity maps over the frames that the root may access,
-    /// which hid the pool's frames. It refines every initial state of hv-spec with hv's frames,
-    /// CPUs, and IOTLBs, and last generation 0.
+    /// which hid the pool's frames, with no IOTLB caching a hidden frame. It refines every initial
+    /// state of hv-spec with hv's frames and CPUs, and last generation 0.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
         requires
             frames.wf(),
@@ -157,6 +154,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             iommu.wf(),
             ept.view() == root_identity(frames@, Perms::all()),
             iommu.view() == root_identity(frames@, Perms::dma()),
+            iommu.stale().is_empty(),
             forall|f: Frame|
                 #![trigger frames@[f]]
                 frames@.contains_key(f) && frames@[f] is HvPool ==> ept.hidden().contains(f)
@@ -164,8 +162,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.iotlb == iommu.iotlb()
-                    && s.last_gen == 0 ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.last_gen == 0
+                    ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -176,13 +174,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         {
             children.push(None);
         }
-        let root = Root { ept, iommu, generation: 0, drain: false, undrained: Ghost(Set::empty()) };
+        let root = Root { ept, iommu, generation: 0, drain: false };
         let table = Partitions { frames, children, root, generation: 0, cpus, pending: None };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.iotlb
-                    == table.root.iommu.iotlb() && s.last_gen == 0 implies table.refines(s) by {
+                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.last_gen
+                    == 0 implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }

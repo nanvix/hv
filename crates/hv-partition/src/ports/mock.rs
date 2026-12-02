@@ -131,7 +131,7 @@ impl Iommu for Domain {
         self.map.reveal_frame(frame)
     }
 
-    fn drain(&mut self, _frames: Ghost<Set<Frame>>) -> Result<(), Timeout> {
+    fn drain(&mut self) -> Result<(), Timeout> {
         if self.stuck {
             return Err(Timeout);
         }

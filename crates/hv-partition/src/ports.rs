@@ -11,11 +11,10 @@
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
-use hv_spec::prim::Frame;
 #[cfg(verus_only)]
-use hv_spec::prim::{CpuId, Gfn, Mapping, Perms};
+use hv_spec::prim::{CpuId, Frame, Gfn, Mapping, Perms};
 #[cfg(verus_only)]
-use hv_spec::state::{Cpu, IotlbEntry};
+use hv_spec::state::Cpu;
 use vstd::prelude::*;
 
 #[cfg(test)]
@@ -258,8 +257,9 @@ pub trait RootEpt: Sized {
 }
 
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
-/// over the frames that the root may access (§4.2), and what the IOTLBs cache of it. As in the
-/// root's EPT, a deposit hides the frame, a withdrawal reveals it, and only hiding needs memory.
+/// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
+/// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
+/// hidden frame's translation until a drain.
 pub trait Iommu: Sized {
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -267,28 +267,28 @@ pub trait Iommu: Sized {
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
-    /// The translations that the IOTLBs may cache.
-    spec fn iotlb(&self) -> Set<IotlbEntry>;
+    /// The hidden frames whose translations the IOTLBs may still cache.
+    spec fn stale(&self) -> Set<Frame>;
 
     spec fn wf(&self) -> bool;
 
-    /// Removes the translation of guest frame `frame`, which the IOTLBs may still cache until a
-    /// drain. When it fails, nothing changes.
+    /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
             old(self).wf(),
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
-            final(self).iotlb() == old(self).iotlb(),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
                     &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                    &&& final(self).stale() == old(self).stale().insert(frame as nat)
                 },
                 Err(_) => {
                     &&& final(self).view() == old(self).view()
                     &&& final(self).hidden() == old(self).hidden()
+                    &&& final(self).stale() == old(self).stale()
                 },
             },
     ;
@@ -300,27 +300,24 @@ pub trait Iommu: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).iotlb() == old(self).iotlb(),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::dma() },
             ),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
+            final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of translations to `frames`, and returns once
-    /// each one has. It fails if one doesn't in time: DMA to the frames may not have ended, so hv
-    /// must never use them, and stops.
-    fn drain(&mut self, frames: Ghost<Set<Frame>>) -> (r: Result<(), Timeout>)
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and returns once each one has.
+    /// It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to the hidden
+    /// frames may not have ended, so hv must never use them, and stops.
+    fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
         ensures
-            final(self).wf(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
-            r is Ok ==> final(self).iotlb() == old(self).iotlb().filter(
-                |e: IotlbEntry| !frames@.contains(e.mapping.frame),
-            ),
+            r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
     ;
 }
 
