@@ -11,9 +11,13 @@ use crate::acpi::{self, Acpi};
 use crate::harness::Harness;
 use crate::x86;
 
-/// The FADT's PM1a_CNT_BLK and PM1_CNT_LEN.
+/// The FADT's PM1a_CNT_BLK and PM1_CNT_LEN, and, from ACPI 2.0, X_PM1a_CNT_BLK, a generic address:
+/// its address space, and its address, where 1 is system I/O.
 const PM1A_CNT_BLK: usize = 64;
 const PM1_CNT_LEN: usize = 89;
+const X_PM1A_CNT_BLK: usize = 172;
+const GAS_SIZE: usize = 12;
+const SYSTEM_IO: u8 = 1;
 /// PM1 control's SLP_TYP field, bits 12:10, and SLP_EN, bit 13.
 const SLP_TYP_SHIFT: u32 = 10;
 const SLP_TYP: u16 = 7 << SLP_TYP_SHIFT;
@@ -58,8 +62,7 @@ impl Pm1 {
     /// it, if the DSDT has one that differs from \_S5_'s, which hv lets through.
     fn new(acpi: &Acpi) -> Option<Self> {
         let fadt = acpi.find(b"FACP")?;
-        let block = fadt.get(PM1A_CNT_BLK..PM1A_CNT_BLK + 4)?;
-        let port = u16::try_from(u32::from_le_bytes(block.try_into().ok()?)).ok()?;
+        let port = u16::try_from(pm1a_control(fadt)?).ok()?;
         let wide = *fadt.get(PM1_CNT_LEN)? >= 2;
         let dsdt = acpi.dsdt()?;
         let s3 = acpi::sleep_type(dsdt, b"_S3_")?;
@@ -107,5 +110,21 @@ impl Pm1 {
             x86::outw(self.port, before);
             after & SLP_TYP == seeded & SLP_TYP
         }
+    }
+}
+
+/// PM1a control's address in `fadt`: X_PM1a_CNT_BLK's if it's set, as OSPM prefers it, provided it
+/// lies in I/O space, and else PM1a_CNT_BLK's.
+fn pm1a_control(fadt: &[u8]) -> Option<u64> {
+    let le = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .rev()
+            .fold(0, |value, &byte| value << 8 | u64::from(byte))
+    };
+    let extended = fadt.get(X_PM1A_CNT_BLK..X_PM1A_CNT_BLK + GAS_SIZE);
+    match extended.map(|gas| (gas[0], le(&gas[4..]))) {
+        Some((space, address)) if address != 0 => (space == SYSTEM_IO).then_some(address),
+        _ => fadt.get(PM1A_CNT_BLK..PM1A_CNT_BLK + 4).map(le),
     }
 }

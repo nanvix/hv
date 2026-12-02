@@ -149,18 +149,16 @@ pub fn sleep_type(dsdt: &[u8], state: &[u8; 4]) -> Option<u8> {
     let named =
         |at: usize| aml[..at].ends_with(&[NAME_OP]) || aml[..at].ends_with(&[NAME_OP, ROOT_PREFIX]);
     let at = (1..aml.len()).find(|&at| aml[at..].starts_with(state) && named(at))?;
-    let [PACKAGE_OP, ..] = *aml.get(at + 4..)? else {
+    if aml.get(at + 4) != Some(&PACKAGE_OP) {
         return None;
-    };
+    }
     // NumElements, then the elements, all inside the package.
-    let [count, ref elements @ ..] = *package(aml, at + 5)? else {
-        return None;
-    };
-    let value = match *elements {
+    let (&count, elements) = package(aml, at + 5)?.split_first()?;
+    let value = match elements {
         _ if count == 0 => return None,
         [ZERO_OP, ..] => 0,
         [ONE_OP, ..] => 1,
-        [BYTE_PREFIX, value, ..] => value,
+        [BYTE_PREFIX, value, ..] => *value,
         _ => return None,
     };
     (value <= SLEEP_TYPE_MAX).then_some(value)
