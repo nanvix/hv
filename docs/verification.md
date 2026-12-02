@@ -126,6 +126,13 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
 - **Diagnosis:** `--expand-errors` narrows a failing assertion down; `--time` and `--time-expanded`
   break the verification time down; `--profile` reports quantifier instantiations when a query hits its
   rlimit.
+- **xtask's environment:** `cargo xtask verify` and `cargo xtask lint` take Verus and verusfmt from
+  `HV_VERUS_DIR` and `HV_VERUSFMT_DIR` when they're set, and otherwise from
+  `%LOCALAPPDATA%\hv\tools\<tool>\<version>\`. Verus runs one solver thread per CPU unless it gets
+  `--num-threads`, so concurrent runs on a shared machine oversubscribe it. `cargo xtask verify` passes
+  `--num-threads <n>` from its `--threads <n>`, or else from `HV_VERUS_THREADS`; with neither, as in CI,
+  Verus keeps its default. A different thread count is a different set of Verus options, so the crates
+  that get it are verified again.
 
 ## Build pipeline
 
