@@ -45,6 +45,22 @@ pub unsafe fn read_u32(port: u16) -> u32
     value
 }
 
+/// Reads a word from I/O port `port`.
+///
+/// # Safety
+///
+/// Reading the port has no side effect that can break memory safety.
+#[verifier::external_body]
+pub unsafe fn read_u16(port: u16) -> u16
+    opens_invariants none
+    no_unwind
+{
+    let value;
+    // SAFETY: the caller guarantees that the read is harmless.
+    unsafe { asm!("in ax, dx", out("ax") value, in("dx") port, options(nostack, preserves_flags)) };
+    value
+}
+
 /// Writes `value` to I/O port `port`.
 ///
 /// # Safety
@@ -58,6 +74,35 @@ pub unsafe fn write_u8(port: u16, value: u8)
 {
     // SAFETY: the caller guarantees that the write is harmless.
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack, preserves_flags)) };
+}
+
+/// Writes the word `value` to I/O port `port`.
+///
+/// # Safety
+///
+/// The write must have no side effect that can break memory safety.
+#[verifier::external_body]
+pub unsafe fn write_u16(port: u16, value: u16)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that the write is harmless.
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nostack, preserves_flags)) };
+}
+
+/// Writes the doubleword `value` to I/O port `port`.
+///
+/// # Safety
+///
+/// The write must have no side effect that can break memory safety.
+#[verifier::external_body]
+pub unsafe fn write_u32(port: u16, value: u32)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that the write is harmless.
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nostack, preserves_flags))
+    };
 }
 
 } // verus!
