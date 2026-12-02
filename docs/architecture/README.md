@@ -74,7 +74,7 @@ flowchart TB
 
 | Component | Responsibility | Crates |
 |---|---|---|
-| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader` |
+| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, composition of the components below | `hv` |
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
@@ -91,7 +91,7 @@ flowchart TB
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
 | Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
-| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root | `hv-abi` |
+| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its view for verified crates (type specifications and checked constants) | `hv-abi`, `hv-abi-verus` |
 | Specifications | Trusted hardware models; the abstract model, theorems, and ABI semantics | `hv-hwspec`, `hv-spec` |
 
 **Root-partition software** is trusted by the children but not verified (see [root-side software](root-software.md)):
@@ -135,9 +135,9 @@ flowchart LR
 
 | | Boundary | Crossed by | Enforced by | Theorems |
 |---|---|---|---|---|
-| B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9 |
+| B1 | Child → hv | VM exits | VMX controls, the child's EPT, verified exit handlers, CPUID/MSR policy | T1, T2, T5, T6, T8, T9, T10 |
 | B2 | Child → its VMM | Forwarded exits: port I/O, MMIO, MSRs, Hyper-V calls, HLT | The VMM (trusted, not verified); one process per child | — |
-| B3 | Child ↔ child | Nothing directly | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6 |
+| B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |
 | B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) | — |
