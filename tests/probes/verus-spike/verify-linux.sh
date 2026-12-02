@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 # Verifies the sample crate with the Verus Linux release in the pinned Azure Linux 4 image, and times
 # three runs: the first (cold, with an empty target directory: vstd and the crate), one that
 # re-verifies only the crate, and one with nothing to do. Runs as root in a throwaway container, with
