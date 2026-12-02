@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! The x2APIC's interrupt command register (ICR), which sends inter-processor interrupts (SDM
-//! Vol. 3A §11.6.1, §11.12.9).
+//! Vol. 3A §13.6.1, §13.12.9).
 //!
 //! In x2APIC mode the ICR is one 64-bit MSR, and writing it sends the IPI that the value
 //! describes. This module composes the IPIs that hv sends (NMI kicks, and the INIT and start-up
@@ -23,7 +23,7 @@ use spec::{destination_of, mode_of, shorthand_of, vector_of};
 
 verus! {
 
-/// IA32_APIC_BASE (SDM Vol. 3A §11.4.4).
+/// IA32_APIC_BASE (SDM Vol. 3A §13.4.4).
 pub const APIC_BASE_MSR: u32 = 0x1b;
 
 /// IA32_APIC_BASE: the processor is the bootstrap processor.
