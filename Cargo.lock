@@ -211,6 +211,7 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-console",
  "hv-intrinsics",
 ]
 
@@ -242,6 +243,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-console"
+version = "0.1.0"
+dependencies = [
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -259,6 +268,7 @@ dependencies = [
 name = "hv-paging"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
@@ -281,6 +291,7 @@ dependencies = [
 name = "hv-smp"
 version = "0.1.0"
 dependencies = [
+ "hv-intrinsics",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -300,6 +311,17 @@ dependencies = [
  "clap",
  "libhv",
  "libhv-fake",
+]
+
+[[package]]
+name = "hvctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde",
+ "toml",
 ]
 
 [[package]]
