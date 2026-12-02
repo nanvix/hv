@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+// A throwaway change for a CI timing probe; this branch never merges.
+
 //! The model's primitive vocabulary: identifiers, frame numbers, and access rights.
 use vstd::prelude::*;
 
