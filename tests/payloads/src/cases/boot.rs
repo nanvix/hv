@@ -21,6 +21,10 @@ pub fn run(h: &mut Harness) {
     let regions = boot.memory.regions();
     h.check("the memory map has regions", !regions.is_empty());
     h.check("no region is empty", regions.iter().all(|r| r.size > 0));
+    h.check(
+        "no region wraps past 2^64",
+        regions.iter().all(|r| r.base.checked_add(r.size).is_some()),
+    );
     h.check_under_hv("the regions are sorted and disjoint", || {
         regions.windows(2).all(|pair| pair[0].end() <= pair[1].base)
     });
@@ -34,7 +38,8 @@ pub fn run(h: &mut Harness) {
         "the boot information lies in RAM",
         in_ram(regions, boot.address, boot.size),
     );
-    let cmdline = (boot.cmdline.as_ptr() as u64, boot.cmdline.len() as u64);
+    // A command line's NUL, which the parser reads too, must lie in RAM with it.
+    let cmdline = (boot.cmdline.as_ptr() as u64, boot.cmdline.len() as u64 + 1);
     h.check(
         "the command line lies in RAM",
         boot.cmdline.is_empty() || in_ram(regions, cmdline.0, cmdline.1),

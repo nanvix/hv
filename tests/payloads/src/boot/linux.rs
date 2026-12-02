@@ -160,6 +160,7 @@ linux_start64:
     /* Record the entry state on the boot stack before anything changes it. */
     lea rsp, [rip + boot_stack_top]
     pushfq
+    cli                             /* no IDT yet: the record keeps the loader's IF */
     pop qword ptr [rip + linux_entry]
     mov word ptr [rip + linux_entry + 8], cs
     mov word ptr [rip + linux_entry + 10], ds

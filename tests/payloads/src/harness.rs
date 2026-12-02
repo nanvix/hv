@@ -4,6 +4,7 @@
 //! The test harness: it runs every case and reports each check, in the style of kvm-unit-tests.
 
 use crate::boot::Info;
+use crate::catch::Exception;
 use crate::cmdline::Env;
 use crate::console::println;
 
@@ -49,6 +50,14 @@ impl<'a> Harness<'a> {
             Env::Hv => self.check(what, check()),
             Env::Native => self.skip(what, "only under hv"),
         }
+    }
+
+    /// Reports a check that `result` is the exception `vector`.
+    pub fn check_raises<T>(&mut self, what: &str, result: Result<T, Exception>, vector: u8) {
+        self.check(
+            what,
+            result.is_err_and(|exception| exception.vector == vector),
+        );
     }
 
     /// Reports a check that doesn't apply, and why.
