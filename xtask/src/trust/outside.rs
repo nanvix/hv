@@ -85,10 +85,11 @@ const OPAQUE: [&str; 11] = [
     "stringify",
 ];
 
-/// The keywords that a statement may start with before a `!` that isn't a macro's, as `if !(...)`.
-const KEYWORDS: [&str; 17] = [
+/// The keywords after which an expression starts: a `!` there negates rather than invokes, as in
+/// `if !(...)`, and a `|` opens a closure, as in `&mut || ()`.
+const KEYWORDS: [&str; 18] = [
     "as", "async", "await", "break", "continue", "dyn", "else", "for", "if", "in", "let", "loop",
-    "match", "move", "return", "unsafe", "while",
+    "match", "move", "mut", "return", "unsafe", "while",
 ];
 
 /// Whether `name` is one of the standard macros that a declaration may invoke.
@@ -182,10 +183,13 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
         let line = tokens[i].span().start().line;
         let const_fn = keyword == "const"
             && matches!(text(k + 1).as_str(), "fn" | "unsafe" | "async" | "extern");
+        // `const { ... }` in a block is an expression, not a constant that ends at its `;`.
+        let inline_const = keyword == "const"
+            && matches!(tokens.get(k + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
         let end = end(
             tokens,
             k,
-            !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
+            !const_fn && !inline_const && matches!(keyword.as_str(), "const" | "static" | "type"),
         );
         if test {
             i = end;
@@ -240,8 +244,19 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             // A derive generates impls, whose code Verus doesn't see outside `verus!`.
             "struct" | "enum" | "union" if derive => unverified(text(k + 1)),
             "macro_rules" => {}
-            // A foreign block, `extern "C" { ... }`, only declares functions.
-            _ if scope == Scope::Module && matches!(tokens.get(k), Some(TokenTree::Group(_))) => {}
+            // A foreign block, `extern "C" { ... }`, only declares functions and statics, in a
+            // module or a block, but their types may hold code, as an array length's block may.
+            _ if (i..k).any(|q| text(q) == "extern")
+                && matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace) =>
+            {
+                if let Some(TokenTree::Group(group)) = tokens.get(k) {
+                    code(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        place,
+                        found,
+                    );
+                }
+            }
             _ => match invocation(&tokens[i..end]) {
                 // Verus sees `verus!` and the state machines as items of a module.
                 Some((name, body)) if scope == Scope::Module && name == "verus" => {
@@ -283,34 +298,74 @@ fn renames(tokens: &[TokenTree]) -> Vec<String> {
 /// in it, at any depth: the items in its blocks, its closures, and its macro invocations other
 /// than the [`standard`] ones.
 fn code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    scan_code(tokens, place, found, true);
+}
+
+/// Scans `tokens`, a pattern, as [`code`] does, apart from closures: a `|` there separates
+/// alternatives, as in `| 0 | 1`.
+fn pattern(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    scan_code(tokens, place, found, false);
+}
+
+/// Scans `tokens` as [`code`] says, counting a `|` as a closure only if `closures` holds.
+fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closures: bool) {
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+    // Whether braces come before the next `;` from `from` on, as an item's body does.
+    let body = |from: usize| {
+        (from..tokens.len())
+            .take_while(|&b| !is_punct(tokens, b, ';'))
+            .any(|b| matches!(&tokens[b], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace))
+    };
     let mut j = 0;
     while j < tokens.len() {
         let line = tokens[j].span().start().line;
+        let mut unverified = None;
         match &tokens[j] {
             TokenTree::Group(group) => {
                 let inner: Vec<_> = group.stream().into_iter().collect();
                 match group.delimiter() {
                     Delimiter::Brace => items(&inner, place, Scope::Block, found),
-                    _ => code(&inner, place, found),
+                    _ => scan_code(&inner, place, found, closures),
                 }
             }
-            // A `match`: the scrutinee, then the arms, whose patterns aren't code. The arms are the
-            // first braces after `match` with a `=>` of their own: braces before them, as in
-            // `match { ... } { arms }`, are blocks in the scrutinee.
+            // An item that a block's boundaries leave in a statement: a function with a body, an
+            // impl, or a trait. A function without a body is a foreign block's declaration.
+            TokenTree::Ident(ident)
+                if ident == "fn"
+                    && matches!(tokens.get(j + 1), Some(TokenTree::Ident(_)))
+                    && body(j + 2) =>
+            {
+                unverified = Some(text(j + 1));
+            }
+            TokenTree::Ident(ident) if ident == "impl" && body(j + 1) => {
+                unverified = Some(impl_type(&tokens[j + 1..]).unwrap_or_default());
+            }
+            TokenTree::Ident(ident) if ident == "trait" => unverified = Some(text(j + 1)),
+            // A `let`'s pattern, in `if let` and `while let` too, up to its `=`.
+            TokenTree::Ident(ident) if ident == "let" => {
+                let eq = outside_generics(tokens, j + 1, |e| assignment(tokens, e))
+                    .unwrap_or(tokens.len());
+                pattern(&tokens[j + 1..eq], place, found);
+                j = eq;
+            }
+            // A `match`: the scrutinee, then the arms, whose patterns hold no closures. The arms
+            // are the first braces after `match` with a `=>` of their own that aren't a macro's
+            // arguments: braces before them, as in `match { ... } { arms }`, are in the scrutinee.
             TokenTree::Ident(ident) if ident == "match" => {
-                let body = (j + 1..tokens.len()).find(|&b| {
+                let arms_at = (j + 1..tokens.len()).find(|&b| {
                     matches!(&tokens[b], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace && has_arrow(g))
+                        && !is_punct(tokens, b - 1, '!')
                 });
-                if let Some(body) = body
-                    && let TokenTree::Group(group) = &tokens[body]
+                if let Some(arms_at) = arms_at
+                    && let TokenTree::Group(group) = &tokens[arms_at]
                 {
-                    code(&tokens[j + 1..body], place, found);
+                    code(&tokens[j + 1..arms_at], place, found);
                     arms(
                         &group.stream().into_iter().collect::<Vec<_>>(),
                         place,
                         found,
                     );
-                    j = body;
+                    j = arms_at;
                 }
             }
             // A macro invocation in an expression or a type, such as a constant's `make!()`. The
@@ -319,7 +374,7 @@ fn code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
                 let invoked = macro_path(tokens, j).and_then(|start| invocation(&tokens[start..]));
                 match invoked {
                     Some((name, _)) if OPAQUE.contains(&name.as_str()) => j += 1,
-                    // `matches!(expression, pattern if guard)`: the pattern isn't code.
+                    // `matches!(expression, pattern if guard)`: no closure in the pattern.
                     Some((name, arguments)) if name == "matches" => {
                         let comma =
                             outside_generics(&arguments, 0, |c| is_punct(&arguments, c, ','))
@@ -327,30 +382,47 @@ fn code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
                         code(&arguments[..comma], place, found);
                         let guard =
                             outside_generics(&arguments, comma, |g| is_ident(&arguments, g, "if"));
+                        let after = (comma + 1).min(arguments.len());
+                        pattern(
+                            &arguments[after..guard.unwrap_or(arguments.len())],
+                            place,
+                            found,
+                        );
                         if let Some(guard) = guard {
                             code(&arguments[guard + 1..], place, found);
                         }
                         j += 1;
                     }
                     Some((name, _)) if !EXPRESSIONS.contains(&name.as_str()) => {
-                        let name = item(&place.path, Some(format!("{name}!")));
-                        found.unverified.push((name, line));
+                        unverified = Some(format!("{name}!"));
                     }
                     _ => {}
                 }
             }
-            TokenTree::Punct(punct) if punct.as_char() == '|' && closure(tokens, j) => {
-                let name = item(&place.path, Some("{closure}".to_owned()));
-                found.unverified.push((name, line));
+            TokenTree::Punct(punct) if punct.as_char() == '|' && closures && closure(tokens, j) => {
+                unverified = Some("{closure}".to_owned());
             }
             _ => {}
+        }
+        if let Some(name) = unverified {
+            found.unverified.push((item(&place.path, Some(name)), line));
         }
         j += 1;
     }
 }
 
-/// Scans the arms of a `match`, `tokens`, for code: each one's guard and body, but not its
-/// pattern, where a leading `|` is no closure.
+/// Whether the token at `e` in `tokens` is the `=` of an assignment or a `let`, rather than part
+/// of `==`, `!=`, `<=`, `>=`, `=>`, or `..=`.
+fn assignment(tokens: &[TokenTree], e: usize) -> bool {
+    let before = |c: char| e > 0 && is_punct(tokens, e - 1, c);
+    is_punct(tokens, e, '=')
+        && !is_punct(tokens, e + 1, '=')
+        && !is_punct(tokens, e + 1, '>')
+        && !['=', '!', '<', '>', '.'].into_iter().any(before)
+}
+
+/// Scans the arms of a `match`, `tokens`, for code: each one's pattern, which holds no closure,
+/// its guard, and its body.
 fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
     let mut start = 0;
     while start < tokens.len() {
@@ -361,18 +433,22 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
             code(&tokens[start..], place, found);
             return;
         };
-        if let Some(guard) = outside_generics(tokens, start, |g| is_ident(tokens, g, "if"))
-            && guard < arrow
-        {
+        let guard = outside_generics(tokens, start, |g| is_ident(tokens, g, "if"))
+            .filter(|&guard| guard < arrow);
+        pattern(&tokens[start..guard.unwrap_or(arrow)], place, found);
+        if let Some(guard) = guard {
             code(&tokens[guard + 1..arrow], place, found);
         }
-        // The body: a block, or else everything up to the next comma between arms.
+        // The body: a block, unless a method call or a `?` goes on from it, as in
+        // `{ x }.wrapping_add(1)`, or else everything up to the next comma between arms.
         let body = arrow + 2;
-        let end = match tokens.get(body) {
-            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => body + 1,
-            _ => {
-                outside_generics(tokens, body, |c| is_punct(tokens, c, ',')).unwrap_or(tokens.len())
-            }
+        let block = matches!(tokens.get(body), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace)
+            && !is_punct(tokens, body + 1, '.')
+            && !is_punct(tokens, body + 1, '?');
+        let end = if block {
+            body + 1
+        } else {
+            outside_generics(tokens, body, |c| is_punct(tokens, c, ',')).unwrap_or(tokens.len())
         };
         code(&tokens[body..end], place, found);
         start = end + usize::from(is_punct(tokens, end, ','));

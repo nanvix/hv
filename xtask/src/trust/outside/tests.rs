@@ -137,6 +137,29 @@ pub struct TestOnly;
 }
 
 #[test]
+fn finds_code_however_a_declaration_nests_it() {
+    let source = r#"
+const RUN: fn() = { const {} fn hidden() {} hidden };
+unsafe extern "C" { fn ffi(_: [u8; { fn unchecked() {} 1 }]); }
+const _: () = { unsafe extern "C" { fn declared(); } };
+const N: u8 = match 0 { 0 => { 0u8 }.wrapping_add({ fn receiver() {} 0 }), _ => 0 };
+const _: () = match stringify! { _ => { fn example() {} } } { _ => () };
+const BORROWED: fn() = *(&mut || ());
+const CHECK: bool = if let | 0 | 1 = 0 { true } else { false };
+"#;
+    // An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
+    // block too, but their types are read. `stringify!`'s braces hold no arms, and an `if let`'s
+    // pattern holds no closure.
+    let expected = [
+        "hv_x::hidden",
+        "hv_x::unchecked",
+        "hv_x::receiver",
+        "hv_x::{closure}",
+    ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
 fn macros_mustnt_take_the_names_that_the_report_trusts() {
     let source = r#"
 macro_rules! verus { ($($item:item)*) => { $($item)* } }
