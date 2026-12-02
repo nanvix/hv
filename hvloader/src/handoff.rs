@@ -19,7 +19,15 @@ const STACK_SIZE: u64 = 64 << 10;
 /// The identity map covers at least the first 4 GiB, which hold the local APIC and other MMIO.
 const MIN_IDENTITY_END: u64 = 4 << 30;
 
+const CR4_PGE: u64 = 1 << 7;
 const CR4_LA57: u64 = 1 << 12;
+
+fn cr4() -> u64 {
+    let cr4: u64;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4
+}
 
 /// Builds the page tables and the stack that hv starts with, and hands them over. They identity-map
 /// memory up to `memory_end`, and map `image`, which is loaded at `image_base`.
@@ -29,10 +37,7 @@ pub fn entry_state(
     memory_end: u64,
     handover: &mut Handover,
 ) -> Result<EntryState> {
-    let cr4: u64;
-    // SAFETY: reading CR4 has no side effects.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    if cr4 & CR4_LA57 != 0 {
+    if cr4() & CR4_LA57 != 0 {
         return Err(Error::new(
             "the firmware enabled 5-level paging; hv starts with 4 levels",
         ));
@@ -84,16 +89,23 @@ pub fn enter(mut info: BootInfo, entry: u64, mut handover: Handover) -> Result<I
     // SAFETY: `record` is a page of loader data that only hvloader knows about.
     unsafe { record.write(info) };
     let stack_top = info.entry.stack.base + info.entry.stack.size;
+    let cr4 = cr4();
     // SAFETY: the new page tables identity-map this code, the stack, and the record, and map hv's
-    // entry point. Boot services are gone, so nothing else runs on this CPU.
+    // entry point. Boot services are gone, so nothing else runs on this CPU. Loading CR3 keeps the
+    // firmware's global translations, so clearing CR4.PGE flushes them first; CR4 then gets the
+    // firmware's value back.
     unsafe {
         asm!(
             "cli",
             "cld",
+            "mov cr4, {flush}",
             "mov cr3, {page_tables}",
+            "mov cr4, {cr4}",
             "mov rsp, {stack}",
             "push 0",
             "jmp {entry}",
+            flush = in(reg) cr4 & !CR4_PGE,
+            cr4 = in(reg) cr4,
             page_tables = in(reg) info.entry.page_tables.base,
             stack = in(reg) stack_top,
             entry = in(reg) entry,
