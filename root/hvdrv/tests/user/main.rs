@@ -4,7 +4,9 @@
 //! hvdrv's user-space test (docs/hvdrv.md, "Testing"). It drives `/dev/hv`'s ioctls on a root
 //! without hv, against hvdrv's test build, whose fake hv (`tests/fake_hv.rs`) answers them. With
 //! no argument, it runs every case; with `no-open`, it checks that opening `/dev/hv` fails with
-//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`.
+//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with `stress [--fake] [seconds]`, it
+//! runs the run-loop stress test (`stress.rs`) against hv, or the fake hv, for 60 seconds or
+//! `seconds`.
 
 use std::{
     env,
@@ -27,6 +29,7 @@ mod memory;
 mod partitions;
 mod run;
 mod state;
+mod stress;
 mod vps;
 
 unsafe extern "C" {
@@ -133,7 +136,22 @@ fn unknown_ioctls(file: &File) -> Outcome {
 }
 
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("no-open") {
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("stress") {
+        let fake = args.iter().any(|arg| arg == "--fake");
+        let seconds = args.iter().skip(2).find_map(|arg| arg.parse().ok());
+        return match stress::stress(fake, seconds.unwrap_or(60)) {
+            Ok(()) => {
+                println!("stress: PASS");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                println!("stress: FAIL: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("no-open") {
         return match fails(open().map(drop), EPERM, "open") {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

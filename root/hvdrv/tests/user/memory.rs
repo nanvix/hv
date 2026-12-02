@@ -49,7 +49,7 @@ const PARTITION_FRAMES: u64 = 16;
 const TABLE_FRAMES: u64 = 16;
 
 /// Memory of the test's, from `mmap`.
-struct Memory {
+pub(crate) struct Memory {
     address: *mut c_void,
     size: usize,
 }
@@ -68,7 +68,7 @@ impl Memory {
     }
 
     /// Writable memory of 4 KiB pages: no transparent huge pages.
-    fn small(size: u64) -> Result<Self, String> {
+    pub(crate) fn small(size: u64) -> Result<Self, String> {
         let memory = Self::new(size, PROT_READ | PROT_WRITE, 0)?;
         // SAFETY: The range is the mapping's.
         if unsafe { madvise(memory.address, memory.size, MADV_NOHUGEPAGE) } != 0 {
@@ -82,8 +82,21 @@ impl Memory {
         Self::new(size, PROT_READ | PROT_WRITE, MAP_HUGETLB)
     }
 
-    fn address(&self) -> u64 {
+    pub(crate) fn address(&self) -> u64 {
         self.address.addr() as u64
+    }
+
+    /// Writes `bytes` at byte `offset`, which the memory has room for.
+    pub(crate) fn write(&self, offset: usize, bytes: &[u8]) {
+        assert!(offset + bytes.len() <= self.size);
+        // SAFETY: The memory is writable, and has room for the bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.address.cast::<u8>().add(offset),
+                bytes.len(),
+            )
+        };
     }
 }
 

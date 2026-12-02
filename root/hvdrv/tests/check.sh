@@ -15,6 +15,10 @@ restore() {
     rmmod hvdrv 2>/dev/null || true
     modprobe hvdrv
     echo "$hugepages" >/proc/sys/vm/nr_hugepages
+    # The stress test takes CPUs offline and back.
+    for cpu in /sys/devices/system/cpu/cpu[1-9]*/online; do
+        echo 1 >"$cpu" 2>/dev/null || true
+    done
 }
 trap restore EXIT
 
@@ -38,6 +42,8 @@ fi
 # The large-page case maps 8 MiB of huge pages.
 echo 4 >/proc/sys/vm/nr_hugepages
 "$dir/hvdrv-test"
+# The run loop under signals, migrations, timer interrupts, and CPU hotplug.
+"$dir/hvdrv-test" stress --fake "${HVDRV_STRESS_SECONDS:-10}"
 # Root without CAP_SYS_ADMIN can't open it.
 setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- "$dir/hvdrv-test" no-open
 # An open file keeps the module loaded.

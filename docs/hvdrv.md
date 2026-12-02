@@ -178,9 +178,17 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test with 4 huge pages reserved, checks that root without `CAP_SYS_ADMIN` can't
-  open `/dev/hv` and that an open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads
-  the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved and then the stress test below against the fake hv
+  for 10 seconds (`HVDRV_STRESS_SECONDS`), checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
+  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+- **The run-loop stress test** (`hvdrv-test stress [--fake] [seconds]`, `tests/user/stress.rs`) runs a VP per CPU,
+  each on its own thread, for 60 seconds or `seconds`, while signals hit the threads every millisecond, migrations move
+  them between CPUs every 2 ms, timers interrupt every CPU every 50 µs, and CPU hotplug takes each CPU but the first
+  offline and back in turn. Every run must end for a signal or `immediate_exit`, every VP must keep dispatching, every
+  hotplug operation must succeed, and the partition must tear down whole. With `--fake`, its VPs spin in the fake hv;
+  without it, they spin in hv on a `jmp $` at the reset vector, so physical interrupts and hv's bounds end their
+  dispatches. That run, on a root that hv hosts, with the installed hvdrv and no kernel warning, is the stress test
+  that `hvdrv-module`'s done-when asks for.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 
