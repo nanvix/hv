@@ -7,7 +7,7 @@ use hv_mm::table::Owner;
 use super::*;
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
-use crate::ports::vps::mock::{RFLAGS, RIP, Record};
+use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
 
 fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
     t.create_vp(p, index, run_page, Ghost::assume_new()).0
@@ -179,6 +179,8 @@ fn deletion_refuses_missing_children_and_vps_and_a_vp_that_runs() {
 }
 
 const RAX: u32 = 0x0002_0000;
+const RCX: u32 = 0x0002_0001;
+const RDX: u32 = 0x0002_0002;
 const RBX: u32 = 0x0002_0003;
 
 /// The values of registers `names` of VP `index` of child `p`, with the register page's dirty
@@ -264,6 +266,157 @@ fn reads_refuse_missing_children_and_vps() {
     for index in [1, MAX_VPS, u32::MAX] {
         assert_eq!(
             get_vp_registers(&mut t, 1, index, &[RIP], &[]),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+}
+
+/// Sets registers `pairs` of VP `index` of child `p`, over the register page's dirty fields
+/// `dirty`; the call holds no VP once it returns.
+fn set_vp_registers(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    pairs: &[(u32, u128)],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    let r = t.set_vp_registers(p, index, pairs, dirty, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+/// A table with child 1 in setup and its VP 0.
+fn vp() -> Table {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    t
+}
+
+#[test]
+fn writes_are_all_or_none() {
+    let mut t = vp();
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1), (RBX, INVALID)], &[]),
+        invalid
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[(RCX, INVALID)]),
+        invalid
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1), (RBX, 2)], &[(RCX, 3)]),
+        Ok(())
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RBX, RCX], &[]),
+        Ok([1, 2, 3].to_vec())
+    );
+}
+
+#[test]
+fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
+    let mut t = vp();
+    // Only the values that a call leaves in the registers must be valid.
+    let pairs = [(RAX, INVALID), (RAX, 1), (RDX, 4)];
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &pairs, &[(RDX, INVALID), (RCX, 3)]),
+        Ok(())
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RCX, RDX], &[]),
+        Ok([1, 3, 4].to_vec())
+    );
+}
+
+#[test]
+fn a_dirty_rip_drops_the_interrupt_shadow_unless_the_input_sets_the_state() {
+    let mut t = vp();
+    let state = |t: &mut Table| get_vp_registers(t, 1, 0, &[INTERRUPT_STATE], &[]);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(INTERRUPT_STATE, 3)], &[(RAX, 1)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([3].to_vec()));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[], &[(RIP, 0x1000)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([2].to_vec()));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(INTERRUPT_STATE, 1)], &[(RIP, 0x2000)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([1].to_vec()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP, RAX], &[]),
+        Ok([0x2000, 1].to_vec())
+    );
+}
+
+#[test]
+fn writing_a_tsc_sets_the_offset_that_the_childs_vps_share() {
+    let mut t = child(6);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    t.vps.tsc = 1000;
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(TSC, 1500)], &[]), Ok(()));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(500));
+    assert_eq!(t.vps.tsc_offsets[&1], 500);
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 1, &[TSC], &[]),
+        Ok([1500].to_vec())
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)));
+    // The offset wraps.
+    assert_eq!(set_vp_registers(&mut t, 1, 1, &[(TSC, 999)], &[]), Ok(()));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(u64::MAX));
+    assert_eq!(t.vps.tsc_offsets[&1], u64::MAX);
+}
+
+#[test]
+fn writing_the_internal_activity_state_makes_the_vp_active() {
+    let mut t = vp();
+    t.vps.halted.insert((1, 0));
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[]), Ok(()));
+    assert!(t.vps.halted.contains(&(1, 0)));
+    let pairs = [(INTERNAL_ACTIVITY_STATE, 0)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
+    assert!(!t.vps.halted.contains(&(1, 0)));
+}
+
+#[test]
+fn writes_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The double's writes require the hold.
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[]), Ok(()));
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 2)], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    t.vps.running.clear();
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
+        Ok([1].to_vec())
+    );
+}
+
+#[test]
+fn writes_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            set_vp_registers(&mut t, p, 0, &[(RAX, 1)], &[]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            set_vp_registers(&mut t, 1, index, &[(RAX, 1)], &[]),
             Err(Error::Invalid(Reason::VpIndex))
         );
     }

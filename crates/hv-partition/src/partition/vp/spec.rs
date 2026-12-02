@@ -1,13 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::hypercall::Call;
 use hv_spec::hypercall::vp::tsc_register;
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
-use hv_spec::state::{CpuidKey, Phase, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, Phase, State, Vp};
 use vstd::prelude::*;
 
 use crate::ports::Vps;
-use crate::ports::vps::{INTERRUPT_STATE, TSC};
+use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, RIP, TSC};
 
 verus! {
 
@@ -76,6 +77,42 @@ pub open spec fn state_out(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs, tsc
 /// Pair `k` is the last in `pairs` that names its register.
 pub open spec fn last(pairs: Seq<(u32, u128)>, k: int) -> bool {
     forall|j: int| #![trigger pairs[j]] k < j < pairs.len() ==> pairs[j].0 != pairs[k].0
+}
+
+/// Interrupt state `value` without an STI or MOV SS shadow: with bit 0 clear (hv-spec's
+/// `decode::vp::without_shadow`).
+pub open spec fn without_shadow(value: int) -> int {
+    value - value % 2
+}
+
+/// The registers that SetVpRegisters takes from VP `vp`'s register page, whose dirty fields are
+/// `dirty`: those fields, and with a dirty RIP the interrupt state without a shadow, since the VMM
+/// sets RIP when it completes the instruction that exited (hv-spec's `decode::vp::taken`).
+pub open spec fn taken<V: Vps>(dirty: Regs, vp: Vp) -> Regs {
+    if dirty.contains_key(RIP as nat) {
+        dirty.insert(
+            INTERRUPT_STATE as nat,
+            without_shadow(reg_value::<V>(vp.regs, INTERRUPT_STATE as nat)),
+        )
+    } else {
+        dirty
+    }
+}
+
+/// SetVpRegisters on VP `v` in `s`, with the input's registers `pairs` and the register page's
+/// dirty fields `dirty`: it sets the fields that it takes from the page, below the input's
+/// registers, and makes the VP active if the input writes its internal activity state (hv-spec's
+/// `decode::vp::registers_call`).
+pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: Regs) -> Call {
+    Call::SetVpState {
+        vp: v,
+        regs: taken::<V>(dirty, s.vp(v)).union_prefer_right(pairs),
+        activity: if pairs.contains_key(INTERNAL_ACTIVITY_STATE as nat) {
+            Activity::Active
+        } else {
+            s.vp(v).activity
+        },
+    }
 }
 
 /// The registers that SetVpRegisters writes: the register page's dirty fields `dirty`, with the

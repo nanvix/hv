@@ -41,8 +41,6 @@ pub struct Directory {
     pub tsc_offsets: BTreeMap<u16, u64>,
 }
 
-/// RIP's register name (hv-abi's `RegisterName::RIP`).
-pub const RIP: u32 = 0x0002_0010;
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
 /// A value that the double's registers never hold.

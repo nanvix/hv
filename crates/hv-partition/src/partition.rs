@@ -79,6 +79,8 @@ pub enum Reason {
     VpIndex,
     /// The VP that the call needs idle runs.
     VpState,
+    /// A register can't hold the value that the call gives it.
+    RegisterValue,
 }
 
 /// Why a call failed.
