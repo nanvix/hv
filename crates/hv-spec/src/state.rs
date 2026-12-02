@@ -169,8 +169,8 @@ pub struct Platform {
     /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
     /// IOMMUs.
     pub locked: bool,
-    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then brings up one
-    /// hardware thread per core.
+    /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
+    /// thread once and parks it, so only one hardware thread per core runs partitions.
     pub smt: bool,
     /// The physical core of each CPU.
     pub cores: Map<CpuId, nat>,
@@ -178,7 +178,9 @@ pub struct Platform {
 
 /// The abstract state of the system.
 pub struct State {
-    /// The frame ownership table (§4.5).
+    /// The frame ownership table (§4.5), over every frame below the physical-address limit, so that
+    /// MMIO above RAM has a state too. hv's table stores the frames up to the end of the memory map
+    /// (at least 4 GiB), and the ones above are `Reserved`.
     pub frames: Map<Frame, FrameState>,
     pub partitions: Map<PartitionId, Partition>,
     pub domains: Map<DomainId, Domain>,
