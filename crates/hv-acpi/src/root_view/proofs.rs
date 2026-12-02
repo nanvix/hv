@@ -9,6 +9,7 @@ use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
 use crate::sdt::spec::table_at;
 use crate::write::proofs::{lemma_le32, lemma_le64};
+use crate::write::spec::same_outside;
 use vstd::prelude::*;
 
 verus! {
@@ -51,6 +52,49 @@ pub(super) proof fn lemma_find_step<M: AcpiMemory>(
 {
     lemma_listed(mem, t, pos, wide);
     assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + width(wide), wide));
+}
+
+/// The table that `out` holds at `address`, `len` bytes long, is the copy at `address`.
+pub(super) proof fn lemma_placed(out: Seq<u8>, base: u64, address: u64, len: int)
+    requires
+        base <= address,
+        HEADER_LEN <= len,
+        address - base + len <= out.len(),
+        spec_u32(out.subrange(address - base, address - base + len), 4) == len,
+    ensures
+        spec_u32(out, address - base + 4) == len,
+        copy_at(out, base, address) == out.subrange(address - base, address - base + len),
+{
+    let off = address - base;
+    let c = out.subrange(off, off + len);
+    assert forall|x: int| 0 <= x < len implies #[trigger] out[off + x] == c[0 + x] by {}
+    lemma_u32_at(out, off, c, 0, len, 4);
+}
+
+/// The copy at `address` in `before` stays in `after` when `after` changes only bytes outside it.
+pub(super) proof fn lemma_kept_at(
+    before: Seq<u8>,
+    after: Seq<u8>,
+    start: int,
+    end: int,
+    base: u64,
+    address: u64,
+)
+    requires
+        base <= address,
+        HEADER_LEN <= spec_u32(before, address - base + 4),
+        address - base + spec_u32(before, address - base + 4) <= before.len(),
+        same_outside(before, after, start, end),
+        address - base + spec_u32(before, address - base + 4) <= start || end <= address - base,
+    ensures
+        spec_u32(after, address - base + 4) == spec_u32(before, address - base + 4),
+        copy_at(after, base, address) == copy_at(before, base, address),
+{
+    let off = address - base;
+    let len = spec_u32(before, off + 4) as int;
+    assert forall|x: int| 0 <= x < len implies #[trigger] after[off + x] == before[off + x] by {}
+    lemma_u32_at(after, off, before, off, len, 4);
+    assert(copy_at(after, base, address) =~= copy_at(before, base, address));
 }
 
 /// The entry at `pos` comes first in the addresses that `t` lists from `pos` on, and they're all
