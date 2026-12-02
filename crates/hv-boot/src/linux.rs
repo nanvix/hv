@@ -9,7 +9,14 @@
 //! (the "zero page"), and enters the kernel's 64-bit entry point in long mode with RSI pointing at
 //! them.
 
+pub mod cmdline;
 pub mod e820;
+pub mod efi;
+pub mod entry;
 pub mod header;
 pub mod layout;
+pub mod memmap;
+pub mod overlay;
+pub mod params;
 pub mod place;
+pub mod screen;
