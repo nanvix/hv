@@ -12,6 +12,7 @@ mod msr;
 mod mtrr;
 mod nmi;
 mod pio;
+mod sipi;
 mod smp;
 
 use crate::harness::Case;
@@ -27,5 +28,10 @@ pub const EVERY_CPU: &[Case] = &[
     ("nmi", nmi::run),
 ];
 
-/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too.
-pub const BSP: [&[Case]; 3] = [&[("boot", boot::run)], EVERY_CPU, &[("smp", smp::run)]];
+/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, and
+/// INIT and SIPI on the APs.
+pub const BSP: [&[Case]; 3] = [
+    &[("boot", boot::run)],
+    EVERY_CPU,
+    &[("smp", smp::run), ("sipi", sipi::run)],
+];

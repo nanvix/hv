@@ -1,0 +1,163 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! INIT and SIPI, which hv delivers to the root's APs through its x2APIC ICR intercept, with each
+//! CPU's INIT and SIPI state machine (docs/PLAN.md section 4.3, `root-sipi`). The smp case leaves
+//! each AP that ran the cases halted with interrupts off. Each one then gets, in order:
+//!
+//! - a SIPI, which it ignores, since it isn't waiting for one;
+//! - an NMI, which it takes, and halts again;
+//! - INIT, after which it waits for a SIPI, silent;
+//! - a SIPI to another page, where it starts in the state that INIT left;
+//! - Linux's sequence, with INIT de-assert, which restarts it once.
+
+use crate::acpi::{self, Acpi, Cpus};
+use crate::cmdline::Env;
+use crate::harness::Harness;
+use crate::smp::{self, InitState, Sequence, Trampoline};
+use crate::{apic, nmi, time, x86};
+
+/// How long an AP may take to come online, or to take an NMI, in microseconds.
+const ONLINE_US: u64 = 1_000_000;
+/// How long a start that shouldn't happen would take to show, in microseconds.
+const QUIET_US: u64 = 10_000;
+/// What INIT leaves (SDM Vol. 3A, table 10-1): EFLAGS, CR0's ET (and, under hv, NE, which hv
+/// keeps set), DR6, and DR7. INIT keeps CR0's CD and NW.
+const EFLAGS: u32 = 0x2;
+const CR0_ET: u32 = 1 << 4;
+const CR0_NE: u32 = 1 << 5;
+const CR0_CD_NW: u32 = 3 << 29;
+const DR6: u32 = 0xffff_0ff0;
+const DR7: u32 = 0x400;
+/// IA32_EFER's LME and LMA, IA32_APIC_BASE's BSP flag, x2APIC mode, and global enable, and the
+/// SVR that INIT leaves: the APIC software-disabled, with the spurious vector FFh.
+const EFER_LONG_MODE: u32 = 1 << 8 | 1 << 10;
+const APIC_BSP: u32 = 1 << 8;
+const APIC_X2APIC: u32 = 1 << 10 | 1 << 11;
+const SVR: u32 = 0xff;
+
+pub fn run(h: &mut Harness) {
+    // SAFETY: the RSDP leads to tables in RAM.
+    let Ok(acpi) = (unsafe { Acpi::new(acpi::rsdp(h.boot().rsdp)) }) else {
+        h.skip("INIT and SIPI", "the ACPI tables are invalid");
+        return;
+    };
+    let (Some(madt), Ok(())) = (acpi.find(b"APIC"), time::init(&acpi)) else {
+        h.skip("INIT and SIPI", "there's no MADT, or no PM timer");
+        return;
+    };
+    let bsp = apic::id();
+    let cpus = Cpus::new(madt);
+    let aps = cpus.ids().iter().filter(|&&id| id != bsp).take(smp::APS);
+    let (env, boot) = (h.env(), h.boot());
+    let pages = Trampoline::new(env, boot).and_then(|first| Some((first.next(env, boot)?, first)));
+    let Some((second, first)) = pages else {
+        h.check("two pages below 1 MiB take AP trampolines", false);
+        return;
+    };
+    let mut probed = false;
+    for (index, &id) in aps.enumerate() {
+        // The smp case stopped at the first AP that didn't come online.
+        if smp::reached(index, smp::DONE, 0) {
+            probe(h, index, id, &first, &second);
+            probed = true;
+        }
+    }
+    if !probed {
+        h.skip("INIT and SIPI", "no AP ran the cases");
+    }
+}
+
+/// Signals the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts off.
+fn probe(h: &mut Harness, index: usize, id: u32, first: &Trampoline, second: &Trampoline) {
+    second.prepare(index, id);
+    let ignored = second.signal(Sequence::Sipi) && !started(second);
+    h.check(format_args!("cpu {id} ignores a SIPI as it halts"), ignored);
+    let taken = nmi::taken(id);
+    // SAFETY: an NMI only runs the AP's NMI handler, which returns to its halt.
+    let sent = unsafe { apic::send(id, apic::NMI) }.is_ok();
+    let nmi = sent && time::wait_for(ONLINE_US, || nmi::taken(id) > taken);
+    h.check(format_args!("cpu {id} takes an NMI as it halts"), nmi);
+    let waits = second.signal(Sequence::Init) && !started(second);
+    h.check(format_args!("cpu {id} waits for a SIPI after INIT"), waits);
+    let restarted = second.signal(Sequence::Sipi) && smp::reached(index, smp::ONLINE, ONLINE_US);
+    h.check(
+        format_args!("a SIPI then starts cpu {id} at its vector"),
+        restarted && second.starts() == 1,
+    );
+    if !restarted {
+        return;
+    }
+    smp::park(index);
+    check_init_state(h, id, second.init_state(), second.vector());
+    time::delay(QUIET_US);
+    first.prepare(index, id);
+    let linux = first.signal(Sequence::Linux) && smp::reached(index, smp::ONLINE, ONLINE_US);
+    h.check(
+        format_args!("Linux's INIT-SIPI-SIPI, with INIT de-assert, restarts cpu {id}"),
+        linux,
+    );
+    if linux {
+        smp::park(index);
+        time::delay(QUIET_US);
+        h.check(
+            format_args!("Linux's second SIPI doesn't restart cpu {id}"),
+            first.starts() == 1,
+        );
+    }
+}
+
+/// Whether an AP enters `trampoline` soon.
+fn started(trampoline: &Trampoline) -> bool {
+    time::wait_for(QUIET_US, || trampoline.starts() > 0)
+}
+
+/// Checks the state that INIT left in the AP with the x2APIC ID `id`, which a SIPI with `vector`
+/// then started.
+fn check_init_state(h: &mut Harness, id: u32, init: InitState, vector: u32) {
+    let signature = x86::cpuid(1, 0).eax;
+    h.check(
+        format_args!("after INIT, cpu {id} has EDX = CPUID.1:EAX"),
+        init.edx == signature,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id} has EFLAGS = 2"),
+        init.eflags == EFLAGS,
+    );
+    let cr0 = match h.env() {
+        Env::Native => CR0_ET,
+        Env::Hv => CR0_ET | CR0_NE,
+    };
+    h.check(
+        format_args!("after INIT, cpu {id} has CR0 = {cr0:#x}, but for CD and NW"),
+        init.cr0 & !CR0_CD_NW == cr0,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id} has CR3 = CR4 = 0"),
+        init.cr3 == 0 && init.cr4 == 0,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id} has DR6 = {DR6:#x} and DR7 = {DR7:#x}"),
+        init.dr6 == DR6 && init.dr7 == DR7,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id} is out of long mode"),
+        init.efer & EFER_LONG_MODE == 0,
+    );
+    h.check_under_hv(
+        format_args!("after INIT, cpu {id} has IA32_EFER = 0"),
+        || init.efer == 0,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id} keeps its x2APIC on"),
+        init.apic_base & (APIC_X2APIC | APIC_BSP) == APIC_X2APIC,
+    );
+    h.check(
+        format_args!("after INIT, cpu {id}'s local APIC is software-disabled, SVR = {SVR:#x}"),
+        init.svr == SVR,
+    );
+    h.check(
+        format_args!("after the SIPI, cpu {id} has CS = vector << 8"),
+        init.cs == vector << 8,
+    );
+}

@@ -12,7 +12,7 @@
 //! starts one AP at a time, so one page serves them all.
 
 use core::arch::global_asm;
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::hint;
 use core::mem::offset_of;
 use core::ptr;
@@ -26,21 +26,60 @@ use crate::{apic, idt, time, x86};
 
 /// The most APs that the payload starts.
 pub const APS: usize = 31;
-/// An AP's mailbox states: it has started, the BSP lets it run the cases, and it has.
+/// An AP's mailbox states: it has started, the BSP lets it run the cases, it has, and the BSP has
+/// it halt without them.
 pub const ONLINE: u32 = 1;
 const GO: u32 = 2;
 pub const DONE: u32 = 3;
+const PARK: u32 = 4;
 const STACK_SIZE: usize = 16 * 1024;
-/// The ICR's INIT (level-triggered, asserted), and its SIPI, whose vector is the page number.
+/// The ICR's INIT, asserted and de-asserted (both level-triggered), and its SIPI, whose vector is
+/// the page number.
 const INIT: u32 = 0xc500;
+const INIT_DEASSERT: u32 = 0x8500;
 const SIPI: u32 = 0x0600;
+/// The waits after INIT and between the SIPIs, in microseconds (SDM Vol. 3A, section 9.4.4.1).
+const INIT_US: u64 = 10_000;
+const SIPI_US: u64 = 200;
 /// Where the trampoline may go: conventional memory, below the EBDA.
 const LOW_START: u64 = 0x1000;
 const LOW_END: u64 = 0x9_f000;
 const PAGE: u64 = 0x1000;
 
-/// The trampoline's parameters, at `ap_trampoline_params` in its page, which the BSP writes. The
-/// trampoline reaches them through their offsets.
+/// How the BSP signals an AP.
+#[derive(Clone, Copy)]
+pub enum Sequence {
+    /// The SDM's (Vol. 3A, section 9.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again.
+    Sdm,
+    /// Linux's: INIT, INIT de-assert, 10 ms, SIPI, 200 us, and SIPI again.
+    Linux,
+    /// INIT, then 10 ms.
+    Init,
+    /// A SIPI.
+    Sipi,
+}
+
+/// What INIT left in an AP, which the trampoline records before anything changes it: EDX,
+/// EFLAGS, CR0, CR3, CR4, DR6, DR7, the low halves of IA32_EFER and IA32_APIC_BASE, CS, and, in
+/// x2APIC mode, the local APIC's SVR.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct InitState {
+    pub edx: u32,
+    pub eflags: u32,
+    pub cr0: u32,
+    pub cr3: u32,
+    pub cr4: u32,
+    pub dr6: u32,
+    pub dr7: u32,
+    pub efer: u32,
+    pub apic_base: u32,
+    pub cs: u32,
+    pub svr: u32,
+}
+
+/// The trampoline's parameters, at `ap_trampoline_params` in its page. The BSP writes them, and
+/// the APs write `init` and count `starts`. The trampoline reaches them through their offsets.
 #[repr(C)]
 struct Params {
     /// LGDT's operand: the limit, then the trampoline GDT's physical address.
@@ -55,6 +94,9 @@ struct Params {
     index: u32,
     stack: u64,
     entry: u64,
+    init: InitState,
+    /// How many times an AP has entered the trampoline.
+    starts: u32,
 }
 
 /// The APs' mailboxes: the x2APIC ID that each AP reports, its state, and how many of its checks
@@ -90,15 +132,25 @@ fn offset(label: *const u8) -> u64 {
     label as u64 - &raw const ap_trampoline as u64
 }
 
-/// The trampoline, in its page.
+/// The trampoline, in its page, and the AP that it's prepared for: its mailbox and x2APIC ID.
 pub struct Trampoline {
     page: u64,
+    ap: Cell<Option<(usize, u32)>>,
 }
 
 impl Trampoline {
     /// Copies the trampoline to the highest page below the EBDA that the memory map says is RAM,
     /// away from the boot information, for APs that run in `env` with `boot`.
     pub fn new(env: Env, boot: &'static Info) -> Option<Self> {
+        Self::below(LOW_END, env, boot)
+    }
+
+    /// Another trampoline, in a page below this one's.
+    pub fn next(&self, env: Env, boot: &'static Info) -> Option<Self> {
+        Self::below(self.page, env, boot)
+    }
+
+    fn below(limit: u64, env: Env, boot: &'static Info) -> Option<Self> {
         let cmdline = (boot.cmdline.as_ptr() as u64, boot.cmdline.len() as u64 + 1);
         let used = [(boot.address, boot.size), cmdline];
         let free = |page: u64| {
@@ -108,7 +160,7 @@ impl Trampoline {
                     .iter()
                     .all(|&(base, size)| base + size <= page || page + PAGE <= base)
         };
-        let page = (LOW_START / PAGE..LOW_END / PAGE)
+        let page = (LOW_START / PAGE..limit / PAGE)
             .rev()
             .map(|number| number * PAGE)
             .find(|&page| free(page))?;
@@ -125,7 +177,10 @@ impl Trampoline {
             [code as u16, (code >> 16) as u16, selector]
         };
         let gdt = page + offset(&raw const ap_trampoline_gdt);
-        let trampoline = Self { page };
+        let trampoline = Self {
+            page,
+            ap: Cell::new(None),
+        };
         let params = trampoline.params();
         // SAFETY: the parameters lie in the page, and no AP runs the trampoline yet.
         unsafe {
@@ -143,37 +198,66 @@ impl Trampoline {
         (self.page / PAGE) as u32
     }
 
-    /// Readies the trampoline for the AP that gets mailbox `index`.
-    pub fn prepare(&self, index: usize) {
+    /// Readies the trampoline for the AP with the x2APIC ID `id`, which gets mailbox `index`. An
+    /// AP always gets the same mailbox, and with it the same stack.
+    pub fn prepare(&self, index: usize, id: u32) {
         let params = self.params();
         let stack = STACKS.0.get() as u64 + ((index + 1) * STACK_SIZE) as u64;
         // SAFETY: the parameters lie in the page, and no AP runs the trampoline now.
         unsafe {
             (*params).index = index as u32;
             (*params).stack = stack;
+            ptr::write_bytes(&raw mut (*params).init, 0, 1);
+            ptr::write_volatile(&raw mut (*params).starts, 0);
         }
         STATES[index].store(0, Ordering::Release);
+        self.ap.set(Some((index, id)));
+    }
+
+    /// Sends `sequence` to the AP that the trampoline is prepared for. Returns whether the APIC
+    /// took the IPIs.
+    pub fn signal(&self, sequence: Sequence) -> bool {
+        let Some((_, id)) = self.ap.get() else {
+            return false;
+        };
+        let sipi = SIPI | self.vector();
+        // SAFETY: INIT stops the AP, and a SIPI starts it in the trampoline, which leads it to its
+        // own stack: no other AP gets its mailbox.
+        let send = |command| unsafe { apic::send(id, command) }.is_ok();
+        match sequence {
+            Sequence::Sdm | Sequence::Linux => {
+                let init = send(INIT);
+                let deassert = matches!(sequence, Sequence::Sdm) || send(INIT_DEASSERT);
+                time::delay(INIT_US);
+                let first = send(sipi);
+                time::delay(SIPI_US);
+                init && deassert && first && send(sipi)
+            }
+            Sequence::Init => {
+                let init = send(INIT);
+                time::delay(INIT_US);
+                init
+            }
+            Sequence::Sipi => send(sipi),
+        }
+    }
+
+    /// How many times an AP has entered the trampoline since [`prepare`](Self::prepare).
+    pub fn starts(&self) -> u32 {
+        // SAFETY: the parameters lie in the page, and the APs only increment `starts`.
+        unsafe { ptr::read_volatile(&raw const (*self.params()).starts) }
+    }
+
+    /// What INIT left in the AP that last entered the trampoline.
+    pub fn init_state(&self) -> InitState {
+        // SAFETY: the parameters lie in the page. The AP recorded the state before it came
+        // online, which the caller has seen.
+        unsafe { ptr::read_volatile(&raw const (*self.params()).init) }
     }
 
     fn params(&self) -> *mut Params {
         (self.page + offset(&raw const ap_trampoline_params)) as *mut Params
     }
-}
-
-/// Starts the AP with the x2APIC ID `id` in `trampoline`, with the SDM's sequence (Vol. 3A,
-/// section 9.4.4.1): INIT, 10 ms, SIPI, 200 us, and SIPI again. Returns whether the APIC took the
-/// IPIs.
-pub fn start(id: u32, trampoline: &Trampoline) -> bool {
-    let sipi = SIPI | trampoline.vector();
-    // SAFETY: INIT and SIPI start the AP in the trampoline, which leads it to its own stack.
-    let sent = unsafe {
-        let init = apic::send(id, INIT);
-        time::delay(10_000);
-        let first = apic::send(id, sipi);
-        time::delay(200);
-        init.and(first).and(apic::send(id, sipi))
-    };
-    sent.is_ok()
 }
 
 /// Waits for the AP with mailbox `index` to reach `state`, for `us` microseconds at most.
@@ -189,6 +273,11 @@ pub fn id(index: usize) -> u32 {
 /// Lets the AP with mailbox `index`, which is online, run the cases.
 pub fn release(index: usize) {
     STATES[index].store(GO, Ordering::Release);
+}
+
+/// Has the AP with mailbox `index`, which is online, halt without running the cases.
+pub fn park(index: usize) {
+    STATES[index].store(PARK, Ordering::Release);
 }
 
 /// The outcomes of the AP with mailbox `index`, once it's done.
@@ -212,9 +301,24 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     let id = apic::init().map_or(u32::MAX, |()| apic::id());
     IDS[index].store(id, Ordering::Relaxed);
     STATES[index].store(ONLINE, Ordering::Release);
-    while STATES[index].load(Ordering::Acquire) != GO {
-        hint::spin_loop();
+    let go = loop {
+        match STATES[index].load(Ordering::Acquire) {
+            GO => break true,
+            PARK => break false,
+            _ => hint::spin_loop(),
+        }
+    };
+    if go {
+        run(index, id);
     }
+    loop {
+        x86::cli_hlt();
+    }
+}
+
+/// Runs every CPU's cases on the AP with mailbox `index` and the x2APIC ID `id`, and reports
+/// their outcomes.
+fn run(index: usize, id: u32) {
     let env = if HV.load(Ordering::Relaxed) {
         Env::Hv
     } else {
@@ -230,9 +334,6 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
         count.store(value, Ordering::Relaxed);
     }
     STATES[index].store(DONE, Ordering::Release);
-    loop {
-        x86::cli_hlt();
-    }
 }
 
 global_asm!(
@@ -241,6 +342,37 @@ global_asm!(
     .code16
     .global ap_trampoline
 ap_trampoline:
+    /* What INIT left, before anything changes it: EDX, then EFLAGS through a stack in the page. */
+    mov dword ptr cs:[t_edx], edx
+    mov ax, cs
+    mov ss, ax
+    mov sp, offset t_rm_stack
+    pushfd
+    pop dword ptr cs:[t_eflags]
+    mov eax, cr0
+    mov dword ptr cs:[t_cr0], eax
+    mov eax, cr3
+    mov dword ptr cs:[t_init_cr3], eax
+    mov eax, cr4
+    mov dword ptr cs:[t_cr4], eax
+    mov eax, dr6
+    mov dword ptr cs:[t_dr6], eax
+    mov eax, dr7
+    mov dword ptr cs:[t_dr7], eax
+    mov ecx, 0xc0000080             /* IA32_EFER */
+    rdmsr
+    mov dword ptr cs:[t_efer], eax
+    mov ecx, 0x1b                   /* IA32_APIC_BASE */
+    rdmsr
+    mov dword ptr cs:[t_apic_base], eax
+    mov word ptr cs:[t_cs], cs
+    test eax, 1 << 10               /* x2APIC mode, where the SVR is an MSR */
+    jz 3f
+    mov ecx, 0x80f                  /* the x2APIC SVR */
+    rdmsr
+    mov dword ptr cs:[t_svr], eax
+3:
+    lock inc dword ptr cs:[t_starts]
     /* EBX: the trampoline's physical address. */
     xor ebx, ebx
     mov bx, cs
@@ -288,12 +420,16 @@ ap_trampoline_gdt:
     .quad 0x00cf9b000000ffff        /* 0x08: 32-bit code, accessed */
     .quad 0x00cf93000000ffff        /* 0x10: data, accessed */
     .quad 0x00af9b000000ffff        /* 0x18: 64-bit code, accessed */
+    .fill 16, 1, 0                  /* the real-mode stack */
+ap_trampoline_rm_stack:
+    .balign 8
     .global ap_trampoline_params
 ap_trampoline_params:
     .fill {params_size}, 1, 0
     .global ap_trampoline_end
 ap_trampoline_end:
 
+    .set t_rm_stack, ap_trampoline_rm_stack - ap_trampoline
     .set t_params, ap_trampoline_params - ap_trampoline
     .set t_gdtr, t_params + {gdtr}
     .set t_far32, t_params + {far32}
@@ -301,6 +437,18 @@ ap_trampoline_end:
     .set t_cr3, t_params + {cr3}
     .set t_stack, t_params + {stack}
     .set t_entry, t_params + {entry}
+    .set t_starts, t_params + {starts}
+    .set t_edx, t_params + {edx}
+    .set t_eflags, t_params + {eflags}
+    .set t_cr0, t_params + {cr0}
+    .set t_init_cr3, t_params + {init_cr3}
+    .set t_cr4, t_params + {cr4}
+    .set t_dr6, t_params + {dr6}
+    .set t_dr7, t_params + {dr7}
+    .set t_efer, t_params + {efer}
+    .set t_apic_base, t_params + {apic_base}
+    .set t_cs, t_params + {cs}
+    .set t_svr, t_params + {svr}
 
     /* RDI: the trampoline's physical address. */
     .section .text.ap, "ax"
@@ -329,5 +477,17 @@ ap_virt64:
     cr3 = const offset_of!(Params, cr3),
     stack = const offset_of!(Params, stack),
     entry = const offset_of!(Params, entry),
+    starts = const offset_of!(Params, starts),
+    edx = const offset_of!(Params, init.edx),
+    eflags = const offset_of!(Params, init.eflags),
+    cr0 = const offset_of!(Params, init.cr0),
+    init_cr3 = const offset_of!(Params, init.cr3),
+    cr4 = const offset_of!(Params, init.cr4),
+    dr6 = const offset_of!(Params, init.dr6),
+    dr7 = const offset_of!(Params, init.dr7),
+    efer = const offset_of!(Params, init.efer),
+    apic_base = const offset_of!(Params, init.apic_base),
+    cs = const offset_of!(Params, init.cs),
+    svr = const offset_of!(Params, init.svr),
     ap_start = sym ap_start,
 );
