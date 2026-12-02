@@ -356,7 +356,18 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     l,
                     old(self).spec_levels() as nat,
                 )) ==> final(self).slot(v, l),
+            forall|v: u64| #[trigger]
+                spec::keeps_tables::<F>(
+                    old(self).contents(),
+                    final(self).contents(),
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ),
     {
+        proof {
+            self.lemma_keeps(self.contents());
+        }
         let mut table = self.root;
         let mut l = self.levels;
         while l > level
@@ -382,6 +393,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         k,
                         self.levels as nat,
                     )) ==> self.slot(v, k),
+                forall|x: u64| #[trigger]
+                    old(self).nodes@.contains_key(x) ==> self.nodes@.contains_key(x)
+                        && self.nodes@[x] == old(self).nodes@[x],
+                old(self).wf(),
+                old(self).keeps_links(self.contents()),
+                forall|v: u64| #[trigger]
+                    spec::keeps_tables::<F>(
+                        old(self).contents(),
+                        self.contents(),
+                        old(self).root,
+                        old(self).levels as nat,
+                        v,
+                    ),
             decreases l,
         {
             let i = index(va, l);
@@ -471,6 +495,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             table,
                         );
                         self.lemma_visits_next(self.root, self.levels as nat, va, table, child);
+                        assert forall|x: u64, j: int|
+                            old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                #[trigger] old(self).contents()[x][j],
+                                old(self).nodes@[x].level,
+                            ) is Table implies self.contents().contains_key(x)
+                            && self.contents()[x][j] == old(self).contents()[x][j] by {
+                            assert(pre.contents()[x][j] == old(self).contents()[x][j]);
+                        }
+                        old(self).lemma_keeps(self.contents());
                     }
                     table = child;
                 },
@@ -519,6 +552,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         pre.lemma_uses(va, table, v);
                         assert(pre@(v) == old(self)@(v));
                     }
+                    assert forall|x: u64, j: int|
+                        old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                            #[trigger] old(self).contents()[x][j],
+                            old(self).nodes@[x].level,
+                        ) is Table implies self.contents().contains_key(x) && self.contents()[x][j]
+                        == old(self).contents()[x][j] by {
+                        assert(pre.contents()[x][j] == old(self).contents()[x][j]);
+                    }
+                    old(self).lemma_keeps(self.contents());
                 }
                 Ok(())
             },
@@ -565,6 +607,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     l,
                     old(self).spec_levels() as nat,
                 )) ==> final(self).slot(v, l),
+            forall|v: u64| #[trigger]
+                spec::keeps_tables::<F>(
+                    old(self).contents(),
+                    final(self).contents(),
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ),
     {
         let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
         let mut table = self.root;
@@ -623,6 +673,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 } by {
                 pre.lemma_uses(va, table, v);
             }
+            assert(pre.keeps_links(self.contents()));
+            pre.lemma_keeps(self.contents());
         }
     }
 
@@ -699,6 +751,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 },
             final(self).slot(va, level as nat),
             forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+            forall|v: u64| #[trigger]
+                spec::keeps_tables::<F>(
+                    old(self).contents(),
+                    final(self).contents(),
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -717,6 +777,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 } by {
                 pre.lemma_uses(va, table, v);
             }
+            assert(pre.keeps_links(self.contents()));
+            pre.lemma_keeps(self.contents());
         }
     }
 
@@ -742,7 +804,18 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self)@(v)
                 },
             forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+            forall|v: u64| #[trigger]
+                spec::keeps_tables::<F>(
+                    old(self).contents(),
+                    final(self).contents(),
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ),
     {
+        proof {
+            self.lemma_keeps(self.contents());
+        }
         let table = self.table_of(va, level);
         let i = index(va, level);
         // The entry maps the page that maps `va`, by `table_of`.
@@ -764,6 +837,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     } by {
                     pre.lemma_uses(va, table, v);
                 }
+                assert(pre.keeps_links(self.contents()));
+                pre.lemma_keeps(self.contents());
             }
         }
     }
@@ -810,7 +885,18 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 },
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
             forall|v: u64, l: nat| #[trigger] old(self).slot(v, l) ==> final(self).slot(v, l),
+            forall|v: u64| #[trigger]
+                spec::keeps_tables::<F>(
+                    old(self).contents(),
+                    final(self).contents(),
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ),
     {
+        proof {
+            self.lemma_keeps(self.contents());
+        }
         let table = self.table_of(va, level);
         let i = index(va, level);
         // The entry maps the page that maps `va`, by `table_of`.
@@ -881,6 +967,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     pre.lemma_uses(va, table, v);
                     proofs::lemma_index(v, (level - 1) as nat);
                 }
+                assert(pre.keeps_links(self.contents()));
+                pre.lemma_keeps(self.contents());
             }
         }
         Ok(())
