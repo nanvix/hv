@@ -11,7 +11,7 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
 use crate::console::println;
-use crate::{catch, exit, nmi, x86};
+use crate::{catch, exit, irq, nmi, x86};
 
 /// Each vector's stub is this long (`idt_stubs`).
 const STUB_SIZE: u64 = 16;
@@ -75,6 +75,11 @@ pub fn init() {
             offset & 0xffff | CODE << 16 | INTERRUPT_GATE << 40 | (offset >> 16 & 0xffff) << 48;
         *gate = [low, offset >> 32];
     }
+    load();
+}
+
+/// Loads the IDT on this CPU, once the BSP has filled it.
+pub fn load() {
     let pointer = Pointer {
         limit: (size_of::<[Gate; 256]>() - 1) as u16,
         base: IDT.0.get() as u64,
@@ -94,6 +99,15 @@ extern "C" fn handle(frame: &mut Frame) -> u64 {
         }
         let window = &raw const idt_nmi_window as u64..=&raw const idt_nmi_iret as u64;
         return nmi::handle(window.contains(&frame.rip)).as_ptr() as u64;
+    }
+    // So can an interrupt, while the BSP waits for its IPIs with interrupts on.
+    match frame.vector {
+        irq::VECTOR => {
+            irq::handle();
+            return 0;
+        }
+        irq::SPURIOUS => return 0,
+        _ => {}
     }
     if let Some(resume) = catch::fixup(frame.rip) {
         frame.gprs[R10] = frame.vector + 1;
