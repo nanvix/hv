@@ -218,7 +218,7 @@ fn raises_gp(msr: u32, change: impl Fn(u64) -> u64) -> bool {
 }
 
 /// Writes `value` back to the MSR `msr`. An APIC base in x2APIC mode goes through xAPIC mode,
-/// because a disabled APIC can't enter x2APIC mode directly (SDM Vol. 3A, section 12.12.5).
+/// because a disabled APIC can't enter x2APIC mode directly (SDM Vol. 3A, section 11.12.5).
 ///
 /// # Safety
 ///

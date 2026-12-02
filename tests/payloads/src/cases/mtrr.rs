@@ -141,7 +141,7 @@ fn wrote(result: Result<Result<(), Exception>, Exception>) -> bool {
     matches!(result, Ok(Ok(())))
 }
 
-/// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 12.11.7.2):
+/// Writes `value` to the MTRR `msr` with the SDM's update procedure (Vol. 3A, section 14.11.7.2):
 /// the caches in no-fill mode and flushed, the TLBs flushed, and the MTRRs disabled around the
 /// write. Linux's `cache_disable` and `cache_enable` do the same. The payload runs with interrupts
 /// off, and the other CPUs don't touch the memory whose type changes. Returns the write's own
