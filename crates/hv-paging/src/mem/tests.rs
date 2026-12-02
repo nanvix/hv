@@ -1,0 +1,52 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+
+extern crate std;
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+#[test]
+fn bump_hands_out_each_frame_once_in_order() {
+    let mut bump = Bump::new(0x10_0000, 2).unwrap();
+    assert_eq!(bump.left(), 2);
+    assert_eq!(bump.alloc(), Some(0x10_0000));
+    bump.release(0x10_0000);
+    assert_eq!(bump.alloc(), Some(0x10_1000));
+    assert_eq!(bump.left(), 0);
+    assert_eq!(bump.alloc(), None);
+}
+
+#[test]
+fn bump_needs_an_aligned_range_in_the_address_space() {
+    assert!(Bump::new(0x10_0800, 1).is_none());
+    assert!(Bump::new(0xffff_ffff_ffff_f000, 1).is_none());
+    let mut last = Bump::new(0xffff_ffff_ffff_e000, 1).unwrap();
+    assert_eq!(last.alloc(), Some(0xffff_ffff_ffff_e000));
+    assert_eq!(last.alloc(), None);
+    assert_eq!(Bump::new(0, 0).map(|bump| bump.left()), Some(0));
+}
+
+#[test]
+fn direct_mem_reaches_each_frame_at_its_offset() {
+    let layout = Layout::from_size_align(0x2000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    // SAFETY: frames 0x1000 and 0x2000, the only ones that the memory adopts, are the buffer.
+    let mut mem = unsafe { DirectMem::new(base - 0x1000) };
+    mem.adopt(0x1000);
+    mem.adopt(0x2000);
+    mem.write(0x1000, 0, 7);
+    mem.write(0x2000, 511, 9);
+    assert_eq!(mem.read(0x1000, 0), 7);
+    assert_eq!(mem.read(0x1000, 1), 0);
+    assert_eq!(mem.read(0x2000, 511), 9);
+    // SAFETY: the buffer holds 1024 entries, and the memory doesn't write them anymore.
+    let entries = unsafe { std::slice::from_raw_parts(base as *const u64, 1024) };
+    assert_eq!((entries[0], entries[1023]), (7, 9));
+    mem.forget(0x1000);
+    mem.forget(0x2000);
+    // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
+    unsafe { dealloc(base as *mut u8, layout) };
+}
