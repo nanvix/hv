@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Builders for the tables that unit tests parse.
 /// A table with this signature, revision, and body, and with a correct length and checksum.
 pub fn table(signature: &[u8; 4], revision: u8, body: &[u8]) -> Vec<u8> {

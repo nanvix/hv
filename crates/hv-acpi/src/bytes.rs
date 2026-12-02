@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Little-endian field reads.
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;
@@ -35,7 +38,8 @@ pub(crate) fn read_u64(b: &[u8], off: usize) -> (r: u64)
     (read_u32(b, off) as u64) | ((read_u32(b, off + 4) as u64) << 32)
 }
 
-/// Whether `b[off..]` starts with `expected`.
+/// Whether `b[off..]` starts with `expected`. The caller ensures that `b` holds the whole range:
+/// `off + expected.len() <= b.len()`.
 pub(crate) fn starts_with(b: &[u8], off: usize, expected: &[u8]) -> (r: bool)
     requires
         off + expected.len() <= b.len(),
