@@ -154,9 +154,10 @@ with it. v0 has one property, `TSC_OFFSET` (1): the child's TSC reads as the hos
 root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
 one child, at one guest page, write-back with the child's PAT in effect. Rights are read, write, and execute, and
 must include read: hv maps no execute-only or write-only pages. Unmap skips guest pages that aren't mapped, and unmap
-and protect never need memory and return only after no CPU and no IOMMU can still use what they removed or
-narrowed (T4), so a well-formed unmap of a child's pages always succeeds. A query result is zero for an unmapped
-page, else the root frame's address and the rights.
+and protect never need memory and return only after no CPU and no IOMMU can still use a translation of the child's
+that they removed or narrowed (T4), so a well-formed unmap of a child's pages always succeeds. The root keeps its
+own access to the frames, and so do its devices: child RAM stays in the root's DMA domain in v0. A query result is
+zero for an unmapped page, else the root frame's address and the rights.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
