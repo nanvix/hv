@@ -59,6 +59,7 @@ jobs:
               "RUSTUP": azl["rustup"],
               "RUSTUP_INIT_SHA256": azl["rustup-init-sha256"],
               "RUST_TOOLCHAIN": pins["rust"]["toolchain"],
+              "OPENVMM_RUST_TOOLCHAIN": pins["openvmm"]["rust-toolchain"],
           }
           for key, value in args.items():
               print(f"--build-arg={key}={value}")
