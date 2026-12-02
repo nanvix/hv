@@ -14,6 +14,7 @@ use vstd::tokens::InstanceId;
 #[cfg(test)]
 mod tests;
 
+use crate::Shootdown;
 use crate::partition::Generation;
 use crate::protocol::ShootdownProtocol;
 #[cfg(verus_keep_ghost)]
@@ -25,10 +26,11 @@ use crate::words::{MAX_GENERATION, MAX_PARTITION};
 verus! {
 
 struct_with_invariants! {
-    /// A CPU's published word: the partition that it dispatches, with the generation that it
-    /// last flushed for it.
+    /// A CPU's published words: the partition that it dispatches, with the generation that it
+    /// last flushed for it, and the purge round that it read before its latest purge.
     pub struct Words {
         pub(crate) word: AtomicU64<_, ShootdownProtocol::word, _>,
+        pub(crate) purged: AtomicU64<_, ShootdownProtocol::purged, _>,
         // Only ghost code reads them, and plain builds erase ghost code.
         #[allow(dead_code)]
         pub(crate) instance: Tracked<ShootdownProtocol::Instance>,
@@ -43,25 +45,40 @@ struct_with_invariants! {
             &&& g.key() == cpu@
             &&& g.value() == words::word_of(v)
         }
+
+        invariant on purged with (instance, cpu) is (v: u64, g: ShootdownProtocol::purged) {
+            &&& g.instance_id() == instance@.id()
+            &&& g.key() == cpu@
+            &&& g.value() == v as nat
+        }
     }
 }
 
 impl Words {
-    /// A CPU's words before it first dispatches, which hold the token `word`.
+    /// A CPU's words before it first dispatches, which hold the tokens `word` and `purged`.
     pub(crate) fn new(
         Tracked(word): Tracked<ShootdownProtocol::word>,
+        Tracked(purged): Tracked<ShootdownProtocol::purged>,
         Tracked(instance): Tracked<ShootdownProtocol::Instance>,
     ) -> (r: Words)
         requires
             word.instance_id() == instance.id(),
+            purged.instance_id() == instance.id(),
+            purged.key() == word.key(),
             word.value() == words::word_of(0),
+            purged.value() == 0,
         ensures
             r.cpu() == word.key(),
             r.instance_id() == instance.id(),
     {
         let cpu = Ghost(word.key());
         let instance = Tracked(instance);
-        Words { word: AtomicU64::new(Ghost((instance, cpu)), 0, Tracked(word)), instance, cpu }
+        Words {
+            word: AtomicU64::new(Ghost((instance, cpu)), 0, Tracked(word)),
+            purged: AtomicU64::new(Ghost((instance, cpu)), 0, Tracked(purged)),
+            instance,
+            cpu,
+        }
     }
 
     /// The CPU whose words these are.
@@ -88,6 +105,12 @@ pub trait Tlb {
     fn flush(&mut self, p: u16)
         ensures
             final(self).cached() == old(self).cached().remove(p as nat),
+    ;
+
+    /// Invalidates every translation that the processor caches: INVEPT, all contexts.
+    fn flush_all(&mut self)
+        ensures
+            final(self).cached() == Set::<nat>::empty(),
     ;
 }
 
@@ -265,6 +288,56 @@ impl Dispatcher {
         let tracked local = Some(local);
         self.token = Tracked(local);
         Ok(())
+    }
+
+    /// Purges the whole TLB, as a retirement's purge round asks: reads the last purge round
+    /// issued, has the processor invalidate every translation (INVEPT, all contexts), and then
+    /// shows the round that it read.
+    pub fn purge(&mut self, shootdown: &Shootdown, words: &Words, tlb: &mut impl Tlb)
+        requires
+            old(self).wf(),
+            words.cpu() == old(self).cpu(),
+            words.instance_id() == old(self).instance_id(),
+            shootdown.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local().phase == old(self).local().phase,
+            final(self).local().covers(final(tlb).cached()),
+    {
+        proof {
+            use_type_invariant(shootdown);
+            use_type_invariant(words);
+        }
+        let ghost c = self.cpu();
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        let round =
+            atomic_with_ghost!(
+            &shootdown.rounds => load();
+            ghost g => {
+                next = Some(self.instance.borrow().begin_purge(c, &g, local));
+            }
+        );
+        self.token = Tracked(next);
+        tlb.flush_all();
+        let tracked local = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        atomic_with_ghost!(
+            &words.purged => store(round);
+            ghost shown => {
+                let tracked (Tracked(purged), Tracked(local)) = self.instance.borrow().purge(
+                    c,
+                    shown,
+                    local,
+                );
+                shown = purged;
+                next = Some(local);
+            }
+        );
+        self.token = Tracked(next);
     }
 
     /// Publishes that the CPU dispatches partition `p`.
