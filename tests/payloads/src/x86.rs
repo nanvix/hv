@@ -83,6 +83,31 @@ pub fn hlt() {
     unsafe { asm!("hlt", options(nomem, nostack)) };
 }
 
+/// Halts the processor with interrupts off: only an NMI, an SMI, INIT, or a reset resumes it.
+pub fn cli_hlt() {
+    // SAFETY: `cli` and `hlt` touch no memory.
+    unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+}
+
+/// Halts the processor with interrupts on, until the next interrupt. STI's shadow keeps an
+/// interrupt from arriving before the HLT.
+pub fn sti_hlt() {
+    // SAFETY: `sti` and `hlt` touch no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
+}
+
+/// Turns interrupts on.
+pub fn sti() {
+    // SAFETY: `sti` touches no memory; the IDT handles every interrupt that can arrive.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+/// Turns interrupts off.
+pub fn cli() {
+    // SAFETY: `cli` touches no memory.
+    unsafe { asm!("cli", options(nomem, nostack)) };
+}
+
 /// CR2: the linear address of the last #PF.
 pub fn cr2() -> u64 {
     let value;
@@ -121,6 +146,14 @@ pub unsafe fn write_cr0(value: u64) {
 pub fn wbinvd() {
     // SAFETY: WBINVD keeps memory as it is; it only empties the caches.
     unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// CR3: the page tables' physical address.
+pub fn cr3() -> u64 {
+    let value;
+    // SAFETY: reading CR3 has no side effects.
+    unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    value
 }
 
 /// Flushes the TLBs, by reloading CR3. The payload maps no global pages.

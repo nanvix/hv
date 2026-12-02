@@ -294,6 +294,7 @@ dependencies = [
 name = "hv-smp"
 version = "0.1.0"
 dependencies = [
+ "hv-intrinsics",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -303,6 +304,17 @@ name = "hv-spec"
 version = "0.1.0"
 dependencies = [
  "vstd",
+]
+
+[[package]]
+name = "hvctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde",
+ "toml",
 ]
 
 [[package]]

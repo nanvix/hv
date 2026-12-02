@@ -8,6 +8,7 @@
 //! log = "info"                # error, warn, info (the default), debug, or trace
 //! serial = "com1"             # com1 (the default) to com4, or none
 //! reserve_mib = 256           # memory reserved for hv, in MiB (256 by default)
+//! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -16,8 +17,10 @@
 //! ```
 //!
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
-//! is empty by default. The file is UTF-8, possibly with a byte-order mark, in the TOML subset of
-//! [`crate::toml`]. Unknown and repeated tables and keys are errors.
+//! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
+//! deposit pool's free list in the memory it reserves. The file is UTF-8, possibly with a
+//! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
+//! are errors.
 
 use alloc::format;
 use alloc::string::String;
@@ -42,6 +45,8 @@ pub struct Hv {
     /// The UART's I/O port base, or 0 for none.
     pub serial_port: u16,
     pub reserve_mib: u32,
+    /// The most memory that the root may deposit for hv's metadata; `None` for hv's default.
+    pub deposit_mib: Option<u32>,
 }
 
 /// The `[root]` table.
@@ -89,6 +94,10 @@ pub fn parse(text: &str) -> Result<Config, Error> {
 
 const COM1: u16 = 0x3f8;
 
+/// How many MiB the root may deposit per MiB that hv reserves: the deposit pool's free list takes
+/// 8 bytes per 4 KiB page, 1/512 of the deposits, and may fill at most half of hv's reserve.
+const DEPOSITS_PER_RESERVED: u64 = 256;
+
 /// The tables, in `Draft::seen` order.
 const TABLES: [&str; 2] = ["hv", "root"];
 
@@ -101,6 +110,7 @@ struct Draft {
     log_level: Option<LogLevel>,
     serial_port: Option<u16>,
     reserve_mib: Option<u32>,
+    deposit_mib: Option<u32>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -129,6 +139,7 @@ impl Draft {
             "hv.log" => put(&mut self.log_level, &name, log_level(value)),
             "hv.serial" => put(&mut self.serial_port, &name, serial_port(value)),
             "hv.reserve_mib" => put(&mut self.reserve_mib, &name, mebibytes(value)),
+            "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
@@ -138,12 +149,24 @@ impl Draft {
 
     fn finish(self) -> Result<Config, String> {
         let missing = |name| format!("missing key `{name}`");
+        let reserve_mib = self.reserve_mib.unwrap_or(256);
+        let most = DEPOSITS_PER_RESERVED * u64::from(reserve_mib);
+        if let Some(deposit_mib) = self.deposit_mib
+            && u64::from(deposit_mib) > most
+        {
+            return Err(format!(
+                "`hv.deposit_mib` must be at most {most} MiB, {DEPOSITS_PER_RESERVED} times \
+                 `hv.reserve_mib` ({reserve_mib} MiB): the deposit pool's free list, 8 bytes per \
+                 4 KiB page, may take at most half of hv's reserved memory"
+            ));
+        }
         Ok(Config {
             hv: Hv {
                 image: self.image.ok_or_else(|| missing("hv.image"))?,
                 log_level: self.log_level.unwrap_or(LogLevel::INFO),
                 serial_port: self.serial_port.unwrap_or(COM1),
-                reserve_mib: self.reserve_mib.unwrap_or(256),
+                reserve_mib,
+                deposit_mib: self.deposit_mib,
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,
