@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::vp::tsc_register;
-use hv_spec::prim::{Frame, RegId, Regs, VpRef};
+use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, Phase, State, Vp};
 use vstd::prelude::*;
 
@@ -16,6 +17,17 @@ verus! {
 /// it's in a VP's run page.
 pub open spec fn in_use(s: State, f: Frame) -> bool {
     (s.frames.contains_key(f) && s.frames[f] is Shared) || s.in_run_page(f)
+}
+
+/// A call that needs VP `v` idle found it running on a CPU other than `me`, the caller's: it takes
+/// effect in `lin`, `pre` once that CPU's dispatch ran the VP, where `v` is a child's VP that
+/// isn't idle. The lock holder's view stays `pre`, since dispatches are invisible from inside the
+/// lock.
+pub open spec fn hold_failed(pre: State, lin: State, v: VpRef, me: CpuId) -> bool {
+    &&& lin.is_child(v.partition)
+    &&& lin.has_vp(v)
+    &&& !(lin.vp(v).run is Idle)
+    &&& runs_settle(pre, lin, me)
 }
 
 /// The register names in `names`.
@@ -159,6 +171,7 @@ pub open spec fn only_vps<V: Vps>(before: V, after: V, p: nat) -> bool {
     &&& forall|q: nat| #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: nat| #[trigger] after.msrs(q) == before.msrs(q)
     &&& after.held() == before.held()
+    &&& after.cpus() == before.cpus()
 }
 
 } // verus!

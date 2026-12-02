@@ -34,6 +34,7 @@ mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+mod vp;
 
 verus! {
 
