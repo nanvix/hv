@@ -93,6 +93,9 @@ impl Acpi {
         if !sums_to_zero(root) {
             return Err("the root table has a bad checksum");
         }
+        if !(root.len() - HEADER_SIZE).is_multiple_of(entry_size) {
+            return Err("the root table ends partway through an entry");
+        }
         Ok(Self { root, entry_size })
     }
 
