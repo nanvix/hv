@@ -82,11 +82,13 @@ pub open spec fn apic_base_write_faults(
     ||| locked && from is X2Apic && !(to is X2Apic)
 }
 
-/// Whether WRMSR of `new` to IA32_XSS raises #GP: it sets a bit that the processor doesn't
-/// support as an IA32_XSS state component, which CPUID.(EAX=0DH,ECX=1):EDX:ECX enumerates in
-/// `supported` (Vol. 1 §13.3).
-pub open spec fn xss_write_faults(supported: u64, new: u64) -> bool {
-    new & !supported != 0
+/// Whether WRMSR of `new` to IA32_XSS raises #GP: the MSR exists only with XSAVES support
+/// (`xsaves`, CPUID.(EAX=0DH,ECX=1):EAX\[3\]; Vol. 4 Table 2-2), so without it every write
+/// faults; with it, a write faults when it sets a bit that the processor doesn't support as an
+/// IA32_XSS state component, which CPUID.(EAX=0DH,ECX=1):EDX:ECX enumerates in `supported`
+/// (Vol. 1 §13.3).
+pub open spec fn xss_write_faults(xsaves: bool, supported: u64, new: u64) -> bool {
+    !xsaves || new & !supported != 0
 }
 
 } // verus!
