@@ -10,7 +10,7 @@ verus! {
 
 pub const SUBLEAF_SIGNIFICANT: u32 = 1 << 0;
 
-pub const RESERVED: u32 = !1;
+pub const RESERVED: u32 = !SUBLEAF_SIGNIFICANT;
 
 } // verus!
 
