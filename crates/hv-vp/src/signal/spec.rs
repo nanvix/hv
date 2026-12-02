@@ -1,0 +1,138 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What INIT and SIPI do to a root vCPU's guest state, and what a CPU does with the signals that
+//! its root vCPU got.
+
+use vstd::prelude::*;
+
+use hv_partition::root::cr::spec::{actual_cr0, actual_cr4};
+use hv_virt::event::Plan;
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Activity, Reg, Segment};
+
+use super::*;
+
+verus! {
+
+/// `g` with segment register `s` set to these parts.
+pub open spec fn with_segment(
+    g: Guest,
+    s: Segment,
+    selector: u64,
+    base: u64,
+    limit: u64,
+    attributes: u64,
+) -> Guest {
+    g.with_reg(Reg::Selector(s), selector).with_reg(Reg::Base(s), base).with_reg(
+        Reg::Limit(s),
+        limit,
+    ).with_reg(Reg::Attributes(s), attributes)
+}
+
+/// The general registers after INIT: EDX holds the processor's signature, and the others are 0.
+pub open spec fn init_gprs(g: Guest, signature: u32) -> Guest {
+    g.with_reg(Reg::Gpr(0), 0).with_reg(Reg::Gpr(1), 0).with_reg(
+        Reg::Gpr(2),
+        signature as u64,
+    ).with_reg(Reg::Gpr(3), 0).with_reg(Reg::Gpr(4), 0).with_reg(Reg::Gpr(5), 0).with_reg(
+        Reg::Gpr(6),
+        0,
+    ).with_reg(Reg::Gpr(7), 0).with_reg(Reg::Gpr(8), 0).with_reg(Reg::Gpr(9), 0).with_reg(
+        Reg::Gpr(10),
+        0,
+    ).with_reg(Reg::Gpr(11), 0).with_reg(Reg::Gpr(12), 0).with_reg(Reg::Gpr(13), 0).with_reg(
+        Reg::Gpr(14),
+        0,
+    ).with_reg(Reg::Gpr(15), 0)
+}
+
+/// RIP, RFLAGS, and the control and debug registers after INIT: RIP FFF0H, RFLAGS 2, CR0 with
+/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, and IA32_EFER
+/// 0, as the root sees them. The control block holds the CR0 and CR4 that the root runs with,
+/// which also have NE and VMXE.
+pub open spec fn init_control(g: Guest) -> Guest {
+    g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
+        Reg::Cr0,
+        actual_cr0(0x10 | (g.reg(Reg::Cr0) & CR0_CACHE)),
+    ).with_reg(Reg::Cr2, 0).with_reg(Reg::Cr3, 0).with_reg(Reg::Cr4, actual_cr4(0)).with_reg(
+        Reg::Dr(0),
+        0,
+    ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
+        Reg::Dr6,
+        0xffff_0ff0,
+    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::Efer, 0)
+}
+
+/// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the
+/// other segments 0 with base 0, all with limit FFFFH, and GDTR and IDTR with base 0 and limit
+/// FFFFH.
+pub open spec fn init_segments(g: Guest) -> Guest {
+    let g = with_segment(g, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Ss, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Ds, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Es, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Fs, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Gs, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
+    let g = with_segment(g, Segment::Ldtr, 0, 0, 0xffff, LDTR_ATTRIBUTES);
+    let g = with_segment(g, Segment::Tr, 0, 0, 0xffff, TR_ATTRIBUTES);
+    g.with_reg(Reg::GdtrBase, 0).with_reg(Reg::GdtrLimit, 0xffff).with_reg(
+        Reg::IdtrBase,
+        0,
+    ).with_reg(Reg::IdtrLimit, 0xffff)
+}
+
+/// A vCPU's guest state after INIT, on a processor whose signature is `signature`: the INIT state,
+/// waiting for a SIPI, with nothing in delivery and nothing blocked. INIT keeps the other state,
+/// such as hv's intercepts and the vCPU's translation.
+pub open spec fn after_init(g: Guest, signature: u32) -> Guest {
+    let r = init_segments(init_control(init_gprs(g, signature)));
+    Guest { activity: Activity::WaitForSipi, shadow: false, nmi_blocked: false, ..r }.with_plan(
+        Plan { inject: None, interrupt_window: false, nmi_window: false },
+    )
+}
+
+/// A vCPU's guest state after a SIPI with `vector`: a vCPU that waits for one starts in real mode
+/// at physical address `vector << 12`, and any other ignores it.
+pub open spec fn after_sipi(g: Guest, vector: u8) -> Guest {
+    if g.activity is WaitForSipi {
+        let page = vector as u64;
+        let s = with_segment(
+            g,
+            Segment::Cs,
+            page << 8u64,
+            page << 12u64,
+            0xffff,
+            SEGMENT_ATTRIBUTES,
+        );
+        Guest { activity: Activity::Active, ..s.with_reg(Reg::Rip, 0) }
+    } else {
+        g
+    }
+}
+
+/// A root AP's vCPU after `apply` applies `p`: INIT if `p` has one, then the SIPI if it has one.
+pub open spec fn applied(g: Guest, p: Pending, signature: u32) -> Guest {
+    let g = if p.init {
+        after_init(g, signature)
+    } else {
+        g
+    };
+    match p.sipi {
+        Some(vector) => after_sipi(g, vector),
+        None => g,
+    }
+}
+
+/// What a CPU does once it has applied `p` to its root vCPU, whose state is `g`.
+pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
+    if bsp && p.init {
+        Next::Reset
+    } else if applied(g, p, signature).activity is WaitForSipi {
+        Next::Park
+    } else {
+        Next::Enter
+    }
+}
+
+} // verus!
