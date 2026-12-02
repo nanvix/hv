@@ -46,4 +46,20 @@ pub proof fn lemma_stale(s: State, c: nat, p: nat, t: nat)
     }
 }
 
+/// No CPU runs a partition whose identifier is free, or caches its translations: an identifier,
+/// and the hardware tags that stand for it, are reused only after every CPU has flushed them
+/// (T4).
+pub proof fn lemma_free(s: State, c: nat, p: nat)
+    requires
+        s.invariant(),
+        s.local.contains_key(c),
+        s.ops.contains_key(p),
+        s.ops[p] is Free,
+    ensures
+        !s.local[c].runs(p),
+        s.local[c].clean(p),
+{
+    assert(s.local[c].ok(s.gens, s.last));
+}
+
 } // verus!
