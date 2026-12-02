@@ -35,6 +35,8 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+pub mod latch;
+
 #[cfg(verus_only)]
 use spec::*;
 
