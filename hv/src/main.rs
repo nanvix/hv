@@ -12,16 +12,19 @@ mod gdt;
 mod hooks;
 mod idt;
 mod log;
+mod memory;
 mod nmi;
 mod percpu;
 mod smp;
 mod stop;
+mod validation;
 
 use core::panic::PanicInfo;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::madt::{self, MadtEntry};
+use hv_boot::info::Layout;
 
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
@@ -30,11 +33,13 @@ use crate::percpu::PerCpu;
 static mut BSP: PerCpu = PerCpu::new();
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, logs a summary of the BootInfo, checks
-/// that NMI kicks reach it, and then stops.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, logs a summary of the BootInfo, checks that NMI kicks reach it, and then
+/// stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
-    let boot = unsafe { (boot_info as *const BootInfo).read() };
+    let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
     // SAFETY: the bootstrap processor's data is static, and only this processor uses it.
     unsafe { percpu::install(&raw mut BSP, 0) };
     // SAFETY: no other processor runs yet, and only this code uses the IDT. `install` loaded the
@@ -54,7 +59,10 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
-    summarize(&boot);
+    let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
+    memory::init(layout.pool);
+    summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
     // The first address past the entry identity map is mapped nowhere.
@@ -92,8 +100,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     stop::done()
 }
 
-/// Logs what `boot` describes.
-fn summarize(boot: &BootInfo) {
+/// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
+fn summarize(boot: &BootInfo, layout: &Layout) {
     let map = &boot.memory_map;
     let entries = map.size / u64::from(map.descriptor_size.max(1));
     info!("BootInfo v{}: {entries} memory map entries", boot.version);
@@ -107,24 +115,32 @@ fn summarize(boot: &BootInfo) {
         "GOP {}x{}, stride {}, format {}",
         fb.width, fb.height, fb.stride, fb.format.0
     );
+    info!(
+        "framebuffer at {:#x}, {} bytes",
+        fb.memory.base, fb.memory.size
+    );
     let ranges = [
-        ("framebuffer", fb.memory),
-        ("image", boot.hv.image),
-        ("pool", boot.hv.pool),
-        ("AP trampoline", boot.hv.ap_trampoline),
-        ("kernel", boot.root.kernel),
-        ("initrd", boot.root.initrd),
+        ("image", layout.image),
+        ("pool", layout.pool),
+        ("AP trampoline", layout.trampoline),
+        ("entry page tables", layout.page_tables),
+        ("entry stack", layout.stack),
+        ("BootInfo", layout.boot_info),
+        ("memory map", layout.memory_map),
+        ("kernel", layout.kernel),
+        ("initrd", layout.initrd),
     ];
-    for (name, range) in ranges {
-        info!("{name} at {:#x}, {} bytes", range.base, range.size);
+    for (name, frames) in ranges {
+        info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
+    info!("partitions: at most {}", boot.hv.partition_cap());
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {
         &[]
     } else {
         // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+        unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
     info!(
         "cmdline {:?}",
