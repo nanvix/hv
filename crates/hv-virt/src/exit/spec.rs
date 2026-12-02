@@ -115,7 +115,7 @@ pub open spec fn model_exit(
                 model::Exit::PortIo
             },
         ),
-        Exit::NestedFault { gpa, access } => Some(
+        Exit::NestedFault { gpa, access, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {
