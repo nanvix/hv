@@ -74,6 +74,26 @@ macro_rules! guarded {
     }};
 }
 
+/// Reads the MSR `msr`.
+pub fn rdmsr(msr: u32) -> Result<u64, Exception> {
+    let (low, high): (u32, u32);
+    // SAFETY: RDMSR doesn't touch memory, and an exception resumes after it.
+    let exception = unsafe { guarded!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high) };
+    exception.map_or(Ok(u64::from(high) << 32 | u64::from(low)), Err)
+}
+
+/// Writes `value` to the MSR `msr`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety.
+pub unsafe fn wrmsr(msr: u32, value: u64) -> Result<(), Exception> {
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: the caller guarantees the write is harmless, and an exception resumes after it.
+    let exception = unsafe { guarded!("wrmsr", in("ecx") msr, in("eax") low, in("edx") high) };
+    exception.map_or(Ok(()), Err)
+}
+
 /// Reads the quadword at `address`.
 ///
 /// # Safety

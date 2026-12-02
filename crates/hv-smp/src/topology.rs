@@ -3,7 +3,7 @@
 
 //! Which CPUs run root vCPUs while SMT is off, hv's default (docs/architecture/boot.md). A CPU's
 //! x2APIC ID numbers its hardware thread within its core in its low bits, as many as CPUID leaf
-//! 0x0B's SMT level gives, and its core in the bits above (SDM Vol. 3A §10.9). The bootstrap
+//! 0x0B's SMT level gives, and its core in the bits above (SDM Vol. 3A §11.9). The bootstrap
 //! processor runs a root vCPU, and so does the first thread of every other core. So each core runs
 //! at most one root vCPU, and the other threads stay parked in hv.
 

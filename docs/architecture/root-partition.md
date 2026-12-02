@@ -39,7 +39,9 @@ flowchart LR
 **Identity EPT.** Guest-physical equals host-physical over all RAM except hv-owned frames (`Hv` and `HvPool` in the
 [frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers. Child RAM is root memory,
 so it stays mapped in the root while a child uses it. The identity EPT changes rarely, only for deposits,
-withdrawals, and MTRR updates; those changes are batched and invalidated on every CPU.
+withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
+runs the root again: a deposit kicks the CPUs that run the root, and the others flush when they return to it
+([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it needs none.
 
 ## The LAPIC contract
 
@@ -67,10 +69,16 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
 
 hv's cross-CPU requests use **generation-numbered mailboxes with acks and retries**. The **kick** is an NMI, sent
 only to CPUs that must act *now*:
-- for a child unmap, the CPUs currently running that child;
-- for root-EPT changes (deposits, MTRR updates), all CPUs. These changes are rare and batched.
+- for a child unmap, or a narrowing of a child page's rights, the CPUs currently running that child;
+- for a deposit, which removes pages from the root's EPT, the CPUs that run the root; a CPU that runs a child
+  flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
+- for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
+  tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
+- for an MTRR update, every CPU, in a rendezvous ([below](#memory-types-and-mtrr-virtualization));
+- for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
-Everything else is invalidated lazily: each CPU compares EPT generations at dispatch.
+These events are rare, and the invalidations among them are batched. Every other invalidation is lazy: each CPU
+compares EPT generations at dispatch.
 
 ```mermaid
 sequenceDiagram
@@ -166,10 +174,11 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests for S3 and S4 | hv doesn't support suspend and resume | Refused; the root uses s2idle |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
+| String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT resumes the root in the halted state; MONITOR and MWAIT are hidden |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
@@ -197,6 +206,8 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
   [root's ACPI view](boot.md#the-roots-acpi-view), with the flag that forces physical destination mode (bit 19)
   set.
 - The `IA32_FEATURE_CONTROL` and TXT cases (`vmx-enable`, `root-vmx`).
+- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
+  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
 - How an unexplained NMI that arrives while a child runs reaches the root (`world-switch`).
 - hv-managed early microcode (not scheduled).
 
