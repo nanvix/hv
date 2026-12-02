@@ -6,20 +6,20 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::addr::PhysMem;
+use hv_hwspec::addr::{PageSize, PhysMem};
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::paging::{
-    PagingMode, Rights, WalkResult, entry_rights, is_canonical, is_leaf, levels, reserved_bit_set,
-    walk, walk_from,
+    PagingMode, Rights, Translation, WalkResult, entry_rights, is_canonical, is_leaf, levels,
+    reserved_bit_set, walk, walk_from,
 };
 use hv_hwspec::table::{entry_addr, table_index};
 
 use super::spec::*;
 use super::*;
-use crate::format::{encodable, fits, page_size};
+use crate::format::{MAX_PHYS, encodable, fits, page_size};
 use crate::mem::TableMem;
-use crate::table::PageTable;
-use crate::table::spec::{agrees, walk_wf};
+use crate::table::spec::{agrees, page_ok, walk_wf};
+use crate::table::{Leaf, PageTable};
 
 verus! {
 
@@ -373,6 +373,132 @@ pub proof fn lemma_walk<M: TableMem>(t: &PageTable<X64, M>, pm: PhysMem, mode: P
         t.spec_max_leaf() as nat,
         t.spec_max_phys(),
     );
+}
+
+/// A page's offset in hardware's terms is the address modulo the page's size.
+pub proof fn lemma_offset(level: nat, va: u64)
+    requires
+        1 <= level <= 3,
+    ensures
+        PageSize::from_level(level).offset(va) == va as nat % page_size(level),
+{
+    if level == 1 {
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert((u64::MAX >> 52u64) & (u64::MAX << 0u64) == 0xfffu64) by (bit_vector);
+        assert(va & 0xfff == va % 0x1000) by (bit_vector);
+    } else if level == 2 {
+        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+        assert((u64::MAX >> 43u64) & (u64::MAX << 0u64) == 0x1f_ffffu64) by (bit_vector);
+        assert(va & 0x1f_ffff == va % 0x20_0000) by (bit_vector);
+    } else {
+        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
+        assert((u64::MAX >> 34u64) & (u64::MAX << 0u64) == 0x3fff_ffffu64) by (bit_vector);
+        assert(va & 0x3fff_ffff == va % 0x4000_0000) by (bit_vector);
+    }
+}
+
+/// What a processor caches for hv's entry for a page that a table can hold: the page's address
+/// and size, the rights of its attributes, its PAT index, and its global flag.
+pub proof fn lemma_translation(leaf: Leaf<Attrs>)
+    requires
+        page_ok::<X64>(leaf, 3, MAX_PHYS),
+    ensures
+        translation(leaf) == (Translation {
+            page: leaf.addr,
+            size: PageSize::from_level(leaf.level as nat),
+            rights: rights(leaf.attrs),
+            pat_index: leaf.attrs.pat as u64,
+            global: leaf.attrs.global,
+        }),
+{
+    let (addr, attrs, level) = (leaf.addr, leaf.attrs, leaf.level as nat);
+    let e = encoding(Entry::Page { addr, attrs }, level);
+    let pat = attrs.pat as u64;
+    let w: u64 = if attrs.writable {
+        0x2
+    } else {
+        0
+    };
+    let u: u64 = if attrs.user {
+        0x4
+    } else {
+        0
+    };
+    let g: u64 = if attrs.global {
+        0x100
+    } else {
+        0
+    };
+    let n: u64 = if attrs.no_execute {
+        0x8000_0000_0000_0000
+    } else {
+        0
+    };
+    hv_hwspec::bits::proofs::lemma_address_masks();
+    assert(mask(4, 3) == (u64::MAX >> 59u64) & (u64::MAX << 3u64));
+    assert((u64::MAX >> 59u64) & (u64::MAX << 3u64) == 0x18u64) by (bit_vector);
+    assert(e & (1u64 << 8u64) != 0 <==> e & 0x100 != 0) by (bit_vector);
+    if level == 1 {
+        let s = (pat & 4) << 5;
+        assert(mask(7, 7) == (u64::MAX >> 56u64) & (u64::MAX << 7u64));
+        assert((u64::MAX >> 56u64) & (u64::MAX << 7u64) == 0x80u64) by (bit_vector);
+        assert(e & 0x000f_ffff_ffff_f000 == addr && ((e & 0x18) >> 3) | (((e & 0x80) >> 7) << 2)
+            == pat && (e & 0x100 != 0) == (g != 0)) by (bit_vector)
+            requires
+                e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                s == (pat & 4) << 5,
+                addr % 0x1000 == 0,
+                addr < 0x10_0000_0000_0000,
+                pat < 8,
+                w == 0x2 || w == 0,
+                u == 0x4 || u == 0,
+                g == 0x100 || g == 0,
+                n == 0x8000_0000_0000_0000 || n == 0,
+        ;
+    } else {
+        let s = 0x80 | ((pat & 4) << 10);
+        assert(mask(12, 12) == (u64::MAX >> 51u64) & (u64::MAX << 12u64));
+        assert((u64::MAX >> 51u64) & (u64::MAX << 12u64) == 0x1000u64) by (bit_vector);
+        assert(((e & 0x18) >> 3) | (((e & 0x1000) >> 12) << 2) == pat && (e & 0x100 != 0) == (g
+            != 0)) by (bit_vector)
+            requires
+                e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                s == 0x80 | ((pat & 4) << 10),
+                addr % 0x20_0000 == 0,
+                pat < 8,
+                w == 0x2 || w == 0,
+                u == 0x4 || u == 0,
+                g == 0x100 || g == 0,
+                n == 0x8000_0000_0000_0000 || n == 0,
+        ;
+        if level == 2 {
+            assert(e & 0x000f_ffff_ffe0_0000 == addr) by (bit_vector)
+                requires
+                    e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                    s == 0x80 | ((pat & 4) << 10),
+                    addr % 0x20_0000 == 0,
+                    addr < 0x10_0000_0000_0000,
+                    pat < 8,
+                    w == 0x2 || w == 0,
+                    u == 0x4 || u == 0,
+                    g == 0x100 || g == 0,
+                    n == 0x8000_0000_0000_0000 || n == 0,
+            ;
+        } else {
+            assert(e & 0x000f_ffff_c000_0000 == addr) by (bit_vector)
+                requires
+                    e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                    s == 0x80 | ((pat & 4) << 10),
+                    addr % 0x4000_0000 == 0,
+                    addr < 0x10_0000_0000_0000,
+                    pat < 8,
+                    w == 0x2 || w == 0,
+                    u == 0x4 || u == 0,
+                    g == 0x100 || g == 0,
+                    n == 0x8000_0000_0000_0000 || n == 0,
+            ;
+        }
+    }
 }
 
 } // verus!

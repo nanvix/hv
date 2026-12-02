@@ -8,6 +8,10 @@
 
 use vstd::prelude::*;
 
+use crate::mem::{FrameAlloc, TableMem};
+use crate::table::PageTable;
+use crate::x64::{Attrs, X64};
+
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -243,6 +247,247 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
         k += 1;
     }
     true
+}
+
+/// Why `build` failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `check` rejects the layout.
+    InvalidLayout,
+    /// The allocator ran out of frames for the tables.
+    OutOfMemory,
+}
+
+/// The attributes of hv's entries for pages with `access` and `cache`, global if `global`.
+fn attrs(access: Access, cache: Cache, global: bool) -> (a: Attrs)
+    ensures
+        a == spec::attrs(access, cache, global),
+{
+    Attrs {
+        writable: matches!(access, Access::ReadWrite),
+        user: false,
+        no_execute: !matches!(access, Access::ReadExecute),
+        global,
+        pat: if matches!(cache, Cache::WriteBack) {
+            0
+        } else {
+            3
+        },
+    }
+}
+
+/// Builds hv's page tables for `layout` in `mem`, which holds no table, with frames from `alloc`:
+/// 4-level tables that map exactly the layout ([`spec::maps`]), with 1 GiB pages if `caps` has
+/// them and 2 MiB pages wherever the addresses of a segment or range allow. hv loads the root of
+/// the tables it returns into CR3. Their frames come from `alloc`, which held none of them before.
+pub fn build<M: TableMem, A: FrameAlloc>(layout: &Layout, caps: Caps, mem: M, alloc: &mut A) -> (r:
+    Result<PageTable<X64, M>, Error>)
+    requires
+        mem.inv(),
+        mem.contents().dom() =~= Set::<u64>::empty(),
+        old(alloc).inv(),
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(t) => {
+                &&& spec::valid(layout.segments@, layout.direct@, caps)
+                &&& t.wf()
+                &&& t.spec_levels() == 4
+                &&& t.spec_max_leaf() == if caps.page_1g {
+                    3u64
+                } else {
+                    2u64
+                }
+                &&& t.spec_max_phys() == spec::max_phys(caps)
+                &&& spec::maps(t@, layout.segments@, layout.direct@)
+                &&& t.frames() <= final(alloc).used()
+                &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
+            },
+            Err(Error::InvalidLayout) => !spec::valid(layout.segments@, layout.direct@, caps),
+            Err(Error::OutOfMemory) => spec::valid(layout.segments@, layout.direct@, caps),
+        },
+{
+    if !check(layout, caps) {
+        return Err(Error::InvalidLayout);
+    }
+    let ghost (segments, ranges) = (layout.segments@, layout.direct@);
+    let max = 1u64 << caps.maxphyaddr;
+    proof {
+        proofs::lemma_max_phys(caps);
+    }
+    let max_leaf: u64 = if caps.page_1g {
+        3
+    } else {
+        2
+    };
+    let mut t = match PageTable::new(mem, alloc, 4, max_leaf, max) {
+        Ok(t) => t,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    proof {
+        assert(alloc.used().difference(t.frames()) =~= old(alloc).used());
+    }
+    let mut i: usize = 0;
+    while i < layout.segments.len()
+        invariant
+            segments == layout.segments@,
+            ranges == layout.direct@,
+            spec::valid(segments, ranges, caps),
+            max == spec::max_phys(caps),
+            max_leaf == if caps.page_1g {
+                3u64
+            } else {
+                2u64
+            },
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            i <= segments.len(),
+            spec::mapped(t@, segments, ranges, i as int, 0),
+        decreases segments.len() - i,
+    {
+        let s = &layout.segments[i];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_segment(*s, max);
+            proofs::lemma_segment_unmapped(t@, segments, ranges, caps, i as int);
+        }
+        match t.map_range(alloc, s.virt, s.phys, s.pages, attrs(s.access, s.cache, s.global)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_segment(pre@, t@, segments, ranges, caps, i as int);
+        }
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < layout.direct.len()
+        invariant
+            segments == layout.segments@,
+            ranges == layout.direct@,
+            spec::valid(segments, ranges, caps),
+            max == spec::max_phys(caps),
+            max_leaf == if caps.page_1g {
+                3u64
+            } else {
+                2u64
+            },
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            k <= ranges.len(),
+            spec::mapped(t@, segments, ranges, segments.len() as int, k as int),
+        decreases ranges.len() - k,
+    {
+        let r = &layout.direct[k];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_range(*r, max);
+            proofs::lemma_range_unmapped(t@, segments, ranges, caps, k as int);
+        }
+        let va = DIRECT_BASE + r.phys;
+        match t.map_range(alloc, va, r.phys, r.pages, attrs(Access::ReadWrite, r.cache, false)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_range(pre@, t@, segments, ranges, caps, k as int);
+        }
+        k += 1;
+    }
+    proof {
+        proofs::lemma_maps(t@, segments, ranges, caps);
+    }
+    Ok(t)
+}
+
+/// The regions of `span` bytes that the `size` bytes from `virt` reach.
+fn reached(virt: u64, size: u64, span: u64) -> (n: u64)
+    requires
+        0 < size <= 0x8000_0000_0000,
+        span == 0x20_0000 || span == 0x4000_0000 || span == 0x80_0000_0000,
+    ensures
+        n <= 0x800_0000,
+{
+    (virt % span + size - 1) / span + 1
+}
+
+/// A bound on the tables that `map_range` adds to map the `pages` pages from `virt` onto the
+/// frames from `phys`: at each level, one for each region of a table's span that the pages reach;
+/// but where the addresses allow pages of a table's span, only the two at the ends.
+fn tables(virt: u64, phys: u64, pages: u64, page_1g: bool) -> u64
+    requires
+        0 < pages <= 0x8_0000_0000,
+{
+    let size = pages * 0x1000;
+    let offset = virt.wrapping_sub(phys);
+    let pdpts = reached(virt, size, 0x80_0000_0000);
+    let pds = reached(virt, size, 0x4000_0000);
+    let pds = if page_1g && offset & 0x3fff_ffff == 0 && pds > 2 {
+        2
+    } else {
+        pds
+    };
+    let pts = reached(virt, size, 0x20_0000);
+    let pts = if offset & 0x1f_ffff == 0 && pts > 2 {
+        2
+    } else {
+        pts
+    };
+    pdpts + pds + pts
+}
+
+/// A bound on the frames that `build` takes from its allocator for `layout` on a processor with
+/// `caps`, or `None` if `check` rejects the layout. hv sets that many frames aside for its tables
+/// before it builds them. Tested rather than verified: `build` with a [`crate::mem::Bump`] of that
+/// many frames doesn't run out.
+pub fn frames_needed(layout: &Layout, caps: Caps) -> (n: Option<u64>)
+    ensures
+        n is Some ==> spec::valid(layout.segments@, layout.direct@, caps),
+        !spec::valid(layout.segments@, layout.direct@, caps) ==> n is None,
+{
+    if !check(layout, caps) {
+        return None;
+    }
+    let mut n: u64 = 1;
+    let mut i: usize = 0;
+    while i < layout.segments.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.segments.len() - i,
+    {
+        let s = &layout.segments[i];
+        let m = tables(s.virt, s.phys, s.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < layout.direct.len()
+        invariant
+            spec::valid(layout.segments@, layout.direct@, caps),
+        decreases layout.direct.len() - k,
+    {
+        let r = &layout.direct[k];
+        let m = tables(DIRECT_BASE + r.phys, r.phys, r.pages, caps.page_1g);
+        if n > u64::MAX - m {
+            return None;
+        }
+        n += m;
+        k += 1;
+    }
+    Some(n)
 }
 
 } // verus!
