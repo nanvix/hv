@@ -109,10 +109,10 @@ WHPX misreports).
 ## Speculation mitigations
 
 Every partition change applies IBPB, VERW where needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the
-BHI mitigation. SMT is off by default: hv brings up one hardware thread per core, so no sibling thread runs another
-partition. Enabling SMT is an explicit opt-in, and then isolation between siblings comes from Linux core scheduling
-of the VP threads, which is part of the root's configuration. These mitigations aren't covered by the proofs; see
-the [threat model](../threat-model.md).
+BHI mitigation. SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling
+after starting it once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit
+opt-in, and then isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the
+root's configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
