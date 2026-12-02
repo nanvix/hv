@@ -78,6 +78,12 @@ impl Guest {
         }
     }
 
+    /// hv owns the bits of CR0 and CR4 that a child must never change natively (`CHILD_CR0`,
+    /// `CHILD_CR4`).
+    pub open spec fn child_owned(self) -> bool {
+        self.cr0_owned.owns(CHILD_CR0) && self.cr4_owned.owns(CHILD_CR4)
+    }
+
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
     /// only where the filter intercepts them, and control-register accesses only to CR8 while its

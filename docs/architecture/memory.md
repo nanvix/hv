@@ -273,16 +273,16 @@ sequenceDiagram
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
-  hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
-  page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
-  metadata when no page is free fails the same way, without effect; a rep call keeps the reps it completed. The
-  root deposits more and retries, a rep call from the rep that failed, which works while the pool is below its
-  capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting a
-  partition.
-- The capacity is `hv.toml`'s `deposit_mib`, which BootInfo carries as the deposit limit, up to the root's RAM, or
-  a 64th of the root's RAM by default. hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv
-  refuses to start if the free list, 8 bytes per page of capacity, doesn't fit in what is left of the boot-time
-  pool.
+  hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
+  the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The
+  capacity bounds every pool page, free or in use: a deposit beyond it fails with `INSUFFICIENT_MEMORY`. A
+  call that needs metadata when no page is free fails the same way, without effect; a rep call keeps the reps it
+  completed. The root deposits more and retries, a rep call from the rep that failed, which works while the pool is
+  below its capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting
+  a partition.
+- The `hv.toml` key is `deposit_mib`, which BootInfo carries as the deposit limit; hv caps it at the root's RAM.
+  hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv refuses to start if the free list, 8 bytes
+  per page of capacity, doesn't fit in what is left of the boot-time pool.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
