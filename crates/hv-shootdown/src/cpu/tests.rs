@@ -18,17 +18,29 @@ impl Tlb for Flushes {
 
 #[test]
 fn a_dispatch_flushes_only_when_the_cpu_is_behind() {
-    let (mut counter, words, mut dispatchers, mut slots) = crate::new(1, 2);
-    let generation = counter.create(&mut slots[1]).unwrap();
+    let (mut counter, words, mut dispatchers, mut slots, generations) = crate::new(1, 2);
+    counter.create(&mut slots[1], &generations[1]).unwrap();
     let mut tlb = Flushes::default();
     let cpu = &mut dispatchers[0];
-    assert_eq!(cpu.dispatch(&words[0], 1, &generation, &mut tlb), Ok(()));
+    assert_eq!(
+        cpu.dispatch(&words[0], 1, &generations[1], &mut tlb),
+        Ok(())
+    );
     assert_eq!(tlb.0, 1);
-    assert_eq!(cpu.refresh(&words[0], 1, &generation, &mut tlb), Ok(()));
+    assert_eq!(cpu.refresh(&words[0], 1, &generations[1], &mut tlb), Ok(()));
     assert_eq!(tlb.0, 1);
-    counter.bump(&mut slots[1], &generation).unwrap();
-    assert_eq!(cpu.refresh(&words[0], 1, &generation, &mut tlb), Ok(()));
+    counter.bump(&mut slots[1], &generations[1]).unwrap();
+    assert_eq!(cpu.refresh(&words[0], 1, &generations[1], &mut tlb), Ok(()));
     assert_eq!(tlb.0, 2);
+}
+
+#[test]
+fn a_dispatch_refuses_a_free_identifier() {
+    let (_counter, words, mut dispatchers, _slots, generations) = crate::new(1, 2);
+    let mut tlb = Flushes::default();
+    let refused = dispatchers[0].dispatch(&words[0], 1, &generations[1], &mut tlb);
+    assert_eq!(refused, Err(Closed));
+    assert_eq!(tlb.0, 0);
 }
 
 /// A kick that has the CPU check its partition's generation again, as its exit to hv does.
@@ -54,18 +66,16 @@ impl Kick for Refresh<'_> {
 
 #[test]
 fn a_wait_kicks_the_cpu_that_runs_the_partition() {
-    let (mut counter, words, mut dispatchers, mut slots) = crate::new(2, 1);
-    let generation = counter.create(&mut slots[0]).unwrap();
+    let (mut counter, words, mut dispatchers, mut slots, generations) = crate::new(2, 1);
+    counter.create(&mut slots[0], &generations[0]).unwrap();
     let mut tlb = Flushes::default();
-    assert_eq!(
-        dispatchers[1].dispatch(&words[1], 0, &generation, &mut tlb),
-        Ok(())
-    );
-    counter.bump(&mut slots[0], &generation).unwrap();
+    let dispatched = dispatchers[1].dispatch(&words[1], 0, &generations[0], &mut tlb);
+    assert_eq!(dispatched, Ok(()));
+    counter.bump(&mut slots[0], &generations[0]).unwrap();
     let kick = Refresh {
         cpu: RefCell::new(&mut dispatchers[1]),
         words: &words[1],
-        generation: &generation,
+        generation: &generations[0],
         tlb: RefCell::new(tlb),
         kicks: Cell::new(0),
     };
