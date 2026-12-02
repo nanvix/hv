@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::word_of;
+use super::{CLOSED, closed_of, generation_of, word_of};
 use crate::protocol::Word;
 
 verus! {
@@ -58,6 +58,16 @@ pub proof fn lemma_zero()
         word_of(0) == (Word { partition: None, flushed: 0 }),
 {
     assert(0u64 >> 48 == 0 && 0u64 & 0xffff_ffff_ffff == 0) by (bit_vector);
+}
+
+/// Setting a generation word's closed bit keeps its generation, and closes it.
+pub proof fn lemma_close(w: u64)
+    ensures
+        generation_of(w | CLOSED) == generation_of(w),
+        closed_of(w | CLOSED),
+{
+    assert((w | 0x8000_0000_0000_0000) & 0xffff_ffff_ffff == w & 0xffff_ffff_ffff && (w
+        | 0x8000_0000_0000_0000) & 0x8000_0000_0000_0000 != 0) by (bit_vector);
 }
 
 } // verus!
