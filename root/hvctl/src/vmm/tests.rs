@@ -32,7 +32,6 @@ image = "/usr/lib/hv/payloads/hello.bin"
 #[test]
 fn boots_linux_directly_on_openvmm() {
     let manifest = r#"
-args = ["--hv"]
 vcpus = 2
 memory_mib = 2048
 [boot]
@@ -46,10 +45,15 @@ read_only = true
 [[nic]]
 backend = "consomme"
 "#;
+    // The disk and the NIC are VMBus devices, which need `--hv`.
     let args = "--hypervisor hv --processors 2 --memory 2048MB --com1 stderr \
-        --kernel /images/vmlinuz --initrd /images/initramfs.img --cmdline console=ttyS0 \
-        --disk file:/images/disk.raw,ro --net consomme --hv";
+        --kernel /images/vmlinuz --initrd /images/initramfs.img --cmdline console=ttyS0 --hv \
+        --disk file:/images/disk.raw,ro --net consomme";
     assert_eq!(run(manifest), (OPENVMM, args.to_owned()));
+    let (_, args) = run(&format!("args = [\"--hv\"]\n{manifest}"));
+    assert_eq!(args.matches("--hv").count(), 1, "{args}");
+    let (_, args) = run("memory_mib = 64\n[boot]\nmode = \"direct\"\nkernel = \"/images/vmlinuz\"");
+    assert!(!args.contains("--hv"), "{args}");
 }
 
 #[test]

@@ -95,6 +95,14 @@ fn rejects_invalid_manifests() {
             format!("vmm = \"testvmm\"\n{FLAT}"),
             "missing field `memory_mib`",
         ),
+        (
+            "memory_mib = 64\n[boot]\nmode = \"uefi\"".to_owned(),
+            "missing field `firmware`",
+        ),
+        (
+            LINUX.replace("disk.raw", "disk.raw,ro"),
+            "OpenVMM's options reserve",
+        ),
     ];
     for (text, error) in cases {
         let message = format!("{:#}", Manifest::parse(&text, "test").unwrap_err());

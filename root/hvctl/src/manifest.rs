@@ -59,8 +59,8 @@ pub enum Boot {
         initrd: Option<PathBuf>,
         cmdline: Option<String>,
     },
-    /// UEFI firmware (OpenVMM's `mu_msvm` unless another is named).
-    Uefi { firmware: Option<PathBuf> },
+    /// UEFI firmware, such as OpenVMM's `mu_msvm` build (OpenVMM).
+    Uefi { firmware: PathBuf },
     /// A flat test payload (hv-testvmm).
     Flat { image: PathBuf },
 }
@@ -136,13 +136,29 @@ impl Manifest {
             (Vmm::Testvmm, _) => bail!("hv-testvmm boots only flat payloads (mode = \"flat\")"),
             (Vmm::Openvmm, _) => bail!("OpenVMM boots \"direct\" or \"uefi\", not flat payloads"),
         }
-        let paths = match &self.boot {
-            Boot::Direct { kernel, initrd, .. } => vec![Some(kernel), initrd.as_ref()],
-            Boot::Uefi { firmware } => vec![firmware.as_ref()],
-            Boot::Flat { image } => vec![Some(image)],
-        };
-        let disks = self.disks.iter().map(|disk| Some(&disk.path));
-        for path in paths.into_iter().chain(disks).flatten() {
+        let mut paths: Vec<&Path> = (self.disks.iter())
+            .map(|disk| disk.path.as_path())
+            .collect();
+        if let Boot::Uefi { firmware } = &self.boot {
+            paths.push(firmware);
+        }
+        // OpenVMM takes these paths inside option strings, whose syntax reserves these characters.
+        for path in &paths {
+            ensure!(
+                !path.to_string_lossy().contains([',', ';', '[', ']']),
+                "{} has a character that OpenVMM's options reserve: ',', ';', '[', or ']'",
+                path.display()
+            );
+        }
+        match &self.boot {
+            Boot::Direct { kernel, initrd, .. } => {
+                paths.push(kernel);
+                paths.extend(initrd.as_deref());
+            }
+            Boot::Uefi { .. } => {}
+            Boot::Flat { image } => paths.push(image),
+        }
+        for path in paths {
             ensure!(
                 path.is_absolute(),
                 "{} isn't an absolute path",
