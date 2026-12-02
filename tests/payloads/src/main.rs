@@ -12,6 +12,7 @@
 #![no_std]
 #![no_main]
 
+mod apic;
 mod boot;
 mod cases;
 mod catch;
@@ -20,6 +21,7 @@ mod console;
 mod exit;
 mod harness;
 mod idt;
+mod nmi;
 mod x86;
 
 use core::panic::PanicInfo;
@@ -38,10 +40,12 @@ extern "C" fn start(protocol: u32, info: usize) -> ! {
             .as_ref()
             .map_or(console::DEFAULT, |(options, _)| options.console),
     );
-    let (options, boot) = setup.unwrap_or_else(|error| {
-        println!("payloads: {error}");
-        exit::exit(false)
-    });
+    let (options, boot) = setup
+        .and_then(|setup| apic::init().map(|()| setup))
+        .unwrap_or_else(|error| {
+            println!("payloads: {error}");
+            exit::exit(false)
+        });
     println!(
         "payloads: booted through {}, env {}",
         boot.protocol, options.env

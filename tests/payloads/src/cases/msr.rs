@@ -82,9 +82,11 @@ pub fn run(h: &mut Harness) {
         raises_gp(IA32_APIC_BASE, |apic| apic & !APIC_ADDRESS | ELSEWHERE)
     });
     h.check_under_hv("the x2APIC is locked", locked);
-    h.check_under_hv("leaving x2APIC mode raises #GP", || {
-        raises_gp(IA32_APIC_BASE, |apic| apic & !APIC_EXTD)
-    });
+    // The payload runs in x2APIC mode, and x2APIC mode can't go to xAPIC mode directly.
+    h.check(
+        "leaving x2APIC mode raises #GP",
+        raises_gp(IA32_APIC_BASE, |apic| apic & !APIC_EXTD),
+    );
     h.check_under_hv("disabling the x2APIC raises #GP", || {
         raises_gp(IA32_APIC_BASE, |apic| apic & !(APIC_EN | APIC_EXTD))
     });

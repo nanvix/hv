@@ -11,7 +11,7 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
 use crate::console::println;
-use crate::{catch, exit, x86};
+use crate::{catch, exit, nmi, x86};
 
 /// Each vector's stub is this long (`idt_stubs`).
 const STUB_SIZE: u64 = 16;
@@ -27,6 +27,8 @@ const GPRS: [&str; 15] = [
 /// R10's and R11's indexes in [`Frame::gprs`].
 const R10: usize = 5;
 const R11: usize = 4;
+/// The NMI's vector.
+const NMI: u64 = 2;
 
 /// An IDT gate descriptor (SDM Vol. 3A, section 6.14.1), as its two quadwords.
 type Gate = [u64; 2];
@@ -83,6 +85,11 @@ pub fn init() {
 
 /// The common handler's Rust half.
 extern "C" fn handle(frame: &mut Frame) {
+    // An NMI can arrive just as a guarded instruction is about to run.
+    if frame.vector == NMI {
+        nmi::handle();
+        return;
+    }
     if let Some(resume) = catch::fixup(frame.rip) {
         frame.gprs[R10] = frame.vector + 1;
         frame.gprs[R11] = frame.error;
