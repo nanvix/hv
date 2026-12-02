@@ -26,8 +26,8 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
    [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
    how children run.
-4. [The hypercall interface](hypercall-interface.md) and [root-side software](root-software.md): how the root
-   drives hv.
+4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
+   [root-side software](root-software.md): how the root drives hv.
 5. [Consoles and logging](consoles-and-logging.md).
 6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
 
@@ -161,6 +161,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
+| [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
