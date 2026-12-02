@@ -5,14 +5,14 @@ use core::arch::asm;
 use core::convert::Infallible;
 use core::{mem, slice};
 
-use hv_abi::boot::{BootInfo, EntryState, MemoryMap, PAGE_SIZE, PhysRange};
+use hv_abi::boot::{BootInfo, EntryState, MemoryMap, PAGE_SIZE};
 use hvloader_core::elf::Image;
 use hvloader_core::paging::{self, Builder, LARGE_PAGE_SIZE, LOWER_HALF_END, Table};
 use uefi::boot;
 use uefi::mem::memory_map::MemoryMap as _;
 
 use crate::error::{Error, Result};
-use crate::memory::{self, Pages};
+use crate::memory::{Handover, Pages};
 
 const STACK_SIZE: u64 = 64 << 10;
 
@@ -21,9 +21,14 @@ const MIN_IDENTITY_END: u64 = 4 << 30;
 
 const CR4_LA57: u64 = 1 << 12;
 
-/// Builds the page tables and the stack that hv starts with. They identity-map memory up to
-/// `memory_end`, and map `image`, which is loaded at `image_base`.
-pub fn entry_state(image: &Image, image_base: u64, memory_end: u64) -> Result<EntryState> {
+/// Builds the page tables and the stack that hv starts with, and hands them over. They identity-map
+/// memory up to `memory_end`, and map `image`, which is loaded at `image_base`.
+pub fn entry_state(
+    image: &Image,
+    image_base: u64,
+    memory_end: u64,
+    handover: &mut Handover,
+) -> Result<EntryState> {
     let cr4: u64;
     // SAFETY: reading CR4 has no side effects.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
@@ -52,19 +57,19 @@ pub fn entry_state(image: &Image, image_base: u64, memory_end: u64) -> Result<En
         builder.map_pages(segment.virt.clone(), phys, segment.writable);
     }
     Ok(EntryState {
-        page_tables: PhysRange {
-            base: pages.keep(),
-            size: count as u64 * PAGE_SIZE,
-        },
+        page_tables: handover.add(pages),
         identity_end,
         image_virt: image.virt().start,
-        stack: memory::reserve(STACK_SIZE, None)?,
+        stack: handover.add(Pages::allocate(STACK_SIZE)?),
     })
 }
 
-/// Exits boot services, completes `info` with the final memory map, and enters hv at `entry`.
-pub fn enter(mut info: BootInfo, entry: u64) -> Result<Infallible> {
-    let record = Pages::allocate(size_of::<BootInfo>() as u64)?.keep() as *mut BootInfo;
+/// Completes `handover`, exits boot services, completes `info` with the final memory map, and
+/// enters hv at `entry`.
+pub fn enter(mut info: BootInfo, entry: u64, mut handover: Handover) -> Result<Infallible> {
+    let record = handover.add(Pages::allocate(size_of::<BootInfo>() as u64)?);
+    let record = record.base as *mut BootInfo;
+    handover.complete();
     // SAFETY: hvloader keeps no references to protocols or to boot-services data past this point,
     // and it doesn't allocate afterwards.
     let map = unsafe { boot::exit_boot_services(None) };

@@ -52,7 +52,7 @@ fn run() -> Result<Infallible> {
     image.load(memory.as_mut_slice());
     let framebuffer = platform::framebuffer();
     let memory_end = platform::memory_end()?.max(framebuffer.memory.base + framebuffer.memory.size);
-    let entry = handoff::entry_state(&image, memory.base(), memory_end)?;
+    let entry = handoff::entry_state(&image, memory.base(), memory_end, &mut handover)?;
     let entry_point = image.entry();
     let image = PhysRange {
         base: handover.add(memory).base,
@@ -100,7 +100,7 @@ fn run() -> Result<Infallible> {
         root,
     };
     println!("hvloader: starting hv");
-    handoff::enter(info, entry_point)
+    handoff::enter(info, entry_point, handover)
 }
 
 fn read_config(volume: &mut Volume) -> Result<Config> {
