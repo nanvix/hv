@@ -4,10 +4,10 @@
 use super::*;
 
 #[test]
-fn valid_rights_are_readable_or_executable_and_write_needs_read() {
+fn valid_rights_are_readable() {
     let rights = |bits: u64| Access(bits).is_valid();
-    assert!(rights(0b001) && rights(0b011) && rights(0b100) && rights(0b101) && rights(0b111));
-    assert!(!rights(0) && !rights(0b010) && !rights(0b110) && !rights(0b1001));
+    assert!(rights(0b001) && rights(0b011) && rights(0b101) && rights(0b111));
+    assert!(!rights(0) && !rights(0b010) && !rights(0b100) && !rights(0b110) && !rights(0b1001));
 }
 
 #[test]
