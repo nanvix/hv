@@ -7,6 +7,8 @@
 #[allow(dead_code)]
 mod mock;
 
+use std::alloc::{Layout, alloc};
+
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
@@ -15,8 +17,12 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
+use hv_vp::directory::slot::Observed;
+use hv_vp::directory::{Directory, Records};
+use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
+use vstd::prelude::{Ghost, Tracked};
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -369,4 +375,99 @@ fn a_spurious_nested_fault_resumes_the_child() {
     assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
     let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
     assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), exit(fault, 0));
+}
+
+/// Test records: a record at the start of each frame, which hv reaches at the frame's address.
+struct Heap;
+
+impl Records<Record<Block>> for Heap {
+    fn exec_address(frame: u64) -> *mut Record<Block> {
+        frame as *mut Record<Block>
+    }
+}
+
+/// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
+/// in setup.
+fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
+    let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let frame = unsafe { alloc(layout) } as *mut Record<Block>;
+    assert!(!frame.is_null());
+    let mut rec = Record::new(Block::for_child(0x1000, caps().forced.for_child()));
+    vp(&mut rec);
+    // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
+    unsafe { frame.write(rec) };
+    let dir = Directory::new(1);
+    let slot = dir.slot(0, 0);
+    slot.park(
+        slot.create(frame as u64, Tracked::assume_new())
+            .ok()
+            .unwrap(),
+    );
+    dir
+}
+
+/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+fn go(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &Directory<Record<Block>, Heap>,
+) -> Result<Stop, Refusal> {
+    let mut hv = Hv::default();
+    dispatch(
+        cpu,
+        binding,
+        dir.slot(0, 0),
+        0,
+        0x1000,
+        &mut hv,
+        Ghost::assume_new(),
+    )
+}
+
+/// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
+fn held<T>(dir: &Directory<Record<Block>, Heap>, look: impl FnOnce(&mut Record<Block>) -> T) -> T {
+    let slot = dir.slot(0, 0);
+    let mut claim = slot.hold().expect("an idle VP");
+    let seen = look(claim.get_mut());
+    slot.park(claim);
+    seen
+}
+
+#[test]
+fn a_dispatch_runs_an_idle_vp_and_parks_it_clear_for_any_cpu() {
+    let dir = idle(|_| {});
+    for id in [0, 1] {
+        let mut cpu = Cpu::new(id, caps());
+        let mut binding = Binding {
+            cpu: u64::from(id),
+            last: None,
+        };
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(exit(Exit::Hlt, 1)));
+        assert_eq!((cpu.current, binding.last), (None, Some(0)));
+        let parked = held(&dir, |rec| {
+            let b = &rec.block;
+            (b.cpu, b.launched, b.tsc_offset, rec.last_cpu)
+        });
+        assert_eq!(parked, (None, false, 0x1000, Some(u64::from(id))));
+    }
+}
+
+#[test]
+fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let running = slot.run(slot.hold().ok().unwrap(), 5);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let refused = go(&mut cpu, &mut binding, &dir);
+    assert_eq!(refused, Err(Refusal::Slot(Observed::Running { cpu: 5 })));
+    slot.park(running);
+    let shut = idle(|rec| rec.block.set_activity(Activity::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
+    let invalid = idle(|rec| rec.block.set_reg(Reg::Rip, 0x8000_0000_0000));
+    assert_eq!(go(&mut cpu, &mut binding, &invalid), Err(Refusal::Invalid));
+    assert!(held(&invalid, |rec| rec.block.cpu.is_none()), "still idle");
+    assert_eq!(binding.last, None);
 }

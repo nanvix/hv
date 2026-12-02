@@ -1,0 +1,137 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! DispatchVp's run of a child's VP on the calling CPU (docs/architecture/
+//! partitions-and-world-switch.md, "VP run ownership" and "VMCS migration").
+//!
+//! A dispatch holds the VP through its slot while it checks it, runs it only if the checks pass,
+//! and parks it again once its control block is clear. So a control block moves to another CPU
+//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
+//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that
+//! it cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and
+//! the VP's translations there are still current.
+
+use vstd::prelude::*;
+
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
+use hv_virt::flush::Flush;
+use hv_virt::guest::Activity;
+use hv_virt::processor::Processor;
+
+use crate::child::{Host, Stop, run};
+use crate::directory::Records;
+#[cfg(verus_only)]
+use crate::directory::slot::MAX_CPUS;
+use crate::directory::slot::{Observed, Slot};
+use crate::record::Record;
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The VP tag of every child's VP (VMX: their VPID). The root's VPs have their own.
+pub const CHILD_VPID: u64 = 2;
+
+/// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
+/// whose translations it may hold under `CHILD_VPID`.
+pub struct Binding {
+    pub cpu: u64,
+    pub last: Option<u64>,
+}
+
+/// Why a dispatch didn't run the VP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The slot has no idle VP: what it has instead.
+    Slot(Observed),
+    /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
+    Shutdown,
+    /// The VP's control block fails the entry checks.
+    Invalid,
+}
+
+impl Binding {
+    /// The CPU may hold translations under `CHILD_VPID` that aren't current for the VP of key
+    /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
+    /// since, or its registers were set.
+    pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
+        ensures
+            s == !(self.last == Some(key) && last_cpu == Some(self.cpu)),
+    {
+        match (self.last, last_cpu) {
+            (Some(k), Some(c)) => k != key || c != self.cpu,
+            _ => true,
+        }
+    }
+}
+
+/// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
+/// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
+/// VP while it checks it: not shut down, and its control block passes the entry checks. It runs
+/// the VP only if the checks pass, and either way parks it again with its control block clear, so
+/// that any CPU may load it next. The directory keeps every parked record idle for CPUs with
+/// capabilities `caps`.
+pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
+    cpu: &mut P,
+    binding: &mut Binding,
+    slot: &Slot<Record<P::Block>, M>,
+    key: u64,
+    offset: u64,
+    host: &mut H,
+    Ghost(caps): Ghost<Caps>,
+) -> (r: Result<Stop, Refusal>)
+    requires
+        old(binding).cpu < MAX_CPUS,
+        old(binding).cpu as nat == old(cpu).cpu(),
+        old(cpu).caps() == caps,
+        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.idle(caps),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(binding).cpu == old(binding).cpu,
+        r is Ok ==> final(cpu).current() is None && final(binding).last == Some(key),
+        r is Err ==> final(cpu).current() == old(cpu).current() && final(binding).last == old(
+            binding,
+        ).last,
+{
+    let mut claim = match slot.hold() {
+        Ok(c) => c,
+        Err(o) => {
+            return Err(Refusal::Slot(o));
+        },
+    };
+    let refusal = {
+        let rec = claim.get_mut();
+        rec.block.set_tsc_offset(offset);
+        if let Activity::Shutdown = rec.block.activity() {
+            Some(Refusal::Shutdown)
+        } else if !cpu.check(&rec.block) {
+            Some(Refusal::Invalid)
+        } else {
+            None
+        }
+    };
+    if let Some(refused) = refusal {
+        slot.park(claim);
+        return Err(refused);
+    }
+    let mut claim = slot.run(claim, binding.cpu);
+    let stop = {
+        let rec = claim.get_mut();
+        cpu.load(&mut rec.block);
+        if binding.stale(key, rec.last_cpu) {
+            cpu.flush(Flush::Vp(CHILD_VPID));
+        }
+        let stop = run(cpu, rec, host);
+        cpu.clear(&mut rec.block);
+        rec.last_cpu = Some(binding.cpu);
+        stop
+    };
+    binding.last = Some(key);
+    slot.park(claim);
+    Ok(stop)
+}
+
+} // verus!
