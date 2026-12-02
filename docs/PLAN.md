@@ -200,7 +200,7 @@ What the requirements mean here:
 | ABI v0 (2026-12-02, owner) | Tagged `abi-v0`, with the remaining ABI choices accepted as implemented. Later changes are additive (calls, fields, and message types that feature bits announce) or go into a later version, and `docs/abi.md` says which (§4.8) | | |
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
-| iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 executable entries instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take one pool frame for the table, so it can fail with `INSUFFICIENT_MEMORY`. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
+| iTLB multihit (2026-12-02, owner) | On a CPU that doesn't enumerate `PSCHANGE_MC_NO` (`IA32_ARCH_CAPABILITIES` bit 6 clear, or no such MSR because CPUID.(7,0):EDX[29] = 0), hv backs each child large mapping with one 4 KiB-level table of 512 entries, each with the mapping's own rights (executable only if the mapping is), instead of a 2 MiB EPT leaf; other CPUs get real 2 MiB leaves. The ABI doesn't change: the mapping is still one unit, a 4 KiB rep inside it still fails, and unmapping it frees the table without needing memory. On an affected CPU, a large map may take a third pool frame, for the table, so it fails with `INSUFFICIENT_MEMORY` in one more case. The root's own large EPT pages stay (§4.5) | KVM-style non-executable huge pages, split on execute faults; refusing large maps behind a new discovery bit; accepting the risk | On an affected CPU, a child that changes the size of a page it executes from, along with its address or memory type, can cause a machine check that hangs or shuts down the machine (CVE-2018-12207). With 4 KiB EPT entries, every TLB entry for child code is 4 KiB, so only TLB reach changes. The root is trusted for availability, so its large pages are an accepted risk (`root-vmx`) |
 | `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `hvdrv` needs no change to `kernel-hv` (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
 | Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
 | `/dev/hv` interface (2026-12-02, owner) | One open file per VMM, which names its partitions by hv's IDs. Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in bytes), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`. `RUN_VP` returns `EINTR` on a signal; an ioctl that makes hypercalls reports in its argument the exact `HV_STATUS` of the one that failed, except `DELETE_PARTITION`, whose teardown can finish after the ioctl returns; and the ioctl type is `0xB9` (§4.9, `docs/hvdrv.md`) | Typed ioctls for every call (KVM style, about 22); a descriptor per partition or VP | No root frame ever comes from user space: hv validates every value that `HVCALL` passes, and `hvdrv` checks that the partition is the file's. Descriptors per partition or VP would need an anonymous-inode abstraction, which 6.18's kernel crate lacks |
@@ -209,6 +209,10 @@ What the requirements mean here:
 | Trusted-base approvals (2026-12-02, owner) | The owner delegates routine `docs/TRUSTED.md` additions to the orchestrator, who approves each explicitly: assembly, thin hardware-access wrappers, wiring that only connects verified components, boot glue and the linker layout, external type specifications for plain data, and test-only items. Novel additions still go to the owner: new axioms or library specifications, new or changed hardware models, and trusted code that makes an isolation or security decision by itself. A widened entry is judged by what it adds: routine if the added trust falls in a routine category, the owner's if it adds a new kind of assumption (orchestrator clarification). A PR's "Trusted base" section records the approval, and the owner gets a daily digest of the rows added on `main` (§6.4) | The owner approving every addition | Entries widen as hv's glue grows |
 | Partition-table capacity (2026-12-02) | 256 partitions by default, with an `hv.toml` key to raise it up to `hv-mm`'s limit of 16,384 (§4.5) | | Each slot costs boot-pool memory and shootdown state; reversible |
 | `hvctl stats` in v0 (2026-12-02) | hv-wide counters only. A partition's own counters stay readable only through its VMM's `/dev/hv` file, under the one-file-per-VMM rule (§4.9) | | VMM-served stats, or a read-only `STATS` for any opener, can come later if operators need them. As `libhv-hvctl` recommended; reversible |
+| Physical NMIs (2026-12-02) | hv owns them, because its kicks are NMIs: every guest that hv enters, the root and children alike, runs with NMI exiting and virtual NMIs, and capability discovery refuses a CPU without virtual NMIs. The window from a per-CPU gate check to VM entry is a restartable sequence that hv's NMI handler rewinds, so a kick that hv acknowledges in host mode just before an entry can't be lost (§4.3) | Closing that window with the VMX-preemption timer, which nested VMX lacks, or with interrupt-window exits, which never fire for an AP in `cli; hlt` | Orchestrator ruling from the review of #572 and #575. NMI-window exiting stays an optional optimization. The window is trusted assembly with a `docs/TRUSTED.md` entry, and its protocol is verified abstractly; Linux and Xen use the same pattern |
+| The root's CR0.PE and CR0.PG (2026-12-02) | hv owns them on every machine: only a MOV to CR0 that toggles one of them, or an LMSW that sets PE, exits, and hv applies it as the processor would, with the IA-32e-mode entry control following EFER.LMA. A switch to legacy PAE paging resets the platform (§4.3) | Owning them only under nesting; leaving CR0 to the hardware | Under WHPX, a root AP's `mov cr0` that sets PG with EFER.LME set kills the VP at L0 unless hv intercepts it. One KVM-style path serves bare metal and nesting, and with it the SMP root payload passes under WHPX (509 tests, 4 PKU skips). Orchestrator ruling on #684 and #685 |
+| Nested HLT activity state (2026-12-02) | hv resumes a halted vCPU in the HLT activity state only when no hypervisor runs below it (CPUID.1:ECX[31] clear). Under nesting, a halted root vCPU re-enters active past its HLT, and the root's idle loop spins through HLT exits (§4.3, §7.5) | Resuming in that state wherever `IA32_VMX_MISC` bit 6 advertises it (the 2026-12-01 fallback); probing each CPU at VMXON | WHPX fails every VM entry in that state as invalid guest state (exit reason 0x80000021). A probe would rely on a failed entry being harmless and would need a scratch VMCS on every CPU. Only development and test runs spin, and bare metal keeps the HLT state (#614) |
+| Table-backed large mappings (2026-12-02) | Protect and unmap rewrite the 512 entries one at a time. While a protect that widens rights runs, a child's EPT violation can therefore be spurious: hv's child exit path re-checks the current EPT and resumes the VP when it now allows the access, instead of reporting the violation to the VMM (§4.5) | An atomic swap to a new table | A swap would need a pool frame, and protect can't fail. Every translation is the old one or the new one, so T4 holds after the final invalidation. As `ept-manager` recommended on #578 |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -397,6 +401,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - Children never touch the physical LAPIC (their APIC is virtual, with a TPR shadow or CR8 exiting), so the
     root's LAPIC state survives child execution.
 - **NMI policy:**
+  - hv owns the physical NMIs, which carry its kicks (2026-12-02): every guest that hv enters, the root and children
+    alike, runs with NMI exiting and virtual NMIs. hv never enters a child without NMI exiting, and capability
+    discovery refuses a CPU without virtual NMIs.
   - hv's cross-CPU requests use **generation-numbered mailboxes with acks and retries**.
   - The kick is an NMI, sent only to CPUs that must invalidate *now*:
     - for a child unmap, the CPUs currently running that child;
@@ -404,6 +411,13 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
     Everything else is invalidated lazily through per-CPU EPT-generation checks at dispatch.
   - NMIs that no mailbox explains are re-injected into the root as virtual NMIs.
+  - **Restartable VM entry** (2026-12-02, #572, #575): the window from a per-CPU gate check to VMLAUNCH or
+    VMRESUME is a restartable sequence. hv's NMI handler rewinds an RIP that it interrupts inside the window to the
+    check, and an entry whose gate shows pending work returns without running the guest. So a kick that hv
+    acknowledges in host mode just before an entry can't be lost, such as an INIT or SIPI latched for a root vCPU
+    or a virtual NMI that the root is owed. Nothing else would catch it: nested VMX has no preemption timer, and
+    interrupt-window exits never fire for an AP in `cli; hlt`, as a CPU that Linux took offline is. The window is
+    trusted assembly with a `docs/TRUSTED.md` entry, and its protocol is verified abstractly.
   - The root initially runs with `nmi_watchdog=0`. Merged root NMIs are a documented limitation.
 - **Memory types:**
   - hv builds a normalized host physical-type map from the fixed, variable, and default MTRRs plus firmware
@@ -424,6 +438,13 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     hv refuses every sleep request (fails closed);
   - VMCALL: hypercalls from the root kernel, and #UD from root user mode (CPL 3);
   - CR, XSETBV, INVD, and GETSEC.
+- **CR0.PE and CR0.PG belong to hv** on every machine, not only under nesting (2026-12-02, #684). Through the CR0
+  guest/host mask, only a MOV to CR0 that toggles one of them exits, and so does an LMSW that sets PE. hv applies
+  the write as the processor would, to CR0 and EFER.LMA, and the IA-32e-mode entry control follows LMA (#623). It
+  raises #GP where the hardware model says, and for clearing NE, as a write that doesn't exit would get; it flushes
+  the vCPU's TLB after a change of PG and after INIT; and it resets the platform on a switch to legacy PAE paging,
+  which needs the PDPTEs loaded and which a 64-bit Linux never uses. Under WHPX, a root AP's `mov cr0` that sets
+  PG with EFER.LME set kills the VP at L0 unless hv intercepts it.
 - **Under nested VMX** (§7.5):
   - HLT, MWAIT, and MONITOR exiting are forced on, and hv hides MONITOR and MWAIT from the root's CPUID.
   - hv resumes the root in the HLT activity state after a HLT exit only when no hypervisor runs below it
@@ -503,8 +524,12 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   Unmap and protect take the flag too, a large page per rep, and hv maps, protects, and unmaps a large mapping
   whole: a 4 KiB rep on a page inside one fails with `INVALID_PARAMETER` (#471). So hv never splits a large
   mapping, and unmapping never needs memory. On a CPU affected by iTLB multihit (without `PSCHANGE_MC_NO`), hv
-  backs a large mapping with one table of 512 executable 4 KiB entries instead of a 2 MiB leaf, so a large map
-  there may take one pool frame; the ABI and the mapping's view stay the same (owner, 2026-12-02).
+  backs a large mapping with one table of 512 4 KiB entries, each with the mapping's rights, instead of a 2 MiB
+  leaf, so a large map there may take a third pool frame; the ABI and the mapping's view stay the same (owner,
+  2026-12-02). Protect and unmap rewrite those entries one at a time, so every translation is the old one or the
+  new one, and T4 holds after the final invalidation. While a protect that widens rights runs, a child's EPT
+  violation can therefore be spurious: hv's child exit path re-checks the current EPT and resumes the VP when it
+  now allows the access, instead of reporting the violation to the VMM (2026-12-02, #578).
 - **No child-to-child sharing:** a `Shared` frame names exactly one child, so no frame is reachable by two children
   (T1), and a child reaches only frames it owns or `Shared(Root, itself)` (T10). Sharing between children is
   excluded, with no future support planned. In v0, all child RAM is `Shared(Root, P)`.
@@ -1454,7 +1479,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `vmx-enable` — Enabling VMX on all CPUs
 - **Depends on:** `smp-bringup`, `virt-arch-abstraction`
 - **Work:**
-  - VMX capability discovery and required-feature checks, with the fallbacks found by `nested-vmx-probe`.
+  - VMX capability discovery and required-feature checks, virtual NMIs included (§4.3), with the fallbacks found by
+    `nested-vmx-probe`. The HLT activity state is offered only when no hypervisor runs below hv (§4.3).
   - `PSCHANGE_MC_NO` for `ept-manager`: `IA32_ARCH_CAPABILITIES` bit 6, read only if CPUID.(7,0):EDX[29] is set; a
     CPU without the MSR counts as affected by iTLB multihit.
   - `IA32_FEATURE_CONTROL` handling, including the lock bit and the SMX/TXT cases (§3.3), and the CR0/CR4 fixed
@@ -1471,9 +1497,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - Verified EPT map, unmap, protect, and split with 4K, 2M, and 1G pages. Memory types come from the normalized
     host physical-type map (fixed, variable, and default MTRRs plus firmware resources).
-  - A child large mapping as a 2 MiB leaf, or, on a CPU affected by iTLB multihit, as one table of 512 executable
-    4 KiB entries. Unmap clears the whole range and frees that table, protect changes all 512 entries, and both
-    backings give the same view (§2.2).
+  - A child large mapping as a 2 MiB leaf, or, on a CPU affected by iTLB multihit, as one table of 512 4 KiB
+    entries, each with the mapping's rights. Unmap and protect rewrite the 512 entries one at a time, since an
+    atomic swap of the table would need a pool frame and protect can't fail; unmap then frees the table. Both
+    backings give the same view (§2.2, §4.5).
   - Refinement to the abstract maps.
   - Verified invalidation: per-partition EPT generations, a lazy per-CPU flush at dispatch, and acked NMI kicks
     (ghost TLB, T4).
@@ -1487,13 +1514,15 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - an identity EPT: RAM minus hv frames; MMIO UC unless the MTRRs say otherwise; IOMMU MMIO hidden; IPAT=0; large
     pages even on CPUs affected by iTLB multihit, an accepted risk because the root is trusted for availability;
   - the LAPIC contract;
-  - the NMI policy;
+  - the NMI policy, with NMI exiting and virtual NMIs, and the restartable VM entry (§4.3);
   - virtualized MTRR reads and writes, with a rendezvous plus INVEPT;
   - the CPUID policy: VMX and the hypervisor bit hidden (MONITOR/MWAIT too under nested VMX); the discovery leaves
     present;
   - MSR and I/O bitmaps: microcode loads blocked, sleep requests other than S5 refused, COM1 hidden (§4.3, §4.7);
   - the x2APIC switch, its lock, and the ICR intercept, and the verified INIT/SIPI state machine with parked APs
     on every platform, re-INIT included (§4.2);
+  - hv's ownership of CR0.PE and CR0.PG, with the writes that toggle them, and LMSW, applied as the processor
+    would (§4.3);
   - exit handlers for CPUID, MSR, CR, XSETBV, INVD/WBINVD, GETSEC, VMX instructions (#UD), VMCALL from root user
     mode (#UD), HLT under nested VMX (§4.3), and triple faults (an explicit platform reset).
 - **Done when:**
@@ -1624,10 +1653,12 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - State-switch obligations generated from the CPUID/MSR allowlist. The v0 hidden set stays masked (AMX/XFD,
     PKS, CET, WAITPKG, Intel PT, LBR, and the PMU), and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS,
     UINTR, and FRED (#646; owner, 2026-12-02).
-  - Event injection and interrupt/NMI windows.
+  - Event injection and interrupt/NMI windows, with NMI exiting on every child (§4.3).
   - Bounded time in hv (owner, 2026-12-02; §4.4): return to the root after reflecting an exception whose exit
     interrupted another event delivery (IDT-vectoring information valid), and after 64 consecutive exits that hv
     handled itself.
+  - Resuming the VP after a spurious EPT violation, one that the current EPT allows, as a protect of a
+    table-backed large mapping can cause (§4.5).
   - Speculation mitigations: IBPB on both directions of every dispatch (owner, 2026-12-02), VERW, RSB fill, BHI.
   - Verified state isolation (T6).
 - **Done when:**
@@ -1963,7 +1994,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   the RSDP.
 - **Unspecified behavior:**
   - what happens when the root touches the hidden IOMMU registers (`root-vmx`, `vtd-iommu`);
-  - unexplained NMIs, or physical INITs, that arrive while a child runs (`world-switch`);
+  - physical INITs that arrive while a child runs (`world-switch`);
   - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
   - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
@@ -1977,7 +2008,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
   (`docs/architecture/hypercall-interface.md`, and §4.8). The root uses x2APIC physical destination mode, from
   `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3). v0 uses VPIDs: all children share one,
-  with a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02, §4.4).
+  with a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02, §4.4). An NMI that arrives while a
+  child runs ends the dispatch, since hv owns the physical NMIs: hv serves the requests that its kicks carry, and
+  an NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3,
+  `docs/architecture/partitions-and-world-switch.md`).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
