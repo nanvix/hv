@@ -7,6 +7,12 @@ use vstd::prelude::*;
 
 use crate::prim::*;
 
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+#[cfg(verus_keep_ghost)]
+pub use spec::*;
+
 verus! {
 
 /// Who owns a host frame (§4.5). The frame table covers RAM and MMIO; the deposited pool is
