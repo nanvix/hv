@@ -73,7 +73,7 @@ pub fn regions(boot: &BootInfo) -> Vec<Region> {
 }
 
 /// The frames that the processor's physical addresses reach (CPUID 80000008H:EAX\[7:0\]).
-fn frame_limit() -> u64 {
+pub fn frame_limit() -> u64 {
     let bits = cpu::cpuid(0x8000_0008, 0).eax & 0xff;
     1 << (bits.clamp(32, 52) - 12)
 }

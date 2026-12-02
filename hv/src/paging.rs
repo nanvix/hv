@@ -7,8 +7,9 @@
 //!
 //! The tables map hv's image at its link addresses, each part with its own rights; the boot pool,
 //! which holds the heap and the tables themselves, and the GOP framebuffer at their identity
-//! addresses, so that the pointers that hv made on the entry tables stay valid; and, in the direct
-//! map, RAM and the ACPI tables, except hv's image, whose code nothing may write.
+//! addresses, so that the pointers that hv made on the entry tables stay valid; the segments that
+//! other boot steps add, such as the VT-d units' registers; and, in the direct map, RAM and the
+//! ACPI tables, except hv's image, whose code nothing may write.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -41,11 +42,13 @@ unsafe extern "C" {
 }
 
 /// Builds hv's page tables for `boot`, whose ranges validation located in `layout` and whose
-/// memory map's regions are `regions`, and returns the physical address of their root. Their
-/// frames come from the boot pool. Stops hv if the tables can't be built.
-pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region]) -> u64 {
+/// memory map's regions are `regions`, with the `extra` segments that other boot steps map, and
+/// returns the physical address of their root. Their frames come from the boot pool. Stops hv if
+/// the tables can't be built.
+pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segment]) -> u64 {
     let caps = caps();
-    let segments = segments(boot, layout);
+    let mut segments = segments(boot, layout);
+    segments.extend_from_slice(extra);
     let direct = direct(regions, layout.image);
     let tables = hv::Layout {
         segments: &segments,
