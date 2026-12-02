@@ -13,13 +13,14 @@ use vstd::tokens::InstanceId;
 #[cfg(test)]
 mod tests;
 
+use crate::Shootdown;
 use crate::cpu::Words;
 #[cfg(verus_keep_ghost)]
 use crate::protocol::Op;
 use crate::protocol::ShootdownProtocol;
 #[cfg(verus_keep_ghost)]
 use crate::words::MAX_PARTITION;
-use crate::words::{self, MAX_GENERATION, partition_of};
+use crate::words::{self, CLOSED, MAX_GENERATION, partition_of};
 
 verus! {
 
@@ -35,6 +36,14 @@ pub struct Exhausted;
 pub trait Kick {
     /// Has CPU `cpu` stop running its partition soon.
     fn kick(&self, cpu: usize);
+}
+
+/// What has a CPU purge its whole TLB in a retirement's purge round: a mailbox request and an
+/// NMI, which make it call [`Dispatcher::purge`](crate::cpu::Dispatcher::purge). Only how long
+/// [`Slot::retire`] takes depends on it, but the calling CPU must purge before the call returns.
+pub trait Purge {
+    /// Has CPU `cpu` purge its whole TLB soon.
+    fn purge(&self, cpu: usize);
 }
 
 /// The counter of the partitions' generations: it issues the next one for each new partition
@@ -486,6 +495,351 @@ impl Slot {
             assert(op.value().waiting() =~= Set::empty());
         }
         let tracked next = self.instance.borrow().finish(self.id as nat, op);
+        let tracked next = Some(next);
+        self.token = Tracked(next);
+    }
+
+    /// Retires the slot's live partition, whose generation word is `generation`, once the
+    /// partition table has emptied it (`DeletePartition`):
+    /// 1. it closes the word, so that no dispatch enters the partition again;
+    /// 2. it waits until every CPU dispatches another partition, and kicks those that don't;
+    /// 3. it takes a new purge round, and has every CPU purge its whole TLB;
+    /// 4. it waits until every CPU shows the round.
+    ///
+    /// Then no CPU caches the partition's translations, and the identifier is free, with its
+    /// word closed (T4). If the purge rounds run out, it spins for good.
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn retire(
+        &mut self,
+        generation: &Generation,
+        shootdown: &Shootdown,
+        cpus: &[Words],
+        kick: &impl Kick,
+        purge: &impl Purge,
+    )
+        requires
+            old(self).wf(),
+            old(self).op() is Live,
+            generation.partition() == old(self).id(),
+            generation.instance_id() == old(self).instance_id(),
+            shootdown.instance_id() == old(self).instance_id(),
+            old(self).cpus() == Set::<nat>::range(0, cpus.len() as nat),
+            forall|c: int|
+                #![trigger cpus[c]]
+                0 <= c < cpus.len() ==> cpus[c].cpu() == c && cpus[c].instance_id() == old(
+                    self,
+                ).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() is Free,
+    {
+        self.close(generation);
+        let mut c = 0;
+        while c < cpus.len()
+            invariant
+                self.wf(),
+                0 <= c <= cpus.len(),
+                self.instance_id() == old(self).instance_id(),
+                self.id() == old(self).id(),
+                self.cpus() == old(self).cpus(),
+                self.op() is Closing,
+                self.op().waiting().subset_of(self.cpus()),
+                self.cpus() == Set::<nat>::range(0, cpus.len() as nat),
+                forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                forall|d: int|
+                    #![trigger cpus[d]]
+                    0 <= d < cpus.len() ==> cpus[d].cpu() == d && cpus[d].instance_id() == old(
+                        self,
+                    ).instance_id(),
+            decreases cpus.len() - c,
+        {
+            if !self.left(&cpus[c]) {
+                kick.kick(c);
+                while !self.left(&cpus[c])
+                    invariant
+                        self.wf(),
+                        0 <= c < cpus.len(),
+                        self.instance_id() == old(self).instance_id(),
+                        self.id() == old(self).id(),
+                        self.cpus() == old(self).cpus(),
+                        self.op() is Closing,
+                        self.op().waiting().subset_of(self.cpus()),
+                        forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                        cpus[c as int].cpu() == c,
+                        cpus[c as int].instance_id() == old(self).instance_id(),
+                {
+                }
+            }
+            c += 1;
+        }
+        let round = self.start_purge(shootdown, Ghost(cpus.len() as nat));
+        let mut c = 0;
+        while c < cpus.len()
+            decreases cpus.len() - c,
+        {
+            purge.purge(c);
+            c += 1;
+        }
+        let mut c = 0;
+        while c < cpus.len()
+            invariant
+                self.wf(),
+                0 <= c <= cpus.len(),
+                self.instance_id() == old(self).instance_id(),
+                self.id() == old(self).id(),
+                self.cpus() == old(self).cpus(),
+                self.op() is Purging,
+                self.op().round() == round,
+                self.op().waiting().subset_of(self.cpus()),
+                self.cpus() == Set::<nat>::range(0, cpus.len() as nat),
+                forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                forall|d: int|
+                    #![trigger cpus[d]]
+                    0 <= d < cpus.len() ==> cpus[d].cpu() == d && cpus[d].instance_id() == old(
+                        self,
+                    ).instance_id(),
+            decreases cpus.len() - c,
+        {
+            while !self.purged(&cpus[c], round)
+                invariant
+                    self.wf(),
+                    0 <= c < cpus.len(),
+                    self.instance_id() == old(self).instance_id(),
+                    self.id() == old(self).id(),
+                    self.cpus() == old(self).cpus(),
+                    self.op() is Purging,
+                    self.op().round() == round,
+                    self.op().waiting().subset_of(self.cpus()),
+                    forall|d: nat| d < c ==> !#[trigger] self.op().waiting().contains(d),
+                    cpus[c as int].cpu() == c,
+                    cpus[c as int].instance_id() == old(self).instance_id(),
+            {
+            }
+            c += 1;
+        }
+        self.free(Ghost(cpus.len() as nat));
+    }
+
+    /// Closes the slot's live partition, whose generation word is `generation`.
+    fn close(&mut self, generation: &Generation)
+        requires
+            old(self).wf(),
+            old(self).op() is Live,
+            generation.partition() == old(self).id(),
+            generation.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() == (Op::Closing { waiting: old(self).cpus() }),
+    {
+        proof {
+            use_type_invariant(generation);
+        }
+        let ghost id = self.id();
+        let tracked op = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        atomic_with_ghost!(
+            &generation.word => fetch_or(CLOSED);
+            returning before;
+            ghost g => {
+                words::proofs::lemma_close(before);
+                let tracked (gens, closed) = g;
+                self.instance.borrow().open(id, &closed, &op);
+                let tracked (Tracked(closed), Tracked(op)) = self.instance.borrow().close(
+                    id,
+                    closed,
+                    op,
+                );
+                next = Some(op);
+                g = (gens, closed);
+            }
+        );
+        self.token = Tracked(next);
+    }
+
+    /// Reads CPU `words`'s word, and takes the CPU off the retirement's waiting list if it shows
+    /// another partition.
+    fn left(&mut self, words: &Words) -> (seen: bool)
+        requires
+            old(self).wf(),
+            old(self).op() is Closing,
+            words.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() is Closing,
+            final(self).op().waiting() == if seen {
+                old(self).op().waiting().remove(words.cpu())
+            } else {
+                old(self).op().waiting()
+            },
+    {
+        proof {
+            use_type_invariant(words);
+        }
+        let id = self.id;
+        let tracked op = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        let w =
+            atomic_with_ghost!(
+            &words.word => load();
+            returning w;
+            ghost g => {
+                if words::word_of(w).partition != Some(id as nat) {
+                    next = Some(self.instance.borrow().observe_left(id as nat, words.cpu(), &g, op));
+                } else {
+                    next = Some(op);
+                }
+            }
+        );
+        self.token = Tracked(next);
+        partition_of(w) != Some(id)
+    }
+
+    /// Takes the next purge round for the retirement, which has seen every CPU leave, when the
+    /// protocol runs on CPUs 0 to `n - 1`. If the rounds run out, it spins for good.
+    #[verifier::exec_allows_no_decreases_clause]
+    fn start_purge(&mut self, shootdown: &Shootdown, Ghost(n): Ghost<nat>) -> (round: u64)
+        requires
+            old(self).wf(),
+            old(self).op() is Closing,
+            old(self).cpus() == Set::<nat>::range(0, n),
+            old(self).op().waiting().subset_of(old(self).cpus()),
+            forall|d: nat| d < n ==> !#[trigger] old(self).op().waiting().contains(d),
+            shootdown.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() == (Op::Purging { round: round as nat, waiting: old(self).cpus() }),
+    {
+        proof {
+            use_type_invariant(shootdown);
+            broadcast use vstd::set_lib::range_set_properties;
+
+            assert(self.op().waiting() =~= Set::empty());
+        }
+        let ghost id = self.id();
+        let tracked mut op = self.token.borrow_mut().tracked_take();
+        let tracked mut op = Some(op);
+        let mut r = atomic_with_ghost!(&shootdown.rounds => load(); ghost g => {});
+        loop
+            invariant
+                op is Some,
+                op->0.instance_id() == self.instance@.id(),
+                op->0.key() == id,
+                op->0.value() is Closing,
+                op->0.value().waiting() == Set::<nat>::empty(),
+                self.token@ is None,
+                self.id == id,
+                self.id <= MAX_PARTITION,
+                self.generation <= MAX_GENERATION,
+                self.instance@.id() == old(self).instance@.id(),
+                self.instance@.cpus() == old(self).cpus(),
+                shootdown.instance_id() == old(self).instance_id(),
+        {
+            proof {
+                use_type_invariant(shootdown);
+            }
+            if r < u64::MAX {
+                let result =
+                    atomic_with_ghost!(
+                    &shootdown.rounds => compare_exchange(r, r + 1);
+                    returning result;
+                    ghost g => {
+                        if result is Ok {
+                            let tracked closing = op.tracked_take();
+                            op = Some(self.instance.borrow().retire(id, &mut g, closing));
+                        }
+                    }
+                );
+                match result {
+                    Ok(_) => {
+                        self.token = Tracked(op);
+                        return r + 1;
+                    },
+                    Err(current) => r = current,
+                }
+            } else {
+                r = atomic_with_ghost!(&shootdown.rounds => load(); ghost g => {});
+            }
+        }
+    }
+
+    /// Reads CPU `words`'s latest purge, and takes the CPU off the retirement's waiting list if
+    /// it purged in round `round` or a later one.
+    fn purged(&mut self, words: &Words, round: u64) -> (seen: bool)
+        requires
+            old(self).wf(),
+            old(self).op() is Purging,
+            old(self).op().round() == round,
+            words.instance_id() == old(self).instance_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() is Purging,
+            final(self).op().round() == round,
+            final(self).op().waiting() == if seen {
+                old(self).op().waiting().remove(words.cpu())
+            } else {
+                old(self).op().waiting()
+            },
+    {
+        proof {
+            use_type_invariant(words);
+        }
+        let ghost id = self.id();
+        let tracked op = self.token.borrow_mut().tracked_take();
+        let tracked mut next = None;
+        let shown =
+            atomic_with_ghost!(
+            &words.purged => load();
+            returning shown;
+            ghost g => {
+                if shown >= round {
+                    next = Some(self.instance.borrow().observe_purged(id, words.cpu(), &g, op));
+                } else {
+                    next = Some(op);
+                }
+            }
+        );
+        self.token = Tracked(next);
+        shown >= round
+    }
+
+    /// Frees the slot, whose retirement has seen every CPU below `n` purge, when the protocol
+    /// runs on CPUs 0 to `n - 1`.
+    fn free(&mut self, Ghost(n): Ghost<nat>)
+        requires
+            old(self).wf(),
+            old(self).op() is Purging,
+            old(self).cpus() == Set::<nat>::range(0, n),
+            old(self).op().waiting().subset_of(old(self).cpus()),
+            forall|d: nat| d < n ==> !#[trigger] old(self).op().waiting().contains(d),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).id() == old(self).id(),
+            final(self).op() is Free,
+    {
+        let tracked op = self.token.borrow_mut().tracked_take();
+        proof {
+            broadcast use vstd::set_lib::range_set_properties;
+
+            assert(op.value().waiting() =~= Set::empty());
+        }
+        let tracked next = self.instance.borrow().free(self.id as nat, op);
         let tracked next = Some(next);
         self.token = Tracked(next);
     }
