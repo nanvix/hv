@@ -5,8 +5,15 @@
 //!
 //! A CPU takes the lock by taking a ticket, the current value of the `next` counter, and spinning
 //! until the `serving` counter reaches it; it releases the lock by advancing `serving`. CPUs get
-//! the lock in the order of their tickets. hv never takes a lock in an NMI handler: an NMI that
-//! interrupts the holder would spin on its own CPU's ticket for good.
+//! the lock in the order of their tickets.
+//!
+//! Two rules keep a CPU from spinning on a lock that it holds itself:
+//! - hv runs with interrupts disabled (`RFLAGS.IF = 0`) whenever it holds a lock, as it always
+//!   does: an interrupt handler that took the lock while it interrupted the holder would spin for
+//!   good, and so would its CPU's ticket.
+//! - Nothing that can interrupt a holder on its own CPU takes a lock: not the NMI and #MC
+//!   handlers, and not the paths that report a fatal exception or a panic and stop hv. They log,
+//!   so hv's log writes their records without its lock.
 //!
 //! The lock follows the `TicketProtocol` state machine: each counter's atomic carries the
 //! protocol's token for that counter, a waiter holds its ticket's token, and the holder holds the
@@ -18,6 +25,7 @@
 //! price is that the lock stops granting tickets after 2^64 - 1 acquisitions, which takes
 //! centuries.
 
+use hv_intrinsics::cpu;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::cell::pcell::{PCell, PointsTo};
@@ -116,7 +124,8 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
         self.cell.into_inner(perm)
     }
 
-    /// Takes the lock, spinning until it's this CPU's turn.
+    /// Takes the lock, spinning until it's this CPU's turn. The caller runs with interrupts
+    /// disabled, and not in a handler that may have interrupted the holder (the module's rules).
     #[verifier::exec_allows_no_decreases_clause]
     pub fn lock(&self) -> (guard: Guard<'_, T, I>)
         ensures
@@ -153,6 +162,10 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
                 let tracked (holder, perm) = acquired.tracked_unwrap();
                 return Guard { lock: self, ticket, holder: Tracked(holder), perm: Tracked(perm) };
             }
+            // A spin-wait loop: `pause` saves power and lets a sibling hardware thread, or a
+            // hypervisor below hv, see the spin (SDM Vol. 2B, PAUSE).
+
+            cpu::pause();
         }
     }
 
@@ -189,9 +202,13 @@ impl<T, I: LockInvariant<T>> TicketLock<T, I> {
                         let tracked waiting = waiting.tracked_unwrap();
                         return (next, Tracked(waiting));
                     },
-                    Err(current) => next = current,
+                    Err(current) => {
+                        next = current;
+                        cpu::pause();
+                    },
                 }
             } else {
+                cpu::pause();
                 next = atomic_with_ghost!(&self.next => load(); ghost g => {});
             }
         }
