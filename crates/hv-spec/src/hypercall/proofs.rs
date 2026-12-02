@@ -190,6 +190,43 @@ pub proof fn lemma_call_pool_moves(a: State, b: State, cpu: CpuId, call: Call, o
     }
 }
 
+/// Pool moves commute with a run of reps without withdraws: whether the reps succeed, and the
+/// state they end in up to pool moves, so hv may take and return pool frames anywhere in the run.
+pub proof fn lemma_reps_pool_moves(
+    a: State,
+    b: State,
+    reps: Seq<Rep>,
+    outs: Seq<Output>,
+    from: nat,
+    to: nat,
+)
+    requires
+        pool_moves(a, b),
+        forall|i: int| from <= i < to ==> !(#[trigger] reps[i] is Withdraw),
+    ensures
+        rep::reps_succeed(a, reps, outs, from, to) == rep::reps_succeed(b, reps, outs, from, to),
+        rep::reps_succeed(a, reps, outs, from, to) ==> pool_moves(
+            rep::after_reps(a, reps, outs, from, to),
+            rep::after_reps(b, reps, outs, from, to),
+        ),
+    decreases to - from,
+{
+    if from < to {
+        let r = reps[from as int];
+        lemma_rep_pool_moves(a, b, r, outs[0]);
+        if rep::rep_ok(a, r, outs[0]) {
+            lemma_reps_pool_moves(
+                rep::rep_effect(a, r, outs[0]),
+                rep::rep_effect(b, r, outs[0]),
+                reps,
+                outs.drop_first(),
+                from + 1,
+                to,
+            );
+        }
+    }
+}
+
 /// Pool moves commute with resuming the root VP from its VMCALL.
 pub proof fn lemma_returned_pool_moves(a: State, b: State, cpu: CpuId, outcome: Outcome)
     requires
