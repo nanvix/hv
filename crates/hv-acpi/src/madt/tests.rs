@@ -59,4 +59,10 @@ fn rejects_malformed_structures() {
     for entry in [short_lapic, shorter_than_header, past_end] {
         assert_eq!(Madt::parse(&madt(&[entry])).err(), Some(Error::Entry));
     }
+    // Checked against its own length field, not the bytes left in the table.
+    let short_then_valid: &[&[u8]] = &[short_lapic, &[0, 8, 1, 3, 1, 0, 0, 0]];
+    assert_eq!(
+        Madt::parse(&madt(short_then_valid)).err(),
+        Some(Error::Entry)
+    );
 }
