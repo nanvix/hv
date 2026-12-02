@@ -12,6 +12,8 @@ pub mod build;
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -85,6 +87,25 @@ impl FrameTable {
             Owner::Reserved
         }
     }
+
+    /// Whether `frame` is in the table, with owner `owner`.
+    pub fn has(&self, frame: u64, owner: Owner) -> (has: bool)
+        requires
+            self.wf(),
+            owner.wf(),
+        ensures
+            has == (self@.contains_key(frame as nat) && self@[frame as nat] == owner@),
+    {
+        let code = encode(owner);
+        proof {
+            proofs::lemma_state_of_injective(code);
+        }
+        if frame < self.codes.len() as u64 {
+            self.codes[frame as usize] == code
+        } else {
+            frame < self.limit && code == RESERVED
+        }
+    }
 }
 
 fn decode(code: u16) -> (owner: Owner)
@@ -101,6 +122,23 @@ fn decode(code: u16) -> (owner: Owner)
         FREE => Owner::Pool { user: None },
         _ if code < USED => Owner::Shared { child: code - SHARED },
         _ => Owner::Pool { user: Some(code - USED) },
+    }
+}
+
+fn encode(owner: Owner) -> (code: u16)
+    requires
+        owner.wf(),
+    ensures
+        spec::valid_code(code),
+        spec::state_of(code) == owner@,
+{
+    match owner {
+        Owner::Reserved => RESERVED,
+        Owner::Hv => HV,
+        Owner::Root => ROOT,
+        Owner::Pool { user: None } => FREE,
+        Owner::Shared { child } => SHARED + child,
+        Owner::Pool { user: Some(user) } => USED + user,
     }
 }
 
