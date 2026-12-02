@@ -5,8 +5,9 @@
 //! requires.
 //!
 //! hv appends its parameters, so they override any earlier value of the same parameter. Linux
-//! hands everything after a `--` token to init instead of parsing it, so hv refuses a command
-//! line with one: its own parameters would land there.
+//! hands everything after a `--` token, quoted or not, to init instead of parsing it, and reads
+//! everything after an unpaired double quote as one quoted value. So hv refuses a command line
+//! with either: its own parameters would land there.
 
 use vstd::prelude::*;
 
@@ -37,8 +38,11 @@ pub enum Error {
     TooLong,
     /// It holds a NUL byte, which would end it early.
     Nul,
-    /// It holds a `--` token, after which Linux passes the rest to init.
+    /// It holds a `--` token, or a quoted one, after which Linux passes the rest to init.
     InitArgs,
+    /// It holds an odd number of double quotes, so Linux would read hv's parameters as part of
+    /// a quoted value.
+    Quote,
 }
 
 /// Writes the command line for `user` at `off` in `b`: `user`, then [`SUFFIX`], then a NUL, and
@@ -62,9 +66,13 @@ pub fn write(b: &mut [u8], off: usize, user: &[u8], max: u64) -> (r: Result<usiz
         return Err(Error::TooLong);
     }
     let mut i = 0;
+    let mut quotes: usize = 0;
+    assert(user@.subrange(0, 0) =~= Seq::<u8>::empty());
     while i < user.len()
         invariant
             i <= user.len(),
+            quotes <= i,
+            quotes as int == spec::quotes(user@.subrange(0, i as int)),
             forall|j: int| 0 <= j < i ==> #[trigger] user@[j] != 0,
             forall|j: int| 0 <= j < i ==> !#[trigger] spec::dashes(user@, j),
         decreases user.len() - i,
@@ -72,14 +80,20 @@ pub fn write(b: &mut [u8], off: usize, user: &[u8], max: u64) -> (r: Result<usiz
         if user[i] == 0 {
             return Err(Error::Nul);
         }
-        if (i == 0 || is_space(user[i - 1])) && i + 1 < user.len() && user[i] == b'-' && user[i + 1]
-            == b'-' && (i + 2 == user.len() || is_space(user[i + 2])) {
-            proof {
-                assert(spec::dashes(user@, i as int));
-            }
+        if dashes(user, i) {
             return Err(Error::InitArgs);
         }
+        proof {
+            assert(user@.subrange(0, i + 1).drop_last() =~= user@.subrange(0, i as int));
+        }
+        if user[i] == b'"' {
+            quotes += 1;
+        }
         i += 1;
+    }
+    assert(user@.subrange(0, user.len() as int) =~= user@);
+    if quotes % 2 == 1 {
+        return Err(Error::Quote);
     }
     let ghost start = b@;
     write_bytes(b, off, user);
@@ -92,12 +106,29 @@ pub fn write(b: &mut [u8], off: usize, user: &[u8], max: u64) -> (r: Result<usiz
     Ok(len)
 }
 
+/// Whether a token that ends the kernel's parameters starts at `i` in `s`.
+fn dashes(s: &[u8], i: usize) -> (r: bool)
+    requires
+        i < s.len(),
+    ensures
+        r == spec::dashes(s@, i as int),
+{
+    if i > 0 && !is_space(s[i - 1]) {
+        return false;
+    }
+    let rest = s.len() - i;
+    let bare = rest >= 2 && s[i] == b'-' && s[i + 1] == b'-' && (rest == 2 || is_space(s[i + 2]));
+    let quoted = rest >= 4 && s[i] == b'"' && s[i + 1] == b'-' && s[i + 2] == b'-' && s[i + 3]
+        == b'"' && (rest == 4 || is_space(s[i + 4]));
+    bare || quoted
+}
+
 /// Whether Linux's command-line parser takes `c` for a space (`isspace`).
 fn is_space(c: u8) -> (r: bool)
     ensures
         r == spec::space(c),
 {
-    c == b' ' || c == b'\t' || c == b'\n' || c == 0x0b || c == 0x0c || c == b'\r'
+    c == b' ' || c == b'\t' || c == b'\n' || c == 0x0b || c == 0x0c || c == b'\r' || c == 0xa0
 }
 
 } // verus!
