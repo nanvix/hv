@@ -15,11 +15,10 @@ use super::vp::VpIndex;
 impl CallCode {
     /// [`TranslateGvaInput`] to [`TranslateGvaOutput`]. Walks an idle VP's guest page tables for
     /// a guest-virtual page, as an access with the [`TranslateFlags`] would in the VP's state,
-    /// once hv has applied the register page's dirty fields as the register calls do. A walk
-    /// that fails isn't a failed call: its [`TranslateResult`] says why. Fails with
-    /// `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a child),
-    /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), or `INVALID_REGISTER_VALUE` (an invalid
-    /// dirty register).
+    /// with the register page's dirty fields in place of hv's copy, as the calls that read
+    /// registers see them. A walk that fails isn't a failed call: its [`TranslateResult`] says
+    /// why. Fails with `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a
+    /// child), `INVALID_VP_INDEX`, or `INVALID_VP_STATE` (running).
     pub const TRANSLATE_GVA: Self = Self(0x0301);
     /// [`AssertInterruptInput`]. Makes an NMI or a fixed interrupt pending for a VP of a child,
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If
