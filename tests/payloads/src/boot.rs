@@ -28,6 +28,10 @@ const PVH: u32 = 1;
 const PVH_MAGIC: u32 = 0x336e_c578;
 /// The longest command line that the payload reads.
 const CMDLINE_MAX: usize = 4096;
+/// The most memory-map regions that the payload keeps, as many as the zero page holds.
+const REGIONS_MAX: usize = 128;
+/// The E820 type of usable RAM.
+const RAM: u32 = 1;
 
 /// How the loader booted the payload.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,19 +52,91 @@ impl fmt::Display for Protocol {
 /// What the loader passed to the payload.
 pub struct Info {
     pub protocol: Protocol,
+    /// The boot information's physical address and size: the PVH start info or the zero page.
+    pub address: u64,
+    pub size: u64,
     /// The command line, without its terminating NUL.
     pub cmdline: &'static [u8],
+    /// The loader's memory map, in its order.
+    pub memory: MemoryMap,
 }
 
-/// Xen's `hvm_start_info`, the PVH start info, up to the fields that the payload reads.
+/// A region of physical memory, with its E820 type.
+#[derive(Clone, Copy)]
+pub struct Region {
+    pub base: u64,
+    pub size: u64,
+    pub kind: u32,
+}
+
+impl Region {
+    pub fn end(&self) -> u64 {
+        self.base.saturating_add(self.size)
+    }
+
+    pub fn is_ram(&self) -> bool {
+        self.kind == RAM
+    }
+
+    /// Whether the region holds all of `[base, base + size)`.
+    pub fn holds(&self, base: u64, size: u64) -> bool {
+        self.base <= base && base.saturating_add(size) <= self.end()
+    }
+}
+
+/// The first regions of a memory map, up to [`REGIONS_MAX`].
+pub struct MemoryMap {
+    regions: [Region; REGIONS_MAX],
+    len: usize,
+}
+
+impl MemoryMap {
+    const fn new() -> Self {
+        let empty = Region {
+            base: 0,
+            size: 0,
+            kind: 0,
+        };
+        Self {
+            regions: [empty; REGIONS_MAX],
+            len: 0,
+        }
+    }
+
+    /// Appends `region`, unless the map is full.
+    fn push(&mut self, region: Region) {
+        if let Some(slot) = self.regions.get_mut(self.len) {
+            *slot = region;
+            self.len += 1;
+        }
+    }
+
+    pub fn regions(&self) -> &[Region] {
+        &self.regions[..self.len]
+    }
+}
+
+/// Xen's `hvm_start_info`, the PVH start info, up to its memory map (version 1).
 #[repr(C)]
 struct StartInfo {
     magic: u32,
-    _version: u32,
+    version: u32,
     _flags: u32,
     _nr_modules: u32,
     _modlist_paddr: u64,
     cmdline_paddr: u64,
+    _rsdp_paddr: u64,
+    memmap_paddr: u64,
+    memmap_entries: u32,
+}
+
+/// Xen's `hvm_memmap_table_entry`.
+#[repr(C)]
+struct MemmapEntry {
+    addr: u64,
+    size: u64,
+    kind: u32,
+    _reserved: u32,
 }
 
 impl Info {
@@ -78,6 +154,25 @@ impl Info {
     }
 }
 
+/// The image's physical address.
+pub fn image_base() -> u64 {
+    unsafe extern "C" {
+        /// Written by `phys64` before calling Rust.
+        static boot_image_base: u64;
+    }
+    // SAFETY: the entry code wrote it before calling Rust, and nothing writes it since.
+    unsafe { boot_image_base }
+}
+
+/// The image's size in memory, with its `.bss`.
+pub fn image_size() -> u64 {
+    unsafe extern "C" {
+        static __image_start: u8;
+        static __image_end: u8;
+    }
+    (&raw const __image_end as u64) - (&raw const __image_start as u64)
+}
+
 /// Reads the PVH start info at `start_info`.
 ///
 /// # Safety
@@ -89,10 +184,27 @@ unsafe fn pvh(start_info: usize) -> Result<Info, &'static str> {
     if start.magic != PVH_MAGIC {
         return Err("the PVH start info has a bad magic number");
     }
+    let mut memory = MemoryMap::new();
+    if start.version >= 1 {
+        let entries = start.memmap_paddr as *const MemmapEntry;
+        for i in 0..(start.memmap_entries as usize).min(REGIONS_MAX) {
+            // SAFETY: a version 1 start info points at its memory map, which the caller guarantees
+            // is mapped.
+            let entry = unsafe { ptr::read_unaligned(entries.add(i)) };
+            memory.push(Region {
+                base: entry.addr,
+                size: entry.size,
+                kind: entry.kind,
+            });
+        }
+    }
     Ok(Info {
         protocol: Protocol::Pvh,
+        address: start_info as u64,
+        size: size_of::<StartInfo>() as u64,
         // SAFETY: the start info has no command line, or points at one in mapped memory.
         cmdline: unsafe { c_string(start.cmdline_paddr as usize) }?,
+        memory,
     })
 }
 
@@ -189,6 +301,7 @@ phys64:
     lea rax, [rip + __image_start]
     test eax, 0x1fffff              /* the 2 MiB pages need a 2 MiB-aligned image */
     jnz 5f
+    mov [rip + boot_image_base], rax
     or rax, 0x83
     lea rdi, [rip + boot_image_pd]
     mov ecx, offset IMAGE_PAGES
@@ -261,6 +374,11 @@ boot_gdt_end:
 boot_gdtr:
     .short boot_gdt_end - boot_gdt - 1
     .quad boot_gdt
+    /* The image's physical address, which phys64 records. */
+    .balign 8
+    .global boot_image_base
+boot_image_base:
+    .quad 0
 
     .section .bss.boot, "aw", @nobits
     .balign 4096
@@ -275,6 +393,7 @@ boot_image_pdpt:
 boot_image_pd:
     .skip 4096
     .skip 64 * 1024
+    .global boot_stack_top
 boot_stack_top:
 "#,
     pvh = const PVH,

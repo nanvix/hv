@@ -11,15 +11,42 @@
 use core::arch::global_asm;
 use core::ptr;
 
-use super::{Info, Protocol};
+use super::{Info, MemoryMap, Protocol, Region};
 
 /// The boot protocol, as the entry code passes it to [`crate::start`].
 pub const PROTOCOL: u32 = 2;
 
-/// The zero page's fields that the payload reads, by offset.
+/// The zero page's size, and its fields that the payload reads, by offset.
+const ZERO_PAGE_SIZE: u64 = 4096;
 const EXT_CMD_LINE_PTR: usize = 0x0c8;
+const E820_ENTRIES: usize = 0x1e8;
 const HEADER: usize = 0x202;
 const CMD_LINE_PTR: usize = 0x228;
+const E820_TABLE: usize = 0x2d0;
+/// The zero page's E820 entries: 20 bytes each, and at most 128.
+const E820_ENTRY_SIZE: usize = 20;
+const E820_MAX: usize = 128;
+
+/// The segment registers and RFLAGS as the loader entered the payload.
+#[repr(C)]
+pub struct Entry {
+    pub rflags: u64,
+    pub cs: u16,
+    pub ds: u16,
+    pub es: u16,
+    pub ss: u16,
+}
+
+unsafe extern "C" {
+    /// Written by the 64-bit entry before anything else runs.
+    static linux_entry: Entry;
+}
+
+/// The state that the loader entered the payload with.
+pub fn entry() -> &'static Entry {
+    // SAFETY: the entry code wrote it before calling Rust, and nothing writes it since.
+    unsafe { &linux_entry }
+}
 
 /// Reads the zero page at `zero_page`.
 ///
@@ -33,11 +60,23 @@ pub unsafe fn info(zero_page: usize) -> Result<Info, &'static str> {
     if read(HEADER, 4) != u64::from(u32::from_le_bytes(*b"HdrS")) {
         return Err("the zero page lacks the setup header");
     }
+    let mut memory = MemoryMap::new();
+    let entries = (read(E820_ENTRIES, 1) as usize).min(E820_MAX);
+    for entry in (0..entries).map(|i| E820_TABLE + i * E820_ENTRY_SIZE) {
+        memory.push(Region {
+            base: read(entry, 8),
+            size: read(entry + 8, 8),
+            kind: read(entry + 16, 4) as u32,
+        });
+    }
     let cmdline = read(CMD_LINE_PTR, 4) | read(EXT_CMD_LINE_PTR, 4) << 32;
     Ok(Info {
         protocol: Protocol::Linux,
+        address: zero_page as u64,
+        size: ZERO_PAGE_SIZE,
         // SAFETY: the loader passed a command line in mapped memory, or none.
         cmdline: unsafe { super::c_string(cmdline as usize) }?,
+        memory,
     })
 }
 
@@ -116,8 +155,22 @@ linux_start32:
     /* The 64-bit entry: in long mode, with RSI pointing at the zero page. */
     .global linux_start64
 linux_start64:
+    /* Record the entry state on the boot stack before anything changes it. */
+    lea rsp, [rip + boot_stack_top]
+    pushfq
+    pop qword ptr [rip + linux_entry]
+    mov word ptr [rip + linux_entry + 8], cs
+    mov word ptr [rip + linux_entry + 10], ds
+    mov word ptr [rip + linux_entry + 12], es
+    mov word ptr [rip + linux_entry + 14], ss
     mov edi, {protocol}
     jmp phys64
+
+    .section .data.linux, "aw"
+    .balign 8
+    .global linux_entry
+linux_entry:
+    .fill 16, 1, 0
 "#,
     protocol = const PROTOCOL,
 );
