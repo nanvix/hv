@@ -2,8 +2,10 @@
 
 Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-hardening` entries in §9.4.
 
-A child partition is an address space (its EPT), a set of VPs, and its policies: a CPUID policy for each VP and an
-MSR policy for the partition.
+A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
+policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
+or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
+every other VP's TSC moves with it, as in Hyper-V.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -38,11 +40,11 @@ stateDiagram-v2
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
-A partition is deleted only once it's empty: `DeletePartition` fails as invalid while the partition still has a GPA
-mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and deletes
-its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back to hv's
-pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step is a
-bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
+A partition is deleted only once it's empty: `DeletePartition` fails with `OBJECT_IN_USE` while the partition still
+has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
+deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
+to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
 
 ## The run loop
 
