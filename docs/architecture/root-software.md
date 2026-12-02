@@ -39,7 +39,7 @@ flowchart TB
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay (Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine) and one small patch, bound for upstream, that lets a locked x2APIC without interrupt remapping fall back to physical destination mode ([root partition](root-partition.md#the-lapic-contract)). It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
 | `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
-| `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend is specific to Linux: behind the same seam, tests run `libhv` and the tools over an in-memory fake of `hvdrv` and hv, on any host |
+| `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends. The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
 | `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle |
@@ -140,9 +140,10 @@ flowchart LR
 - **Guest memory:** the VMM reaches child RAM through its own mappings of the memory it allocated, which `hvdrv`
   pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy. So that `hvdrv` can pin
-  it long-term for writing, the VMM allocates it as anonymous, memfd, or hugetlbfs memory, never as a shared file
-  mapping. It aligns child RAM to 2 MiB in both its own address space and the child's, so `hvdrv` can map each
-  2 MiB-contiguous range as a large page; transparent or explicit huge pages provide such ranges.
+  it long-term for writing, the VMM allocates it as anonymous, memfd, or hugetlbfs memory, shared or not, but never
+  as a shared mapping of a regular file, which Linux doesn't pin that way. It aligns child RAM to 2 MiB in both its
+  own address space and the child's, so `hvdrv` can map each 2 MiB-contiguous range as a large page; transparent or
+  explicit huge pages provide such ranges.
 - **Build:** OpenVMM builds in the pinned Azure Linux 4 container with its own toolchain, the distribution's `protoc`,
   and the system OpenSSL, and it ships as the `openvmm-hv` package. At run time, it needs OpenSSL 3, zlib, and
   `libgcc_s` besides glibc, all from the root image.
