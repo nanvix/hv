@@ -12,16 +12,20 @@ use crate::{process, tools};
 pub fn run(workspace: &Workspace) -> Result<()> {
     let mut fmt = workspace.cargo();
     fmt.args(["fmt", "--all", "--check"]);
-    let mut host = workspace.cargo_host("clippy");
-    host.args(["--all-targets", "--", "-D", "warnings"]);
-    let mut checks = vec![fmt, host];
+    let mut checks = vec![fmt];
+    if let Some(mut host) = workspace.cargo_host("clippy") {
+        host.args(["--all-targets", "--", "-D", "warnings"]);
+        checks.push(host);
+    }
     for (package, target) in workspace.bare_metal() {
         let mut clippy = workspace.cargo();
         clippy.args(["clippy", "--package", &package.name, "--target", target]);
         clippy.args(["--", "-D", "warnings"]);
         checks.push(clippy);
     }
-    let verified: Vec<_> = workspace.packages.iter().filter(|p| p.verified).collect();
+    let verified: Vec<_> = (workspace.packages.iter())
+        .filter(|package| package.verified && workspace.in_scope(package))
+        .collect();
     if !verified.is_empty() {
         let verusfmt =
             tools::dir(workspace, "verusfmt", None)?.join(format!("verusfmt{EXE_SUFFIX}"));
