@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::processor::Processor;
 
 /// RFLAGS.IF.
@@ -332,6 +332,10 @@ impl Processor for Cpu {
         assert!(
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
+        );
+        assert!(
+            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            "enter a child's block without hv owning the child's CR0 and CR4 bits"
         );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
