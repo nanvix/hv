@@ -71,21 +71,57 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
 #[test]
 fn exceptions_exit_by_the_exception_bitmap() {
     let mut block = block();
-    let mut page_fault = raw(0, 0);
+    // A #PF at 0xdead_b000 for a write to a present page, whose address the exit leaves in the
+    // qualification rather than in CR2.
+    let mut page_fault = raw(0, 0xdead_b000);
     page_fault.interruption_info = 0x8000_0b0e;
-    page_fault.interruption_error_code = 2;
+    page_fault.interruption_error_code = 3;
     let unsupported = Exit::Unsupported { reason: 0 };
     assert_eq!(decode(&page_fault, &block).exit, unsupported);
-    block.vmcs.unchecked.exception_bitmap = 1 << 14;
+    block.vmcs.unchecked.exception_bitmap = (1 << 1) | (1 << 3) | (1 << 14);
     let exit = Exit::Exception {
         vector: 14,
-        error_code: Some(2),
+        error_code: Some(3),
+        payload: 0xdead_b000,
+        software: false,
     };
     assert_eq!(decode(&page_fault, &block).exit, exit);
     let mut nmi = raw(0, 0);
     nmi.interruption_info = 0x8000_0202;
     // hv's VMCSs always set NMI exiting.
     assert_eq!(decode(&nmi, &block).exit, Exit::Nmi);
+}
+
+#[test]
+fn a_debug_exception_carries_its_conditions_and_int3_none() {
+    let mut block = block();
+    block.vmcs.unchecked.exception_bitmap = (1 << 1) | (1 << 3) | (1 << 14);
+    // A single step (BS) and breakpoint 0 (B0); the decoder drops what isn't a debug condition.
+    let mut debug = raw(0, 0x1_0000_4001);
+    debug.interruption_info = 0x8000_0301;
+    let exit = Exit::Exception {
+        vector: 1,
+        error_code: None,
+        payload: 0x4001,
+        software: false,
+    };
+    assert_eq!(decode(&debug, &block).exit, exit);
+    // INT3, a software exception (type 6), exits on the instruction, which is 1 byte long.
+    let mut int3 = raw(0, 0);
+    int3.interruption_info = 0x8000_0603;
+    int3.instruction_length = 1;
+    let info = decode(&int3, &block);
+    let exit = Exit::Exception {
+        vector: 3,
+        error_code: None,
+        payload: 0,
+        software: true,
+    };
+    assert_eq!((info.exit, info.insn_len), (exit, 1));
+    // No software exception has vector 14.
+    let mut bogus = raw(0, 0);
+    bogus.interruption_info = 0x8000_060e;
+    assert_eq!(decode(&bogus, &block).exit, Exit::Unsupported { reason: 0 });
 }
 
 #[test]
