@@ -5,9 +5,11 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, PAGE_SIZE, PhysRange};
+use hv_abi_verus::boot::{
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PhysRange, pixel_format,
+};
 
-use super::{BOOT_INFO_SIZE, Frames, LOW_MEMORY_END, Layout};
+use super::{BOOT_INFO_SIZE, Frames, IDENTITY_MIN, LARGE_PAGE, LOW_MEMORY_END, Layout};
 use crate::map::spec::{count, descriptor, kind};
 use crate::map::{Descriptor, Kind};
 
@@ -97,6 +99,60 @@ pub open spec fn in_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
     exists|i: int| 0 <= i < count(map, size) && #[trigger] holds(descriptor(map, size, i), frames)
 }
 
+/// No RAM descriptor of `map` holds a frame of `frames`.
+pub open spec fn outside_ram(map: Seq<u8>, size: nat, frames: Frames) -> bool {
+    forall|i: int|
+        0 <= i < count(map, size) && kind(#[trigger] descriptor(map, size, i).memory_type)
+            == Kind::Ram ==> frames.is_empty() || descriptor(map, size, i).end() <= frames.start
+            || frames.end <= descriptor(map, size, i).first()
+}
+
+/// `mask` is one run of set bits.
+pub open spec fn contiguous(mask: u32) -> bool {
+    mask != 0 && (mask | mask.wrapping_sub(1)).wrapping_add(1) & mask == 0
+}
+
+/// The color masks of a bit-mask framebuffer are runs of bits that don't overlap each other or
+/// the reserved mask.
+pub open spec fn masks(fb: Framebuffer) -> bool {
+    &&& contiguous(fb.red_mask) && contiguous(fb.green_mask) && contiguous(fb.blue_mask)
+    &&& fb.red_mask & fb.green_mask == 0 && fb.red_mask & fb.blue_mask == 0
+    &&& fb.green_mask & fb.blue_mask == 0
+    &&& (fb.red_mask | fb.green_mask | fb.blue_mask) & fb.reserved_mask == 0
+}
+
+/// The frames that hold the framebuffer, whose base needn't be page-aligned.
+pub open spec fn framebuffer_frames(fb: Framebuffer) -> Frames {
+    let start = fb.memory.base as nat / PAGE_SIZE as nat;
+    let end = fb.memory.base as nat + fb.memory.size as nat;
+    Frames { start: start as u64, end: ((end + (PAGE_SIZE - 1) as nat) / PAGE_SIZE as nat) as u64 }
+}
+
+/// The framebuffer is absent, or a valid mode of 32-bit pixels outside RAM.
+pub open spec fn framebuffer(fb: Framebuffer, map: Seq<u8>, size: nat) -> bool {
+    fb.memory.size == 0 || {
+        &&& fb.width > 0 && fb.height > 0 && fb.stride >= fb.width
+        &&& fb.stride as nat * fb.height as nat * 4 <= fb.memory.size as nat
+        &&& fb.memory.base as nat + fb.memory.size as nat <= u64::MAX
+        &&& fb.format.0 == pixel_format::RGB.0 || fb.format.0 == pixel_format::BGR.0 || (fb.format.0
+            == pixel_format::BITMASK.0 && masks(fb))
+        &&& outside_ram(map, size, framebuffer_frames(fb))
+    }
+}
+
+/// The entry identity map is 2 MiB-aligned and covers 4 GiB, every RAM descriptor, and the
+/// framebuffer.
+pub open spec fn identity(boot: BootInfo, map: Seq<u8>, size: nat) -> bool {
+    let end = boot.entry.identity_end as nat;
+    &&& end % LARGE_PAGE as nat == 0
+    &&& end >= IDENTITY_MIN
+    &&& forall|i: int|
+        0 <= i < count(map, size) && kind(#[trigger] descriptor(map, size, i).memory_type)
+            == Kind::Ram ==> descriptor(map, size, i).end() * PAGE_SIZE as nat <= end
+    &&& boot.framebuffer.memory.size == 0 || boot.framebuffer.memory.base as nat
+        + boot.framebuffer.memory.size as nat <= end
+}
+
 /// `boot` is a valid BootInfo record for hv linked at `image_virt` and spanning `image_size`
 /// bytes, on a platform whose physical addresses reach the frame `limit`. Its memory map is
 /// `map`, and its command line, with the NUL, is `cmdline`.
@@ -140,6 +196,8 @@ pub open spec fn valid(
             size,
             layout.ranges()[i],
         )
+    &&& framebuffer(boot.framebuffer, map, size)
+    &&& identity(boot, map, size)
 }
 
 } // verus!

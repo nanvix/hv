@@ -7,7 +7,9 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, PAGE_SIZE, PhysRange};
+use hv_abi_verus::boot::{
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PhysRange, pixel_format,
+};
 
 #[cfg(verus_only)]
 use crate::map::spec::{count, shaped};
@@ -25,6 +27,12 @@ pub const BOOT_INFO_SIZE: u32 = 264;
 
 /// Where low memory ends: an AP starts in real mode, so its trampoline lies below 1 MiB.
 pub const LOW_MEMORY_END: u64 = 0x10_0000;
+
+/// The least that the entry identity map covers: 4 GiB.
+pub const IDENTITY_MIN: u64 = 0x1_0000_0000;
+
+/// The page size of the entry identity map.
+pub const LARGE_PAGE: u64 = 0x20_0000;
 
 /// The frames that 52-bit physical addresses reach, the most that x86-64 has.
 pub const MAX_FRAMES: u64 = 1 << 40;
@@ -87,6 +95,10 @@ pub enum Error {
     Overlap(Range, Range),
     /// No single RAM descriptor holds the range.
     NotRam(Range),
+    /// The framebuffer's geometry or pixel format is invalid, or it overlaps RAM.
+    Framebuffer,
+    /// The entry identity map doesn't cover 4 GiB, RAM, and the framebuffer.
+    Identity,
 }
 
 /// Validates `boot`, whose memory map is `map` and whose command line, with its NUL, is
@@ -226,6 +238,12 @@ pub fn validate(
         }
         i += 1;
     }
+    if !framebuffer(&boot.framebuffer, map, size, descriptors) {
+        return Err(Error::Framebuffer);
+    }
+    if !identity(boot, map, size, descriptors) {
+        return Err(Error::Identity);
+    }
     Ok(layout)
 }
 
@@ -306,6 +324,136 @@ fn in_ram(map: &[u8], size: u32, n: usize, frames: Frames) -> (found: bool)
         i += 1;
     }
     false
+}
+
+/// Whether `fb` is absent, or a valid mode of 32-bit pixels outside RAM, in a map of `n`
+/// descriptors.
+fn framebuffer(fb: &Framebuffer, map: &[u8], size: u32, n: usize) -> (ok: bool)
+    requires
+        shaped(map@, size as nat),
+        n == count(map@, size as nat),
+    ensures
+        ok ==> spec::framebuffer(*fb, map@, size as nat),
+{
+    if fb.memory.size == 0 {
+        return true;
+    }
+    let pixels = match (fb.stride as u64).checked_mul(fb.height as u64) {
+        Some(pixels) => pixels,
+        None => return false,
+    };
+    if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || pixels > fb.memory.size / 4 {
+        return false;
+    }
+    let end = match fb.memory.base.checked_add(fb.memory.size) {
+        Some(end) => end,
+        None => return false,
+    };
+    let format = fb.format.0;
+    let known = format == pixel_format::RGB.0 || format == pixel_format::BGR.0 || (format
+        == pixel_format::BITMASK.0 && masks(fb));
+    if !known {
+        return false;
+    }
+    let frames = Frames {
+        start: fb.memory.base / PAGE_SIZE,
+        end: end / PAGE_SIZE + if end.is_multiple_of(PAGE_SIZE) {
+            0
+        } else {
+            1
+        },
+    };
+    let mut i = 0;
+    while i < n
+        invariant
+            shaped(map@, size as nat),
+            n == count(map@, size as nat),
+            frames == spec::framebuffer_frames(*fb),
+            forall|j: int|
+                0 <= j < i && crate::map::spec::kind(
+                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).memory_type,
+                ) == Kind::Ram ==> frames.is_empty() || crate::map::spec::descriptor(
+                    map@,
+                    size as nat,
+                    j,
+                ).end() <= frames.start || frames.end <= crate::map::spec::descriptor(
+                    map@,
+                    size as nat,
+                    j,
+                ).first(),
+        decreases n - i,
+    {
+        let d = map::descriptor(map, size, i);
+        let first = d.physical_start / PAGE_SIZE;
+        if matches!(map::kind(d.memory_type), Kind::Ram) && frames.start < frames.end && first
+            < frames.end && (frames.start < first || frames.start - first < d.pages) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the color masks of `fb` are runs of bits that don't overlap each other or the
+/// reserved mask.
+fn masks(fb: &Framebuffer) -> (ok: bool)
+    ensures
+        ok == spec::masks(*fb),
+{
+    let (red, green, blue) = (fb.red_mask, fb.green_mask, fb.blue_mask);
+    contiguous(red) && contiguous(green) && contiguous(blue) && red & green == 0 && red & blue == 0
+        && green & blue == 0 && (red | green | blue) & fb.reserved_mask == 0
+}
+
+/// Whether `mask` is one run of set bits.
+fn contiguous(mask: u32) -> (r: bool)
+    ensures
+        r == spec::contiguous(mask),
+{
+    mask != 0 && (mask | mask.wrapping_sub(1)).wrapping_add(1) & mask == 0
+}
+
+/// Whether the entry identity map is 2 MiB-aligned and covers 4 GiB, every RAM descriptor of the
+/// map's `n`, and the framebuffer.
+fn identity(boot: &BootInfo, map: &[u8], size: u32, n: usize) -> (ok: bool)
+    requires
+        shaped(map@, size as nat),
+        n == count(map@, size as nat),
+    ensures
+        ok ==> spec::identity(*boot, map@, size as nat),
+{
+    let end = boot.entry.identity_end;
+    if !end.is_multiple_of(LARGE_PAGE) || end < IDENTITY_MIN {
+        return false;
+    }
+    let fb = boot.framebuffer.memory;
+    if fb.size != 0 && (fb.base > end || fb.size > end - fb.base) {
+        return false;
+    }
+    let mut i = 0;
+    while i < n
+        invariant
+            shaped(map@, size as nat),
+            n == count(map@, size as nat),
+            end == boot.entry.identity_end,
+            end as nat % LARGE_PAGE as nat == 0,
+            forall|j: int|
+                0 <= j < i && crate::map::spec::kind(
+                    (#[trigger] crate::map::spec::descriptor(map@, size as nat, j)).memory_type,
+                ) == Kind::Ram ==> crate::map::spec::descriptor(map@, size as nat, j).end()
+                    * PAGE_SIZE as nat <= end as nat,
+        decreases n - i,
+    {
+        let d = map::descriptor(map, size, i);
+        let first = d.physical_start / PAGE_SIZE;
+        let last = end / PAGE_SIZE;
+        if matches!(map::kind(d.memory_type), Kind::Ram) && (first > last || d.pages > last
+            - first) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 } // verus!

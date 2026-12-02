@@ -151,3 +151,34 @@ fn rejects_a_command_line_without_its_nul() {
     assert_eq!(check(&boot, &map, b"console=1x"), Err(Error::Cmdline));
     assert_eq!(check(&boot, &map, b"console=1"), Err(Error::Cmdline));
 }
+
+#[test]
+fn rejects_framebuffers_in_ram_or_with_invalid_modes() {
+    let (mut boot, map, cmdline) = platform();
+    boot.framebuffer.memory.base = 0x300_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    let (mut boot, ..) = platform();
+    boot.framebuffer.stride = 1000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    let (mut boot, ..) = platform();
+    boot.framebuffer.format = PixelFormat::BITMASK;
+    boot.framebuffer.red_mask = 0xff_0000;
+    boot.framebuffer.green_mask = 0xff00;
+    boot.framebuffer.blue_mask = 0xf0f;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Framebuffer));
+    boot.framebuffer.blue_mask = 0xff;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}
+
+#[test]
+fn rejects_an_identity_map_that_doesnt_cover_ram() {
+    let (mut boot, map, cmdline) = platform();
+    boot.entry.identity_end = 0x8000_0000;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    let (mut boot, mut map, cmdline) = platform();
+    map.extend(memory_map(&[(7, 0x1_0000_0000, 0x4_0000)]));
+    boot.memory_map.size = map.len() as u64;
+    assert_eq!(check(&boot, &map, &cmdline), Err(Error::Identity));
+    boot.entry.identity_end = 0x1_4000_0000;
+    assert!(check(&boot, &map, &cmdline).is_ok());
+}
