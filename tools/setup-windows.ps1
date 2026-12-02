@@ -171,10 +171,12 @@ function Test-Ovmf {
     $stderr = Join-Path $work 'ovmf-stderr.log'
     Copy-Item -Force -LiteralPath (Join-Path $share 'edk2-i386-vars.fd') -Destination $vars
     Remove-Item -Force -LiteralPath $serial -ErrorAction SilentlyContinue
+    # QEMU splits -drive values at commas, so commas in the paths are doubled.
+    $code = (Join-Path $share 'edk2-x86_64-code.fd') -replace ',', ',,'
     $arguments = '-accel', 'whpx', '-machine', 'q35', '-m', '512', '-nic', 'none', '-display', 'none',
         '-monitor', 'none', '-no-reboot', '-serial', "file:$serial",
-        '-drive', "if=pflash,format=raw,readonly=on,file=$(Join-Path $share 'edk2-x86_64-code.fd')",
-        '-drive', "if=pflash,format=raw,file=$vars"
+        '-drive', "if=pflash,format=raw,readonly=on,file=$code",
+        '-drive', "if=pflash,format=raw,file=$($vars -replace ',', ',,')"
     $quoted = ($arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
     $qemu = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardError $stderr
     # Reading the handle now keeps ExitCode available after the process exits.
