@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 # Runs the hv-acpi fuzz targets in an Azure Linux 4 container; README.md has the docker command.
 # Usage: run.sh <seconds per target> [target...]. Every target runs in parallel, seeded with the
 # matching QEMU fixtures. Exits non-zero if a target fails or finds a crash, a timeout, an OOM, or a
