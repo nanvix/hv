@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The Root System Description Pointer (ACPI 6.5 §5.2.5.3).
 #[cfg(verus_keep_ghost)]
 pub mod spec;
