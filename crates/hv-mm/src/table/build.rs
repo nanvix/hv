@@ -4,6 +4,7 @@
 //! Building the table at boot from the memory map (§4.2).
 
 use alloc::vec;
+use core::fmt;
 
 use super::*;
 use crate::region::{Region, RegionKind};
@@ -12,6 +13,8 @@ use crate::table::spec::{state_of, valid_code, with_range};
 #[cfg(verus_only)]
 use hv_spec::state::FrameState;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -23,7 +26,158 @@ verus! {
 /// for them.
 pub const LOW_FRAMES: u64 = 0x10_0000;
 
+/// The frames `start..start + pages`, which a boot step names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub start: u64,
+    pub pages: u64,
+}
+
+/// Why hv refuses to start: the table it builds at boot can't hold what the platform describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The memory map's regions are empty, unsorted, overlapping, or beyond the platform's
+    /// physical addresses, or those don't reach 4 GiB.
+    Map,
+    /// Memory that hv keeps for itself isn't all the root's RAM: the memory map doesn't list it
+    /// as RAM, or it overlaps another of hv's ranges.
+    Hv(Range),
+    /// A firmware range that the root may access holds hv's memory, or ends beyond the platform's
+    /// physical addresses.
+    Firmware(Range),
+    /// MMIO that hv keeps from the root holds RAM.
+    KeptRam(Range),
+    /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
+    /// can't make it hv's, and the root would reach it as reserved.
+    KeptAboveSpan { range: Range, span: u64 },
+}
+
 impl FrameTable {
+    /// Builds the table that hv boots with (§4.2), in order: the one that the memory map
+    /// `regions` describes below `limit`; with `hv`, the memory that hv keeps for itself and the
+    /// map lists as RAM, made hv's; with the `firmware` ranges reserved; and with the `kept` MMIO,
+    /// such as the IOMMU's registers, made hv's. hv refuses to start on an error, which names the
+    /// range at fault: only hv's frames are out of the root's reach.
+    pub fn boot(
+        regions: &[Region],
+        limit: u64,
+        hv: &[Range],
+        firmware: &[Range],
+        kept: &[Range],
+    ) -> (result: Result<FrameTable, Refusal>)
+        ensures
+            match result {
+                Ok(table) => {
+                    &&& table.wf()
+                    &&& table.spec_frames() == limit
+                    &&& spec::booting(table@)
+                    &&& table@ == spec::booted(regions@, limit as nat, hv@, firmware@, kept@)
+                    &&& spec::hv_ranges(table@, hv@, hv@.len() as int)
+                    &&& spec::hv_ranges(table@, kept@, kept@.len() as int)
+                },
+                Err(refusal) => refusal is Map ==> !(LOW_FRAMES <= limit
+                    && crate::region::spec::valid(regions@, limit as nat)),
+            },
+    {
+        if limit < LOW_FRAMES || !crate::region::check(regions, limit) {
+            return Err(Refusal::Map);
+        }
+        let mut table = FrameTable::new(regions, limit);
+        let ghost initial = table@;
+        let mut i = 0;
+        while i < hv.len()
+            invariant
+                i <= hv@.len(),
+                table.wf(),
+                table.spec_frames() == limit,
+                spec::booting(table@),
+                table@ == spec::with_ranges(initial, hv@.take(i as int), FrameState::Hv),
+                spec::hv_ranges(table@, hv@, i as int),
+            decreases hv@.len() - i,
+        {
+            let range = hv[i];
+            let ghost before = table@;
+            if table.carve(range.start, range.pages).is_err() {
+                return Err(Refusal::Hv(range));
+            }
+            proof {
+                proofs::lemma_hv_range_added(before, table@, hv@, i as int, limit as nat);
+            }
+            assert(hv@.take(i + 1).drop_last() =~= hv@.take(i as int));
+            i += 1;
+        }
+        assert(hv@.take(hv@.len() as int) =~= hv@);
+        let ghost carved = table@;
+        let mut i = 0;
+        while i < firmware.len()
+            invariant
+                i <= firmware@.len(),
+                table.wf(),
+                table.spec_frames() == limit,
+                spec::booting(table@),
+                table@ == spec::with_ranges(carved, firmware@.take(i as int), FrameState::Reserved),
+                spec::hv_ranges(table@, hv@, hv@.len() as int),
+            decreases firmware@.len() - i,
+        {
+            let range = firmware[i];
+            let ghost before = table@;
+            if table.reserve(range.start, range.pages).is_err() {
+                return Err(Refusal::Firmware(range));
+            }
+            proof {
+                proofs::lemma_hv_ranges_kept(
+                    before,
+                    table@,
+                    range,
+                    FrameState::Reserved,
+                    hv@,
+                    hv@.len() as int,
+                );
+            }
+            assert(firmware@.take(i + 1).drop_last() =~= firmware@.take(i as int));
+            i += 1;
+        }
+        assert(firmware@.take(firmware@.len() as int) =~= firmware@);
+        let ghost reserved = table@;
+        let mut i = 0;
+        while i < kept.len()
+            invariant
+                i <= kept@.len(),
+                table.wf(),
+                table.spec_frames() == limit,
+                spec::booting(table@),
+                table@ == spec::with_ranges(reserved, kept@.take(i as int), FrameState::Hv),
+                spec::hv_ranges(table@, hv@, hv@.len() as int),
+                spec::hv_ranges(table@, kept@, i as int),
+            decreases kept@.len() - i,
+        {
+            let range = kept[i];
+            let span = table.codes.len() as u64;
+            if range.pages > span || range.start > span - range.pages {
+                return Err(Refusal::KeptAboveSpan { range, span });
+            }
+            let ghost before = table@;
+            if table.claim(range.start, range.pages).is_err() {
+                return Err(Refusal::KeptRam(range));
+            }
+            proof {
+                proofs::lemma_hv_ranges_kept(
+                    before,
+                    table@,
+                    range,
+                    FrameState::Hv,
+                    hv@,
+                    hv@.len() as int,
+                );
+                proofs::lemma_hv_range_added(before, table@, kept@, i as int, limit as nat);
+            }
+            assert(kept@.take(i + 1).drop_last() =~= kept@.take(i as int));
+            i += 1;
+        }
+        assert(kept@.take(kept@.len() as int) =~= kept@);
+        Ok(table)
+    }
+
     /// Builds the table from the memory map: RAM regions are the root's, hv's regions are hv's,
     /// and every other frame below `limit`, the number of frames that the platform's physical
     /// addresses reach, is reserved.
@@ -144,6 +298,62 @@ impl FrameTable {
         Ok(())
     }
 
+    /// Gives hv frames `start..start + pages` of the root's RAM that hv keeps for itself, such as
+    /// its image and its boot-time pool, which the memory map lists as RAM. Fails, changing
+    /// nothing, unless every frame is the root's.
+    pub fn carve(&mut self, start: u64, pages: u64) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            spec::booting(old(self)@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_span() && forall|f: nat|
+                start <= f < start + pages ==> #[trigger] old(self)@[f] is Root,
+            match result {
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Hv,
+                ),
+                Err(_) => final(self)@ == old(self)@,
+            },
+    {
+        let span = self.codes.len() as u64;
+        if pages > span || start > span - pages || !self.all_code(start, start + pages, ROOT) {
+            return Err(Error::Invalid);
+        }
+        self.set_range(start, start + pages, HV);
+        Ok(())
+    }
+
+    /// Whether every frame in `start..end` has code `code`.
+    fn all_code(&self, start: u64, end: u64, code: u16) -> (all: bool)
+        requires
+            self.inv(),
+            start <= end <= self.codes@.len(),
+        ensures
+            all <==> forall|f: nat| start <= f < end ==> #[trigger] self@[f] == state_of(code),
+    {
+        let mut frame = start;
+        while frame < end
+            invariant
+                self.inv(),
+                start <= frame <= end <= self.codes@.len(),
+                forall|f: nat| start <= f < frame ==> self@[f] == state_of(code),
+            decreases end - frame,
+        {
+            if self.codes[frame as usize] != code {
+                assert(self@[frame as nat] != state_of(code));
+                return false;
+            }
+            frame += 1;
+        }
+        true
+    }
+
     /// Whether a frame in `start..end` has code `code`.
     fn has_code(&self, start: u64, end: u64, code: u16) -> (found: bool)
         requires
@@ -213,3 +423,44 @@ impl FrameTable {
 }
 
 } // verus!
+
+/// Shows the range as the physical addresses it spans.
+impl fmt::Display for Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let start = u128::from(self.start) << 12;
+        write!(
+            f,
+            "{start:#x}..{:#x}",
+            start + (u128::from(self.pages) << 12)
+        )
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Map => f.write_str(
+                "the memory map's regions are empty, unsorted, overlapping, or beyond the \
+                 physical addresses, or those don't reach 4 GiB",
+            ),
+            Refusal::Hv(range) => write!(
+                f,
+                "memory {range} that hv keeps for itself isn't RAM in the memory map, or \
+                 overlaps another of its ranges"
+            ),
+            Refusal::Firmware(range) => write!(
+                f,
+                "firmware range {range} holds hv's memory or lies beyond the physical addresses"
+            ),
+            Refusal::KeptRam(range) => {
+                write!(f, "MMIO {range} that hv keeps from the root holds RAM")
+            }
+            Refusal::KeptAboveSpan { range, span } => write!(
+                f,
+                "MMIO {range} that hv keeps from the root lies above the frame table's span, \
+                 which ends at {:#x}",
+                u128::from(*span) << 12
+            ),
+        }
+    }
+}
