@@ -144,7 +144,7 @@ pub struct MapGpa {
     pub user_address: u64,
     /// In: the size in bytes, a nonzero multiple of the page size.
     pub size: u64,
-    /// In: the access rights, as hv-abi's: read, plus write or execute or both.
+    /// In: the access rights, as hv-abi's: read, and optionally write, execute, or both.
     pub access: u32,
     /// Out: the failed hypercall's status, or zero.
     pub status: u16,
