@@ -70,7 +70,14 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
     match &scenario.kernel {
-        Some(kernel) => boot_kernel(&mut command, workspace, kernel, args.release)?,
+        Some(kernel) => boot_kernel(
+            &mut command,
+            workspace,
+            kernel,
+            &scenario.hv_features,
+            args.release,
+            &dir,
+        )?,
         None => boot_esp(
             &mut command,
             workspace,
@@ -180,20 +187,33 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
-/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note.
+/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
+/// if it's among the images, is built with the cargo features `hv_features`.
 fn boot_kernel(
     command: &mut Command,
     workspace: &Workspace,
     kernel: &Kernel,
+    hv_features: &[String],
     release: bool,
+    dir: &Path,
 ) -> Result<()> {
-    let images = build::build(workspace, release)?;
-    let image = images
-        .get(&kernel.package)
-        .with_context(|| format!("{} isn't a bare-metal package", kernel.package))?;
-    command.arg("-kernel").arg(image);
+    let images = build::build(workspace, release, hv_features)?;
+    let image = |package: &str| {
+        images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))
+    };
+    command.arg("-kernel").arg(image(&kernel.package)?);
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
+    }
+    if let Some(package) = &kernel.initrd {
+        let path = image(package)?;
+        let data = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let flat =
+            elf::flatten(&data).with_context(|| format!("failed to flatten {}", path.display()))?;
+        fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
+        command.args(["-initrd", "initrd.img"]);
     }
     Ok(())
 }
@@ -223,7 +243,7 @@ fn boot_esp(
 
 /// Writes the scenario's ESP image to `dir/esp.img`.
 fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
-    let images = build::build(workspace, release)?;
+    let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();

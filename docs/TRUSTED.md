@@ -6,9 +6,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
-- Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
-  hardware models, the linker layout, and the components listed below.
+- Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
+  specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
+  unverified wiring, hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -22,7 +22,7 @@ Each entry is one row in its category's table:
 
 | Column | Contents |
 |---|---|
-| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
+| Item | What is trusted: for a Rust item, its path as the trust report prints it (`crate::module::item`; for an annotation in a `macro_rules!` body, the macro, `crate::module::name!`; for an inner attribute, the module or function it's in); for a hardware model, its module path (for example `hv_hwspec::paging`); for anything else, a short name, such as "AP trampoline" |
 | Location | The repository-relative file that defines it |
 | Why it's trusted | Why it isn't proven, and what exactly is assumed about it |
 | How it's validated | The tests, reviews, probes, or references that back the assumption |
