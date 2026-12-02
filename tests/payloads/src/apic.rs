@@ -4,6 +4,8 @@
 //! The local APIC, in x2APIC mode. hv switches the root's local APICs to x2APIC mode before it
 //! starts the root (docs/PLAN.md section 4.3); natively, the payload does it itself.
 
+use core::arch::asm;
+
 use crate::catch::{self, Exception};
 use crate::x86;
 
@@ -55,6 +57,10 @@ pub fn id() -> u32 {
 /// The IPI must not break the payload's memory safety, as INIT and SIPI can.
 pub unsafe fn send(destination: u32, command: u32) -> Result<(), Exception> {
     let icr = u64::from(destination) << 32 | u64::from(command);
+    // A WRMSR to an x2APIC register doesn't wait for the stores before it, so the IPI could
+    // arrive before them without the fences (SDM Vol. 3A, section 13.12.3).
+    // SAFETY: the fences only order memory accesses.
+    unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
     // SAFETY: the caller guarantees the IPI is harmless.
     unsafe { catch::wrmsr(X2APIC_ICR, icr) }
 }

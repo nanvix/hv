@@ -28,6 +28,23 @@ The jobs of `ci.yml`:
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
+On a pull request, `lint`, `build`, `test`, and `verify` cover only the packages that its changes can affect. They run
+with `--affected HEAD^1`, which diffs the pull request's merge commit against its first parent, the base branch.
+xtask maps each changed file to the package whose directory holds it, and adds every package that depends on one,
+directly or not. A change can't affect any other package, so the narrower check loses nothing. A pull request that
+touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec` alone; one that touches only
+`docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
+share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
+`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
+`cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
+`main` and the nightly stability runs check everything.
+
+A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
+since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each
+job's first step after the checkout finds that out from the same diff, before any setup, and the job then reports
+success within seconds, so the required checks still appear. Nothing in `lint` applies to documentation today.
+`trust-report` always runs, because it reads `docs/TRUSTED.md`.
+
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
 group would drop the runs of merges that land close together.
@@ -62,6 +79,7 @@ cargo xtask test
 cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
 cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
+cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
 
 CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, and `HV_QEMU_DIR`; set them to use other
