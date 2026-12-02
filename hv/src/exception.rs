@@ -138,9 +138,11 @@ fn fixup(frame: &Frame) -> Option<u64> {
     }
     let start = &raw const __hv_fixup_start;
     let end = &raw const __hv_fixup_end;
+    // The symbols are distinct statics, so the length comes from their addresses.
+    let len = (end as usize - start as usize) / size_of::<[u64; 2]>();
     // SAFETY: the linker script places the table between the two symbols, in hv's read-only
     // data, as whole pairs of 8-byte-aligned quadwords, which nothing writes.
-    let table = unsafe { slice::from_raw_parts(start, end.offset_from(start) as usize) };
+    let table = unsafe { slice::from_raw_parts(start, len) };
     table
         .iter()
         .find(|&&[fault, _]| fault == frame.rip)
