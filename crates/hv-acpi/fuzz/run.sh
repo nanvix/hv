@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
 # Runs the hv-acpi fuzz targets in an Azure Linux 4 container; README.md has the docker command.
 # Usage: run.sh <seconds per target> [target...]. Every target runs in parallel, seeded with the
 # matching QEMU fixtures. Exits non-zero if a target fails or finds a crash, a timeout, an OOM, or a
@@ -42,7 +45,7 @@ if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
     chmod +x /tmp/rustup-init
     /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain none
 fi
-rustup toolchain install "$nightly" --profile minimal
+rustup toolchain install "$nightly" --profile minimal --no-self-update
 cargo "+$nightly" fuzz --version | grep -qF "cargo-fuzz $cargo_fuzz" ||
     cargo "+$nightly" install cargo-fuzz --version "$cargo_fuzz" --locked
 
