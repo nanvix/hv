@@ -16,6 +16,7 @@
 //! the lock holder last read them. Those are exact while nothing can run the VP: when its child is
 //! in setup, and while the lock holder holds it.
 
+use hv_abi_verus::diag::VpStats;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -186,6 +187,27 @@ pub trait Vps: Sized {
             self.wf(),
         ensures
             exists == self.vps(p as nat).contains_key(i as nat),
+    ;
+
+    /// The number of child `p`'s VPs, for GetStats, which doesn't specify it.
+    fn vp_count(&self, p: u16) -> u32
+        requires
+            self.wf(),
+    ;
+
+    /// The number of pool frames that child `p`'s VPs' records hold, for GetStats, which doesn't
+    /// specify it.
+    fn vp_frames(&self, p: u16) -> u64
+        requires
+            self.wf(),
+    ;
+
+    /// VP `i` of child `p`'s counters, for GetStats, which doesn't specify them. A dispatch may
+    /// change them meanwhile, so reading them needs no hold.
+    fn stats(&self, p: u16, i: u32) -> VpStats
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
     ;
 
     /// Whether frame `frame` is in the run page of a VP.

@@ -149,9 +149,11 @@ pub open spec fn handled_in(
 }
 
 /// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
-/// lock, as `handled_in` says, in the state that the call found: `pre` with the VPs that other CPUs
-/// ran meanwhile as they were then (`hv_spec::env::runs_settle`). The calls that read no VP find
-/// `pre` itself.
+/// lock, to `post`, the state as hv holds it after: as `handled_in` says, in the state that the
+/// call found, to the state `after` it, which is `post` or `post` with the VPs that other CPUs run
+/// (`hv_spec::env::runs_settle`). The state that the call found is `pre` with the VPs that other
+/// CPUs ran meanwhile as they were then. The calls that read no VP find `pre` itself, and leave
+/// `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`.
 pub open spec fn handled(
     pre: State,
     post: State,
@@ -161,8 +163,12 @@ pub open spec fn handled(
     out_page: Seq<u8>,
     ret: Return,
 ) -> bool {
-    exists|lin: State|
-        runs_settle(pre, lin, cpu) && #[trigger] handled_in(lin, post, regs, page, out_page, ret)
+    exists|lin: State, after: State|
+        {
+            &&& runs_settle(pre, lin, cpu)
+            &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
+            &&& after == post || runs_settle(post, after, cpu)
+        }
 }
 
 /// The root's DispatchVp passes the generic checks with RDX `rdx` and R8 `r8`: the world switch
