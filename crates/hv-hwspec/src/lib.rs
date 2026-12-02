@@ -14,6 +14,7 @@
 #![no_std]
 
 pub mod addr;
+pub mod apic;
 pub mod bits;
 pub mod ept;
 pub mod iotlb;
