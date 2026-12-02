@@ -310,6 +310,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-virt"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
