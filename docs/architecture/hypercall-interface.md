@@ -40,7 +40,9 @@ flowchart TB
 
 ## Discovery
 
-The CPUID leaves from `0x4000_0000` up return hv's vendor signature, version, features, and privileges. They're
+The CPUID leaves from `0x4000_0000` up return hv's vendor signature, the ABI version, features, the call classes the
+partition may use, its limits (VPs, and the width of a child's guest-physical addresses), and the TSC frequency
+([ABI](../abi.md#discovery)). They're
 root-only: the root always sees them, even though its hypervisor bit is hidden, and `hvdrv` uses them to find hv.
 For a child, that range belongs to its VMM: hv returns what the VMM put there in the child's CPUID policy, such as
 the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leaves.
@@ -117,14 +119,36 @@ sequenceDiagram
   input again.
 - Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long: a simple call is one bounded
   operation, and a rep call stops at its time bound and continues when the root executes it again.
-- Unmapping a child's pages never fails, because hv needs no memory for it (it uses a large page only within the
-  range of a single map call), and it skips pages that aren't mapped. So the root can always undo what it mapped.
+- Unmapping and protecting a child's pages never need hv memory, so they never fail for lack of it: hv reserves, at
+  map time, every table that splitting a large page would later need. Unmapping also skips pages that aren't mapped,
+  so the root can always undo what it mapped.
 - A call fails with an invalid status exactly when its preconditions don't hold. A call whose preconditions hold can
   still fail, but only for lack of hv memory, and the root then deposits pages and retries. Either failure has no
   effect. For a rep call, both apply to each rep: the reps before a failed one keep their effects, and the root
   retries from the rep that failed.
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
+
+## Tearing down a child
+
+`DeletePartition` deletes only an empty partition, one with no GPA mappings and no VPs; otherwise it fails as
+invalid, without effect. So `hvdrv` tears a child down in four steps, each a bounded hypercall:
+
+```mermaid
+sequenceDiagram
+    participant D as hvdrv
+    participant H as hv
+    D->>H: UnmapGpaPages over each range pinned for the child (rep calls)
+    Note over H: the acknowledged shootdown; the frames return to Root
+    D->>H: DeleteVp, for each of the child's VPs (each idle)
+    D->>H: DeletePartition, now that the child is empty
+    Note over H: the child's remaining metadata frees into the pool
+    D->>H: WithdrawMemory for the pages it deposited for the child
+    Note over D: unpin the child's RAM
+```
+
+Every step does bounded work, and hv has no "deleting" state: a partition exists, with everything it had, until
+the call that deletes it. Unmapping never fails, so the teardown can always finish.
 
 ## The ABI crate
 
@@ -134,7 +158,9 @@ codes, input and output layouts, status codes, the run-page layout with its exit
   kernel's Rust toolchain (1.94.1), so it compiles inside the kernel.
 - hvloader, hv, `libhv`, and `hvdrv` all use it. `hvdrv` compiles it as part of the module's own sources, because
   the kernel build can't use Cargo crates.
-- Its semantics are specified in `hv-spec`'s ABI module, which the dispatcher's proofs target (T7).
+- Its semantics are specified by `hv-spec`, where every call is a transition of the abstract model; `hv-spec`'s
+  planned ABI module (`hv-abi-v0`) will tie the encodings to those transitions, and the dispatcher's proofs target
+  it (T7).
 - Verified crates use it through `hv-abi-verus`, which gives Verus specifications of its types and verified copies of
   its constants, each checked against hv-abi's at compile time.
 - ABI v0 is tagged once it's frozen, and discovery reports the version.
@@ -155,8 +181,6 @@ specification that matches exactly what hv implements. Within it, hv follows the
 
 ## Open points
 
-- Call codes, input and output layouts, status codes, which calls are fast or rep, and which exit messages hv
-  produces (`hv-abi-v0`, using the `openvmm-backend-spike` findings).
 - The time bound of a rep call (`hypercall-core`).
 - Native hv calls for children (not scheduled).
 
