@@ -57,9 +57,10 @@ pub fn wait_for(us: u64, done: impl Fn() -> bool) -> bool {
 pub fn delay(us: u64) -> Result<(), &'static str> {
     // The ticks in `us`, rounded up, and one more: the first read may come at the end of a tick.
     let ticks = (us * FREQUENCY).div_ceil(1_000_000) + 1;
-    match wait(ticks, || false) {
-        End::Stopped => Err("the PM timer stopped counting"),
-        End::Done | End::Elapsed => Ok(()),
+    if wait(ticks, || false) == End::Stopped {
+        Err("the PM timer stopped counting")
+    } else {
+        Ok(())
     }
 }
 
