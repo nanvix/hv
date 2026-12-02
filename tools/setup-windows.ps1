@@ -25,7 +25,16 @@ $versions = Read-HvVersions
 $repo = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $repo 'target\setup-check'
 $rust = Get-HvPin rust toolchain -Versions $versions
-$targets = 'x86_64-unknown-none', 'x86_64-unknown-uefi'
+# rust-toolchain.toml lists the components and targets that the toolchain needs.
+$toolchainFile = Get-Content -Raw -LiteralPath (Join-Path $repo 'rust-toolchain.toml')
+function Get-ToolchainList([string] $Key) {
+    if ($toolchainFile -notmatch "(?m)^$Key\s*=\s*\[([^\]]*)\]") {
+        throw "rust-toolchain.toml has no $Key list"
+    }
+    [regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+}
+$components = Get-ToolchainList components
+$targets = Get-ToolchainList targets
 $buildImage = "$(Get-HvPin azurelinux build-image -Versions $versions)@$(Get-HvPin azurelinux build-image-digest -Versions $versions)"
 $images = $buildImage, (Get-HvPin azurelinux image-customizer -Versions $versions)
 
@@ -73,24 +82,43 @@ public static extern int WHvGetCapability(uint code, byte[] buffer, uint size, o
     'hypervisor present, NestedVirtSupport = 1'
 }
 
-function Get-RustTargets {
-    # Returns $null if the toolchain is missing; rustup target list would install it automatically.
-    if ((Invoke-Native rustup 'toolchain', 'list').Output -notmatch "(?m)^$([regex]::Escape($rust))-") {
+function Get-RustToolchain {
+    # The host's $rust toolchain, with its installed targets and components, or $null if it's
+    # missing. Only the exact, host-qualified name keeps rustup from installing a toolchain on demand.
+    $hostTriple = [regex]::Match((Invoke-Native rustup 'show').Output, '(?m)^Default host: (\S+)').Groups[1].Value
+    if (-not $hostTriple) {
+        throw "rustup show doesn't name the default host"
+    }
+    $name = "$rust-$hostTriple"
+    if ((Invoke-Native rustup 'toolchain', 'list').Output -notmatch "(?m)^$([regex]::Escape($name))(\s|$)") {
         return $null
     }
-    (Invoke-Native rustup 'target', 'list', '--installed', '--toolchain', $rust).Output -split '\r?\n'
+    $installed = { param($kind) (Invoke-Native rustup $kind, 'list', '--installed', '--toolchain', $name).Output -split '\r?\n' }
+    [pscustomobject]@{
+        Name = $name
+        Targets = & $installed target
+        # Host components carry the host's triple, as in clippy-x86_64-pc-windows-msvc.
+        Components = (& $installed component) -replace "-$([regex]::Escape($hostTriple))$", ''
+    }
+}
+
+function Get-MissingRust($Toolchain) {
+    [pscustomobject]@{
+        Targets = @($targets | Where-Object { $Toolchain.Targets -notcontains $_ })
+        Components = @($components | Where-Object { $Toolchain.Components -notcontains $_ })
+    }
 }
 
 function Test-Rust {
-    $installed = Get-RustTargets
-    if ($null -eq $installed) {
-        throw "rustup has no $rust toolchain; run tools\setup-windows.ps1 to install it"
+    $toolchain = Get-RustToolchain
+    if ($null -eq $toolchain) {
+        throw "rustup has no $rust toolchain for this host; run tools\setup-windows.ps1 to install it"
     }
-    $missing = $targets | Where-Object { $installed -notcontains $_ }
-    if ($missing) {
-        throw "the $rust toolchain lacks the targets $($missing -join ', '); run tools\setup-windows.ps1 to add them"
+    $missing = Get-MissingRust $toolchain
+    if ($missing.Targets -or $missing.Components) {
+        throw "the $($toolchain.Name) toolchain lacks $(($missing.Components + $missing.Targets) -join ', '); run tools\setup-windows.ps1 to add them"
     }
-    "$rust with $($targets -join ' and ')"
+    "$($toolchain.Name); components $($components -join ', '); targets $($targets -join ', ')"
 }
 
 function Test-Verus {
@@ -145,10 +173,12 @@ function Test-Ovmf {
     $stderr = Join-Path $work 'ovmf-stderr.log'
     Copy-Item -Force -LiteralPath (Join-Path $share 'edk2-i386-vars.fd') -Destination $vars
     Remove-Item -Force -LiteralPath $serial -ErrorAction SilentlyContinue
+    # QEMU splits -drive values at commas, so commas in the paths are doubled.
+    $code = (Join-Path $share 'edk2-x86_64-code.fd') -replace ',', ',,'
     $arguments = '-accel', 'whpx', '-machine', 'q35', '-m', '512', '-nic', 'none', '-display', 'none',
         '-monitor', 'none', '-no-reboot', '-serial', "file:$serial",
-        '-drive', "if=pflash,format=raw,readonly=on,file=$(Join-Path $share 'edk2-x86_64-code.fd')",
-        '-drive', "if=pflash,format=raw,file=$vars"
+        '-drive', "if=pflash,format=raw,readonly=on,file=$code",
+        '-drive', "if=pflash,format=raw,file=$($vars -replace ',', ',,')"
     $quoted = ($arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
     $qemu = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -NoNewWindow -RedirectStandardError $stderr
     # Reading the handle now keeps ExitCode available after the process exits.
@@ -210,21 +240,27 @@ function Test-GitConfig {
 }
 
 function Install-Missing {
-    $installed = Get-RustTargets
-    if ($null -eq $installed) {
+    $toolchain = Get-RustToolchain
+    if ($null -eq $toolchain) {
         # Without arguments, rustup installs the toolchain that rust-toolchain.toml names, with its
         # components and targets.
         Push-Location -LiteralPath $repo
         & rustup toolchain install --no-self-update
         Pop-Location
-    } else {
-        $missing = @($targets | Where-Object { $installed -notcontains $_ })
-        if ($missing) {
-            & rustup target add --toolchain $rust @missing
+        if ($LASTEXITCODE -ne 0) {
+            throw "rustup couldn't install the $rust toolchain"
         }
-    }
-    if ($LASTEXITCODE -ne 0) {
-        throw "rustup couldn't install the $rust toolchain and its targets"
+    } else {
+        $missing = Get-MissingRust $toolchain
+        foreach ($kind in 'target', 'component') {
+            $names = if ($kind -eq 'target') { $missing.Targets } else { $missing.Components }
+            if ($names) {
+                & rustup $kind add --toolchain $toolchain.Name @names
+                if ($LASTEXITCODE -ne 0) {
+                    throw "rustup couldn't add the ${kind}s $($names -join ', ') to $($toolchain.Name)"
+                }
+            }
+        }
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
