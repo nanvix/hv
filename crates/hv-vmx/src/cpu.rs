@@ -10,6 +10,7 @@ use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::cr;
 use hv_intrinsics::msr;
 use hv_intrinsics::vmx::{self, VmFail};
+use hv_virt::caps as virt;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
@@ -200,13 +201,21 @@ pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
 #[repr(C, align(4096))]
 pub struct Region(pub [u32; 1024]);
 
-/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to.
+/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to. It's
+/// hv-virt's `Processor` for VMX (`processor`).
 pub struct Cpu {
-    caps: Caps,
-    vmxon: u64,
-    index: u32,
-    host: VmcsHost,
-    host_sysenter_cs: u32,
+    pub(crate) caps: Caps,
+    pub(crate) vmxon: u64,
+    pub(crate) index: u32,
+    pub(crate) host: VmcsHost,
+    pub(crate) host_sysenter_cs: u32,
+    /// The capabilities that every CPU shares (`offer::meet`), which hv-virt's generic code sees:
+    /// this processor's own until hv narrows them (`share`).
+    pub(crate) shared: virt::Caps,
+    /// The physical address of the current VMCS.
+    pub(crate) current: Option<u64>,
+    /// The EPT roots under which the processor may cache translations (`Processor::cached`).
+    pub(crate) tags: Ghost<Set<u64>>,
 }
 
 impl Cpu {
@@ -235,6 +244,12 @@ impl Cpu {
     pub fn rehost(&mut self, tables: &HostTables) {
         self.host = host_state(tables);
         self.host_sysenter_cs = host_sysenter_cs();
+    }
+
+    /// Narrows the capabilities that hv-virt sees to `shared`, the ones that every CPU shares
+    /// (`offer::meet`), before any guest runs here.
+    pub fn share(&mut self, shared: virt::Caps) {
+        self.shared = shared;
     }
 }
 
@@ -271,17 +286,21 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
 /// with it, and then drops every translation that the processor caches from EPT. It takes the
 /// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
-/// VMX operation, and the error says why.
+/// VMX operation, and the error says why. A usable one has no current VMCS, and no EPT root under
+/// which it may cache translations.
 ///
 /// # Safety
 ///
 /// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
 /// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
 /// of `region`, which nothing else uses while the processor is in VMX operation.
-pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> Result<
+pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
     Cpu,
     Unusable,
-> {
+>)
+    ensures
+        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty(),
+{
     let caps = prepare()?;
     region.0[0] = caps.revision();
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
@@ -294,6 +313,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
         let _ = unsafe { vmx::vmxoff() };
         return Err(Unusable::Invept(failed));
     }
+    let shared = caps.offer();
     Ok(
         Cpu {
             caps,
@@ -301,6 +321,9 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             index,
             host: host_state(tables),
             host_sysenter_cs: host_sysenter_cs(),
+            shared,
+            current: None,
+            tags: Ghost(Set::empty()),
         },
     )
 }

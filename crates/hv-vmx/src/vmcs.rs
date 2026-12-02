@@ -152,6 +152,54 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     }
 }
 
+/// A copy of segment register `s`.
+fn copy_segment(s: &Segment) -> (r: Segment)
+    ensures
+        r == *s,
+{
+    Segment { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// A copy of guest state `g`.
+pub fn copy_guest(g: &VmcsGuest) -> (r: VmcsGuest)
+    ensures
+        r == *g,
+{
+    VmcsGuest {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rip: g.rip,
+        rflags: g.rflags,
+        es: copy_segment(&g.es),
+        cs: copy_segment(&g.cs),
+        ss: copy_segment(&g.ss),
+        ds: copy_segment(&g.ds),
+        fs: copy_segment(&g.fs),
+        gs: copy_segment(&g.gs),
+        ldtr: copy_segment(&g.ldtr),
+        tr: copy_segment(&g.tr),
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        link_pointer: g.link_pointer,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
+    }
+}
+
 /// A segment register with these fields.
 fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segment)
     ensures

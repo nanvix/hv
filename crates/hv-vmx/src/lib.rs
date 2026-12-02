@@ -24,6 +24,7 @@ pub mod filter;
 #[cfg(test)]
 mod fixtures;
 pub mod offer;
+pub mod processor;
 pub mod run;
 pub mod view;
 pub mod vmcs;
