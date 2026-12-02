@@ -54,11 +54,14 @@ flowchart TB
 
 - hv runs at L1 and reads the VMX capabilities that Hyper-V exposes, not QEMU's. The root and the children both run
   at L2. WHPX supports nested virtualization on the development host.
-- Expected under nesting: EPT, VPID, unrestricted guest, and MSR bitmaps. Not known until `nested-vmx-probe`:
-  APICv, posted interrupts, VMCS shadowing, the preemption timer, wait-for-SIPI, and `intel-iommu` under WHPX.
-  hv's fallbacks cover the gaps, such as running without APICv or intercepting the ICR.
-- `nested-vmx-probe` is a hard gate before M2. If something essential fails, the fallback is a bare-metal Linux
-  KVM host.
+- The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host (`docs/nested-probe.md`).
+  Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and `intel-iommu` DMA remapping. It has no
+  VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that run a partition), and no APICv, VMCS
+  shadowing, PML, or WBINVD exiting, and it forces HLT and MWAIT exiting. So hv's fallbacks are mandatory there:
+  parked APs with the ICR intercept, no preemption timer, and no APICv.
+- An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
+  and xtask keeps its timeouts.
+- Nested VMX needs QEMU 11.2: 11.1.0 can't boot OVMF while CPUID shows VMX.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
@@ -141,7 +144,7 @@ flowchart LR
 
 ## Open points
 
-- The `nested-vmx-probe` results: the go/no-go for M2, and the fallbacks it requires.
+- Moving to the first complete QEMU 11.2 release once its Windows installer ships (`dev-env-setup`).
 - Whether `smp-smoke`, the other scenario that doesn't need VT-x, also runs in CI under TCG (`smp-bringup`).
 - The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
 
