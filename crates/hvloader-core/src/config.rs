@@ -8,6 +8,7 @@
 //! log = "info"                # error, warn, info (the default), debug, or trace
 //! serial = "com1"             # com1 (the default) to com4, or none
 //! reserve_mib = 256           # memory reserved for hv, in MiB (256 by default)
+//! deposit_mib = 1024          # most the root may deposit, in MiB (1/64 of its RAM by default)
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -42,6 +43,8 @@ pub struct Hv {
     /// The UART's I/O port base, or 0 for none.
     pub serial_port: u16,
     pub reserve_mib: u32,
+    /// The most memory that the root may deposit for hv's metadata; `None` for hv's default.
+    pub deposit_mib: Option<u32>,
 }
 
 /// The `[root]` table.
@@ -101,6 +104,7 @@ struct Draft {
     log_level: Option<LogLevel>,
     serial_port: Option<u16>,
     reserve_mib: Option<u32>,
+    deposit_mib: Option<u32>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -129,6 +133,7 @@ impl Draft {
             "hv.log" => put(&mut self.log_level, &name, log_level(value)),
             "hv.serial" => put(&mut self.serial_port, &name, serial_port(value)),
             "hv.reserve_mib" => put(&mut self.reserve_mib, &name, mebibytes(value)),
+            "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
@@ -144,6 +149,7 @@ impl Draft {
                 log_level: self.log_level.unwrap_or(LogLevel::INFO),
                 serial_port: self.serial_port.unwrap_or(COM1),
                 reserve_mib: self.reserve_mib.unwrap_or(256),
+                deposit_mib: self.deposit_mib,
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,

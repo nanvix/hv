@@ -56,6 +56,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             image: range(0x20_0000, 0x40_0000),
             pool: range(0x100_0000, 0x40_0000),
             ap_trampoline: range(0x9_e000, 0x1000),
+            deposit_limit: 0,
         },
         entry: EntryState {
             page_tables: range(0x60_0000, 0x4000),
