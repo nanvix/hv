@@ -61,6 +61,7 @@ SECTIONS
 
 ASSERT(SIZEOF(.setup) == 0x1000, "the setup sector must fill the 0x1000 bytes that setup_sects says")
 ASSERT(linux_start64 == __image_start + 0x200, "the 64-bit Linux entry must be 0x200 into the image")
+ASSERT(ap_trampoline_end - ap_trampoline <= 0x1000, "the AP trampoline must fit in the page it's copied to")
 
 /* The physical addresses that the 32-bit PVH code uses, before paging maps the image. */
 PVH_ENTRY = ABSOLUTE(pvh_start) - VIRT_BASE + PHYS_BASE;
