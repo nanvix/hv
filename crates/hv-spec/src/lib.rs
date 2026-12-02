@@ -24,3 +24,5 @@
 pub mod invariant;
 pub mod prim;
 pub mod state;
+#[cfg(verus_keep_ghost)]
+pub mod theorems;
