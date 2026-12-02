@@ -153,7 +153,9 @@ message, since only the VMM knows the event.
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.
-- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3).
+- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3). The exception is child
+  RAM on a CPU without self-snoop, where hv sets ignore-PAT: the child's uncached or write-combining alias of the
+  VMM's write-back mapping wouldn't stay coherent there ([ABI](../abi.md#calls), "Memory").
 - CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
   flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
   to partitions one to one, and reused only after every CPU has flushed them (T4).

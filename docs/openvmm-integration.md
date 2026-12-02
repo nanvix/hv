@@ -538,10 +538,10 @@ write-back in the EPT, with the child's PAT in effect (IPAT clear), as `docs/abi
 `docs/architecture/virtualization-interface.md` specify. A child that maps RAM uncacheable or
 write-combining then aliases the VMM's write-back mapping, which stays coherent only on CPUs with
 self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: on a CPU without
-it, hv sets IPAT, as KVM does by default, and every access is write-back. RAM is mapped before the
-guest runs, so `virt_hv` reports no memory-fault resolution, and the pages stay lockable for the
-overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped; ROM and the monitor page are
-mapped read-only.
+it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
+RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
+pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
+ROM and the monitor page are mapped read-only.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
