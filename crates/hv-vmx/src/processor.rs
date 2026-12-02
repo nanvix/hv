@@ -227,9 +227,12 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
-        // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
-        // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, self.gate) };
+        let mut switch = self.switch(block.child, block.spec_ctrl);
+        // SAFETY: the block's VMCS is current here, its host state is this processor's, its
+        // controls confine the guest to what hv gave it, and the processor supports the
+        // mitigations that `set_mitigations` turned on.
+        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, self.gate, &mut switch) };
+        block.spec_ctrl = switch.guest_spec_ctrl;
         let gated = matches!(ran, Err(run::NotRun::Gated));
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
