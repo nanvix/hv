@@ -28,8 +28,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models (`hv-hwspec`);
-    - widening an existing entry's trust;
-    - trusted code that itself makes a security decision.
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
   - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
@@ -76,8 +79,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
 | hv's AP startup | `hv/src/ap.rs` | Starts each listed AP in turn with INIT and two start-up IPIs, at the SDM's delays, and sends INIT again to one that isn't online within a second, before the next AP reuses the trampoline. Each AP moves onto hv's page tables, loads its tables and its IDT, enables x2APIC mode, comes online, and parks | smp-smoke: 8 of 8 CPUs online, then a kick round trip on each |
 | hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation and region sort the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, if they lie within it, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
-| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; frames taken from the pool; and the addresses through which hv reaches physical memory: the entry page tables' identity map, then hv's direct map | Review; hv-boot's proofs and tests of the bump allocator; every scenario boots through it |
-| hv's page-table glue | `hv/src/paging.rs` | Describes hv's address space to hv-paging's verified builder: the image's parts from the linker script, the boot pool and the framebuffer at their identity addresses, and RAM and the ACPI tables, without the image, in the direct map, with frames from the boot pool; then moves the processor onto the tables with the protections that their entries assume (IA32_PAT, EFER.NXE, CR0.WP, CR4.SMEP, SMAP, and PGE) | hv-paging's proofs that the tables map exactly the layout, with W^X, NX, and supervisor-only mappings; every scenario runs on them, and the page-fault scenario shows the protections in CR0 and CR4 |
+| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; frames taken from the pool; and the addresses through which hv reaches physical memory: the entry page tables' identity map, then hv's direct map | Review; hv-boot's proofs and tests of the bump allocator; every scenario that boots hv uses it |
+| hv's page-table glue | `hv/src/paging.rs` | Describes hv's address space to hv-paging's verified builder: the image's parts from the linker script, the boot pool and the framebuffer at their identity addresses, and RAM and the ACPI tables, without the image, in the direct map, with frames from the boot pool; then moves the processor onto the tables with the protections that their entries assume (IA32_PAT, EFER.NXE, CR0.WP, CR4.SMEP, SMAP, and PGE) | hv-paging's proofs that the tables map exactly the layout, with W^X, NX, and supervisor-only mappings; every scenario that boots hv runs on them, and the page-fault scenario shows the protections in CR0 and CR4 |
 | hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
 | hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv. The one exception is a #GP in hv's code (CS is hv's code selector) at an instruction that the fixup table lists exactly, after which it returns, with the frame's RIP set to the address that the table gives | The exception scenarios; exception-gp recovers from a WRMSR's #GP |
@@ -87,13 +90,13 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's per-CPU data | `hv/src/percpu.rs` | Lists the CPUs: the bootstrap processor, then the MADT's other enabled processors, with roles from `hv_smp::topology`'s verified rule and the SMT shift that this module reads from CPUID leaf 0x0B. Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it; QEMU with `-smp 8,cores=4,threads=2` lists 8 CPUs, 4 of them SMT siblings |
 | hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request and kicks the target with an NMI until it acks, sending one only when it sets the target's kick flag, so at most one kick is in flight to a CPU. A CPU that takes an NMI consumes its flag, which tells kicks from the root's NMIs, and serves its own mailbox, one service at a time, until a round comes back empty | smp-smoke's kick round trips |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
-| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
+| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name, reading the TSC in order after each timer read; reads the HPET only where its registers are aligned and on the entry identity map; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
 
 ### Instruction wrappers
 
 Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
-control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its page
-tables.
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -106,7 +109,8 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
-| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | The AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc_ordered` | `crates/hv-intrinsics/src/cpu.rs` | Executes `lfence`, `rdtsc`, and `lfence` | TSC calibration against the PM timer and the HPET: boot-smoke logs the frequency under WHPX and TCG |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
