@@ -39,7 +39,7 @@ it belongs to: for example, a `#[verifier::external]` routine of a console drive
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §28.5 and §32.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
+| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §30.5 and §33.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
 
 ### Instruction wrappers
 
