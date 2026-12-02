@@ -178,9 +178,10 @@ pub struct Platform {
 
 /// The abstract state of the system.
 pub struct State {
-    /// The frame ownership table (§4.5), over every frame below the physical-address limit, so that
-    /// MMIO above RAM has a state too. hv's table stores the frames up to the end of the memory map
-    /// (at least 4 GiB), and the ones above are `Reserved`.
+    /// The frame ownership table (§4.5). It has a state for every frame below the CPU's
+    /// physical-address limit (MAXPHYADDR), so that MMIO above RAM has one too. hv's table stores
+    /// only the frames below max(4 GiB, the end of the memory map), and the refinement maps every
+    /// frame above that to `Reserved`.
     pub frames: Map<Frame, FrameState>,
     pub partitions: Map<PartitionId, Partition>,
     pub domains: Map<DomainId, Domain>,
