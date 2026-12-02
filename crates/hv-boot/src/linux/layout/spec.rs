@@ -34,6 +34,13 @@ pub open spec fn initrd_end(header: SetupHeader) -> int {
     }
 }
 
+/// The spans are in ascending order: each ends at or before the next one starts.
+pub open spec fn ascending(free: Seq<Span>) -> bool {
+    forall|i: int, j: int|
+        #![trigger free[i], free[j]]
+        0 <= i < j < free.len() ==> free[i].end <= free[j].start
+}
+
 /// `span` lies inside one span of `free`.
 pub open spec fn in_free(free: Seq<Span>, span: Span) -> bool {
     exists|i: int|
