@@ -75,7 +75,9 @@ jobs:
         id: key
         run: |
           srpm=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["azurelinux"]["kernel-srpm"])')
-          packages=$(docker run --rm "$TAG" rpm -qa | sort | sha256sum | cut -d' ' -f1)
+          # Listed and sorted in the image, as rpms.sh does, and in the C locale, so the runner's locale
+          # can't change the key.
+          packages=$(docker run --rm "$TAG" bash -c 'rpm -qa | LC_ALL=C sort' | sha256sum | cut -d' ' -f1)
           echo "key=kernel-hv-$srpm-$packages-$FILES" >> "$GITHUB_OUTPUT"
         env:
           TAG: ${{ steps.image.outputs.tag }}
