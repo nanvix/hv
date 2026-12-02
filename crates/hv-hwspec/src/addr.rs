@@ -44,10 +44,12 @@ pub spec const MAX_PHYS_ADDR_WIDTH: u64 = 52;
 /// The size of a frame and of the smallest page, 4 KBytes.
 pub spec const PAGE_SIZE: u64 = 0x1000;
 
-/// A page size of 4-level and 5-level paging, EPT, and VT-d second-stage translation.
+/// A page size of paging, EPT, and VT-d second-stage translation. 4-MByte pages occur only with
+/// 32-bit paging (SDM Vol. 3A §5.3).
 pub enum PageSize {
     Size4K,
     Size2M,
+    Size4M,
     Size1G,
 }
 
@@ -72,6 +74,7 @@ impl PageSize {
         match self {
             PageSize::Size4K => 12,
             PageSize::Size2M => 21,
+            PageSize::Size4M => 22,
             PageSize::Size1G => 30,
         }
     }
