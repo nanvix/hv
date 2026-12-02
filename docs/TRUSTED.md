@@ -6,6 +6,15 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
+- A verified crate keeps its code inside `verus!`, apart from tests: `#[cfg(test)]` items, and the files that only
+  `#[cfg(test)]` module declarations reach. Outside it, Verus sees nothing, so `cargo xtask trust-report` fails on a
+  function, impl, trait, static, derive, or macro invocation there, also anywhere in a constant's value or a type,
+  where a closure counts too and only standard macros that expand to an expression, such as `assert!` and
+  `offset_of!`, may run. Declarations, constants, type definitions, `macro_rules!`, and VerusSync's state machines
+  are fine. The report knows `verus!`, the state machines, and those standard macros only by their bare names, so
+  `other::verus!` counts as code outside, and no macro or import of the crate may take those names. It can't follow
+  a module's `#[path]` under `#[cfg_attr]`, so it rejects one. Code that can't be verified goes inside `verus!` with
+  `#[verifier::external_body]` and an entry here, or into an unverified crate.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.

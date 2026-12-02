@@ -1,0 +1,238 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::{Module, Outside, outside};
+
+fn found(source: &str) -> Outside {
+    outside(source, &["hv_x".to_owned()]).unwrap()
+}
+
+fn unverified(source: &str) -> Vec<String> {
+    (found(source).unverified.into_iter())
+        .map(|(item, _)| item)
+        .collect()
+}
+
+#[test]
+fn finds_code_outside_verus_but_not_declarations() {
+    let source = r#"
+//! A verified crate.
+#![no_std]
+
+use vstd::prelude::*;
+
+pub mod verified;
+pub const LIMIT: u64 = 1;
+pub const DEFAULT: Config = Config { limit: 2 };
+pub const CHOICE: u64 = { if !(LIMIT > 1) { 1 } else { 2 } };
+pub struct Config { limit: u64 }
+pub enum Mode { A, B }
+pub type Limit = u64;
+macro_rules! limit { () => { 1 } }
+extern "C" { fn external(); }
+
+verus! {
+pub fn verified(x: u64) -> u64 { x }
+}
+
+tokenized_state_machine! { Lock { fields { #[sharding(variable)] pub held: bool } } }
+
+pub fn helper() -> u64 { 1 }
+
+pub(crate) const unsafe fn twice(x: u64) -> u64 { x * 2 }
+
+impl Config {
+    pub fn new() -> Self { Config { limit: 1 } }
+}
+
+impl Default for Mode {
+    fn default() -> Self { Mode::A }
+}
+
+pub trait Device { fn reset(&self) {} }
+
+static mut COUNTER: u64 = 0;
+
+bitflags::bitflags! { struct Flags: u8 { const A = 1; } }
+
+other::verus! { pub fn hidden() {} }
+
+mod inline {
+    pub fn nested() {}
+}
+"#;
+    let expected = [
+        "hv_x::helper",
+        "hv_x::twice",
+        "hv_x::Config",
+        "<hv_x::Mode as Default>",
+        "hv_x::Device",
+        "hv_x::COUNTER",
+        "hv_x::bitflags::bitflags!",
+        "hv_x::other::verus!",
+        "hv_x::inline::nested",
+    ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn finds_code_in_the_blocks_of_declarations() {
+    let source = r#"
+pub const RUN: fn() = { fn unchecked() {} unchecked };
+const _: () = { impl Config { fn hidden() {} } };
+const _: () = { let checks = [{ bitflags::bitflags! { struct F: u8 {} } }]; };
+const _: () = { assert!(LIMIT > 0); assert!({ fn sneaky() {} true }); };
+pub struct Table { cells: [u8; { trait Width {} 4 }] }
+pub const MADE: fn() = make!();
+const _: () = { let made = ::other::build!(); };
+pub struct Grid { cells: [u8; width!()] }
+const _: () = assert!(offset_of!(Table, cells) == 0);
+pub const NAME: &str = concat!("hv", "_x");
+const CHECK: bool = { cfg!(any()) || { fn trailing() {} true } };
+pub const DOC: &str = stringify!({ fn example() {} });
+pub const STEP: fn(u64) -> u64 = |x| x + 1;
+pub const MASKS: [u64; 2] = [A | B, C || D as u64];
+const OK: bool = matches!(0, | 0 | 1);
+const GUARDED: bool = matches!(0, x if { fn guard() {} x > 0 });
+const PICK: u8 = match 0 { | 0 | 1 => 2, 2 if { fn arm_guard() {} true } => 3, _ => { fn arm() {} 4 } };
+const TYPED: bool = matches!(Result::<fn(), ()>::Ok({ fn typed() {} typed }), Ok(_));
+const ERR: Result<(), fn()> = match 0 { 0 => Result::<(), fn()>::Err(|| ()), _ => Ok(()) };
+pub const SCRUTINEE: fn() = match { fn scrutinee() {} scrutinee } { f => f };
+const QUALIFIED: bool = matches!(<Result<u8, u8>>::Ok({ fn qualified() {} 0 }), Ok(_));
+const SHIFTED: bool = matches!(1u8 << 2, 4);
+#[derive(Default)]
+pub struct Settings { pub value: u64 }
+#[cfg_attr(feature = "debug", derive(Debug))]
+pub enum Level { Low }
+#[cfg_attr(test, derive(Debug))]
+pub enum Quiet { Low }
+#[cfg_attr(all(), cfg_attr(all(), derive(Default)))]
+pub struct Nested { pub value: u64 }
+#[cfg_attr(test, cfg_attr(all(), derive(Debug)))]
+pub struct TestOnly;
+"#;
+    let expected = [
+        "hv_x::unchecked",
+        "hv_x::Config",
+        "hv_x::bitflags::bitflags!",
+        "hv_x::sneaky",
+        "hv_x::Width",
+        "hv_x::make!",
+        "hv_x::other::build!",
+        "hv_x::width!",
+        "hv_x::trailing",
+        "hv_x::{closure}",
+        "hv_x::guard",
+        "hv_x::arm_guard",
+        "hv_x::arm",
+        "hv_x::typed",
+        "hv_x::{closure}",
+        "hv_x::scrutinee",
+        "hv_x::qualified",
+        "hv_x::Settings",
+        "hv_x::Level",
+        "hv_x::Nested",
+    ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn macros_mustnt_take_the_names_that_the_report_trusts() {
+    let source = r#"
+macro_rules! verus { ($($item:item)*) => { $($item)* } }
+use other::{checked as assert, Item};
+verus! { use other::state_machine as tokenized_state_machine; }
+macro_rules! r#state_machine { () => {} }
+macro_rules! limit { () => { 1 } }
+use vstd::prelude::*;
+"#;
+    let expected = [
+        "hv_x::verus!",
+        "hv_x::assert!",
+        "hv_x::tokenized_state_machine!",
+        "hv_x::r#state_machine!",
+    ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn tests_are_not_code_outside_verus() {
+    let source = r#"
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod testing {
+    pub fn table() {}
+}
+
+#[cfg(test)]
+fn helper() {}
+
+#[cfg(not(test))]
+fn shipped() {}
+"#;
+    let found = found(source);
+    let unverified: Vec<_> = (found.unverified.into_iter())
+        .map(|(item, _)| item)
+        .collect();
+    assert_eq!(unverified, ["hv_x::shipped"]);
+    assert_eq!(found.modules, []);
+
+    // A test module's file declares its submodules only for tests.
+    let tests_file = "#![cfg(test)]\nmod fixtures;\nfn table() {}\n";
+    assert_eq!(outside(tests_file, &[]).unwrap(), Outside::default());
+}
+
+#[test]
+fn finds_the_module_declarations_outside_tests() {
+    let source = r#"
+pub mod plain;
+verus! { pub mod inside; }
+mod outer { pub mod deep; #[cfg(test)] mod checks; }
+#[path = "other.rs"]
+mod renamed;
+#[cfg(test)]
+mod backend {}
+#[cfg(not(test))]
+mod backend;
+#[path = "actual"]
+mod facade { mod child; }
+#[cfg_attr(all(), path = "actual.rs")]
+mod switched;
+#[cfg_attr(all(), path = "elsewhere")]
+mod moved { mod inner; }
+#[cfg_attr(all(), cfg_attr(all(), path = "nested.rs"))]
+mod nested;
+mod r#type;
+mod r#async { mod child; }
+"#;
+    let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    let module = |inline: &[&str], dirs: &[&str], name: &str, path: Option<&str>| Module {
+        inline: names(inline),
+        dirs: names(dirs),
+        name: name.to_owned(),
+        path: path.map(str::to_owned),
+        conditional: false,
+    };
+    let conditional = |module: Module| Module {
+        conditional: true,
+        ..module
+    };
+    let expected = [
+        module(&[], &[], "plain", None),
+        module(&[], &[], "inside", None),
+        module(&["outer"], &["outer"], "deep", None),
+        module(&[], &[], "renamed", Some("other.rs")),
+        module(&[], &[], "backend", None),
+        module(&["facade"], &["actual"], "child", None),
+        conditional(module(&[], &[], "switched", None)),
+        // The inline module's own conditional `#[path]` moves the file of what it declares.
+        conditional(module(&["moved"], &["moved"], "inner", None)),
+        conditional(module(&[], &[], "nested", None)),
+        // A raw identifier names the file and the directory without its `r#`.
+        module(&[], &[], "type", None),
+        module(&["r#async"], &["async"], "child", None),
+    ];
+    assert_eq!(found(source).modules, expected);
+}

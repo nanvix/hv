@@ -1,7 +1,8 @@
 use std::path::Path;
 
+use super::outside::Module;
 use super::scan::scan;
-use super::{entries, module, repeated};
+use super::{entries, module, module_file, repeated};
 
 const TRUSTED: &str = "\
 # Trusted base
@@ -82,6 +83,48 @@ fn files_map_to_their_module_paths() {
     assert_eq!(path("paging.rs"), "hv_hwspec::paging");
     assert_eq!(path("paging/mod.rs"), "hv_hwspec::paging");
     assert_eq!(path("paging/spec.rs"), "hv_hwspec::paging::spec");
+}
+
+#[test]
+fn module_declarations_lead_to_their_files() {
+    // xtask's own sources: main.rs declares `mod trust;`, and trust.rs `mod outside;`.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let declaration = |inline: &[&str], name: &str, path: Option<&str>| Module {
+        inline: inline.iter().map(|&name| name.to_owned()).collect(),
+        dirs: inline.iter().map(|&name| name.to_owned()).collect(),
+        name: name.to_owned(),
+        path: path.map(str::to_owned),
+        conditional: false,
+    };
+    let main = src.join("main.rs");
+    let trust = module_file(&main, true, &declaration(&[], "trust", None)).unwrap();
+    assert_eq!(trust, (src.join("trust.rs"), false));
+    let outside = module_file(&trust.0, false, &declaration(&[], "outside", None)).unwrap();
+    assert_eq!(outside, (src.join("trust").join("outside.rs"), false));
+    // Inside an inline module `trust` in main.rs, the same file.
+    let inline = module_file(&main, true, &declaration(&["trust"], "outside", None)).unwrap();
+    assert_eq!(inline, (src.join("trust").join("outside.rs"), false));
+    // `#[path]`, from the file's directory; a file that it names is a mod-rs file.
+    let path = declaration(&[], "renamed", Some("trust/scan.rs"));
+    assert_eq!(
+        module_file(&main, true, &path).unwrap(),
+        (src.join("trust").join("scan.rs"), true)
+    );
+    // A module whose file doesn't exist stops the report, and so does a conditional `#[path]`.
+    assert!(module_file(&main, true, &declaration(&[], "missing", None)).is_err());
+    assert!(
+        module_file(
+            &main,
+            true,
+            &declaration(&[], "renamed", Some("missing.rs"))
+        )
+        .is_err()
+    );
+    let conditional = Module {
+        conditional: true,
+        ..declaration(&[], "trust", None)
+    };
+    assert!(module_file(&main, true, &conditional).is_err());
 }
 
 #[test]

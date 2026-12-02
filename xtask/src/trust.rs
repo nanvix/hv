@@ -1,18 +1,26 @@
 //! `cargo xtask trust-report`: the inventory of what the verified crates trust rather than prove,
 //! checked against docs/TRUSTED.md (docs/PLAN.md section 6.4).
 
+mod outside;
 mod scan;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
+use self::outside::{Module, outside};
 use self::scan::{Finding, scan};
 use crate::workspace::{self, Package, Workspace};
+
+/// The calls that docs/TRUSTED.md can't list: they fail the report outright.
+const FORBIDDEN: [&str; 2] = ["assume", "admit"];
+
+/// The kind of an item outside `verus!` in a verified crate, which fails the report too.
+const UNVERIFIED: &str = "unverified";
 
 pub fn run(workspace: &Workspace) -> Result<()> {
     let findings = inventory(workspace)?;
@@ -26,9 +34,12 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             return Err(error).with_context(|| format!("failed to read {}", trusted.display()));
         }
     };
-    let (mut calls, mut unlisted) = (0, 0);
+    let (mut calls, mut unverified, mut unlisted) = (0, 0, 0);
     for (location, Finding { kind, item, line }) in &findings {
-        let status = if matches!(*kind, "assume" | "admit") {
+        let status = if *kind == UNVERIFIED {
+            unverified += 1;
+            "UNVERIFIED"
+        } else if FORBIDDEN.contains(kind) {
             calls += 1;
             "FORBIDDEN"
         } else if entries.contains(&(item.clone(), location.clone())) {
@@ -37,7 +48,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             unlisted += 1;
             "UNLISTED"
         };
-        println!("{status:<9} {kind:<28} {item}  {location}:{line}");
+        println!("{status:<10} {kind:<28} {item}  {location}:{line}");
     }
     // An entry for a Rust item (a path in a .rs file) must still match a finding, or else name the
     // module that the file defines, as the hardware models' entries do.
@@ -51,7 +62,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         .filter(|(item, location)| module_at(workspace, location).as_ref() != Some(item))
         .collect();
     for (item, location) in &stale {
-        println!("{:<9} {item}  {location}", "STALE");
+        println!("{:<10} {item}  {location}", "STALE");
     }
     // Each trusted item has exactly one entry, which names its path and file. So no entry may
     // appear twice, and no two trusted items in one file may share a path: one row would stand for
@@ -59,28 +70,34 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     let duplicates = repeated(entries.iter().map(|(item, location)| (item, location)));
     for ((item, location), count) in &duplicates {
         println!(
-            "{:<9} {item}  {location}: listed {count} times",
+            "{:<10} {item}  {location}: listed {count} times",
             "DUPLICATE"
         );
     }
     let trusted_items = (findings.iter())
-        .filter(|(_, finding)| !matches!(finding.kind, "assume" | "admit"))
+        .filter(|(_, finding)| finding.kind != UNVERIFIED && !FORBIDDEN.contains(&finding.kind))
         .map(|(location, finding)| (&finding.item, location));
     let shared = repeated(trusted_items);
     for ((item, location), count) in &shared {
-        println!("{:<9} {item}  {location}: {count} trusted items", "SHARED");
+        println!("{:<10} {item}  {location}: {count} trusted items", "SHARED");
     }
-    let (trusted, stale) = (findings.len() - calls, stale.len());
+    let (trusted, stale) = (findings.len() - calls - unverified, stale.len());
     // The items that share an entry, and the rows beyond each entry's first.
     let sharing: usize = shared.iter().map(|(_, count)| count).sum();
     let extra: usize = duplicates.iter().map(|(_, count)| count - 1).sum();
     println!(
         "{trusted} trusted items, {unlisted} unlisted, {sharing} sharing an entry; {stale} stale \
-         and {extra} duplicate TRUSTED.md rows"
+         and {extra} duplicate TRUSTED.md rows; {unverified} unverified items"
     );
     ensure!(
         calls == 0,
         "assume and admit aren't allowed on main: {calls} found"
+    );
+    ensure!(
+        unverified == 0,
+        "a verified crate's code belongs in verus!: move each UNVERIFIED item into it (with \
+         #[verifier::external_body] and a docs/TRUSTED.md entry if it can't be verified), into a \
+         #[cfg(test)] module, or out of the crate"
     );
     ensure!(
         unlisted == 0 && stale == 0 && duplicates.is_empty(),
@@ -106,15 +123,15 @@ fn repeated<'a>(
     counts.into_iter().filter(|&(_, count)| count > 1).collect()
 }
 
-/// The trust annotations of the verified crates, each with its repository-relative file.
+/// The trust annotations of the verified crates, and their code outside `verus!` outside tests,
+/// each with its repository-relative file.
 fn inventory(workspace: &Workspace) -> Result<Vec<(String, Finding)>> {
-    let verified = workspace.packages.iter().filter(|package| package.verified);
-    let per_crate = verified.map(|package| findings(workspace, package));
-    Ok(per_crate
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect())
+    let mut inventory = Vec::new();
+    for package in workspace.packages.iter().filter(|package| package.verified) {
+        inventory.extend(findings(workspace, package)?);
+        inventory.extend(unverified(workspace, package)?);
+    }
+    Ok(inventory)
 }
 
 /// The trust annotations of `package`, each with its repository-relative file.
@@ -132,6 +149,95 @@ pub fn findings(workspace: &Workspace, package: &Package) -> Result<Vec<(String,
         findings.extend(found.into_iter().map(|finding| (location.clone(), finding)));
     }
     Ok(findings)
+}
+
+/// The items of `package` outside `verus!`, each with its repository-relative file, in the files
+/// that the crate compiles outside tests: its roots, `lib.rs` and `main.rs`, and the file of each
+/// module that one of those files declares outside `#[cfg(test)]`, and so on.
+fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
+    let src = package.dir.join("src");
+    let root = vec![package.name.replace('-', "_")];
+    // Each file to scan, with its module, and whether its submodules' files sit beside it.
+    let mut files: Vec<_> = (["lib.rs", "main.rs"].iter())
+        .map(|file| src.join(file))
+        .filter(|file| file.is_file())
+        .map(|file| (file, root.clone(), true))
+        .collect();
+    let (mut scanned, mut findings) = (BTreeSet::new(), Vec::new());
+    while let Some((file, module, mod_rs)) = files.pop() {
+        // A file reached as a mod-rs file and as another one has submodules in both places.
+        if !scanned.insert((file.clone(), mod_rs)) {
+            continue;
+        }
+        let source = fs::read_to_string(&file)
+            .with_context(|| format!("failed to read {}", file.display()))?;
+        let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+        let location = location.replace('\\', "/");
+        let outside =
+            outside(&source, &module).with_context(|| format!("failed to tokenize {location}"))?;
+        findings.extend(outside.unverified.into_iter().map(|(item, line)| {
+            let kind = UNVERIFIED;
+            (location.clone(), Finding { kind, item, line })
+        }));
+        for declaration in outside.modules {
+            let (child, child_mod_rs) = module_file(&file, mod_rs, &declaration)?;
+            let mut path = module.clone();
+            path.extend(declaration.inline);
+            path.push(declaration.name);
+            files.push((child, path, child_mod_rs));
+        }
+    }
+    findings.sort_by_key(|(location, finding)| (location.clone(), finding.line));
+    Ok(findings)
+}
+
+/// The file of the module that `declaration` declares in `file`, by Rust's rules, and whether that
+/// file is a mod-rs file, whose submodules' files sit beside it rather than in a directory named
+/// after it. `mod_rs` says whether `file` is one: a crate root, a `mod.rs`, or a `#[path]` file.
+fn module_file(file: &Path, mod_rs: bool, declaration: &Module) -> Result<(PathBuf, bool)> {
+    let dir = file.parent().context("a module's file is in a directory")?;
+    let name = &declaration.name;
+    ensure!(
+        !declaration.conditional,
+        "{}: module {name} may take its file from a #[path] under #[cfg_attr], which the trust \
+         report can't follow: give it an unconditional #[path], or none",
+        file.display()
+    );
+    // Where the files of the submodules of the declaration's inline modules sit.
+    let mut base = match file.file_stem() {
+        Some(stem) if !mod_rs => dir.join(stem),
+        _ => dir.to_path_buf(),
+    };
+    base.extend(&declaration.dirs);
+    if let Some(path) = &declaration.path {
+        // `#[path]` is relative to the file's directory, or inside inline modules, to theirs.
+        let child = if declaration.dirs.is_empty() {
+            dir.join(path)
+        } else {
+            base.join(path)
+        };
+        ensure!(
+            child.is_file(),
+            "{}: module {name}'s file {} doesn't exist",
+            file.display(),
+            child.display()
+        );
+        return Ok((child, true));
+    }
+    let (flat, nested) = (
+        base.join(format!("{name}.rs")),
+        base.join(name).join("mod.rs"),
+    );
+    match (flat.is_file(), nested.is_file()) {
+        (true, false) => Ok((flat, false)),
+        (false, true) => Ok((nested, true)),
+        _ => bail!(
+            "{}: module {name} needs exactly one file, {} or {}",
+            file.display(),
+            flat.display(),
+            nested.display()
+        ),
+    }
 }
 
 /// The module path of the file at `relative` in the `src` directory of the crate `package`.

@@ -1,0 +1,565 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Finds the code in a verified crate that Verus never sees: items outside `verus!`.
+
+use std::str::FromStr;
+
+use anyhow::{Result, anyhow};
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+
+use super::scan::{impl_type, item};
+
+/// What [`outside`] finds in a file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outside {
+    /// The items with code that sit outside `verus!`, each with its line: functions, impls, traits,
+    /// statics, and macro invocations other than `verus!` and VerusSync's state machines, also in
+    /// the blocks of a constant's value or a type definition.
+    pub unverified: Vec<(String, usize)>,
+    /// The file's declarations of modules with files of their own, `mod name;`, that the crate
+    /// compiles outside tests: those without `#[cfg(test)]`, inside `verus!` or not.
+    pub modules: Vec<Module>,
+}
+
+/// A declaration of a module with a file of its own.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Module {
+    /// The inline modules around the declaration in its file, outermost first.
+    pub inline: Vec<String>,
+    /// The directories in which those inline modules keep their submodules' files: their names,
+    /// or what their `#[path]` attributes say.
+    pub dirs: Vec<String>,
+    pub name: String,
+    /// The file that a `#[path]` attribute names, if any.
+    pub path: Option<String>,
+    /// Whether a `#[cfg_attr]` may give it a `#[path]`, which the report can't follow.
+    pub conditional: bool,
+}
+
+/// Where [`items`] scans.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// A module's items outside `verus!`, whose code Verus doesn't see.
+    Module,
+    /// The items inside `verus!`, where only module declarations matter.
+    Verus,
+    /// A block in a declaration outside `verus!`, such as a constant's value: its items, macro
+    /// invocations, and closures are code.
+    Block,
+}
+
+/// The macros whose bodies Verus verifies, by the bare names that verified crates invoke them by. A
+/// path such as `other::verus!` could name any macro, so it counts as code outside `verus!`.
+const VERIFIED_MACROS: [&str; 3] = ["verus", "tokenized_state_machine", "state_machine"];
+
+/// The standard macros that a declaration may invoke, such as `assert!` in
+/// `const _: () = { assert!(...); };`: each expands to an expression, and holds no item of its own.
+/// Their arguments are code, which the report scans.
+const EXPRESSIONS: [&str; 10] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "matches",
+    "offset_of",
+    "panic",
+    "unreachable",
+];
+
+/// The standard macros that a declaration may invoke whose arguments never run: they expand to a
+/// literal or a `bool`.
+const OPAQUE: [&str; 11] = [
+    "cfg",
+    "column",
+    "concat",
+    "env",
+    "file",
+    "include_bytes",
+    "include_str",
+    "line",
+    "module_path",
+    "option_env",
+    "stringify",
+];
+
+/// The keywords that a statement may start with before a `!` that isn't a macro's, as `if !(...)`.
+const KEYWORDS: [&str; 17] = [
+    "as", "async", "await", "break", "continue", "dyn", "else", "for", "if", "in", "let", "loop",
+    "match", "move", "return", "unsafe", "while",
+];
+
+/// Whether `name` is one of the standard macros that a declaration may invoke.
+fn standard(name: &str) -> bool {
+    EXPRESSIONS.contains(&name) || OPAQUE.contains(&name)
+}
+
+/// `name` without the `r#` of a raw identifier: `mod r#type;` is in the file `type.rs`.
+fn unraw(name: &str) -> String {
+    name.strip_prefix("r#").unwrap_or(name).to_owned()
+}
+
+/// Whether the report trusts what the macro `name` does by its bare name: so the crate mustn't
+/// give that name to a macro of its own. A raw identifier, `r#verus`, is the same name.
+fn trusted_name(name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    VERIFIED_MACROS.contains(&name) || standard(name)
+}
+
+/// Finds the items outside `verus!` in `source`, the file of the module `module`, apart from tests
+/// (items under `#[cfg(test)]`) and declarations: `use`, `mod`, `extern crate`, foreign blocks,
+/// constants and type definitions (but not the code in them), and `macro_rules!`. It also finds the
+/// file's module declarations.
+pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
+    let tokens = TokenStream::from_str(source)
+        .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut found = Outside::default();
+    let mut place = Place {
+        path: module.to_vec(),
+        depth: module.len(),
+        dirs: Vec::new(),
+        conditional: false,
+    };
+    items(&tokens, &mut place, Scope::Module, &mut found);
+    Ok(found)
+}
+
+/// Where [`items`] is in a file.
+struct Place {
+    /// The module's path.
+    path: Vec<String>,
+    /// How many names of `path` make the file's module; the others are inline modules.
+    depth: usize,
+    /// The directories in which the inline modules around it, if any, keep their submodules'
+    /// files: their names, or what their `#[path]` attributes say.
+    dirs: Vec<String>,
+    /// Whether a `#[cfg_attr]` may give one of those inline modules a `#[path]`, which moves the
+    /// files of every module that it declares.
+    conditional: bool,
+}
+
+/// Scans the items in `tokens`, the contents of the module at `place`, in `scope`.
+fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outside) {
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+    let mut i = 0;
+    while i < tokens.len() {
+        // The item's attributes, and any inner ones of the module.
+        let (mut test, mut file, mut conditional, mut derive) = (false, None, false, false);
+        while text(i) == "#" {
+            let inner = text(i + 1) == "!";
+            let j = if inner { i + 2 } else { i + 1 };
+            if let Some(TokenTree::Group(attribute)) = tokens.get(j) {
+                if cfg_test(attribute) {
+                    // `#![cfg(test)]` makes the whole module tests.
+                    if inner {
+                        return;
+                    }
+                    test = true;
+                }
+                file = file.or_else(|| path_attribute(attribute));
+                conditional |= under_cfg_attr(attribute, "path");
+                derive |= starts_with(attribute, "derive") || under_cfg_attr(attribute, "derive");
+            }
+            i = j + 1;
+        }
+        if i >= tokens.len() {
+            break;
+        }
+        // Past the qualifiers, such as `pub(crate)`, `unsafe`, and `extern "C"`.
+        let mut k = i;
+        while matches!(
+            text(k).as_str(),
+            "pub" | "unsafe" | "async" | "extern" | "default" | "crate"
+        ) || matches!(tokens.get(k), Some(TokenTree::Literal(_)))
+            || matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis && k > i)
+        {
+            k += 1;
+        }
+        let keyword = text(k);
+        let line = tokens[i].span().start().line;
+        let const_fn = keyword == "const"
+            && matches!(text(k + 1).as_str(), "fn" | "unsafe" | "async" | "extern");
+        let end = end(
+            tokens,
+            k,
+            !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
+        );
+        if test {
+            i = end;
+            continue;
+        }
+        let path = &place.path;
+        let mut unverified = |name: String| found.unverified.push((item(path, Some(name)), line));
+        match keyword.as_str() {
+            "mod" => match tokens.get(k + 2) {
+                Some(TokenTree::Group(body)) => {
+                    let body: Vec<_> = body.stream().into_iter().collect();
+                    // `#[path]` on an inline module names the directory of its submodules' files.
+                    place.dirs.push(file.unwrap_or_else(|| unraw(&text(k + 1))));
+                    place.path.push(text(k + 1));
+                    let outer = place.conditional;
+                    place.conditional |= conditional;
+                    // A module in a block holds items, as any other module does.
+                    let scope = if scope == Scope::Block {
+                        Scope::Module
+                    } else {
+                        scope
+                    };
+                    items(&body, place, scope, found);
+                    place.conditional = outer;
+                    place.path.pop();
+                    place.dirs.pop();
+                }
+                _ => found.modules.push(Module {
+                    inline: place.path[place.depth..].to_vec(),
+                    dirs: place.dirs.clone(),
+                    name: unraw(&text(k + 1)),
+                    path: file,
+                    conditional: conditional || place.conditional,
+                }),
+            },
+            // A macro or an import named like a macro that the report trusts by its name would
+            // hide another one behind that name, inside `verus!` or not.
+            "macro_rules" if trusted_name(&text(k + 2)) => unverified(format!("{}!", text(k + 2))),
+            "use" => renames(&tokens[k..end])
+                .into_iter()
+                .filter(|name| trusted_name(name))
+                .for_each(|name| unverified(format!("{name}!"))),
+            _ if scope == Scope::Verus => {}
+            "const" if const_fn => {
+                let name = (k..end).find(|&j| text(j) == "fn").map(|j| text(j + 1));
+                unverified(name.unwrap_or_default());
+            }
+            "fn" | "trait" => unverified(text(k + 1)),
+            "static" if text(k + 1) == "mut" => unverified(text(k + 2)),
+            "static" => unverified(text(k + 1)),
+            "impl" => unverified(impl_type(&tokens[k + 1..end]).unwrap_or_default()),
+            // A derive generates impls, whose code Verus doesn't see outside `verus!`.
+            "struct" | "enum" | "union" if derive => unverified(text(k + 1)),
+            "macro_rules" => {}
+            // A foreign block, `extern "C" { ... }`, only declares functions.
+            _ if scope == Scope::Module && matches!(tokens.get(k), Some(TokenTree::Group(_))) => {}
+            _ => match invocation(&tokens[i..end]) {
+                // Verus sees `verus!` and the state machines as items of a module.
+                Some((name, body)) if scope == Scope::Module && name == "verus" => {
+                    items(&body, place, Scope::Verus, found)
+                }
+                Some((name, _))
+                    if scope == Scope::Module && VERIFIED_MACROS.contains(&name.as_str()) => {}
+                // A standard macro in a block: the statement may hold more code after it.
+                Some((name, _)) if scope == Scope::Block && standard(&name) => {
+                    code(&tokens[k..end], place, found)
+                }
+                Some((name, _)) => unverified(format!("{name}!")),
+                // A constant, a type definition, or a statement, which may hold code.
+                None => code(&tokens[k..end], place, found),
+            },
+        }
+        i = end;
+    }
+}
+
+/// The names that the `use` item `tokens` imports something as (`as name`), at any depth.
+fn renames(tokens: &[TokenTree]) -> Vec<String> {
+    let mut names = Vec::new();
+    for (j, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(ident) if ident == "as" => {
+                names.extend(tokens.get(j + 1).map(ToString::to_string));
+            }
+            TokenTree::Group(group) => {
+                names.extend(renames(&group.stream().into_iter().collect::<Vec<_>>()));
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Scans `tokens`, a declaration or a statement outside `verus!`, such as a constant, for the code
+/// in it, at any depth: the items in its blocks, its closures, and its macro invocations other
+/// than the [`standard`] ones.
+fn code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let mut j = 0;
+    while j < tokens.len() {
+        let line = tokens[j].span().start().line;
+        match &tokens[j] {
+            TokenTree::Group(group) => {
+                let inner: Vec<_> = group.stream().into_iter().collect();
+                match group.delimiter() {
+                    Delimiter::Brace => items(&inner, place, Scope::Block, found),
+                    _ => code(&inner, place, found),
+                }
+            }
+            // A `match`: the scrutinee, then the arms, whose patterns aren't code. The arms are the
+            // first braces after `match` with a `=>` of their own: braces before them, as in
+            // `match { ... } { arms }`, are blocks in the scrutinee.
+            TokenTree::Ident(ident) if ident == "match" => {
+                let body = (j + 1..tokens.len()).find(|&b| {
+                    matches!(&tokens[b], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace && has_arrow(g))
+                });
+                if let Some(body) = body
+                    && let TokenTree::Group(group) = &tokens[body]
+                {
+                    code(&tokens[j + 1..body], place, found);
+                    arms(
+                        &group.stream().into_iter().collect::<Vec<_>>(),
+                        place,
+                        found,
+                    );
+                    j = body;
+                }
+            }
+            // A macro invocation in an expression or a type, such as a constant's `make!()`. The
+            // loop scans its arguments next, as a group, unless they never run.
+            TokenTree::Punct(punct) if punct.as_char() == '!' => {
+                let invoked = macro_path(tokens, j).and_then(|start| invocation(&tokens[start..]));
+                match invoked {
+                    Some((name, _)) if OPAQUE.contains(&name.as_str()) => j += 1,
+                    // `matches!(expression, pattern if guard)`: the pattern isn't code.
+                    Some((name, arguments)) if name == "matches" => {
+                        let comma =
+                            outside_generics(&arguments, 0, |c| is_punct(&arguments, c, ','))
+                                .unwrap_or(arguments.len());
+                        code(&arguments[..comma], place, found);
+                        let guard =
+                            outside_generics(&arguments, comma, |g| is_ident(&arguments, g, "if"));
+                        if let Some(guard) = guard {
+                            code(&arguments[guard + 1..], place, found);
+                        }
+                        j += 1;
+                    }
+                    Some((name, _)) if !EXPRESSIONS.contains(&name.as_str()) => {
+                        let name = item(&place.path, Some(format!("{name}!")));
+                        found.unverified.push((name, line));
+                    }
+                    _ => {}
+                }
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '|' && closure(tokens, j) => {
+                let name = item(&place.path, Some("{closure}".to_owned()));
+                found.unverified.push((name, line));
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+}
+
+/// Scans the arms of a `match`, `tokens`, for code: each one's guard and body, but not its
+/// pattern, where a leading `|` is no closure.
+fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
+    let mut start = 0;
+    while start < tokens.len() {
+        let arrow = outside_generics(tokens, start, |a| {
+            is_punct(tokens, a, '=') && is_punct(tokens, a + 1, '>')
+        });
+        let Some(arrow) = arrow else {
+            code(&tokens[start..], place, found);
+            return;
+        };
+        if let Some(guard) = outside_generics(tokens, start, |g| is_ident(tokens, g, "if"))
+            && guard < arrow
+        {
+            code(&tokens[guard + 1..arrow], place, found);
+        }
+        // The body: a block, or else everything up to the next comma between arms.
+        let body = arrow + 2;
+        let end = match tokens.get(body) {
+            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => body + 1,
+            _ => {
+                outside_generics(tokens, body, |c| is_punct(tokens, c, ',')).unwrap_or(tokens.len())
+            }
+        };
+        code(&tokens[body..end], place, found);
+        start = end + usize::from(is_punct(tokens, end, ','));
+    }
+}
+
+/// The first position from `start` on in `tokens` where `wanted` holds, outside the generic
+/// arguments of a path, whose commas and `>`s belong to the path. They open with a `<` that
+/// follows an operator, a keyword, or nothing, as in `Result::<(), fn()>` and the qualified path
+/// `<Result<u8, u8>>::Ok`, and take any `<` and `>` until they close, apart from the `>` of a
+/// `->`. A comparison's `<` follows an operand, so it opens nothing; a shift's second `<` does,
+/// which only makes the caller scan more as code.
+fn outside_generics(
+    tokens: &[TokenTree],
+    start: usize,
+    wanted: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut depth = 0usize;
+    for j in start..tokens.len() {
+        let expression_start = j == 0
+            || match &tokens[j - 1] {
+                TokenTree::Punct(_) => true,
+                TokenTree::Ident(ident) => KEYWORDS.contains(&ident.to_string().as_str()),
+                _ => false,
+            };
+        if is_punct(tokens, j, '<') && (depth > 0 || expression_start) {
+            depth += 1;
+        } else if is_punct(tokens, j, '>') && depth > 0 {
+            if !(j >= 1 && is_punct(tokens, j - 1, '-')) {
+                depth -= 1;
+            }
+        } else if depth == 0 && wanted(j) {
+            return Some(j);
+        }
+    }
+    None
+}
+
+/// Whether the token at `j` in `tokens` is the punctuation `c`.
+fn is_punct(tokens: &[TokenTree], j: usize, c: char) -> bool {
+    matches!(tokens.get(j), Some(TokenTree::Punct(punct)) if punct.as_char() == c)
+}
+
+/// Whether `group` holds a `=>` among its own tokens, as a `match`'s arms do.
+fn has_arrow(group: &Group) -> bool {
+    let tokens: Vec<_> = group.stream().into_iter().collect();
+    (0..tokens.len()).any(|a| is_punct(&tokens, a, '=') && is_punct(&tokens, a + 1, '>'))
+}
+
+/// Whether the token at `j` in `tokens` is the identifier `name`.
+fn is_ident(tokens: &[TokenTree], j: usize, name: &str) -> bool {
+    matches!(tokens.get(j), Some(TokenTree::Ident(ident)) if ident == name)
+}
+
+/// Whether the `|` at `bar` in `tokens` starts a closure: it sits where an expression starts,
+/// rather than after an operand, as the `|` of a bitwise or a logical or does.
+fn closure(tokens: &[TokenTree], bar: usize) -> bool {
+    match bar.checked_sub(1).map(|before| &tokens[before]) {
+        None => true,
+        Some(TokenTree::Punct(punct)) => {
+            matches!(punct.as_char(), '=' | ',' | ':' | ';' | '>' | '&')
+        }
+        Some(TokenTree::Ident(ident)) => KEYWORDS.contains(&ident.to_string().as_str()),
+        Some(_) => false,
+    }
+}
+
+/// Where the path of the macro whose `!` is at `bang` in `tokens` starts, if a path precedes it:
+/// `name` or `path::name`, with or without a leading `::`.
+fn macro_path(tokens: &[TokenTree], bang: usize) -> Option<usize> {
+    let colon = |j: usize| matches!(tokens.get(j), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+    let mut start = bang;
+    while start > 0 && matches!(tokens[start - 1], TokenTree::Ident(_)) {
+        start -= 1;
+        if start >= 2 && colon(start - 1) && colon(start - 2) {
+            start -= 2;
+        } else {
+            break;
+        }
+    }
+    (start < bang).then_some(start)
+}
+
+/// The macro that `tokens`, an item or a statement, invokes, if it's an invocation, `name!(...)` or
+/// `path::name! { ... }`: its path as written, without a leading `::`, and its body.
+fn invocation(tokens: &[TokenTree]) -> Option<(String, Vec<TokenTree>)> {
+    let bang = (tokens.iter())
+        .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '!'))?;
+    let Some(TokenTree::Group(body)) = tokens.get(bang + 1) else {
+        return None;
+    };
+    let path: String = tokens[..bang].iter().map(ToString::to_string).collect();
+    let path = path.strip_prefix("::").unwrap_or(&path);
+    let segment = |name: &str| {
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
+    let first = path.split("::").next().unwrap_or_default();
+    let valid = path.split("::").all(segment) && !KEYWORDS.contains(&first);
+    valid.then(|| (path.to_owned(), body.stream().into_iter().collect()))
+}
+
+/// Whether `attribute`, the bracketed part of an attribute, is `cfg(test)`.
+fn cfg_test(attribute: &Group) -> bool {
+    let tokens: Vec<_> = attribute.stream().into_iter().collect();
+    let [TokenTree::Ident(cfg), TokenTree::Group(predicate)] = tokens.as_slice() else {
+        return false;
+    };
+    let delimiter = predicate.delimiter();
+    let predicate: Vec<_> = predicate.stream().into_iter().collect();
+    cfg == "cfg"
+        && delimiter == Delimiter::Parenthesis
+        && matches!(predicate.as_slice(), [TokenTree::Ident(test)] if test == "test")
+}
+
+/// The file that `attribute`, the bracketed part of an attribute, names if it's `path = "..."`. A
+/// literal other than a plain string comes back as written, which names no file.
+fn path_attribute(attribute: &Group) -> Option<String> {
+    let tokens: Vec<_> = attribute.stream().into_iter().collect();
+    let [
+        TokenTree::Ident(name),
+        TokenTree::Punct(eq),
+        TokenTree::Literal(file),
+    ] = tokens.as_slice()
+    else {
+        return None;
+    };
+    let file = file.to_string();
+    let plain = (file
+        .strip_prefix('"')
+        .and_then(|file| file.strip_suffix('"')))
+    .filter(|file| !file.contains('\\'));
+    (name == "path" && eq.as_char() == '=').then(|| plain.map_or(file.clone(), str::to_owned))
+}
+
+/// Whether `attribute`, the bracketed part of an attribute, is `name(...)` or `name = ...`.
+fn starts_with(attribute: &Group, name: &str) -> bool {
+    matches!(attribute.stream().into_iter().next(), Some(TokenTree::Ident(ident)) if ident == name)
+}
+
+/// Whether `attribute`, the bracketed part of an attribute, is a `cfg_attr` that may apply the
+/// attribute `name` outside tests, directly or through nested `cfg_attr`s, as
+/// `cfg_attr(feature = "debug", derive(Debug))` may apply `derive` (but
+/// `cfg_attr(test, derive(Debug))` may not).
+fn under_cfg_attr(attribute: &Group, name: &str) -> bool {
+    let tokens: Vec<_> = attribute.stream().into_iter().collect();
+    applies(&tokens, name)
+}
+
+/// Whether the attribute `tokens` is a `cfg_attr` that may apply the attribute `name` outside
+/// tests, at any depth of nesting.
+fn applies(tokens: &[TokenTree], name: &str) -> bool {
+    let [TokenTree::Ident(cfg_attr), TokenTree::Group(arguments)] = tokens else {
+        return false;
+    };
+    let arguments: Vec<_> = arguments.stream().into_iter().collect();
+    // The predicate, then the attributes that it applies, separated by commas.
+    let mut parts =
+        arguments.split(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ','));
+    let predicate = parts.next().unwrap_or_default();
+    let tests_only = matches!(predicate, [TokenTree::Ident(test)] if test == "test");
+    cfg_attr == "cfg_attr"
+        && !tests_only
+        && parts.any(|attribute| {
+            matches!(attribute.first(), Some(TokenTree::Ident(ident)) if ident == name)
+                || applies(attribute, name)
+        })
+}
+
+/// Where the item that starts at `start` ends: after its `;`, or else after its first braces and
+/// any `;` that follows them. A constant, static, or type alias ends only at its `;`, because its
+/// value may hold braces.
+fn end(tokens: &[TokenTree], start: usize, at_semicolon: bool) -> usize {
+    for (j, token) in tokens.iter().enumerate().skip(start) {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace && !at_semicolon => {
+                let semicolon =
+                    matches!(tokens.get(j + 1), Some(TokenTree::Punct(p)) if p.as_char() == ';');
+                return j + 1 + usize::from(semicolon);
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+#[cfg(test)]
+mod tests;

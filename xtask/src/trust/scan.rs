@@ -112,7 +112,7 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
 /// A finding's item: `name` in the scope `path`, or, in a macro's body, the macro itself
 /// (`crate::module::name!`), which trusts the same way wherever it's used. A trait impl's scope,
 /// `<Type as Trait>`, qualifies the path before it: `<crate::module::Type as Trait>::method`.
-fn item(path: &[String], name: Option<String>) -> String {
+pub(super) fn item(path: &[String], name: Option<String>) -> String {
     let (path, name) = match path.iter().position(|scope| scope.ends_with('!')) {
         Some(macro_scope) => (&path[..=macro_scope], None),
         None => (path, name),
@@ -245,7 +245,7 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
 /// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait
 /// impl, `<Type as Trait>`, so that a trait's method and an inherent one of the same name differ.
 /// Both keep their paths as written, without generic arguments: `<Dev as device::Reset>`.
-fn impl_type(tokens: &[TokenTree]) -> Option<String> {
+pub(super) fn impl_type(tokens: &[TokenTree]) -> Option<String> {
     let mut angles = 0;
     // The path being read, and whether `::` follows its last segment.
     let (mut path, mut continued) = (Vec::new(), false);
