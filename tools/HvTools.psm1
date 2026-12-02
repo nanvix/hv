@@ -99,6 +99,33 @@ function Save-HvDownload {
     throw "Could not download $FileName with the pinned $Algorithm from: $($Url -join ', ')"
 }
 
+function Invoke-HvProbe {
+    # Runs a tool to check an install. Returns its output (stdout and stderr, as text) and a Problem,
+    # which is $null unless the tool can't start or exits with an error. Checks report the problem
+    # instead of throwing, so -Force can still reinstall a broken tool. Windows PowerShell 5.1 turns
+    # each stderr line into an error, which 'Stop' would make terminating.
+    param(
+        [Parameter(Mandatory)] [string] $Exe,
+        [string[]] $Arguments = @()
+    )
+    $ErrorActionPreference = 'Continue'
+    $command = (@(Split-Path -Leaf $Exe) + $Arguments) -join ' '
+    try {
+        $output = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String
+    } catch {
+        # The launch error itself, without PowerShell's position information.
+        $reason = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        return [pscustomobject]@{ Output = ''; Problem = "$command can't run: $reason" }
+    }
+    $problem = $null
+    if ($LASTEXITCODE -ne 0) {
+        # Negative codes are NTSTATUS values, such as 0xC0000135 for a missing DLL.
+        $code = if ($LASTEXITCODE -lt 0) { '0x{0:X8}' -f $LASTEXITCODE } else { $LASTEXITCODE }
+        $problem = "$command exits with $code`: $($output.Trim())"
+    }
+    [pscustomobject]@{ Output = $output; Problem = $problem }
+}
+
 function Install-HvTool {
     # Installs <ToolsRoot>\<Tool>\<version> unless it's already valid, and returns that directory.
     # GetProblem returns $null for a valid install directory, or else why it's invalid. Populate fills
@@ -155,4 +182,4 @@ function Install-HvTool {
     $dir
 }
 
-Export-ModuleMember -Function Get-HvRoot, Read-HvVersions, Get-HvPin, Get-HvToolDir, Save-HvDownload, Install-HvTool
+Export-ModuleMember -Function Get-HvRoot, Read-HvVersions, Get-HvPin, Get-HvToolDir, Save-HvDownload, Invoke-HvProbe, Install-HvTool
