@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 
+use crate::access::{Access, permitted};
 use crate::bits::{bit, mask};
 use crate::memory::GpaReader;
 use crate::regs::{Controls, Features, Regs};
@@ -56,6 +57,31 @@ pub fn walk<M: GpaReader>(mem: &M, features: &Features, regs: &Regs, la: u64) ->
     };
     match walk {
         Ok(t) => Ok(Mapping::Paged(t)),
+        Err(fault) => Err(fault),
+    }
+}
+
+/// Translates `la` for access `a`: the guest-physical address that it maps to, if the translation
+/// permits the access.
+pub fn translate<M: GpaReader>(
+    mem: &M,
+    features: &Features,
+    regs: &Regs,
+    la: u64,
+    a: &Access,
+) -> (r: Result<u64, Fault>)
+    requires
+        features.wf(),
+    ensures
+        spec::access_matches(mem, r, spec::model_access(mem.mem(), features@, regs@, la, a@)),
+{
+    match walk(mem, features, regs, la) {
+        Ok(Mapping::Unpaged(gpa)) => Ok(gpa),
+        Ok(Mapping::Paged(t)) => if permitted(features, regs, &t, a) {
+            Ok(t.page | (la & mask(t.size.shift() - 1, 0)))
+        } else {
+            Err(Fault::Denied)
+        },
         Err(fault) => Err(fault),
     }
 }

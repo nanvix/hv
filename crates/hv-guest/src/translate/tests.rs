@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::access::{Access, AccessKind};
 use crate::testing::TestMemory;
 
 const PG: u64 = 1 << 31;
@@ -65,4 +66,28 @@ fn the_registers_select_the_paging_mode() {
         canonical,
     );
     assert_eq!(r, Err(Fault::Unreadable(pml4e)));
+}
+
+#[test]
+fn translate_gives_the_address_in_the_page_if_the_access_is_permitted() {
+    let mut mem = TestMemory::default();
+    let pde = 0x5000 + 8 * ((LA >> 21) & 0x1ff);
+    mem.write(pde, 0x8_1220_0000 | (1 << 7) | 0b101);
+    let translate_la = |regs: &Regs, kind| {
+        let a = Access {
+            kind,
+            cpl3: true,
+            implicit: false,
+            ac: false,
+        };
+        translate(&mem, &FEATURES, regs, LA, &a)
+    };
+    let pae = regs(PG, PAE, 0);
+    let gpa = 0x8_1220_0000 | (LA & 0x1f_ffff);
+    assert_eq!(translate_la(&pae, AccessKind::Read), Ok(gpa));
+    assert_eq!(translate_la(&pae, AccessKind::Write), Err(Fault::Denied));
+    assert_eq!(
+        translate_la(&regs(0, 0, 0), AccessKind::Write),
+        Ok(0x9876_5432)
+    );
 }
