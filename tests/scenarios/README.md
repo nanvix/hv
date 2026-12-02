@@ -4,18 +4,26 @@
 checks its outcome (docs/PLAN.md sections 7.4 and 8.2). A scenario passes when the guest writes its
 success value to isa-debug-exit (port 0xf4) before the timeout; anything else exits non-zero.
 
-Each run writes its files to `target/qemu/<name>/`: the ESP image, a fresh copy of the OVMF variables,
-and the serial logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
+Each run writes its files to `target/qemu/<name>/`: the ESP image and a fresh copy of the OVMF
+variables (unless the scenario boots a kernel directly), and the serial logs `hv.log` (COM1, hv's
+console) and `root.log` (COM2, the root's console).
 
 | Key | Meaning |
 |---|---|
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
-| `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1` |
-| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX, with `-cpu host`; the others get `-cpu host,-vmx` on WHPX or `-cpu max` on TCG |
+| `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write |
+| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `qemu-args` | More QEMU arguments, appended last |
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |
 | `[esp.files]` | More ESP files, each an ESP path and a source path relative to the repository root, for example `'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"` |
+| `[esp.kernels]` | Linux boot-protocol kernels on the ESP, each an ESP path and a bare-metal package, for example `'EFI/hv/vmlinuz' = "payloads"`. The package's flat image goes there as a bzImage: its ELF's loadable segments at their physical addresses, as `llvm-objcopy -O binary` lays them out |
+| `[kernel] package` | A bare-metal package that QEMU boots directly with `-kernel`, through its Xen PVH note, under QEMU's own firmware (SeaBIOS) instead of OVMF and an ESP. Such a scenario can't have an `[esp]` |
+| `[kernel] cmdline` | The command line that QEMU passes to that package (`-append`) |
+| `[kernel] initrd` | A bare-metal package whose flat image (as in `[esp.kernels]`) QEMU passes as the initrd (`-initrd`): the PVH start info's first module |
+| `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
+
+A failed run prints the last lines of both serial logs.
 
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.
