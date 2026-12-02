@@ -1,10 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Hypercalls (§4.8): the root's calls, each a transition of the abstract state.
-#[cfg(verus_only)]
+//! Hypercalls (§4.8): the root's calls, each execution of VMCALL a transition of the abstract
+//! state.
+//!
+//! The calling convention follows the TLFS (hv-abi-v0 defines the encoding). A simple call is
+//! one operation. A rep call is a list of reps, which hv processes in order from the rep start
+//! index on, each one a transition of its own that preserves the invariant. So hv may stop after
+//! any rep: to bound its time, it returns with RIP still at the VMCALL and the start index
+//! advanced, and the root re-executes the call to continue. Otherwise the call completes with a
+//! status and the number of reps completed, and RIP moves past the VMCALL. The start index, in
+//! the root's registers, is the whole continuation state: hv keeps nothing between executions.
+use vstd::prelude::*;
+
 use crate::prim::*;
-#[cfg(verus_only)]
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
@@ -15,3 +24,258 @@ pub mod partition;
 pub mod spec;
 #[cfg(verus_keep_ghost)]
 pub mod vp;
+
+verus! {
+
+/// A simple call and its inputs.
+pub enum Call {
+    CreatePartition,
+    DeletePartition { partition: PartitionId },
+    GetProperty { partition: PartitionId, prop: nat },
+    SetProperty { partition: PartitionId, prop: nat, value: int },
+    SetMsrPolicy { partition: PartitionId, msrs: Set<nat> },
+    FinalizePartition { partition: PartitionId },
+    /// Creates VP `vp`, with the root frames `run_page` as its run page.
+    CreateVp { vp: VpRef, run_page: Set<Frame> },
+    DeleteVp { vp: VpRef },
+    /// Hands the root VP's CPU to VP `vp`, with the inputs that the VMM left in its run page: the
+    /// register-page fields that it changed, `dirty`, and the vector of an event to inject, if
+    /// any.
+    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat> },
+    /// Reads registers `ids` of VP `vp` as its register page shows them, with the fields that the
+    /// VMM changed there, `dirty`.
+    GetVpState { vp: VpRef, ids: Set<RegId>, dirty: Regs },
+    /// Sets registers `regs` and the activity of VP `vp`. A TSC in `regs` sets its partition's
+    /// TSC offset instead (`vp::set_state`).
+    SetVpState { vp: VpRef, regs: Regs, activity: Activity },
+    /// Merges `entries` into VP `vp`'s CPUID table.
+    SetVpCpuid { vp: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)> },
+    /// Reads what hv can virtualize for each CPUID leaf and subleaf in `queries`.
+    GetSupportedCpuid { queries: Seq<(nat, nat)> },
+    TranslateGva { vp: VpRef, gva: nat },
+    AssertInterrupt { vp: VpRef, vector: nat },
+    /// Reads hv's log ring from `position` on.
+    LogRead { position: nat },
+    /// Reads hv's counters for `scope`.
+    Stats { scope: StatsScope },
+}
+
+/// What a Stats call reports on.
+pub enum StatsScope {
+    Hv,
+    Partition { partition: PartitionId },
+    Vp { vp: VpRef },
+}
+
+/// One rep of a rep call: an element of the call's list, with the inputs that its header gives
+/// every rep. With the header's large-page flag, `large`, a memory rep covers the aligned 2 MiB
+/// large page at `gfn` rather than one 4 KiB page.
+pub enum Rep {
+    Deposit { frame: Frame },
+    /// Withdraws a free pool frame, which hv picks: the rep's output names it.
+    Withdraw,
+    MapGpa { partition: PartitionId, gfn: Gfn, frame: Frame, perms: Perms, large: bool },
+    UnmapGpa { partition: PartitionId, gfn: Gfn, large: bool },
+    ProtectGpa { partition: PartitionId, gfn: Gfn, perms: Perms, large: bool },
+    QueryGpa { partition: PartitionId, gfn: Gfn },
+}
+
+/// A hypercall, as hv decodes it from the root's registers and input page.
+pub enum Hypercall {
+    Simple { call: Call },
+    /// A rep call: its reps, and the rep start index, which is at most the number of reps.
+    Rep { reps: Seq<Rep>, start: nat },
+    /// A VMCALL that doesn't decode, such as one with an unknown call code, a malformed control
+    /// word, or an unusable input page. It fails with status `code`, and reports the rep start
+    /// index `start` (zero for a simple call) as the reps completed.
+    Malformed { start: nat, code: nat },
+}
+
+/// What a simple call or a rep returns besides the status.
+pub enum Output {
+    None,
+    Partition { id: PartitionId },
+    /// A WithdrawMemory rep's frame, which hv picks.
+    Frame { frame: Frame },
+    Value { value: int },
+    /// A QueryGpa rep's guest frame translation, if any.
+    Mapping { mapping: Option<Mapping> },
+    State { regs: Regs },
+    /// GetSupportedCpuid's results, one per query.
+    Cpuid { results: Seq<(nat, nat, nat, nat)> },
+    Translation { gfn: Option<Gfn> },
+    Bytes { bytes: Seq<u8> },
+}
+
+/// How a call completes.
+pub enum Status {
+    Success,
+    /// The call, or the rep that ends it, isn't valid in this state: bad inputs, or the wrong
+    /// partition or VP state. `code` is the ABI's status code, which says why.
+    Invalid { code: nat },
+    /// The call, or the rep that ends it, is valid, but hv's pool can't hold the metadata it
+    /// needs; the root deposits more and retries.
+    InsufficientMemory,
+}
+
+/// What hv returns from one execution of VMCALL.
+pub struct Outcome {
+    /// How the call completed, and RIP moves past the VMCALL; or `None` if hv stopped a rep call
+    /// to bound its time, and RIP stays at the VMCALL.
+    pub status: Option<Status>,
+    /// The number of reps completed, counted from the first rep: in the result value once the
+    /// call completes (zero for a simple call), or the new rep start index if it continues.
+    pub reps: nat,
+    /// A successful simple call's output, or one output per rep that this execution completed.
+    pub out: Seq<Output>,
+}
+
+/// The simple calls that may need hv metadata.
+pub open spec fn needs_memory(call: Call) -> bool {
+    call is CreatePartition || call is CreateVp || call is SetVpCpuid
+}
+
+/// Whether ABI status `code` says why simple call `call` isn't valid in `s`. hv-abi-v0 defines
+/// it.
+#[verifier::opaque]
+pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
+    arbitrary::<spec_fn(State, Call, nat) -> bool>()(s, call, code)
+}
+
+/// Whether ABI status `code` says why rep `r` isn't valid in `s`. hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn rep_explains(s: State, r: Rep, code: nat) -> bool {
+    arbitrary::<spec_fn(State, Rep, nat) -> bool>()(s, r, code)
+}
+
+/// What hv can virtualize for CPUID leaf and subleaf `query`, from which the VMM builds its VPs'
+/// CPUID tables. hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
+    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+}
+
+/// When simple call `call` is valid in `s`.
+pub open spec fn valid(s: State, call: Call) -> bool {
+    match call {
+        Call::CreatePartition => true,
+        Call::DeletePartition { partition } => partition::deletable(s, partition),
+        Call::GetProperty { partition, prop } => {
+            s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
+        },
+        Call::SetProperty { partition, prop, value } => {
+            partition::in_setup(s, partition) && partition::property_valid(prop, value)
+        },
+        Call::SetMsrPolicy { partition, msrs } => {
+            partition::in_setup(s, partition) && msrs.subset_of(partition::handleable_msrs())
+        },
+        Call::FinalizePartition { partition } => partition::in_setup(s, partition),
+        Call::CreateVp { vp, run_page } => {
+            &&& partition::in_setup(s, vp.partition)
+            &&& vp.index < vp::max_vps()
+            &&& !s.has_vp(vp)
+            &&& vp::run_page_valid(s, run_page)
+        },
+        Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
+        Call::DispatchVp { vp, dirty, event } => {
+            &&& vp::idle_child_vp(s, vp)
+            &&& s.partitions[vp.partition].phase is Finalized
+            &&& !(s.vp(vp).activity is Shutdown)
+            &&& vp::values_valid(s.vp(vp), dirty)
+            &&& match event {
+                Some(vector) => vector == 2 || 16 <= vector <= 255,
+                None => true,
+            }
+            &&& vp::state_valid(s.vp(vp).regs.union_prefer_right(dirty), s.vp(vp).activity)
+        },
+        Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
+        Call::SetVpState { vp, regs, activity: _ } => {
+            vp::idle_child_vp(s, vp) && vp::values_valid(s.vp(vp), regs)
+        },
+        Call::SetVpCpuid { vp, entries } => {
+            &&& partition::in_setup(s, vp.partition)
+            &&& s.has_vp(vp)
+            &&& forall|k: CpuidKey| #[trigger]
+                entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+        },
+        Call::GetSupportedCpuid { queries: _ } => true,
+        Call::TranslateGva { vp, gva: _ } => vp::idle_child_vp(s, vp),
+        Call::AssertInterrupt { vp, vector } => {
+            &&& s.is_child(vp.partition)
+            &&& s.has_vp(vp)
+            &&& (vector == 2 || 16 <= vector <= 255)
+        },
+        Call::LogRead { position: _ } => true,
+        Call::Stats { scope } => match scope {
+            StatsScope::Hv => true,
+            StatsScope::Partition { partition } => s.is_child(partition),
+            StatsScope::Vp { vp } => s.is_child(vp.partition) && s.has_vp(vp),
+        },
+    }
+}
+
+/// The effect of valid simple call `call` on `s`, by the root VP on `cpu`, with output `out`.
+/// DispatchVp hands the CPU to the VP.
+pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State {
+    match call {
+        Call::CreatePartition => partition::create(s, out->id),
+        Call::DeletePartition { partition } => partition::delete(s, partition),
+        Call::SetProperty { partition, prop, value } => partition::set_property(
+            s,
+            partition,
+            prop,
+            value,
+        ),
+        Call::SetMsrPolicy { partition, msrs } => partition::set_msr_policy(s, partition, msrs),
+        Call::FinalizePartition { partition } => partition::finalize(s, partition),
+        Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
+        Call::DeleteVp { vp } => vp::delete(s, vp),
+        Call::DispatchVp { vp, dirty, event } => vp::dispatch(
+            vp::take_inputs(s, vp, dirty, event),
+            cpu,
+            vp,
+        ),
+        Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
+        Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
+        Call::AssertInterrupt { vp, vector } => vp::assert_interrupt(s, vp, vector),
+        _ => s,
+    }
+}
+
+/// Whether `out` is what valid simple call `call` returns in `s`. TranslateGva's result depends
+/// on guest memory, and LogRead's and Stats' on hv's log and counters, which the model leaves
+/// out; guest-pt-walker specifies TranslateGva against hv-hwspec. A VP's TSC is the host's TSC
+/// plus its partition's offset, so GetVpState may read any TSC, and SetVpState reports the
+/// offset it sets.
+pub open spec fn output(s: State, call: Call, out: Output) -> bool {
+    match call {
+        Call::CreatePartition => out is Partition && partition::unused(s, out->id),
+        Call::GetProperty { partition, prop } => {
+            out == (Output::Value { value: s.partitions[partition].props[prop] })
+        },
+        Call::GetVpState { vp, ids, dirty } => {
+            let tsc = vp::tsc_register();
+            &&& out is State
+            &&& out->regs.remove(tsc) == s.vp(vp).regs.union_prefer_right(dirty).restrict(
+                ids,
+            ).remove(tsc)
+            &&& out->regs.contains_key(tsc) == ids.contains(tsc)
+        },
+        Call::SetVpState { vp: _, regs, activity: _ } => if regs.contains_key(vp::tsc_register()) {
+            out is Value
+        } else {
+            out is None
+        },
+        Call::GetSupportedCpuid { queries } => {
+            out == (Output::Cpuid {
+                results: Seq::new(queries.len(), |i: int| supported_cpuid(queries[i])),
+            })
+        },
+        Call::TranslateGva { vp: _, gva: _ } => out is Translation,
+        Call::LogRead { position: _ } => out is Bytes,
+        Call::Stats { scope: _ } => out is Bytes,
+        _ => out is None,
+    }
+}
+
+} // verus!
