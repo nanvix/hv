@@ -271,7 +271,8 @@ pub enum Instruction {
 /// RDTSCP and RDPID, "enable INVPCID", "enable XSAVES/XRSTORS", "enable user wait and pause" for
 /// UMONITOR, UMWAIT, and TPAUSE, "enable PCONFIG", "enable VM functions" for VMFUNC, and "enable
 /// MSR-list instructions", a tertiary control that `controls_modeled` keeps 0, for RDMSRLIST and
-/// WRMSRLIST. Such an instruction never causes a VM exit.
+/// WRMSRLIST. Such an instruction never causes its own VM exit; the #UD is an ordinary exception,
+/// which causes a VM exit only if bit 6 of the exception bitmap is set (§28.2).
 pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
     match i {
         Instruction::Rdtscp | Instruction::Rdpid => !c.enable_rdtscp(),
@@ -302,8 +303,9 @@ pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
 /// - RDPID, UMONITOR, PCONFIG, VMFUNC, and ENCLS don't exit: the model leaves "enable ENCLS
 ///   exiting" out, so ENCLS executes as outside VMX operation.
 ///
-/// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults and
-/// INIT signals, which aren't instructions, always cause VM exits (§28.2).
+/// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults, which
+/// aren't instructions, always cause VM exits, and INIT signals do except in the wait-for-SIPI
+/// activity state, which blocks them (§28.2; `apic::ipi_effect`).
 pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruction) -> bool {
     match i {
         Instruction::Cpuid | Instruction::Getsec | Instruction::Invd | Instruction::Xsetbv => true,
