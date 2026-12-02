@@ -3,10 +3,11 @@
 
 //! Which instructions cause VM exits in VMX non-root operation (SDM Vol. 3C §28.1): RDMSR,
 //! WRMSR, and the I/O instructions, whose exits the MSR and I/O bitmaps select (§28.1.3,
-//! §27.6.4, §27.6.9), and the control-register accesses, whose exits the CR0 and CR4
-//! guest/host masks and read shadows and the CR3 and CR8 controls select (§28.1.3, §27.6.6,
-//! §27.6.7). It also models how the masks and shadows change the accesses that don't exit
-//! (§28.3).
+//! §27.6.4, §27.6.9); the control-register accesses, whose exits the CR0 and CR4 guest/host
+//! masks and read shadows and the CR3 and CR8 controls select (§28.1.3, §27.6.6, §27.6.7); and
+//! the other instructions that exit unconditionally or through their controls (§28.1.2,
+//! §28.1.3). It also models how the masks and shadows change the accesses that don't exit, and
+//! which instructions raise #UD because the controls that enable them are 0 (§28.3).
 //!
 //! The predicates describe executions that pass the checks with priority over VM exits
 //! (§28.1.1), such as the CPL 0 requirement of RDMSR, WRMSR, and MOV CR and the I/O-permission
@@ -209,6 +210,140 @@ pub open spec fn clts_cr0(s: CrShadows, cr0: u64) -> u64 {
 pub open spec fn lmsw_cr0(s: CrShadows, cr0: u64, src: u16) -> u64 {
     let writable = 0xfu64 & !s.cr0_mask;
     (cr0 & !writable) | (src as u64 & writable) | (cr0 & 1)
+}
+
+/// An instruction whose VM exits and VMX-specific invalid-opcode exceptions in VMX non-root
+/// operation depend only on the VM-execution controls and the operands named (§28.1.2,
+/// §28.1.3, §28.3).
+pub enum Instruction {
+    Cpuid,
+    Getsec,
+    Invd,
+    Xsetbv,
+    Invept,
+    Invvpid,
+    Vmcall,
+    Vmclear,
+    Vmlaunch,
+    Vmptrld,
+    Vmptrst,
+    Vmread,
+    Vmresume,
+    Vmwrite,
+    Vmxoff,
+    Vmxon,
+    Hlt,
+    Invlpg,
+    Invpcid,
+    Mwait,
+    Monitor,
+    Pause,
+    Rdpmc,
+    Rdtsc,
+    Rdtscp,
+    Rdpid,
+    Rdrand,
+    Rdseed,
+    /// WBINVD or WBNOINVD.
+    Wbinvd,
+    /// MOV to or from a debug register.
+    MovDr,
+    /// LGDT, LIDT, LLDT, LTR, SGDT, SIDT, SLDT, or STR.
+    DescriptorTable,
+    Umonitor,
+    Umwait,
+    Tpause,
+    /// XSAVES or XRSTORS, with EDX:EAX = `edx_eax` while IA32_XSS holds `xss`.
+    Xsaves { edx_eax: u64, xss: u64 },
+    /// RDMSRLIST or WRMSRLIST.
+    MsrList,
+    Pconfig,
+    Vmfunc,
+    Encls,
+}
+
+/// Whether instruction `i` raises #UD in VMX non-root operation with controls `c` within
+/// `controls_modeled` because the control that enables it is 0 (§28.3): "enable RDTSCP" for
+/// RDTSCP and RDPID, "enable INVPCID", "enable XSAVES/XRSTORS", "enable user wait and pause" for
+/// UMONITOR, UMWAIT, and TPAUSE, "enable PCONFIG", "enable VM functions" for VMFUNC, and "enable
+/// MSR-list instructions", a tertiary control that `controls_modeled` keeps 0, for RDMSRLIST and
+/// WRMSRLIST. Such an instruction never causes a VM exit.
+pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
+    match i {
+        Instruction::Rdtscp | Instruction::Rdpid => !c.enable_rdtscp(),
+        Instruction::Invpcid => !c.enable_invpcid(),
+        Instruction::Xsaves { .. } => !c.enable_xsaves(),
+        Instruction::Umonitor | Instruction::Umwait | Instruction::Tpause => {
+            !c.enable_user_wait_pause()
+        },
+        Instruction::MsrList => true,
+        Instruction::Pconfig => !c.enable_pconfig(),
+        Instruction::Vmfunc => !c.enable_vmfunc(),
+        _ => false,
+    }
+}
+
+/// Whether instruction `i` causes a VM exit in VMX non-root operation with controls `c` within
+/// `controls_modeled`, where `xss_exiting` is the XSS-exiting bitmap, when `i` doesn't raise #UD
+/// by `instruction_ud` and passes the checks with priority over VM exits (§28.1.1 to §28.1.3),
+/// such as GETSEC's #UD while CR4.SMXE is 0:
+/// - CPUID, GETSEC, INVD, XSETBV, and the VMX instructions exit unconditionally; INVEPT,
+///   INVVPID, VMCALL, VMCLEAR, VMLAUNCH, VMPTRLD, VMPTRST, VMRESUME, VMXOFF, and VMXON exit at
+///   any CPL. VMREAD and VMWRITE exit too, since the model leaves VMCS shadowing out.
+/// - HLT, INVLPG and INVPCID, MWAIT, MONITOR, PAUSE, RDPMC, RDTSC with RDTSCP, UMWAIT, and
+///   TPAUSE, RDRAND, RDSEED, WBINVD, MOV DR, and the descriptor-table instructions exit when
+///   their control is 1. MOV-DR exits come even before the CPL check and the #UD of DR4 and DR5
+///   with CR4.DE.
+/// - XSAVES and XRSTORS exit when EDX:EAX, IA32_XSS, and the XSS-exiting bitmap share a set bit.
+/// - RDPID, UMONITOR, PCONFIG, VMFUNC, and ENCLS don't exit: the model leaves "enable ENCLS
+///   exiting" out, so ENCLS executes as outside VMX operation.
+///
+/// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults and
+/// INIT signals, which aren't instructions, always cause VM exits (§28.2).
+pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruction) -> bool {
+    match i {
+        Instruction::Cpuid | Instruction::Getsec | Instruction::Invd | Instruction::Xsetbv => true,
+        Instruction::Invept
+        | Instruction::Invvpid
+        | Instruction::Vmcall
+        | Instruction::Vmclear
+        | Instruction::Vmlaunch
+        | Instruction::Vmptrld
+        | Instruction::Vmptrst
+        | Instruction::Vmread
+        | Instruction::Vmresume
+        | Instruction::Vmwrite
+        | Instruction::Vmxoff
+        | Instruction::Vmxon => true,
+        Instruction::Hlt => c.hlt_exiting(),
+        Instruction::Invlpg | Instruction::Invpcid => c.invlpg_exiting(),
+        Instruction::Mwait => c.mwait_exiting(),
+        Instruction::Monitor => c.monitor_exiting(),
+        Instruction::Pause => c.pause_exiting(),
+        Instruction::Rdpmc => c.rdpmc_exiting(),
+        Instruction::Rdtsc | Instruction::Rdtscp | Instruction::Umwait | Instruction::Tpause => {
+            c.rdtsc_exiting()
+        },
+        Instruction::Rdrand => c.rdrand_exiting(),
+        Instruction::Rdseed => c.rdseed_exiting(),
+        Instruction::Wbinvd => c.wbinvd_exiting(),
+        Instruction::MovDr => c.mov_dr_exiting(),
+        Instruction::DescriptorTable => c.descriptor_table_exiting(),
+        Instruction::Xsaves { edx_eax, xss } => edx_eax & xss & xss_exiting != 0,
+        Instruction::Rdpid
+        | Instruction::Umonitor
+        | Instruction::MsrList
+        | Instruction::Pconfig
+        | Instruction::Vmfunc
+        | Instruction::Encls => false,
+    }
+}
+
+/// Whether PAUSE at CPL `cpl` may cause a VM exit (§28.1.3): always with "PAUSE exiting", and,
+/// at CPL 0, also with "PAUSE-loop exiting" once the PAUSE executions of a loop span more than
+/// the PLE window, which depends on their timing.
+pub open spec fn pause_may_exit(c: VmcsControls, cpl: u64) -> bool {
+    c.pause_exiting() || (cpl == 0 && c.pause_loop_exiting())
 }
 
 } // verus!

@@ -58,6 +58,31 @@ impl VmcsControls {
         bit(self.pin as u64, 6)
     }
 
+    /// "HLT exiting": primary bit 7.
+    pub open spec fn hlt_exiting(self) -> bool {
+        bit(self.proc1 as u64, 7)
+    }
+
+    /// "INVLPG exiting": primary bit 9.
+    pub open spec fn invlpg_exiting(self) -> bool {
+        bit(self.proc1 as u64, 9)
+    }
+
+    /// "MWAIT exiting": primary bit 10.
+    pub open spec fn mwait_exiting(self) -> bool {
+        bit(self.proc1 as u64, 10)
+    }
+
+    /// "RDPMC exiting": primary bit 11.
+    pub open spec fn rdpmc_exiting(self) -> bool {
+        bit(self.proc1 as u64, 11)
+    }
+
+    /// "RDTSC exiting": primary bit 12.
+    pub open spec fn rdtsc_exiting(self) -> bool {
+        bit(self.proc1 as u64, 12)
+    }
+
     /// "CR3-load exiting": primary bit 15.
     pub open spec fn cr3_load_exiting(self) -> bool {
         bit(self.proc1 as u64, 15)
@@ -83,6 +108,11 @@ impl VmcsControls {
         bit(self.proc1 as u64, 22)
     }
 
+    /// "MOV-DR exiting": primary bit 23.
+    pub open spec fn mov_dr_exiting(self) -> bool {
+        bit(self.proc1 as u64, 23)
+    }
+
     /// "Unconditional I/O exiting": primary bit 24.
     pub open spec fn unconditional_io_exiting(self) -> bool {
         bit(self.proc1 as u64, 24)
@@ -96,6 +126,16 @@ impl VmcsControls {
     /// "Use MSR bitmaps": primary bit 28.
     pub open spec fn msr_bitmaps(self) -> bool {
         bit(self.proc1 as u64, 28)
+    }
+
+    /// "MONITOR exiting": primary bit 29.
+    pub open spec fn monitor_exiting(self) -> bool {
+        bit(self.proc1 as u64, 29)
+    }
+
+    /// "PAUSE exiting": primary bit 30.
+    pub open spec fn pause_exiting(self) -> bool {
+        bit(self.proc1 as u64, 30)
     }
 
     /// "Activate secondary controls": primary bit 31.
@@ -118,9 +158,24 @@ impl VmcsControls {
         bit(self.proc2_in_effect(), 1)
     }
 
+    /// "Descriptor-table exiting": secondary bit 2.
+    pub open spec fn descriptor_table_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 2)
+    }
+
+    /// "Enable RDTSCP": secondary bit 3.
+    pub open spec fn enable_rdtscp(self) -> bool {
+        bit(self.proc2_in_effect(), 3)
+    }
+
     /// "Enable VPID": secondary bit 5.
     pub open spec fn vpid_enabled(self) -> bool {
         bit(self.proc2_in_effect(), 5)
+    }
+
+    /// "WBINVD exiting": secondary bit 6.
+    pub open spec fn wbinvd_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 6)
     }
 
     /// "Unrestricted guest": secondary bit 7.
@@ -128,9 +183,59 @@ impl VmcsControls {
         bit(self.proc2_in_effect(), 7)
     }
 
+    /// "PAUSE-loop exiting": secondary bit 10.
+    pub open spec fn pause_loop_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 10)
+    }
+
+    /// "RDRAND exiting": secondary bit 11.
+    pub open spec fn rdrand_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 11)
+    }
+
+    /// "Enable INVPCID": secondary bit 12.
+    pub open spec fn enable_invpcid(self) -> bool {
+        bit(self.proc2_in_effect(), 12)
+    }
+
+    /// "Enable VM functions": secondary bit 13.
+    pub open spec fn enable_vmfunc(self) -> bool {
+        bit(self.proc2_in_effect(), 13)
+    }
+
+    /// "VMCS shadowing": secondary bit 14.
+    pub open spec fn vmcs_shadowing(self) -> bool {
+        bit(self.proc2_in_effect(), 14)
+    }
+
+    /// "Enable ENCLS exiting": secondary bit 15.
+    pub open spec fn encls_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 15)
+    }
+
+    /// "RDSEED exiting": secondary bit 16.
+    pub open spec fn rdseed_exiting(self) -> bool {
+        bit(self.proc2_in_effect(), 16)
+    }
+
+    /// "Enable XSAVES/XRSTORS": secondary bit 20.
+    pub open spec fn enable_xsaves(self) -> bool {
+        bit(self.proc2_in_effect(), 20)
+    }
+
     /// "Use TSC scaling": secondary bit 25.
     pub open spec fn tsc_scaling(self) -> bool {
         bit(self.proc2_in_effect(), 25)
+    }
+
+    /// "Enable user wait and pause": secondary bit 26.
+    pub open spec fn enable_user_wait_pause(self) -> bool {
+        bit(self.proc2_in_effect(), 26)
+    }
+
+    /// "Enable PCONFIG": secondary bit 27.
+    pub open spec fn enable_pconfig(self) -> bool {
+        bit(self.proc2_in_effect(), 27)
     }
 
     /// "Save debug controls": VM-exit bit 2.
