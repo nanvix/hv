@@ -24,21 +24,23 @@ flowchart TD
 ```
 
 **Handled inside hv:**
-- CPUID, from the per-partition policy table that the VMM pushes;
+- CPUID, from the CPUID policy that the VMM pushes for each VP;
 - XSETBV, CR accesses, and policy-bound MSRs;
-- external interrupts, the preemption timer, and interrupt and NMI windows;
+- external interrupts, the VMX preemption timer where the CPU offers it, and interrupt and NMI windows;
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
 ([world switch](partitions-and-world-switch.md#state-switch-obligations)).
 
-**Forwarded to the VMM**, as an exit message in the run page:
+**Forwarded to the VMM**, as an exit message in the run page. Exit messages use the TLFS layout, Hyper-V's
+intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI draft](../abi.md#exit-messages)):
 - port I/O;
-- MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot;
-- unknown MSRs, including the Hyper-V synthetic MSRs;
+- MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
+  unmapped, so APIC accesses arrive this way;
+- unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
-- HLT.
+- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event.
 
 ## The MMIO emulation path
 
@@ -57,17 +59,18 @@ sequenceDiagram
     H->>W: fetch the instruction at RIP
     Note over W: walk the child's page tables in its current mode,<br/>each access through the child's EPT
     W-->>H: up to 15 instruction bytes
-    H-->>V: exit message: GPA, instruction bytes, register snapshot
+    H-->>V: exit message: GPA and GVA, instruction bytes, register snapshot
     Note over V: x86emu decodes and emulates the instruction,<br/>a device model performs the access
     opt the instruction has another memory operand
-        V->>H: TranslateGva
-        Note over V: access guest memory through the pinned mappings
+        Note over V: walk the child's page tables in user mode,<br/>through the pinned mappings
     end
     V->>H: DispatchVp, with the instruction's register updates
     H->>C: VM entry after the instruction
 ```
 
-The same walker serves the `TranslateGva` hypercall.
+The same walker serves the `TranslateGva` hypercall. The VMM doesn't need that call to emulate: like OpenVMM's KVM
+and MSHV backends, it walks the child's page tables itself, starting from the GVA and GPA in the exit message. So
+`TranslateGva` serves the debugger, and differential tests of hv's walker against the VMM's.
 
 ## Child interrupts, stage A
 
@@ -75,9 +78,10 @@ At first, child interrupts are emulated by the VMM: OpenVMM's user-mode LAPIC, p
 hv injects events at dispatch time and handles interrupt windows.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.
 - HLT exits go to the VMM, which waits on its APIC timers and events.
-- Guest memory is accessed through OpenVMM's guest-memory layer over the pinned mappings, and GVAs are translated
-  with `TranslateGva`.
-- `openvmm-backend-spike` pins these contracts down before ABI v0 is frozen.
+- The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides that feature in the child's CPUID.
+- Guest memory is accessed through OpenVMM's guest-memory layer over the pinned mappings, and GVAs are translated in
+  user mode, by a walk of the child's page tables.
+- [docs/openvmm-integration.md](../openvmm-integration.md) pins these contracts down for ABI v0.
 
 ```mermaid
 sequenceDiagram
@@ -103,7 +107,7 @@ sequenceDiagram
 
 A VMM thread stops a VP's run call with the `immediate_exit` flag in the run page plus a signal (and so an IPI) to
 the VP thread. If the child is running, the IPI's physical interrupt forces it to exit, and the run call returns
-`EINTR`.
+`EINTR`. Only `hvdrv` reads the flag, so hv needs no kick hypercall.
 
 ```mermaid
 sequenceDiagram
@@ -151,6 +155,21 @@ flowchart LR
 devices (none until device assignment). In stage A, only the VMM driving a VP can have events injected into it;
 in stage B, the vLAPIC delivers IPIs only within a partition.
 
+## Under nested VMX
+
+Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features (`docs/nested-probe.md`). The exit
+design works without them:
+- **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
+  interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
+  needs it. Stage B's TSC-deadline timers need another path there.
+- **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT goes to its VMM, as everywhere else. hv leaves
+  MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them anyway, as
+  for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
+- **No APICv or posted interrupts,** so stage B relies on its verified fallback.
+- **INITs sent to a CPU that runs a partition are dropped.** Only the root's AP start is affected
+  ([boot](boot.md#ap-start-the-initsipi-state-machine)): a child's INIT and SIPI are APIC work, done by its VMM in
+  stage A and by hv's vLAPIC in stage B.
+
 ## Design rationale
 
 - **Devices stay in the VMM**, in the root's user space, so hv has no device emulation (PLAN.md §2.1).
@@ -161,8 +180,8 @@ in stage B, the vLAPIC delivers IPIs only within a partition.
 
 ## Open points
 
-- The exit-message layout, TLFS-style or native, which is still open with the owner, and how the VMM hands back
-  instruction completions (`openvmm-backend-spike`, `hv-abi-v0`).
+- Which TLFS message types hv produces and which of their fields it fills, and how the VMM hands back instruction
+  completions (`hv-abi-v0`, from `docs/openvmm-integration.md`).
 - Whether the VMM ever sees interrupt-window or NMI-window exits (`openvmm-backend-spike`).
 - What hv reports when the instruction fetch itself faults (`guest-pt-walker`, `hv-abi-v0`).
 - Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
