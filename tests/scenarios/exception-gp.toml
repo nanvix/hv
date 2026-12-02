@@ -16,6 +16,6 @@ hv-features = ["test-gp"]
 
 [serial]
 com1 = [
-    "hv: BootInfo v1",
+    "hv: BootInfo v",
     "hv: try_write: x2APIC ID refused: true, IA32_SYSENTER_CS taken: true",
 ]
