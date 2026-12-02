@@ -23,5 +23,6 @@ pub mod filter;
 mod fixtures;
 pub mod offer;
 pub mod run;
+pub mod view;
 pub mod vmcs;
 pub mod vmxon;
