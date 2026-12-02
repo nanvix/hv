@@ -106,6 +106,28 @@ impl FrameTable {
             frame < self.limit && code == RESERVED
         }
     }
+
+    /// Gives `frame` the owner `owner`: a change at run time among the root's, shared, and pool
+    /// frames. hv's frames and reserved frames never change once hv has booted.
+    pub(crate) fn set(&mut self, frame: u64, owner: Owner)
+        requires
+            old(self).wf(),
+            old(self)@.contains_key(frame as nat),
+            spec::dynamic(old(self)@[frame as nat]),
+            owner.wf(),
+            spec::dynamic(owner@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            final(self)@ == old(self)@.insert(frame as nat, owner@),
+    {
+        let ghost before = *self;
+        let code = encode(owner);
+        self.codes[frame as usize] = code;
+        proof {
+            proofs::lemma_set(before, *self, frame as int, code);
+        }
+    }
 }
 
 fn decode(code: u16) -> (owner: Owner)
