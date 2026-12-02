@@ -11,6 +11,7 @@
 //! the processor holds, and the next entry checks it again. The shadow's controls stay the
 //! caller's: they say how the next entry goes (`run`).
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Gprs, VmFail};
 use vstd::prelude::*;
@@ -23,7 +24,8 @@ verus! {
 /// Why `run` didn't run the guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotRun {
-    /// The shadow fails the VM-entry checks (T8).
+    /// The shadow fails the VM-entry checks (T8), or its controls use a VMCS field that `run`
+    /// doesn't write (`fields_written`).
     Invalid,
     /// A VMX instruction failed.
     Failed(VmFail),
@@ -107,6 +109,13 @@ unsafe fn write_segment(index: u32, s: &Segment) -> Result<(), VmFail>
             ],
         )
     }
+}
+
+/// Whether controls `c` use only VMCS fields that `write_fields` writes. It doesn't write the
+/// VMX-preemption timer value (pin-based bit 6), the CR3-target values, or the PAUSE-loop exiting
+/// gap and window (secondary bit 10), which no VMCS of hv's uses.
+fn fields_written(c: &VmcsControls) -> bool {
+    c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
 /// Writes every field of `v` to the current VMCS.
@@ -314,9 +323,9 @@ fn read_exit() -> Result<Exit, VmFail> {
 }
 
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
-/// VMRESUME while it's launched, if it passes the VM-entry checks; then returns the guest's next
-/// exit, with the guest's state read back into `vmcs`. A VM entry that fails after the checks
-/// leaves the launch state as it was (§29.8).
+/// VMRESUME while it's launched, if it passes the VM-entry checks and its controls use only the
+/// fields that `run` writes; then returns the guest's next exit, with the guest's state read back
+/// into `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
 ///
 /// The shadow's controls stay as the caller set them, since `run` writes them all again before
 /// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
@@ -340,7 +349,7 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
             old(vmcs).launched,
         ),
 {
-    if !vmcs.check(caps) {
+    if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }
     let launched = vmcs.launched;
