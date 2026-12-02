@@ -33,7 +33,14 @@ SECTIONS
 
     /* Each permission starts on a new page, through alignments of their own, as in hv's layout. */
     . = ALIGN(4K);
-    .rodata : { *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*) } :rodata
+    .rodata : {
+        *(.rodata .rodata.*) *(.data.rel.ro .data.rel.ro.*)
+        /* The guarded instructions, for the exception handler (catch.rs). */
+        . = ALIGN(8);
+        __extable_start = .;
+        KEEP(*(.extable))
+        __extable_end = .;
+    } :rodata
     .got : { *(.got .got.*) } :rodata
     .note.Xen : { KEEP(*(.note.Xen)) } :rodata :note
 

@@ -14,10 +14,12 @@
 
 mod boot;
 mod cases;
+mod catch;
 mod cmdline;
 mod console;
 mod exit;
 mod harness;
+mod idt;
 mod x86;
 
 use core::panic::PanicInfo;
@@ -28,6 +30,7 @@ use crate::console::println;
 /// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
 /// protocol and the address of its boot information.
 extern "C" fn start(protocol: u32, info: usize) -> ! {
+    idt::init();
     let setup = boot::Info::parse(protocol, info)
         .and_then(|boot| Ok((Options::parse(boot.cmdline)?, boot)));
     console::init(
