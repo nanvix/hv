@@ -178,6 +178,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-hwspec"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-smp"
 version = "0.1.0"
 dependencies = [
