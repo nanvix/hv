@@ -82,3 +82,5 @@ disk boots under OpenVMM. Convert the disk to raw or VHD1, and enable EMS/SAC on
 - Every todo adds or updates the tests and scenarios its change affects ("Done when" in PLAN.md §9.4).
 - Unit tests live in `foo/tests.rs`, integration and property tests in `<crate>/tests/`, scenarios in
   `tests/scenarios/`, payloads in `tests/payloads/`, and throwaway probes in `tests/probes/`.
+
+<!-- A throwaway change for a CI timing probe; this branch never merges. -->
