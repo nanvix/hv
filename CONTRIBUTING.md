@@ -58,7 +58,8 @@ non-trivial reasoning into lemmas, so that executable signatures stay readable.
 - `verusfmt --check` and Verus verification for every touched verified crate.
 - The tests you added or touched.
 
-Once xtask lands, `cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these.
+`cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these, and CI runs them on every pull request
+([docs/ci.md](docs/ci.md)).
 
 ## Never commit
 Secrets, disk images, ISOs, firmware, packages, archives, or build outputs.

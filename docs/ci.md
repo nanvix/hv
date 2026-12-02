@@ -1,0 +1,67 @@
+# CI
+
+hv's CI runs on GitHub-hosted Ubuntu runners (`ubuntu-26.04`). There's no self-hosted runner, so the QEMU scenarios
+that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every job runs one `cargo xtask` command, so the same
+checks run on a development machine.
+
+## What runs when
+
+| Workflow | Runs on | Jobs |
+|---|---|---|
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main` | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+
+The jobs of `ci.yml`:
+
+| Job | Command | Passes when |
+|---|---|---|
+| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`, every trusted item has a `docs/TRUSTED.md` entry, and no entry is stale |
+| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean |
+| `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
+| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
+| `test` | `cargo xtask test` | The host tests pass |
+| `verify` | `cargo xtask verify` | Verus verifies every verified crate |
+
+A new push to a pull request cancels the run that it supersedes; runs on `main` always complete.
+
+`linux-artifacts.yml` frees disk space on the runner, builds the build image from `docker/` (see
+[docker/README.md](../docker/README.md)), and uploads `target/images/` as the `linux-artifacts` artifact, kept for 7
+days. For now that's the image's package and toolchain list; the `kernel-hv` RPMs and the images join it as
+`azurelinux-images` lands them.
+
+## Tools and caches
+- The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
+  `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
+  `boot-smoke` job prints their versions.
+- Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
+  by digest. Pull requests start from `main`'s caches.
+- The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
+
+## Reproducing CI locally
+On the Windows development machine, with the tools installed under `%LOCALAPPDATA%\hv\tools`
+([docs/dev-setup.md](dev-setup.md)):
+
+```powershell
+cargo xtask trust-report
+cargo xtask lint
+cargo xtask build
+cargo xtask test
+cargo xtask verify
+cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+```
+
+CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, and `HV_QEMU_DIR`; set them to use other
+installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that `tools/versions.toml` pins.
+
+The Linux-artifact job builds the image with the `docker build` command in `docker/README.md`; the xtask Docker
+commands (`cargo xtask rpms` and `cargo xtask images`) will drive it.
+
+## QEMU on hosted runners
+CI runs QEMU under TCG, even though hosted runners have KVM. An evaluation on 2026-12-01 sampled 24 runners (22 on
+Azure and 2 on AWS; 18 AMD EPYC and 6 Intel Xeon):
+- `/dev/kvm` was present on all of them, with nested virtualization: SVM on the AMD runners, VMX on the Intel ones;
+- under KVM, OVMF hung early in 33 of 172 boots, with one or two CPUs, and with or without `intel-iommu`;
+- under TCG, all 52 boots passed, and they were as fast: about 1.4 s for `boot-smoke`'s payload.
+
+Scenarios that don't need VT-x therefore run in CI under TCG. Those that need it run locally: TCG can't emulate
+VT-x, most runners are AMD, and boots under KVM aren't reliable.
