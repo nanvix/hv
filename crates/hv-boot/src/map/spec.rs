@@ -109,4 +109,10 @@ pub open spec fn kind(memory_type: u32, attribute: u64) -> Kind {
     }
 }
 
+/// Memory of `kind` may become the root's RAM: it's RAM, or special-purpose memory, which Linux's
+/// drivers can add to its RAM.
+pub open spec fn may_be_ram(kind: Kind) -> bool {
+    kind == Kind::Ram || kind == Kind::Firmware(FirmwareKind::SoftReserved)
+}
+
 } // verus!

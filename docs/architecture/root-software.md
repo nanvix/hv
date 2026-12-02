@@ -38,7 +38,7 @@ flowchart TB
 | Component | Responsibility |
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay: Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine. It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
-| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created. It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
+| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
 | `libhv` | A safe Rust API over `/dev/hv`, for the tools and the VMM backend |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition, and systemd runs one supervised VMM service per partition |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends. The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
@@ -54,6 +54,51 @@ Three Rust toolchains are involved:
 The ABI crate is shared across all three, so it's kept compatible with all of them
 ([hypercall interface](hypercall-interface.md#the-abi-crate)). `libhv` is shared by the tools and `virt_hv`, so it
 builds with both of their toolchains.
+
+## The `/dev/hv` interface
+
+The owner decided its shape on 2026-12-02; `hvdrv`'s reference page, `docs/hvdrv.md`, specifies each operation.
+
+```mermaid
+flowchart LR
+    VMM["A VMM process<br/>and its threads"]
+    F["Its one open file on /dev/hv:<br/>its partitions, named by hv's IDs,<br/>their VPs and run pages,<br/>and the memory pinned for them"]
+    TY["Typed operations, for whatever owns<br/>kernel resources or root frames:<br/>hvdrv pins and maps memory,<br/>deposits, and runs VPs"]
+    PT["One pass-through, for value-only calls<br/>encoded with the ABI crate:<br/>hvdrv checks its allowlist,<br/>and that a child it names is the file's"]
+    HV["hv validates every value"]
+    VMM --> F
+    F --> TY --> HV
+    F --> PT --> HV
+```
+
+- **One file per VMM.** A VMM opens `/dev/hv` once, and its threads share the file. The file owns what the VMM
+  creates through it: its partitions, which it names by hv's partition identifiers, their VPs and run pages, and the
+  memory pinned for them. Another file's partitions don't exist for it. When the file closes, `hvdrv` tears its
+  partitions down ([teardown](hypercall-interface.md#tearing-down-a-child)), so a VMM that dies leaves no partition,
+  VP, or pinned memory behind. `hvctl` opens a file of its own to read hv's log and counters.
+- **Deposits are `hvdrv`'s, not a file's.** hv's pool serves every partition, and hv picks the frames that a
+  withdrawal returns, so `hvdrv` accounts for its deposits globally. A teardown withdraws as many pages as it
+  deposited for the partition while hv has free pool frames; what other partitions' metadata still holds, later
+  teardowns withdraw, and `hvdrv` withdraws everything left when it unloads.
+- **Typed operations for what `hvdrv` owns.** Everything that owns kernel resources or root frames has its own
+  operation: a partition's lifecycle, mapping and unmapping guest memory, VPs with their run pages, a VP's state,
+  running a VP, and discovery. `hvdrv` makes the hypercalls for them: it pins the VMM's memory and batches the map
+  calls, deposits pool pages when hv runs short, and runs the VP run loop.
+- **One pass-through for values.** The calls whose inputs hold only values share one operation: properties,
+  registers, the CPUID and MSR policy, interrupt assertion, the log, and the counters, for example. The VMM encodes
+  the input with the ABI crate. `hvdrv` checks that the call is on its allowlist and that a child that it names is
+  one of the file's; the log, and reads of the root's properties and counters, name none, which is how `hvctl`
+  reads them. hv validates every value. So a value-only call that a later ABI version adds needs an allowlist
+  entry, not a new operation.
+- **No root frame comes from user space.** Only `hvdrv` names root frames: those of memory that it pinned for the
+  caller's own range, or of its own deposit allocator. The allowlist holds no call whose input names one. hv checks
+  that a frame is root RAM, but it can't tell one root process's memory from another's, or from memory that the root
+  kernel still uses; a VMM that could name frames could map them into its child or deposit them into hv's pool.
+- **Results.** An operation that makes hypercalls reports the exact status of the one that failed, besides its
+  error number. Deleting a partition is the exception: its teardown can finish after the operation returns, so
+  `hvdrv` logs a failure there instead, and keeps whatever hv might still use. Running a VP returns to the VMM at an
+  exit for it, and stops early, as an interrupted system call, on a signal or `immediate_exit`. hv's `interrupted`
+  outcome, including its bounds, loops inside `hvdrv`.
 
 ## OpenVMM on hv
 
@@ -145,14 +190,21 @@ Upstreaming `virt_hv` will be decided later.
   or compatibility with the Microsoft Hypervisor's ABI: OpenVMM brings UEFI firmware, VMBus devices, and support
   for Windows' in-box drivers.
 - **One VMM process per child:** a VMM failure is contained in its process and affects only its child.
-- **A Rust-for-Linux module** keeps the kernel side in Rust and lets it share the ABI crate. If an out-of-tree Rust
-  module doesn't work, the fallbacks are an in-tree build inside `kernel-hv` or a thin C shim.
+- **An out-of-tree Rust-for-Linux module** (owner decision, 2026-12-02, after `r4l-module-spike`;
+  [Rust-for-Linux notes](../r4l-notes.md)) keeps the kernel side in Rust, shares the ABI crate, and builds against
+  `kernel-hv`'s development package without rebuilding the kernel. A small C file inside the module wraps the kernel
+  functions that are macros or inline in C, which the kernel's Rust doesn't wrap. An in-tree build inside
+  `kernel-hv` and an all-C driver were rejected. The module stays unsigned until it's signed together with
+  `kernel-hv`, before any boot with Secure Boot.
+- **One file per VMM, typed operations where `hvdrv` owns something, and one pass-through for values** (owner
+  decision, 2026-12-02), rather than a typed operation for every call, as KVM has, or a descriptor per partition or
+  VP. `hvdrv` implements only what needs the kernel, and a value-only call reaches hv without an `hvdrv` operation
+  of its own. Per-object descriptors would need anonymous inodes, which the kernel's Rust in 6.18 doesn't wrap.
 - **A stock Azure Linux root** with a configuration-only kernel delta, packaged as RPMs, can be serviced with
   standard tools.
 
 ## Open points
 
-- Out-of-tree module, in-tree build, or C shim (`r4l-module-spike`).
 - The manifest format (`libhv-hvctl`), and the SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
