@@ -141,4 +141,103 @@ pub proof fn lemma_fresh_cached_mapping(
     lemma_walk_through_cached(mem, caps, seen, gpa, levels, eptp, Perms::all(), c);
 }
 
+/// After INVEPT for `eptp`, a processor that runs with the same EPTRTA translates a
+/// guest-physical address only by walking memory, until it caches mappings again.
+pub proof fn lemma_invept_leaves_walks(
+    mem: PhysMem,
+    caps: EptCaps,
+    pre: TlbState,
+    post: TlbState,
+    kind: InveptType,
+    eptp: u64,
+    ctx: TlbContext,
+    gpa: GuestPhysAddr,
+    r: EptResult,
+)
+    requires
+        invept(pre, post, kind, eptp),
+        eptrta(ctx.eptp) == eptrta(eptp),
+        ept_may_translate(mem, caps, post.guest_phys, ctx.eptp, gpa, r),
+    ensures
+        r == ept_walk(mem, caps, ctx.eptp, gpa),
+{
+    if r != ept_walk(mem, caps, ctx.eptp, gpa) {
+        let c = choose|c: GuestPhysCached| #[trigger]
+            post.guest_phys.contains(c) && usable_for(c, ctx.eptp, gpa) && r == resume_from(
+                mem,
+                caps,
+                c,
+                gpa,
+            );
+        assert(post.guest_phys.contains(c));
+    }
+}
+
+/// Whether walking memory translates `gpa` to the frame that contains `pa`, with permissions that
+/// allow `access`.
+pub open spec fn walk_reaches_frame(
+    mem: PhysMem,
+    caps: EptCaps,
+    eptp: u64,
+    gpa: GuestPhysAddr,
+    pa: PhysAddr,
+    access: AccessKind,
+) -> bool {
+    match ept_walk(mem, caps, eptp, gpa) {
+        EptResult::Translated(t) => t.perms.allows(access) && frame_number(ept_phys_addr(t, gpa))
+            == frame_number(pa),
+        _ => false,
+    }
+}
+
+/// After INVEPT for `eptp`, an access by a processor that runs with the same EPTRTA reaches only
+/// frames that a walk of memory translates to, with the walk's permissions: no stale mapping is
+/// usable, however many stay cached under other tags.
+pub proof fn lemma_invept_access_is_fresh(
+    mem: PhysMem,
+    caps: EptCaps,
+    pre: TlbState,
+    post: TlbState,
+    kind: InveptType,
+    eptp: u64,
+    ctx: TlbContext,
+    pa: PhysAddr,
+    access: AccessKind,
+)
+    requires
+        invept(pre, post, kind, eptp),
+        eptrta(ctx.eptp) == eptrta(eptp),
+        may_access(mem, caps, post, ctx, pa, access),
+    ensures
+        exists|gpa: GuestPhysAddr| #[trigger]
+            walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access),
+{
+    if exists|c: CombinedCached| #[trigger]
+        post.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(access)
+            && frame_number(c.frame) == frame_number(pa) {
+        let c = choose|c: CombinedCached| #[trigger]
+            post.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(access)
+                && frame_number(c.frame) == frame_number(pa);
+        assert(post.combined.contains(c));
+    } else {
+        let (gpa, t) = choose|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+            ept_may_translate(mem, caps, post.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+                && t.perms.allows(access) && frame_number(ept_phys_addr(t, gpa)) == frame_number(
+                pa,
+            );
+        lemma_invept_leaves_walks(
+            mem,
+            caps,
+            pre,
+            post,
+            kind,
+            eptp,
+            ctx,
+            gpa,
+            EptResult::Translated(t),
+        );
+        assert(walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access));
+    }
+}
+
 } // verus!
