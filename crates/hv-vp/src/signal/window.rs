@@ -17,9 +17,9 @@
 //! `proofs` shows that a CPU never runs its vCPU while it holds a request whose kick it acked:
 //! such a request keeps the CPU from the window until the run loop takes it. The sender of any
 //! other request that the CPU holds kicks it again, and a kick that finds the vCPU running causes
-//! an NMI exit: root vCPUs run with NMI exiting, and with physical NMIs unblocked. Without the
-//! rewind, an ack inside the window would let the CPU enter its vCPU with the request untaken, and
-//! no kick would follow to bring it back.
+//! an NMI exit: root vCPUs run with NMI exiting and virtual NMIs, so NMIs aren't blocked in them
+//! (SDM Vol. 3C §29.7.1). Without the rewind, an ack inside the window would let the CPU enter its
+//! vCPU with the request untaken, and no kick would follow to bring it back.
 //!
 //! Each step is atomic, and the steps are sequentially consistent, which hv's x86 code provides
 //! (SDM Vol. 3A §11.2.2). The latch is locked, and the run loop clears the gate with an xchg, which
