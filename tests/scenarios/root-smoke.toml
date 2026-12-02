@@ -32,4 +32,5 @@ com1 = [
     "hv: starting the root",
     "hv: root vCPU 1: SIPI to ",
     "hv: root vCPU 1: INIT",
+    "hv: root vCPU 1: SIPI to ",
 ]
