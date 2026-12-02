@@ -178,6 +178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
@@ -191,6 +199,9 @@ version = "0.1.0"
 [[package]]
 name = "hvloader-core"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "indexmap"
@@ -231,6 +242,10 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "payloads"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
@@ -492,6 +507,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "proc-macro2",
  "serde",
  "serde_json",
  "toml",

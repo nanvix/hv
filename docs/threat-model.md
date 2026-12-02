@@ -113,8 +113,8 @@ flowchart LR
 ## Residual risks and known limitations
 
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
-  CPU. hv treats an NMI that no mailbox explains as the root's, and an INIT reaches the INIT/SIPI state machine, so
-  this threatens the root's availability, not hv's memory.
+  CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
+  and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
