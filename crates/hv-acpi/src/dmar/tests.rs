@@ -58,13 +58,46 @@ fn drhd_lists_its_device_scopes() {
 }
 
 #[test]
+fn rmrr_reports_its_region() {
+    let base = 0x7d00_0000u64.to_le_bytes();
+    let fields = [&[0, 0, 2, 0][..], &base, &0x7d7f_ffffu64.to_le_bytes()].concat();
+    let usb = [SCOPE_PCI_ENDPOINT, 8, 0, 0, 0, 0, 0x14, 0];
+    let bytes = dmar(&structure(RMRR, &fields, &usb));
+    let d = Dmar::parse(&bytes).unwrap();
+    let Some(RemappingStructure::Rmrr(rmrr)) = d.structures().next() else {
+        panic!("expected an RMRR");
+    };
+    assert_eq!(
+        (rmrr.segment, rmrr.base, rmrr.limit),
+        (2, 0x7d00_0000, 0x7d7f_ffff)
+    );
+    assert_eq!(rmrr.scopes.map(path).collect::<Vec<_>>(), [vec![(0x14, 0)]]);
+}
+
+#[test]
+fn atsr_and_other_structures() {
+    let atsr = structure(ATSR, &[ALL_PORTS, 0, 0, 0], &[]);
+    let rhsa = structure(3, &[0; 16], &[]);
+    let bytes = dmar(&[atsr, rhsa].concat());
+    let structures: Vec<_> = Dmar::parse(&bytes).unwrap().structures().collect();
+    let [
+        RemappingStructure::Atsr(atsr),
+        RemappingStructure::Other { kind: 3 },
+    ] = &structures[..]
+    else {
+        panic!("expected an ATSR and an RHSA");
+    };
+    assert_eq!((atsr.flags, atsr.segment), (ALL_PORTS, 0));
+}
+
+#[test]
 fn rejects_malformed_structures() {
     let mut past_end = structure(DRHD, &[0; 12], &[]);
     past_end[2] += 1;
     let mut zero_length = structure(5, &[], &[]);
     zero_length[2] = 0;
     let short_drhd = structure(DRHD, &[0; 8], &[]);
-    let short_scope = structure(DRHD, &[0; 12], &[SCOPE_PCI_ENDPOINT, 4, 0, 0]);
+    let short_scope = structure(ATSR, &[0; 4], &[SCOPE_PCI_ENDPOINT, 4, 0, 0]);
     for structures in [past_end, zero_length, short_drhd, short_scope, vec![0, 0]] {
         assert_eq!(Dmar::parse(&dmar(&structures)).err(), Some(Error::Entry));
     }
