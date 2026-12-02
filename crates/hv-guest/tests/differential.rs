@@ -9,22 +9,10 @@ use std::collections::BTreeMap;
 
 use hv_guest::fetch::{MAX_INSTRUCTION_LEN, fetch};
 use hv_guest::translate::translate;
-use hv_guest::translation::Fault;
 use reference::scenario::{SplitMix, scenario};
-use reference::{Guest, Outcome};
+use reference::{Guest, Outcome, outcome};
 
 const CASES: u64 = 500_000;
-
-fn outcome(r: Result<u64, Fault>) -> Outcome {
-    match r {
-        Ok(gpa) => Outcome::Gpa(gpa),
-        Err(Fault::NotPresent) => Outcome::NotPresent,
-        Err(Fault::ReservedBit) => Outcome::Reserved,
-        Err(Fault::NonCanonical) => Outcome::NonCanonical,
-        Err(Fault::Denied) => Outcome::Denied,
-        Err(Fault::Unreadable(gpa)) => Outcome::Unreadable(gpa),
-    }
-}
 
 /// The name of an outcome's kind, to check that the random guests reach each kind.
 fn kind(o: Outcome) -> &'static str {

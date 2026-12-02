@@ -9,6 +9,7 @@
 use hv_guest::access::{Access, AccessKind};
 use hv_guest::fetch::CodeSegment;
 use hv_guest::regs::{Features, Regs};
+use hv_guest::translation::Fault;
 
 pub mod scenario;
 
@@ -36,6 +37,18 @@ pub enum Outcome {
     Denied,
     /// The 8-byte word at this address, which holds an entry, can't be read.
     Unreadable(u64),
+}
+
+/// hv-guest's result for a translation, as an outcome.
+pub fn outcome(r: Result<u64, Fault>) -> Outcome {
+    match r {
+        Ok(gpa) => Outcome::Gpa(gpa),
+        Err(Fault::NotPresent) => Outcome::NotPresent,
+        Err(Fault::ReservedBit) => Outcome::Reserved,
+        Err(Fault::NonCanonical) => Outcome::NonCanonical,
+        Err(Fault::Denied) => Outcome::Denied,
+        Err(Fault::Unreadable(gpa)) => Outcome::Unreadable(gpa),
+    }
 }
 
 /// The page that a walk reaches, with the rights of the entries it used.
