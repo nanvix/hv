@@ -242,6 +242,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-console"
+version = "0.1.0"
+dependencies = [
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
