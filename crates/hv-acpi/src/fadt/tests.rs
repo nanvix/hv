@@ -1,13 +1,17 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use super::*;
 use crate::gas::SYSTEM_IO;
+use crate::sdt::HEADER_LEN;
 use crate::testing::table;
 
 fn put(body: &mut [u8], off: usize, value: &[u8]) {
-    body[off - 36..off - 36 + value.len()].copy_from_slice(value);
+    body[off - HEADER_LEN..off - HEADER_LEN + value.len()].copy_from_slice(value);
 }
 
 fn fadt(len: usize) -> Vec<u8> {
-    let mut body = vec![0; len - 36];
+    let mut body = vec![0; len - HEADER_LEN];
     put(&mut body, 40, &0x7fb7_8000u32.to_le_bytes());
     put(&mut body, 64, &0x604u32.to_le_bytes());
     put(&mut body, 76, &0x608u32.to_le_bytes());
@@ -48,6 +52,24 @@ fn reads_the_acpi_2_fields() {
 fn an_acpi_1_fadt_has_no_extended_fields() {
     let f = Fadt::parse(&fadt(MIN_LEN)).unwrap();
     assert_eq!((f.reset_reg, f.reset_value, f.x_dsdt), (None, None, None));
+}
+
+#[test]
+fn reads_the_reset_register_only_with_its_value() {
+    for len in [128, 129] {
+        let mut body = vec![0; len - HEADER_LEN];
+        put(&mut body, 116, &[SYSTEM_IO, 8, 0, 1]);
+        put(&mut body, 120, &0xcf9u64.to_le_bytes());
+        if len > 128 {
+            put(&mut body, 128, &[6]);
+        }
+        let f = Fadt::parse(&table(b"FACP", 3, &body)).unwrap();
+        let present = len > 128;
+        assert_eq!(
+            (f.reset_reg.is_some(), f.reset_value.is_some()),
+            (present, present)
+        );
+    }
 }
 
 #[test]

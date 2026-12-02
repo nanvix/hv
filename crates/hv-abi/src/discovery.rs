@@ -18,8 +18,9 @@ pub const LEAF_VERSION: u32 = 0x4000_0001;
 pub const LEAF_FEATURES: u32 = 0x4000_0002;
 /// EAX: the partition's [`Privileges`].
 pub const LEAF_PRIVILEGES: u32 = 0x4000_0003;
-/// EAX: the most VPs that a partition can have, above every VP index. EBX: the width of a child's
-/// guest-physical addresses, in bits, which bounds the guest pages that `MAP_GPA_PAGES` maps.
+/// EAX: the most VPs that a partition can have, above every VP index ([`MAX_VPS`]). EBX: the
+/// width of a child's guest-physical addresses, in bits ([`GUEST_WIDTH`]), which bounds the guest
+/// pages that `MAP_GPA_PAGES` maps.
 pub const LEAF_LIMITS: u32 = 0x4000_0004;
 /// EAX and EBX: the low and high halves of the TSC's frequency, in Hz, at which a child's TSC
 /// counts too (its `TSC_OFFSET` only shifts it).
@@ -36,6 +37,15 @@ pub const SIGNATURE: [u32; 3] = [
 
 /// The ABI version: 0 for v0. Later versions announce what they add with [`Features`].
 pub const VERSION: u32 = 0;
+
+/// The most VPs that a partition can have in v0, as [`LEAF_LIMITS`] reports it: VP indices are
+/// below it. It's above every root VP index too, since the root's VPs are its CPUs, and hv runs
+/// on CPUs whose x2APIC IDs are below 255. A VMM reads the leaf rather than assume this value.
+pub const MAX_VPS: u32 = 256;
+
+/// The width, in bits, of a child's guest-physical addresses in v0, as [`LEAF_LIMITS`] reports
+/// it: 48, since hv maps a child's memory with 4-level EPT.
+pub const GUEST_WIDTH: u32 = 48;
 
 /// What this hv offers beyond v0's calls.
 #[repr(transparent)]

@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! The FADT layout (ACPI 6.5 Table 5.9).
 use super::Fadt;
 use crate::bytes::spec::*;
@@ -38,7 +41,11 @@ pub open spec fn spec_fadt(t: Seq<u8>) -> Fadt {
         pm1_cnt_len: t[89],
         pm_tmr_len: t[91],
         flags: spec_u32(t, 112),
-        reset_reg: gas_at(t, 116),
+        reset_reg: if t.len() > 128 {
+            Some(spec_gas(t, 116))
+        } else {
+            None
+        },
         reset_value: if t.len() > 128 {
             Some(t[128])
         } else {
