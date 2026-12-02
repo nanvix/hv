@@ -22,7 +22,8 @@ place in the root.
 
 `cargo xtask rpms` builds the `hvdrv-kmod` package after `kernel-hv`, in the build container (`docker/README.md`).
 The build fails on a formatting difference, on any compiler warning or lint of the kernel's clippy configuration,
-and on a failed host test. CI's Linux-artifact job runs it whenever `root/hvdrv` or `crates/hv-abi` changes.
+and on a failed host test. CI's Linux-artifact job runs it when `root/hvdrv` or the packaging changes, and nightly,
+which also catches an `hv-abi` change that breaks the in-kernel build.
 
 ## Packaging and loading
 
