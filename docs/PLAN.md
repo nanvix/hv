@@ -1766,9 +1766,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     (`spec-model`, `ept-manager`);
   - where the run page lives (`hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
-- **From the SMT and AP decisions:** how the root's MADT hides the threads that hv doesn't bring up
-  (`acpi-root-view`, `smp-bringup`), and whether bare metal keeps the wait-for-SIPI path, since nested VMX needs
-  parked APs anyway (`root-vmx`).
+- **From the SMT and AP decisions:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
+  `smp-bringup`), and whether bare metal keeps the wait-for-SIPI path, since nested VMX needs parked APs anyway
+  (`root-vmx`).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
