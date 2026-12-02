@@ -14,9 +14,10 @@ verus! {
 
 /// The exits that a processor with capabilities `c` forces on: external-interrupt exiting
 /// (pin-based bit 0), NMI exiting (pin-based bit 3), HLT, MWAIT, MONITOR, and PAUSE exiting
-/// (primary bits 7, 10, 29, and 30), RDPMC exiting (primary bit 11), and WBINVD exiting
-/// (secondary bit 6), which hv's VMCSs, with their secondary controls always on, can't turn off.
-/// No exception exits are forced.
+/// (primary bits 7, 10, 29, and 30), RDPMC exiting (primary bit 11), CR8 exits where it forces
+/// either CR8-load or CR8-store exiting on (primary bits 19 and 20), and WBINVD exiting (secondary
+/// bit 6), which hv's VMCSs, with their secondary controls always on, can't turn off. No
+/// exception exits are forced.
 pub open spec fn forced(c: VmxCaps) -> Intercepts {
     Intercepts {
         external_interrupt: bit(c.pinbased, 0),
@@ -27,13 +28,15 @@ pub open spec fn forced(c: VmxCaps) -> Intercepts {
         pause: bit(c.procbased, 30),
         wbinvd: bit(c.procbased2, 6),
         rdpmc: bit(c.procbased, 11),
+        cr8: bit(c.procbased, 19) || bit(c.procbased, 20),
         exceptions: 0,
     }
 }
 
 /// The exits that a processor with capabilities `c` allows: the same controls' allowed
-/// 1-settings, WBINVD exiting only where the secondary controls can be activated (primary bit
-/// 31), and every exception, which the exception bitmap selects.
+/// 1-settings, CR8 exits only where both CR8 controls may be 1, WBINVD exiting only where the
+/// secondary controls can be activated (primary bit 31), and every exception, which the exception
+/// bitmap selects.
 pub open spec fn available(c: VmxCaps) -> Intercepts {
     Intercepts {
         external_interrupt: bit(c.pinbased, 32),
@@ -44,6 +47,7 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
         pause: bit(c.procbased, 62),
         wbinvd: bit(c.procbased, 63) && bit(c.procbased2, 38),
         rdpmc: bit(c.procbased, 43),
+        cr8: bit(c.procbased, 51) && bit(c.procbased, 52),
         exceptions: 0xffff_ffff,
     }
 }
@@ -86,6 +90,7 @@ pub open spec fn meet(a: Caps, b: Caps) -> Caps {
         pause: x.pause || y.pause,
         wbinvd: x.wbinvd || y.wbinvd,
         rdpmc: x.rdpmc || y.rdpmc,
+        cr8: x.cr8 || y.cr8,
         exceptions: x.exceptions | y.exceptions,
     };
     let (x, y) = (a.available, b.available);
@@ -98,6 +103,7 @@ pub open spec fn meet(a: Caps, b: Caps) -> Caps {
         pause: x.pause && y.pause,
         wbinvd: x.wbinvd && y.wbinvd,
         rdpmc: x.rdpmc && y.rdpmc,
+        cr8: x.cr8 && y.cr8,
         exceptions: x.exceptions & y.exceptions,
     };
     let (x, y) = (a.native, b.native);

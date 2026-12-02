@@ -203,6 +203,7 @@ fn plans_and_intercepts_set_their_controls() {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 1 << 14,
     };
     block.set_intercepts(x);
@@ -232,6 +233,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     let x = asked.for_child();
@@ -242,12 +244,10 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
 }
 
 #[test]
-fn a_child_exits_on_cr8_whatever_its_intercepts_and_on_rdpmc_with_them() {
+fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
     let (caps, mut child) = block_of(true);
-    let (_, root) = translated();
+    let (_, mut root) = translated();
     let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
-    assert_eq!(proc1(&child) & CHILD_EXITS, CHILD_EXITS);
-    assert_eq!(proc1(&root) & CHILD_EXITS, 0);
     // Both use TSC offsetting (bit 3), with no offset until one is set.
     assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
     assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
@@ -257,17 +257,22 @@ fn a_child_exits_on_cr8_whatever_its_intercepts_and_on_rdpmc_with_them() {
     // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
     let fewest = Intercepts {
         external_interrupt: false,
-        nmi: false,
+        nmi: true,
         hlt: true,
         mwait: true,
         monitor: true,
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
+    // A child's intercepts bring RDPMC exiting (bit 11) and CR8-load and CR8-store exiting (19,
+    // 20); the root's don't.
     child.set_intercepts(fewest.for_child());
-    // RDPMC exiting (bit 11) comes from hv-virt's child intercepts; CR8 exiting stays.
-    assert_eq!(proc1(&child) & (CHILD_EXITS | 0x800), CHILD_EXITS | 0x800);
+    assert_eq!(proc1(&child) & 0x18_0800, 0x18_0800);
     assert!(child.vmcs.check(&caps));
+    root.set_intercepts(fewest);
+    assert_eq!(proc1(&root) & 0x18_0800, 0);
+    assert!(root.vmcs.check(&caps));
 }

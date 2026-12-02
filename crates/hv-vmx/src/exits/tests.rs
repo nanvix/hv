@@ -174,6 +174,15 @@ fn cr_accesses_exit_where_hv_owns_bits() {
         op: CrOp::Write { gpr: 1 },
     };
     assert_eq!(decode(&mov, &block).exit, exit);
+    // MOV CR8, RCX exits only while both CR8 exits are on.
+    let mov_cr8 = raw(28, 0x108);
+    assert_eq!(decode(&mov_cr8, &block).exit, unsupported);
+    block.vmcs.checked.controls.proc1 |= 0x18_0000;
+    let exit = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Write { gpr: 1 },
+    };
+    assert_eq!(decode(&mov_cr8, &block).exit, exit);
 }
 
 #[test]
