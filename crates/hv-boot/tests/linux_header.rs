@@ -3,15 +3,15 @@
 
 //! The setup-header parser against the headers of real kernels (`fixtures/linux`).
 
-use hv_boot::linux::header::{self, Error, SetupHeader};
+use hv_boot::linux::header::{self, Error, SETUP_SECTS, SetupHeader};
 
-/// An image of `len` bytes with `header`, or as much of it as fits, at offset `0x1f1`: the parser
-/// reads nothing else.
+/// An image of `len` bytes with `header`, or as much of it as fits, at [`SETUP_SECTS`], where the
+/// setup header starts: the parser reads nothing else.
 fn image(header: &[u8], len: usize) -> Vec<u8> {
     let mut image = vec![0; len];
-    let fits = header.len().min(len.saturating_sub(0x1f1));
+    let fits = header.len().min(len.saturating_sub(SETUP_SECTS));
     if fits > 0 {
-        image[0x1f1..0x1f1 + fits].copy_from_slice(&header[..fits]);
+        image[SETUP_SECTS..SETUP_SECTS + fits].copy_from_slice(&header[..fits]);
     }
     image
 }
@@ -72,10 +72,11 @@ fn reads_real_kernels() {
 fn rejects_a_real_header_in_a_truncated_image() {
     // The Azure Linux 4 kernel's code: 0x5000 bytes of setup, then `syssize` paragraphs.
     let code_end = 0x5000 + 16_372_224;
-    assert!(header::parse(&image(AZL4, code_end)).is_ok());
+    let whole = image(AZL4, code_end);
+    assert!(header::parse(&whole).is_ok());
     for len in [code_end - 1, 0x5000, 0x4fff, 0x263, 0x100] {
         assert_eq!(
-            header::parse(&image(AZL4, len)),
+            header::parse(&whole[..len]),
             Err(Error::Truncated),
             "{len:#x}"
         );
