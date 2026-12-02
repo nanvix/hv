@@ -4,11 +4,11 @@
 //! VPs: their run pages, and dispatching them.
 
 use std::io;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 
-use hv_abi::hypercall::CallCode;
+use hv_abi::hypercall::{CallCode, Status};
 use hv_abi::partition::PartitionId;
 use hv_abi::register::{RegisterAssoc, RegisterName};
 use hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType, VpIndex, VpRegistersHeader};
@@ -198,13 +198,26 @@ impl Vp {
     }
 
     /// Copies the VP's `state`, such as its XSAVE state, into `buffer`, and returns its size. A
-    /// buffer that's too small fails with `INSUFFICIENT_BUFFER`.
+    /// buffer that's too small fails with `INSUFFICIENT_BUFFER`; [`Vp::state_size`] tells how large
+    /// it must be.
     pub fn get_state(&self, state: StateType, buffer: &mut [u8]) -> Result<usize> {
         let mut arg = self.state_arg(state, buffer.as_mut_ptr(), buffer.len());
         // SAFETY: hvdrv writes up to the buffer's size, and reading state changes none.
         let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
         Error::check("GET_VP_STATE", result, arg.status)?;
         Ok(arg.size as usize)
+    }
+
+    /// The size of the VP's `state`: the buffer that [`Vp::get_state`] needs for it.
+    pub fn state_size(&self, state: StateType) -> Result<usize> {
+        let mut arg = self.state_arg(state, ptr::null_mut(), 0);
+        // SAFETY: hvdrv writes nothing to an empty buffer.
+        let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
+        // hvdrv reports the state's size even when the buffer is too small for it.
+        match Error::check("GET_VP_STATE", result, arg.status) {
+            Err(error) if error.status() != Some(Status::INSUFFICIENT_BUFFER) => Err(error),
+            _ => Ok(arg.size as usize),
+        }
     }
 
     /// Sets the VP's `state` from `data`.
