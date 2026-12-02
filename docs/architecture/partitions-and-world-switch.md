@@ -149,21 +149,28 @@ On every world switch, hv saves the outgoing partition's state and loads the inc
 generated from the same CPUID/MSR allowlist that defines what a child may see:
 - general registers, FS and GS bases, `KERNEL_GS_BASE`, the syscall MSRs, PAT, `DEBUGCTL`, the debug registers,
   CR2, `TSC_AUX`, and `SPEC_CTRL`;
-- XSAVE and XSAVES state, including `IA32_XSS` and PKRU; XFD and `XFD_ERR`; PKRS;
-- CET: the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+- XSAVE and XSAVES state, including `IA32_XSS` and PKRU.
 
-A feature stays masked until every register, VMCS field, reset value, and migration rule for it is implemented and
-tested. PT, LBR, and the PMU stay hidden from children until then. XSAVE areas are sized for the maximum over all
-supported features, never from the size for the current XCR0, which changes at run time (and which QEMU 11.1 under
-WHPX misreports).
+**The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
+migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
+CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
+switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
+switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
+`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+
+XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
+changes at run time (and which QEMU 11.1 under WHPX misreports).
 
 ## Speculation mitigations
 
-Every partition change applies IBPB, VERW where needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the
-BHI mitigation. SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling
-after starting it once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit
-opt-in, and then isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the
-root's configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
+Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
+IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
+needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. SMT is off by default: partitions
+run on one hardware thread per core, and hv parks each sibling after starting it once ([boot](boot.md)), so no
+sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then isolation between siblings comes
+from Linux core scheduling of the VP threads, which is part of the root's configuration. These mitigations aren't
+covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
@@ -186,16 +193,21 @@ stateDiagram-v2
 - Launch state (VMLAUNCH versus VMRESUME) is tracked per VMCS. A VMCS may only be loaded on a new CPU after the
   old CPU acknowledges its VMCLEAR: the old CPU parks the VP, making it idle again, only after its VMCLEAR, and the
   next owner takes it from there.
-- All children's VPs share one VPID, apart from the root's. It never passes to another owner, so T4's rule for
-  reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the translations that
-  it cached itself, so hv keeps each CPU's translations under that VPID to one VP instead: a dispatch invalidates
-  the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and, since then, hasn't run
-  elsewhere nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for
-  example) without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate
-  either. So no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and
-  created again counts as a new one. The proofs keep, for each CPU, the VP that its translations under the
-  children's VPID belong to, and show that a dispatch to any other VP, or to one whose translations went stale,
-  invalidates them first.
+- All children's VPs share one VPID, apart from the root's (owner decision). It never passes to another owner, so
+  T4's rule for reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the
+  translations that it cached itself, so hv keeps each CPU's combined translations under that VPID to one VP: a
+  dispatch invalidates the VPID on its CPU (INVVPID, which drops combined translations and needn't touch
+  guest-physical ones) unless the VP was the last child to run on this CPU and, since then, hasn't run elsewhere
+  nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for example)
+  without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate either. So
+  no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and created again
+  counts as a new one. The proofs keep, for each CPU, the VP that its translations under the children's VPID
+  belong to, and show that a dispatch to any other VP, or to one whose translations went stale, invalidates them
+  first.
+- Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
+  EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
+  only after the retire protocol has invalidated it on every CPU (T4). So a bug in the VPID's flush rule could
+  only confuse one partition's VPs, never let one partition use another's translations.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
   the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
   reuse rule then covers.

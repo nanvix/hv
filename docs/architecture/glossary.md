@@ -11,6 +11,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back |
 | DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
+| EP4TA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
 | EPT generation | A partition's generation number, renewed when its mappings or rights are removed; each CPU compares it with the generation it last flushed, to flush lazily |
 | Exit message | What hv writes into the run page when an exit needs the VMM, in the TLFS intercept-message layout |
@@ -36,7 +37,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | VMM | The virtual machine monitor in the root: OpenVMM with the `virt_hv` backend, one process per child |
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |
 | VP | Virtual processor |
-| VPID | A tag that VMX attaches to a partition's linear translations |
+| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
 | VT-d | Intel's IOMMU (DMA remapping) |
 | World switch | Switching a CPU from one partition's context to another's |
 | xAPIC, x2APIC | LAPIC access modes: memory-mapped registers; MSRs |
