@@ -112,10 +112,10 @@ debug trap, is reflected, and hv re-enters the child at once.
 
 ## VP run ownership
 
-`DispatchVp` doesn't take the lock that serializes the partition and memory calls, which an unmap holds while it
-waits for other CPUs, so a verified, atomic state machine decides who owns a VP's state. Each VP has a word in a
-directory that hv allocates at boot and never frees, with an entry per partition identifier, and `DispatchVp` reads
-it without the lock:
+`DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
+which an unmap holds while it waits for other CPUs, so a verified, atomic state machine decides who owns a VP's
+state. Each VP has a word in a directory that hv allocates at boot and never frees, with an entry per partition
+identifier, and `DispatchVp` reads it without the lock:
 
 ```mermaid
 stateDiagram-v2

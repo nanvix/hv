@@ -21,4 +21,5 @@ pub mod memtype;
 pub mod paging;
 pub mod table;
 pub mod tlb;
+pub mod vmx;
 pub mod vtd;
