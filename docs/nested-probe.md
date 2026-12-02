@@ -15,8 +15,8 @@ fallback that the plan already sketches. The bare-metal Linux KVM runner of §7.
 Required fallbacks for nested (QEMU/WHPX) runs:
 
 1. **QEMU 11.2.** QEMU 11.1.0 can't boot OVMF while CPUID shows VMX (finding 1). `-cpu host,-vmx`
-   works around this but clears CPUID.1:ECX.VMX. Pin an 11.2 build before M2's VMX work. With
-   11.1.0, hv's VMX discovery would need a dev-only override that accepts a readable
+   works around this but clears CPUID.1:ECX.VMX. Use the 11.2 build that #138 pins for M2's VMX
+   work. With 11.1.0, hv's VMX discovery would need a dev-only override that accepts a readable
    IA32_VMX_BASIC when the CPUID bit is clear.
 2. **No VMX preemption timer.** Pin-based control bit 6 can't be set. Bound guest time with the
    LAPIC timer and external-interrupt exits. Stage-B vLAPIC timers (§4.6) need a path that doesn't
@@ -106,8 +106,9 @@ Results are the same on all four vCPUs and on both QEMU builds, unless the table
      shipped.
    - The firmware descriptors name `share\edk2-i386-vars.fd`, which is missing.
 
-   The probe ran this build with those four files copied from the 11.1.0 install. Pin a later
-   build once one is published.
+   The probe ran this build with those four files copied from the 11.1.0 install. dev-env-setup
+   pins it the same way, as version 11.1.90 under `%LOCALAPPDATA%\hv\tools\qemu\` (#138), and
+   the probe gives the same results there. Move to a complete installer once one is published.
 3. **Hyper-V supplies the VMX capabilities**, so they're identical on both QEMU builds.
    - Nesting needs QEMU's in-kernel APIC; QEMU's CPU model only controls the CPUID bit.
    - L1 also sees Hyper-V's enlightenment leaves ("Microsoft Hv", up to leaf 0x4000000A), including
