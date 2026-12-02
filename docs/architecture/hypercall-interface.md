@@ -210,7 +210,9 @@ codes, input and output layouts, status codes, the run-page layout with its exit
   it (T7).
 - Verified crates use it through `hv-abi-verus`, which gives Verus specifications of its types and verified copies of
   its constants, each checked against hv-abi's at compile time.
-- ABI v0 is tagged once it's frozen, and discovery reports the version.
+- ABI v0 is frozen and tagged `abi-v0`. Later changes only clarify its specification, or go into a later version,
+  which adds calls, fields, or message types without changing what v0's encodings mean, and which discovery reports
+  ([ABI](../abi.md#versioning)).
 
 ## Design rationale
 
