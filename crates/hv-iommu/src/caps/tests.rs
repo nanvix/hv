@@ -64,6 +64,11 @@ fn refuses_units_that_hv_cannot_use() {
             QEMU_ECAP,
             Unsupported::NoFourLevelTables,
         ),
+        (
+            QEMU_CAP & !(0x3f << 16) | 28 << 16,
+            QEMU_ECAP,
+            Unsupported::NarrowGuestAddresses,
+        ),
     ];
     for (cap, ecap, reason) in cases {
         let caps = Caps::new(QEMU_HAW_FIELD, QEMU_VER, cap, ecap);

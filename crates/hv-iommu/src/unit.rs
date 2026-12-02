@@ -75,6 +75,15 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         self.caps
     }
 
+    /// The unit has what hv requires.
+    pub proof fn lemma_supported(&self)
+        requires
+            self.wf(),
+        ensures
+            supported(self.spec_caps()),
+    {
+    }
+
     /// Takes over the unit whose registers `bus` reaches, on a platform whose DMAR reports
     /// `haw_field` (the host address width minus one), and makes it translate with the root table
     /// at `rta`. It masks the unit's fault events and drops the faults that it recorded, turns
