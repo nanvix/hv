@@ -22,8 +22,10 @@ use crate::madt::spec::{entry, min_len};
 use crate::madt::{FIXED_LEN, MadtKind, SIGNATURE};
 use crate::sdt;
 #[cfg(verus_only)]
+use crate::write::proofs::{lemma_append, lemma_finished};
+#[cfg(verus_only)]
 use crate::write::spec::same_outside;
-use crate::write::{copy, seal, write_u32};
+use crate::write::{copy, finish};
 use vstd::prelude::*;
 
 verus! {
@@ -76,7 +78,7 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
             t,
             apic_ids@,
             final(out)@.subrange(off as int, off + n),
-        ),
+        ) && spec::filtered(t, apic_ids@, final(out)@.subrange(off as int, off + n)),
         r matches Ok(n) ==> same_outside(old(out)@, final(out)@, off as int, off + n),
         r is Err ==> final(out)@ == old(out)@,
 {
@@ -111,15 +113,15 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
             let ghost before = out@;
             copy(out, end, &t[pos..pos + len]);
             proof {
-                proofs::lemma_copied(
+                lemma_append(
                     before,
                     out@,
-                    t@,
-                    apic_ids@,
                     off as int,
+                    off + FIXED_LEN,
                     end as int,
-                    pos as int,
-                    len as int,
+                    t@.subrange(pos as int, pos + len),
+                    spec::visible_bytes(t@, pos + len, t@.len() as int, apic_ids@),
+                    spec::visible_bytes(t@, FIXED_LEN as int, t@.len() as int, apic_ids@),
                 )
             }
             end += len;
@@ -127,12 +129,15 @@ pub fn copy_madt(bytes: &[u8], apic_ids: &[u32], out: &mut [u8], off: usize) -> 
         pos += len;
     }
     let ghost copied = out@;
-    let n = end - off;
-    write_u32(out, off + 4, n as u32);
-    let ghost written = out@;
-    seal(out, off, end, off + 9);
-    proof { proofs::lemma_header(copied, written, out@, t@, apic_ids@, off as int, end as int) }
-    Ok(n)
+    finish(out, off, end);
+    proof {
+        let structures = copied.subrange(off + FIXED_LEN, end as int);
+        assert(structures + spec::visible_bytes(t@, t@.len() as int, t@.len() as int, apic_ids@)
+            =~= structures);
+        lemma_finished(copied, out@, t@, off as int, end as int, FIXED_LEN as int);
+        proofs::lemma_filtered(t@, apic_ids@, out@.subrange(off as int, end as int));
+    }
+    Ok(end - off)
 }
 
 } // verus!
