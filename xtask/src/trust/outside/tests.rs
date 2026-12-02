@@ -165,10 +165,14 @@ const GLUED: Option<fn()> = { let f: Option<fn()>=Some(|| ()); f };
 const RANGE: fn() = (..|| ()).end;
 const LABELED: fn() = 'done: { break 'done || (); };
 const _: () = { #[cfg(test)] fn helper<T, U>() { let _ = || (); } };
+const SHIFTED: H = H { #[cfg(test)] t: 1 << 2, f: || () };
+pub const CALLBACKS: [fn(); 1] = [#[allow(unused)] || ()];
+struct S(#[cfg(test)] [u8; { fn helper() {} 0 }], u8);
 "#;
     // A test-only field exempts itself alone, but a test-only function's generics hold no field.
     // A `let`'s type ends at its `=` even after a `>`, glued to it or not. A closure can follow a
-    // range or a label.
+    // range, a label, or an attribute. A shift opens no generic arguments, and a test-only tuple
+    // field ends at its comma.
     // A literal that starts a statement is an operand, and a foreign declaration's const generic
     // braces aren't a body. An inline `const {}` ends at its braces. A foreign block's declarations aren't code, in a
     // block too, but their types are read. `stringify!`'s braces hold no arms, and an `if let`'s
@@ -177,6 +181,8 @@ const _: () = { #[cfg(test)] fn helper<T, U>() { let _ = || (); } };
         "hv_x::hidden",
         "hv_x::unchecked",
         "hv_x::receiver",
+        "hv_x::{closure}",
+        "hv_x::{closure}",
         "hv_x::{closure}",
         "hv_x::{closure}",
         "hv_x::{closure}",

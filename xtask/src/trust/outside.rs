@@ -372,6 +372,14 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
                     _ => scan_code(&inner, place, found, closures),
                 }
             }
+            // A test-only element of a list, such as a tuple field, up to its comma.
+            TokenTree::Punct(hash)
+                if hash.as_char() == '#'
+                    && matches!(tokens.get(j + 1), Some(TokenTree::Group(attribute)) if attribute.delimiter() == Delimiter::Bracket && cfg_test(attribute)) =>
+            {
+                j = outside_generics(tokens, j + 2, |c| is_punct(tokens, c, ','))
+                    .unwrap_or(tokens.len());
+            }
             // An item that a block's boundaries leave in a statement: a function with a body, an
             // impl, or a trait. A function without a body is a foreign block's declaration.
             TokenTree::Ident(ident)
@@ -508,8 +516,8 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
 /// arguments of a path, whose commas and `>`s belong to the path. They open with a `<` that
 /// follows an operator, a keyword, or nothing, as in `Result::<(), fn()>` and the qualified path
 /// `<Result<u8, u8>>::Ok`, and take any `<` and `>` until they close, apart from the `>` of a
-/// `->`. A comparison's `<` follows an operand, so it opens nothing; a shift's second `<` does,
-/// which only makes the caller scan more as code.
+/// `->`. A comparison's `<` follows an operand, so it opens nothing, and so does a shift's second
+/// `<`, joint with its first.
 fn outside_generics(
     tokens: &[TokenTree],
     start: usize,
@@ -519,6 +527,9 @@ fn outside_generics(
     for j in start..tokens.len() {
         let expression_start = j == 0
             || match &tokens[j - 1] {
+                TokenTree::Punct(shift) if shift.as_char() == '<' => {
+                    shift.spacing() == Spacing::Alone
+                }
                 TokenTree::Punct(_) => true,
                 TokenTree::Ident(ident) => KEYWORDS.contains(&ident.to_string().as_str()),
                 _ => false,
@@ -567,6 +578,10 @@ fn closure(tokens: &[TokenTree], bar: usize) -> bool {
         Some(TokenTree::Ident(ident)) => {
             KEYWORDS.contains(&ident.to_string().as_str())
                 || (bar >= 2 && is_punct(tokens, bar - 2, '\''))
+        }
+        // After an attribute, `#[...]`, which precedes an expression.
+        Some(TokenTree::Group(group)) => {
+            group.delimiter() == Delimiter::Bracket && bar >= 2 && is_punct(tokens, bar - 2, '#')
         }
         Some(_) => false,
     }
