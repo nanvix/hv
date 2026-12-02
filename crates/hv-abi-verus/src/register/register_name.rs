@@ -52,6 +52,8 @@ pub const RIP: RegisterName = RegisterName(0x0002_0010);
 
 pub const RFLAGS: RegisterName = RegisterName(0x0002_0011);
 
+pub const XMM0: RegisterName = RegisterName(0x0003_0000);
+
 pub const CR0: RegisterName = RegisterName(0x0004_0000);
 
 pub const CR2: RegisterName = RegisterName(0x0004_0001);
@@ -163,6 +165,7 @@ const _: () = {
     assert!(R15.0 == RegisterName::R15.0);
     assert!(RIP.0 == RegisterName::RIP.0);
     assert!(RFLAGS.0 == RegisterName::RFLAGS.0);
+    assert!(XMM0.0 == RegisterName::XMM0.0);
     assert!(CR0.0 == RegisterName::CR0.0);
     assert!(CR2.0 == RegisterName::CR2.0);
     assert!(CR3.0 == RegisterName::CR3.0);
