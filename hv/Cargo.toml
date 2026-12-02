@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+hv-abi = { path = "../crates/hv-abi" }
+hv-intrinsics = { path = "../crates/hv-intrinsics" }
+
 [[bin]]
 name = "hv"
 test = false

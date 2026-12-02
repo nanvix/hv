@@ -22,7 +22,8 @@ only inside this image, so every developer and CI job uses the same toolchains. 
 rustup's default toolchain is the kernel's (`system`, linked to `/usr`). Inside a tree with a
 `rust-toolchain.toml`, such as the repository at `/src`, rustup selects that file's toolchain, so
 `cargo build` there uses the hv toolchain while kernel builds elsewhere get the kernel's `rustc`.
-OpenVMM has no `rust-toolchain.toml`, so `openvmm.sh` names its toolchain (`cargo +<version>`).
+Kernel-side builds inside the repository tree (`hvdrv`) set `RUSTUP_TOOLCHAIN=system`. OpenVMM has
+no `rust-toolchain.toml`, so `openvmm.sh` names its toolchain (`cargo +<version>`).
 
 Every build argument is required and comes from `tools/versions.toml`:
 
@@ -39,7 +40,9 @@ Every build argument is required and comes from `tools/versions.toml`:
 
 The build context is `docker/` (the Dockerfile copies nothing). Tag the image
 `hv-build:<hash>`, where `<hash>` is derived from the Dockerfile and the build-argument values, so a
-pin change produces a new image:
+pin change produces a new image. `<hash>` is the first 12 hex digits of the SHA-256 of the Dockerfile
+followed by one `NAME=value` line per build argument, in the table's order. `cargo xtask build-image`
+builds the image when that tag is missing, and prints the tag:
 
 ```powershell
 docker build -t hv-build:<hash> `
@@ -59,22 +62,76 @@ A command runs as `bash /src/docker/scripts/<command>.sh [arguments]` in a throw
 | Mount | Contents |
 |---|---|
 | `/src` | The repository, read-only. Scripts read their pins from `/src/tools/versions.toml` |
-| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts |
+| `/cache` | A named Docker volume, `hv-cache-<checkout>`: one per checkout, never shared between concurrent builds, because the container is named after the checkout too and Docker refuses a second one with its name. It holds downloads, kernel and rpmbuild trees, and build directories, which stay off the slow NTFS bind mounts |
 | `/out` | `<repo>/target/images`. Scripts copy only finished artifacts here |
 
-`HV_JOBS` sets the build parallelism (default 8, because the build machine is shared). A command
-exits non-zero on failure.
+`HV_JOBS` sets the build parallelism, and xtask always passes it: the caller's `HV_JOBS`, or else every CPU in CI
+(where `CI` is set, as GitHub does) and 5 elsewhere, because the development host is shared. `<checkout>` is the
+checkout directory's name and 8 hex digits of its path's SHA-256. xtask also holds the checkout's
+`target/docker.lock` for the whole command, because `images` runs several containers in a row. A command exits
+non-zero on failure.
 
 ```powershell
-docker run --rm --name hv-build-<command> -e HV_JOBS=8 `
+docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
   -v <repo>:/src:ro -v hv-cache-<checkout>:/cache -v <repo>\target\images:/out `
   hv-build:<hash> bash /src/docker/scripts/<command>.sh
 ```
 
 ## Commands
 
-- `openvmm.sh` (`cargo xtask openvmm`) builds `openvmm` from the `third_party/openvmm` submodule
-  for `x86_64-unknown-linux-gnu`, in OpenVMM's release profile, with the `virt_hv` backend. It
-  copies the stripped binary to `/out/openvmm` and, as upstream's build does, its debug info to
-  `/out/openvmm.dbg`. Cargo's home and target directory live in `/cache/openvmm`. Until the pinned
-  `hv/main` commit has `virt_hv`, the script builds OpenVMM without it and says so.
+### `rpms`
+
+`rpms.sh` (`cargo xtask rpms`) builds each package in `packaging/rpm/` with its `build.sh`, then
+publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\images\rpms`). A
+package is rebuilt only when its directory, its pinned source, or any package installed in the
+image changes; delete `/cache/rpms/<package>` to force a rebuild. The rpmbuild trees stay in
+`/cache/rpmbuild`, including the debuginfo packages, which aren't published.
+
+| Package | Source | Outputs |
+|---|---|---|
+| `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |
+
+### `images`
+
+The Image Customizer needs a privileged container (it attaches loop devices), so it can't run
+inside the build container. `cargo xtask images` therefore runs three steps, after `rpms`:
+
+1. `images.sh stage` in the build container: checks that `rpms` has run, fetches the pinned
+   `minimal-os` base image from its registry into `/cache/images/base.vhdx`, checking every digest,
+   generates the images' SSH key pair once, and stages `images/azurelinux/` in
+   `/cache/images/config`.
+2. The Image Customizer (`azurelinux.image-customizer`, pinned by digest), once for every
+   `images/azurelinux/<name>.yaml`, into `/cache/images/<name>.raw`. It sees only the cache volume
+   and installs `kernel-hv` from `/cache/rpms` (it indexes that directory in place, so it must be
+   writable). Its container takes the build container's name, so no other build of the checkout
+   runs meanwhile, and its telemetry is off:
+
+   ```powershell
+   docker run --rm --privileged --name hv-build-<checkout> -v hv-cache-<checkout>:/cache `
+     <image-customizer>@<image-customizer-digest> --build-dir /build `
+     --image-file /cache/images/base.vhdx --config-file /cache/images/config/<name>.yaml `
+     --rpm-source /cache/rpms --output-image-format raw --output-image-file /cache/images/<name>.raw `
+     --disable-telemetry
+   ```
+
+3. `images.sh finish` in the build container: checks the images, builds the minimal child, and
+   publishes them to `/out`.
+
+| Output (`<repo>\target\images`) | Contents |
+|---|---|
+| `root.raw` | The root disk: GPT with an ESP (shim and GRUB) and an ext4 root with `kernel-hv` |
+| `root-boot\` | The root's `vmlinuz`, `initramfs.img`, and kernel `config` and `release`, plus `cmdline`: the disk's own command line, with `root=PARTUUID=…`. These go on the hv ESP |
+| `child.raw` | An Azure Linux 4 child's disk, with the stock kernel, booted through UEFI |
+| `minimal\` | The minimal direct-boot child's `vmlinuz` and `initramfs.img` (`images/minimal/`) |
+| `ssh\` | The SSH key pair that the images authorize for root |
+
+The root's serial console is COM2 (`ttyS1`, with root logged in automatically), because COM1
+belongs to hv. The children's console is their COM1.
+
+### `openvmm`
+
+`openvmm.sh` (`cargo xtask openvmm`) builds `openvmm` from the `third_party/openvmm` submodule
+for `x86_64-unknown-linux-gnu`, in OpenVMM's release profile, with the `virt_hv` backend. It
+copies the stripped binary to `/out/openvmm` and, as upstream's build does, its debug info to
+`/out/openvmm.dbg`. Cargo's home and target directory live in `/cache/openvmm`. Until the pinned
+`hv/main` commit has `virt_hv`, the script builds OpenVMM without it and says so.

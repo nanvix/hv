@@ -1,0 +1,1 @@
+A placeholder for the root initramfs in boot-smoke: hvloader loads it, and nothing reads it.
