@@ -9,9 +9,11 @@ use crate::state::*;
 
 verus! {
 
-/// The global invariant. Its first conjunct is the boot preconditions, which hv checks or
-/// establishes before it starts the root, and which no step changes. The invariant holds in
-/// every initial state, and every step preserves it (`system::proofs`).
+/// The global invariant. Its first conjunct is the boot preconditions that this state records:
+/// the lock bits and SMT, which hv checks or establishes before it starts the root, and which no
+/// step changes. hv's other boot checks, such as the IOMMUs' drain support and RWBF = 0, are
+/// about the hardware, so hv-hwspec's models state them. The invariant holds in every initial
+/// state, and every step preserves it (`system::proofs`).
 pub open spec fn inv(s: State) -> bool {
     &&& inv_platform(s)
     &&& inv_root(s)
@@ -62,7 +64,8 @@ pub open spec fn inv_frames(s: State) -> bool {
 }
 
 /// A child translates only to frames shared with it, with valid rights, and never two of its
-/// guest frames to the same host frame (§4.5).
+/// guest frames to the same host frame (§4.5). Each of its large pages maps a whole aligned
+/// 2 MiB range.
 pub open spec fn inv_children(s: State) -> bool {
     &&& forall|p: PartitionId, g: Gfn|
         #![trigger s.aspace(p)[g]]
@@ -79,6 +82,26 @@ pub open spec fn inv_children(s: State) -> bool {
             &&& s.aspace(p).contains_key(g2)
             &&& s.aspace(p)[g1].frame == s.aspace(p)[g2].frame
         } ==> g1 == g2
+    &&& forall|p: PartitionId, b: Gfn|
+        #![trigger s.partitions[p].large.contains(b)]
+        s.is_child(p) && s.partitions[p].large.contains(b) ==> large_mapped(s.aspace(p), b)
+}
+
+/// The aligned 2 MiB range from guest frame `b` is one large page in address space `a`: its
+/// guest frames all translate, with the same rights, to the contiguous frames from an aligned
+/// one. It's opaque, so that proofs about other parts of the state carry it over unexamined.
+#[verifier::opaque]
+pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
+    &&& b % LARGE_PAGE_FRAMES == 0
+    &&& a.contains_key(b)
+    &&& a[b].frame % LARGE_PAGE_FRAMES == 0
+    &&& forall|g: Gfn|
+        #![trigger a.contains_key(g)]
+        b <= g < b + LARGE_PAGE_FRAMES ==> {
+            &&& a.contains_key(g)
+            &&& a[g].frame == a[b].frame + (g - b)
+            &&& a[g].perms == a[b].perms
+        }
 }
 
 /// Device domains belong to live partitions and translate only what their owner's address
