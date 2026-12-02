@@ -427,17 +427,18 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   it re-enables interrupts. This matches KVM's semantics, and signals, IPIs, and rescheduling just work.
 - **Bounded time in hv** (owner, 2026-12-02): a dispatch also returns to the root after hv reflects an exception
   whose exit interrupted another event delivery (IDT-vectoring information valid), and after 64 consecutive exits
-  that hv handled itself. Returning to the root doesn't change the child's state, except that a reflected event
-  stays pending for its next entry, and the run loop below takes interrupts, signals, and rescheduling before it
-  dispatches again. So a child can never pin a physical CPU in hv, even in an exception-delivery loop
-  (CVE-2015-5307, CVE-2015-8104), and the normal path costs nothing.
+  that hv handled itself. `DispatchVp` reports both returns as `interrupted`, since they carry nothing for the VMM
+  (#555). Returning to the root doesn't change the child's state, except that a reflected event stays pending for
+  its next entry, and the run loop below takes interrupts, signals, and rescheduling before it dispatches again.
+  So a child can never pin a physical CPU in hv, even in an exception-delivery loop (CVE-2015-5307,
+  CVE-2015-8104), and the normal path costs nothing.
 - **Run-loop protocol in `hvdrv`:**
   1. Disable preemption, then interrupts.
   2. Check pending signals, `need_resched`, and the `immediate_exit` / kick flags.
   3. Mark the per-CPU state as "in child", while holding off CPU hotplug.
   4. Issue `DispatchVp`.
-  5. Clear the per-CPU state, re-enable interrupts (the pending physical interrupt is taken here), re-enable
-     preemption, and loop.
+  5. Clear the per-CPU state, re-enable interrupts (a physical interrupt that ended the run is taken here),
+     re-enable preemption, and loop.
 - **VP run-owner state machine** (verified, atomic): `Idle` → `Running(cpu)` → `Idle`, so a VP never runs on two
   CPUs at once.
 - **State switch obligations are generated from the CPUID/MSR allowlist:**
@@ -507,8 +508,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     (inject #UD);
   - #AC and #DB, which hv always intercepts for children, whatever the VMM configures, and reflects back: without
     the intercept, a guest can hang the CPU in an exception-delivery loop with no exit (CVE-2015-5307,
-    CVE-2015-8104). With it, every delivery exits to hv, and hv returns the CPU to the root after the reflection
-    (§4.4);
+    CVE-2015-8104). With it, every delivery exits to hv. When such an exit interrupted another event's delivery,
+    as it does in those loops, hv returns the CPU to the root after the reflection; an ordinary reflected #DB or
+    #AC re-enters the child, under the 64-exit bound (§4.4);
   - triple faults (reported to the VMM).
 - **Forwarded to the VMM in the per-VP run page:**
   - port I/O;
