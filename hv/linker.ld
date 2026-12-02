@@ -14,6 +14,7 @@ PHDRS
 SECTIONS
 {
     . = 0xffffffff80000000;
+    __hv_start = .;
 
     .text : { *(.text .text.*) } :text
 
@@ -26,6 +27,10 @@ SECTIONS
     . = ALIGN(4K);
     .data : { *(.data .data.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
+
+    /* The end of hv's image, on a page boundary: BootInfo must place at least this much. */
+    . = ALIGN(4K);
+    __hv_end = .;
 
     /DISCARD/ : { *(.eh_frame .eh_frame_hdr .note .note.*) }
 }
