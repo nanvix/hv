@@ -20,6 +20,10 @@ use crate::percpu::{self, PerCpu};
 pub mod kind {
     /// Nothing to do: the round trip itself is the point.
     pub const PING: u16 = 1 << 0;
+    /// The CPU's root vCPU has INIT or SIPI in its latch (`sipi::latch`). Serving it is only the
+    /// ack: the CPU applies the latch after the NMI exit that the kick causes, or in its parked
+    /// loop, which the kick finds spinning.
+    pub const ROOT_SIGNAL: u16 = 1 << 1;
 }
 
 /// The TSC ticks after which a sender kicks again: a few milliseconds at the TSC rates of current
@@ -50,7 +54,7 @@ pub fn serve() {
     let mailbox = &percpu::current().mailbox;
     while let Some(mut service) = mailbox.begin() {
         loop {
-            // PING, the only kind so far, needs nothing but the ack.
+            // PING and ROOT_SIGNAL need nothing but the ack.
             let (round, kinds) = service.take();
             service = round.ack();
             if kinds == 0 {

@@ -13,6 +13,7 @@ mod idt;
 mod log;
 mod nmi;
 mod percpu;
+mod sipi;
 mod smp;
 mod stop;
 mod trampoline;
@@ -35,7 +36,8 @@ const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log, logs a summary of the BootInfo, starts
-/// the other CPUs, checks that NMI kicks reach every CPU, and then stops.
+/// the other CPUs, checks that NMI kicks reach every CPU and that the root's INIT and SIPI start
+/// and restart the vCPUs of its APs, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { (boot_info as *const BootInfo).read() };
@@ -120,6 +122,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    sipi::smoke();
     stop::done()
 }
 

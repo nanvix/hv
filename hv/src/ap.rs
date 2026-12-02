@@ -17,9 +17,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
-use crate::percpu::{self, MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
 use crate::trampoline::Trampoline;
-use crate::{apic, idt, tsc};
+use crate::{apic, idt, sipi, tsc};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -82,7 +82,7 @@ fn settle(index: u32) -> bool {
 }
 
 /// An AP's entry from the trampoline: it claims its start, sets itself up, comes online, and
-/// parks.
+/// parks. A CPU that runs a root vCPU parks until the root starts the vCPU.
 extern "C" fn ap_main(cpu: &'static PerCpu) -> ! {
     if !settle(cpu.index) {
         // The bootstrap processor gave up on this AP, and its INIT is on the way.
@@ -95,6 +95,9 @@ extern "C" fn ap_main(cpu: &'static PerCpu) -> ! {
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
         cpu.online.store(true, Ordering::Release);
+        if cpu.role == Role::Root {
+            sipi::run_ap(cpu);
+        }
     }
     park()
 }

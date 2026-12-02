@@ -214,7 +214,10 @@ dependencies = [
  "hv-acpi",
  "hv-console",
  "hv-intrinsics",
+ "hv-partition",
  "hv-smp",
+ "hv-virt",
+ "hv-vp",
 ]
 
 [[package]]

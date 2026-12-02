@@ -13,7 +13,10 @@ hv-abi = { path = "../crates/hv-abi" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
+hv-partition = { path = "../crates/hv-partition" }
 hv-smp = { path = "../crates/hv-smp" }
+hv-virt = { path = "../crates/hv-virt" }
+hv-vp = { path = "../crates/hv-vp" }
 
 [[bin]]
 name = "hv"
