@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use fatfs::{Date, DateTime, FileSystem, FormatVolumeOptions, FsOptions, Time, TimeProvider};
 
 const MIB: usize = 1 << 20;
@@ -54,8 +54,15 @@ pub fn hv_files(images: &BTreeMap<String, PathBuf>, boot: &str) -> Result<Vec<(S
     ])
 }
 
-/// A FAT image that holds `files`, each a `/`-separated path and its contents.
+/// A FAT image that holds `files`, each a `/`-separated path and its contents. FAT names are
+/// case-insensitive, so no two paths may differ only in case.
 pub fn build(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut paths = BTreeMap::new();
+    for (path, _) in files {
+        if let Some(first) = paths.insert(path.to_uppercase(), path) {
+            bail!("{first} and {path} name the same file on the ESP");
+        }
+    }
     let content: usize = files.iter().map(|(_, data)| data.len()).sum();
     let size = (content + content / 4 + 16 * MIB).max(64 * MIB);
     let mut image = Cursor::new(vec![0; size.next_multiple_of(MIB)]);
