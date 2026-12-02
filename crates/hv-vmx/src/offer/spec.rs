@@ -14,8 +14,9 @@ verus! {
 
 /// The exits that a processor with capabilities `c` forces on: external-interrupt exiting
 /// (pin-based bit 0), NMI exiting (pin-based bit 3), HLT, MWAIT, MONITOR, and PAUSE exiting
-/// (primary bits 7, 10, 29, and 30), and WBINVD exiting (secondary bit 6), which hv's VMCSs, with
-/// their secondary controls always on, can't turn off. No exception exits are forced.
+/// (primary bits 7, 10, 29, and 30), RDPMC exiting (primary bit 11), and WBINVD exiting
+/// (secondary bit 6), which hv's VMCSs, with their secondary controls always on, can't turn off.
+/// No exception exits are forced.
 pub open spec fn forced(c: VmxCaps) -> Intercepts {
     Intercepts {
         external_interrupt: bit(c.pinbased, 0),
@@ -25,6 +26,7 @@ pub open spec fn forced(c: VmxCaps) -> Intercepts {
         monitor: bit(c.procbased, 29),
         pause: bit(c.procbased, 30),
         wbinvd: bit(c.procbased2, 6),
+        rdpmc: bit(c.procbased, 11),
         exceptions: 0,
     }
 }
@@ -41,6 +43,7 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
         monitor: bit(c.procbased, 61),
         pause: bit(c.procbased, 62),
         wbinvd: bit(c.procbased, 63) && bit(c.procbased2, 38),
+        rdpmc: bit(c.procbased, 43),
         exceptions: 0xffff_ffff,
     }
 }
@@ -82,6 +85,7 @@ pub open spec fn meet(a: Caps, b: Caps) -> Caps {
         monitor: x.monitor || y.monitor,
         pause: x.pause || y.pause,
         wbinvd: x.wbinvd || y.wbinvd,
+        rdpmc: x.rdpmc || y.rdpmc,
         exceptions: x.exceptions | y.exceptions,
     };
     let (x, y) = (a.available, b.available);
@@ -93,6 +97,7 @@ pub open spec fn meet(a: Caps, b: Caps) -> Caps {
         monitor: x.monitor && y.monitor,
         pause: x.pause && y.pause,
         wbinvd: x.wbinvd && y.wbinvd,
+        rdpmc: x.rdpmc && y.rdpmc,
         exceptions: x.exceptions & y.exceptions,
     };
     let (x, y) = (a.native, b.native);

@@ -92,10 +92,10 @@ pub const PIN_USED: u64 = 0x29;
 pub const PIN_FORCEABLE: u64 = 0x3f;
 
 /// The primary processor-based VM-execution controls that hv's VMCSs may set (Table 27-6):
-/// interrupt-window exiting (bit 2), HLT exiting (7), MWAIT exiting (10), NMI-window exiting
-/// (22), use I/O bitmaps (25), use MSR bitmaps (28), MONITOR exiting (29), and activate secondary
-/// controls (31).
-pub const PROC_USED: u64 = 0xb240_0484;
+/// interrupt-window exiting (bit 2), use TSC offsetting (3), HLT exiting (7), MWAIT exiting (10),
+/// RDPMC exiting (11), CR8-load and CR8-store exiting (19, 20), NMI-window exiting (22), use I/O
+/// bitmaps (25), use MSR bitmaps (28), MONITOR exiting (29), and activate secondary controls (31).
+pub const PROC_USED: u64 = 0xb258_0c8c;
 
 /// The primary controls that a processor may force on: the reserved bits 1, 4 to 6, 8, 13, 14,
 /// and 26, which are 1 by default; the exits that hv handles in every VMCS (HLT, MWAIT, MONITOR,

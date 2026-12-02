@@ -1,0 +1,314 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Reflecting an exception that hv intercepted, such as a child's #DB or #AC, back into the guest
+//! as the CPU would have delivered it (docs/architecture/exits-and-interrupts.md). The exit comes
+//! before the delivery, and an injected exception doesn't record what a delivery records, so hv
+//! records it from the exit, as KVM does: DR6 and DR7.GD for #DB, CR2 for #PF, and RFLAGS.RF for
+//! a fault. INT1, INT3, and INTO exit on the instruction itself, so hv injects them as software
+//! exceptions, which return past it. An exception that arose while the guest took another event
+//! combines with that event as on hardware (`combine`): the CVE-2015-5307 and CVE-2015-8104 loops
+//! are such exceptions, each raised by the delivery of the one before. So once hv reflects such an
+//! exception into a child, it returns the CPU to the root before it enters the child again
+//! (`reflection`; owner decision, 2026-12-02): a loop then costs the child a dispatch per
+//! exception, and never keeps the CPU in hv.
+
+use vstd::prelude::*;
+
+use crate::event::Injection;
+use crate::exit::{Exit, ExitInfo};
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The DR6 bits that read as 1 unless a #DB reports their condition: the reserved bits fixed to
+/// 1, and BLD (bit 11) and RTM (bit 16), which are active low.
+pub const DR6_ACTIVE_LOW: u64 = 0xffff_0ff0;
+
+/// The conditions that a #DB's payload can report, active high: B0 to B3 (bits 3:0), BLD (11),
+/// BD (13), BS (14), BT (15), and RTM (16).
+pub const DEBUG_CONDITIONS: u64 = 0x1_e80f;
+
+/// DR7.GD, which delivering a #DB clears.
+pub const DR7_GD: u64 = 1 << 13;
+
+/// RFLAGS.RF, which delivering a fault sets in the RFLAGS image that it pushes.
+pub const RFLAGS_RF: u64 = 1 << 16;
+
+/// The guest state that delivering an exception records, besides the stack and RIP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub rflags: u64,
+    pub dr6: u64,
+    pub dr7: u64,
+    pub cr2: u64,
+}
+
+/// How an exception that arose while the CPU delivered another event combines with that event
+/// (`combine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Combined {
+    /// The new exception goes first, and then `after`, an NMI or an external interrupt whose
+    /// delivery it cut short, once the guest can take it.
+    First { after: Option<Injection> },
+    /// A double fault replaces both.
+    Double,
+    /// The guest shuts down, as on a triple fault.
+    Shutdown,
+}
+
+/// What hv does once it intercepts an exception (`reflection`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reflection {
+    /// hv records `recorded` in the VP's state, and injects `now` at the next entry and then
+    /// `after` once the VP can take it. If `to_root`, it first returns the CPU to the root, with
+    /// DispatchVp's interrupted outcome, and enters the VP again only when the root dispatches
+    /// it.
+    Inject { now: Injection, after: Option<Injection>, recorded: Recorded, to_root: bool },
+    /// The VP shuts down, as on a triple fault: the exception arose while it took a double fault.
+    Shutdown,
+}
+
+/// DR6 once the CPU delivers a #DB with conditions `payload` to a guest whose DR6 is `dr6`: B0 to
+/// B3 report this #DB's breakpoints only, the other conditions accumulate, and the bits that no
+/// condition sets read as fixed (bit 12 as 0).
+pub open spec fn spec_debug_status(dr6: u64, payload: u64) -> u64 {
+    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+}
+
+#[verifier::when_used_as_spec(spec_debug_status)]
+pub fn debug_status(dr6: u64, payload: u64) -> (r: u64)
+    ensures
+        r == debug_status(dr6, payload),
+{
+    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+}
+
+/// Delivering exception `vector` sets RF in the RFLAGS image that it pushes: every fault does,
+/// but not the traps (#BP, #OF, and #DB, whose instruction breakpoints the handler resumes from
+/// itself) or the aborts (#DF, #MC).
+pub open spec fn spec_sets_rf(vector: u8) -> bool {
+    !(vector == 1 || vector == 3 || vector == 4 || vector == 8 || vector == 18)
+}
+
+#[verifier::when_used_as_spec(spec_sets_rf)]
+pub fn sets_rf(vector: u8) -> (r: bool)
+    ensures
+        r == sets_rf(vector),
+{
+    !(vector == 1 || vector == 3 || vector == 4 || vector == 8 || vector == 18)
+}
+
+/// What hv injects to reflect intercepted exception `e`, whose instruction is `insn_len` bytes
+/// long, and the guest state that the delivery records, from the state `before`.
+pub open spec fn spec_reflect(e: Exit, insn_len: u8, before: Recorded) -> (Injection, Recorded) {
+    match e {
+        Exit::Exception { vector, error_code, payload, software } => {
+            let dr7 = if vector == 1 {
+                before.dr7 & !DR7_GD
+            } else {
+                before.dr7
+            };
+            if software {
+                (
+                    Injection::Software { vector, insn_len, exception: true },
+                    Recorded { dr7, ..before },
+                )
+            } else {
+                let rflags = if sets_rf(vector) {
+                    before.rflags | RFLAGS_RF
+                } else {
+                    before.rflags
+                };
+                let dr6 = if vector == 1 {
+                    debug_status(before.dr6, payload)
+                } else {
+                    before.dr6
+                };
+                let cr2 = if vector == 14 {
+                    payload
+                } else {
+                    before.cr2
+                };
+                (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
+            }
+        },
+        _ => (Injection::Nmi, before),
+    }
+}
+
+#[verifier::when_used_as_spec(spec_reflect)]
+pub fn reflect(e: Exit, insn_len: u8, before: Recorded) -> (r: (Injection, Recorded))
+    requires
+        e is Exception,
+    ensures
+        r == reflect(e, insn_len, before),
+{
+    match e {
+        Exit::Exception { vector, error_code, payload, software } => {
+            let dr7 = if vector == 1 {
+                before.dr7 & !DR7_GD
+            } else {
+                before.dr7
+            };
+            if software {
+                (
+                    Injection::Software { vector, insn_len, exception: true },
+                    Recorded { dr7, ..before },
+                )
+            } else {
+                let rflags = if sets_rf(vector) {
+                    before.rflags | RFLAGS_RF
+                } else {
+                    before.rflags
+                };
+                let dr6 = if vector == 1 {
+                    debug_status(before.dr6, payload)
+                } else {
+                    before.dr6
+                };
+                let cr2 = if vector == 14 {
+                    payload
+                } else {
+                    before.cr2
+                };
+                (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
+            }
+        },
+        _ => (Injection::Nmi, before),
+    }
+}
+
+/// Exception `vector` is contributory: #DE, #TS, #NP, #SS, #GP, or #CP.
+pub open spec fn spec_contributory(vector: u8) -> bool {
+    vector == 0 || vector == 10 || vector == 11 || vector == 12 || vector == 13 || vector == 21
+}
+
+#[verifier::when_used_as_spec(spec_contributory)]
+pub fn contributory(vector: u8) -> (r: bool)
+    ensures
+        r == contributory(vector),
+{
+    vector == 0 || vector == 10 || vector == 11 || vector == 12 || vector == 13 || vector == 21
+}
+
+/// Exception `second`, raised while the CPU delivers exception `first`, makes a double fault:
+/// both are contributory, or `first` is a page fault and `second` a contributory exception or
+/// another page fault.
+pub open spec fn spec_doubles(first: u8, second: u8) -> bool {
+    (contributory(first) || first == 14) && (contributory(second) || first == 14 && second == 14)
+}
+
+#[verifier::when_used_as_spec(spec_doubles)]
+pub fn doubles(first: u8, second: u8) -> (r: bool)
+    ensures
+        r == doubles(first, second),
+{
+    (contributory(first) || first == 14) && (contributory(second) || first == 14 && second == 14)
+}
+
+/// How exception `vector`, which hv reflects, combines with `interrupted`, the delivery that its
+/// exit interrupted, as the CPU handles an exception that arises while it delivers another event
+/// (SDM Vol. 3A, "Conditions for Generating a Double Fault"). During a double fault's delivery,
+/// the guest shuts down; a pair that `doubles` gives a double fault; otherwise the new exception
+/// goes first. Then an interrupted exception or software event is dropped, as KVM does, since its
+/// instruction runs again, and an NMI or external interrupt is delivered after the new exception.
+pub open spec fn spec_combine(interrupted: Option<Injection>, vector: u8) -> Combined {
+    match interrupted {
+        Some(Injection::Exception { vector: first, .. }) => if first == 8 {
+            Combined::Shutdown
+        } else if doubles(first, vector) {
+            Combined::Double
+        } else {
+            Combined::First { after: None }
+        },
+        Some(Injection::Nmi) | Some(Injection::Interrupt { .. }) => Combined::First {
+            after: interrupted,
+        },
+        _ => Combined::First { after: None },
+    }
+}
+
+#[verifier::when_used_as_spec(spec_combine)]
+pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
+    ensures
+        c == combine(interrupted, vector),
+{
+    match interrupted {
+        Some(Injection::Exception { vector: first, .. }) => if first == 8 {
+            Combined::Shutdown
+        } else if doubles(first, vector) {
+            Combined::Double
+        } else {
+            Combined::First { after: None }
+        },
+        Some(Injection::Nmi) | Some(Injection::Interrupt { .. }) => Combined::First {
+            after: interrupted,
+        },
+        _ => Combined::First { after: None },
+    }
+}
+
+/// What hv does once it intercepts exception exit `info` of a VP of the root (`root`) or a
+/// child, whose state that a delivery records is `before`: the exception's reflection (`reflect`),
+/// combined with the delivery that the exit interrupted (`combine`). A double fault records
+/// nothing of the exceptions that it replaces. After an exit that interrupted a delivery, as
+/// every exit of an exception-delivery loop does, hv returns a child's CPU to the root
+/// (`to_root`); at the root, it enters the root again, which only delays the root itself.
+pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -> Reflection {
+    let reflected = reflect(info.exit, info.insn_len, before);
+    let vector = match info.exit {
+        Exit::Exception { vector, .. } => vector,
+        _ => 0,
+    };
+    let to_root = !root && info.interrupted is Some;
+    match combine(info.interrupted, vector) {
+        Combined::First { after } => Reflection::Inject {
+            now: reflected.0,
+            after,
+            recorded: reflected.1,
+            to_root,
+        },
+        Combined::Double => Reflection::Inject {
+            now: Injection::Exception { vector: 8, error_code: Some(0) },
+            after: None,
+            recorded: before,
+            to_root,
+        },
+        Combined::Shutdown => Reflection::Shutdown,
+    }
+}
+
+#[verifier::when_used_as_spec(spec_reflection)]
+pub fn reflection(info: ExitInfo, before: Recorded, root: bool) -> (r: Reflection)
+    requires
+        info.exit is Exception,
+    ensures
+        r == reflection(info, before, root),
+{
+    let reflected = reflect(info.exit, info.insn_len, before);
+    let vector = match info.exit {
+        Exit::Exception { vector, .. } => vector,
+        _ => 0,
+    };
+    let to_root = !root && info.interrupted.is_some();
+    match combine(info.interrupted, vector) {
+        Combined::First { after } => Reflection::Inject {
+            now: reflected.0,
+            after,
+            recorded: reflected.1,
+            to_root,
+        },
+        Combined::Double => Reflection::Inject {
+            now: Injection::Exception { vector: 8, error_code: Some(0) },
+            after: None,
+            recorded: before,
+            to_root,
+        },
+        Combined::Shutdown => Reflection::Shutdown,
+    }
+}
+
+} // verus!
