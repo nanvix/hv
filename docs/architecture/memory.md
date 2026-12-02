@@ -39,30 +39,44 @@ The table covers all RAM, and every frame is in exactly one state. It's the core
 
 | State | Meaning | Reachable by |
 |---|---|---|
-| `Hv` | hv's image and the memory reserved for it at boot | hv only |
-| `HvPool` | Pages the root deposited, which hold hv metadata | hv only |
+| `Hv` | hv's image, the memory reserved for it at boot, and the MMIO it keeps from the root (the IOMMU registers) | hv only |
+| `HvPool` | Pages the root deposited, free or holding metadata of one partition | hv only |
 | `Root` | The root's RAM | The root (identity EPT) and its devices (VT-d) |
 | `Shared(Root, P)` | Root RAM mapped into child P | The root, its devices, and child P |
-| `Reserved` / MMIO | Firmware regions (RMRRs, ACPI) and MMIO | The root through its identity mappings, except the IOMMU registers |
+| `Reserved` / MMIO | Firmware regions (RMRRs, ACPI), MMIO, and every frame that no RAM backs | The root through its identity mappings |
+
+hv builds the table at boot, before it allocates anything. It starts from the firmware's memory map, once
+validated: RAM is the root's, hv's own memory is `Hv`, and everything else is `Reserved`. Then it marks the
+RMRRs and ACPI ranges `Reserved`, and the MMIO it keeps `Hv`. The table takes 2 bytes per frame of its span:
+the first 4 GiB, or up to the end of the memory map if that's higher, holes included. Every frame above the
+span is `Reserved` and takes nothing, so a memory map that ends at 64 GiB takes 32 MiB.
 
 ```mermaid
 stateDiagram-v2
     direction LR
     state "Shared(Root, P)" as Shared
     state "Reserved / MMIO" as Reserved
-    [*] --> Hv: boot, hv image and reserved memory
+    [*] --> Hv: boot, hv's memory and the MMIO it keeps
     [*] --> Reserved: boot, RMRR, ACPI, and MMIO ranges
     [*] --> Root: boot, all other RAM
     Root --> HvPool: deposit
-    HvPool --> Root: withdraw, unused pages only
+    HvPool --> HvPool: metadata taken or freed
+    HvPool --> Root: withdraw, free pages only
     Root --> Shared: map into child P
     Shared --> Root: unmap completes
 ```
 
-`Hv` and `Reserved` frames never change state after boot. The invariants:
+`Hv` and `Reserved` frames never change state after boot. Root devices may DMA into child RAM: in v0, child RAM
+stays in the root's VT-d domain, because children trust the root, which also lets the VMMs do zero-copy I/O.
+
+The invariants:
 - No EPT or VT-d mapping reaches an `Hv` or `HvPool` frame (T2).
-- The root's mappings cover only `Root`, `Shared`, and permitted `Reserved` frames (T3).
-- A child's EPT maps only frames shared with that child, and a frame is shared with at most one child (T1).
+- The root's mappings cover only `Root` and `Shared` frames, permitted MMIO, and the root-accessible firmware
+  regions (ACPI, RMRR); never `Hv` or `HvPool` frames (T3).
+- No frame is reachable by two children (T1). Child-to-child sharing is excluded, now and in the future, so the
+  `Shared` state always names exactly one child.
+- A child reaches only frames it owns or `Shared(Root, itself)` (T10). v0 has no child-owned frames: all child RAM
+  is `Shared(Root, P)`.
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
@@ -86,7 +100,7 @@ sequenceDiagram
 
 ## Unmap and TLB shootdown
 
-Unmapping (verified, T4) follows a protocol that never leaves a usable stale translation behind:
+Unmapping (verified, T4) follows a protocol after which no CPU or IOTLB can use a stale translation:
 
 ```mermaid
 sequenceDiagram
@@ -110,8 +124,8 @@ sequenceDiagram
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
-EPT and can't be used outside P. An EPT is never reused for another partition while some CPU may still hold
-translations for it. Process teardown follows the same path.
+EPT and can't be used outside P, and EPT and VPID tags are reused only after every CPU has invalidated them (T4).
+Process teardown follows the same path.
 
 ## Deposits and withdrawals
 
@@ -137,23 +151,33 @@ sequenceDiagram
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
   until they're withdrawn. That keeps the root's own drivers correct; the IOTLB drain is what keeps hv safe from
   any DMA still in flight.
-- A withdrawal returns unused `HvPool` pages: hv maps them back into the identity EPT and the root domain.
+- Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
+  table, the pool's free list, and the root's metadata.
+- The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
+  hypercall path never allocates, and returning a page to the pool can't fail. The capacity bounds every pool
+  page, free or in use: a deposit beyond it fails with an insufficient-memory status. A call that needs
+  metadata when no page is free fails the same way; the root deposits more and retries, which works while the
+  pool is below its capacity. A pool at capacity with every page in use needs metadata freed first, for
+  example by deleting a partition.
+- A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
+  domain.
 - Deleting a partition returns its metadata pages to the pool, not to the root.
 
 ## Design rationale
 
 - **Root-allocated child RAM**, as in OpenVMM's other backends: Linux does the allocation and placement, the VMM
-  reaches guest memory directly, and hv needs no allocator for guest RAM. The root can always reach child memory,
-  which matches the trust model.
+  reaches guest memory directly, and hv needs no allocator for guest RAM. The root and its devices can always reach
+  child memory, which matches the trust model.
 - **Long-term pinning:** a frame can't move or be reclaimed while a child's EPT maps it.
 - **Deposits** let hv's metadata grow with the number of partitions without reserving memory at boot.
 
 ## Open points
 
-- Whether a frame may be mapped at several GPAs of one child, and how T1's explicit sharing between children
-  would be expressed; v0 has a single-child `Shared` state (`spec-model`, `hv-abi-v0`).
+- Whether a frame may be mapped at several GPAs of the same child (`spec-model`, `hv-abi-v0`).
+- How the tag-reuse rule is enforced, for example by flushing every CPU before an EPT or VPID tag is reused
+  (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
-- How an exhausted pool is reported, so the root can deposit and retry (`hv-abi-v0`).
+- The pool's capacity, and how hv picks it at boot (`hv-early`, `smp-bringup`).
 - The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),

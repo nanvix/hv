@@ -68,8 +68,13 @@ fn summarize(out: &mut impl Write, info: &BootInfo) -> fmt::Result {
         writeln!(out, "hv: {name} at {:#x}, {} bytes", range.base, range.size)?;
     }
     let cmdline = info.root.cmdline;
-    // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-    let bytes = unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) };
+    // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
+    let bytes: &[u8] = if cmdline.size == 0 {
+        &[]
+    } else {
+        // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
+        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+    };
     writeln!(
         out,
         "hv: cmdline {:?}",
@@ -101,7 +106,8 @@ impl Serial {
         const TRANSMIT_EMPTY: u8 = 1 << 5;
         loop {
             let status: u8;
-            // SAFETY: reading the UART's line status register has no side effects.
+            // SAFETY: port I/O to the UART that BootInfo names touches no memory. The read clears
+            // the line status error bits, which nothing else reads.
             unsafe {
                 asm!("in al, dx", out("al") status, in("dx") self.0 + LINE_STATUS, options(nomem, nostack))
             };
