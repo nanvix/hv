@@ -28,9 +28,11 @@ so unit tests cover those.
 `capture.py` (Python 3, standard library only) boots OVMF to its built-in UEFI shell, with the serial
 console on a local TCP socket. It runs the shell's `dmem` command to print the EFI system table, takes
 the RSDP address from its "ACPI 2.0 Table" line, and then dumps the RSDP, the RSDT, the XSDT, and
-every table they list with `dmem <address> <length>`. QEMU runs with `-nic none -display none`, the
-read-only `share\edk2-x86_64-code.fd`, and a scratch copy of `share\edk2-i386-vars.fd`. For example,
-from this directory:
+every table they list with `dmem <address> <length>`. Each table goes to `<out>\<SIGNATURE>.dat`, and
+its physical address to `<out>\addresses.txt`. A table file that an earlier capture left in `<out>` is
+removed if this machine has no such table, so the directory holds exactly one machine's tables. QEMU
+runs with `-nic none -display none`, the read-only `share\edk2-x86_64-code.fd`, and a scratch copy of
+`share\edk2-i386-vars.fd`. For example, from this directory:
 
 ```powershell
 python capture.py --qemu-dir "$env:LOCALAPPDATA\hv\tools\qemu\11.1.0" --out q35-iommu -- `
