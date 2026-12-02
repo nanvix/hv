@@ -3,7 +3,7 @@
 
 //! Lemmas for the root's copy of the MADT.
 use super::spec::*;
-use crate::bytes::spec::{spec_u16, spec_u32};
+use crate::bytes::proofs::{lemma_u16_at, lemma_u32_at};
 use crate::entries::spec::{entries_valid, entry_len, has_entry};
 use crate::madt::spec::{entry, min_len, valid_madt};
 use crate::madt::{FIXED_LEN, MadtKind};
@@ -101,30 +101,6 @@ proof fn lemma_entry_eq(a: Seq<u8>, i: int, b: Seq<u8>, j: int, len: int)
         lemma_u32_at(a, i, b, j, len, 8);
         lemma_u32_at(a, i, b, j, len, 12);
     }
-}
-
-proof fn lemma_u16_at(a: Seq<u8>, i: int, b: Seq<u8>, j: int, len: int, off: int)
-    requires
-        0 <= off,
-        off + 2 <= len,
-        forall|x: int| 0 <= x < len ==> #[trigger] a[i + x] == b[j + x],
-    ensures
-        spec_u16(a, i + off) == spec_u16(b, j + off),
-{
-    assert(a[i + off] == b[j + off]);
-    assert(a[i + (off + 1)] == b[j + (off + 1)]);
-}
-
-proof fn lemma_u32_at(a: Seq<u8>, i: int, b: Seq<u8>, j: int, len: int, off: int)
-    requires
-        0 <= off,
-        off + 4 <= len,
-        forall|x: int| 0 <= x < len ==> #[trigger] a[i + x] == b[j + x],
-    ensures
-        spec_u32(a, i + off) == spec_u32(b, j + off),
-{
-    lemma_u16_at(a, i, b, j, len, off);
-    lemma_u16_at(a, i, b, j, len, off + 2);
 }
 
 } // verus!
