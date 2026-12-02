@@ -9,7 +9,9 @@ use hv_abi_verus::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PhysRange, pixel_format,
 };
 
-use super::{BOOT_INFO_SIZE, Frames, IDENTITY_MIN, LARGE_PAGE, LOW_MEMORY_END, Layout};
+use super::{
+    BOOT_INFO_SIZE, Frames, IDENTITY_MIN, LARGE_PAGE, LOW_MEMORY_END, LOWER_HALF_END, Layout,
+};
 use crate::map::spec::{count, descriptor, kind};
 use crate::map::{Descriptor, Kind};
 
@@ -166,6 +168,7 @@ pub open spec fn identity(boot: BootInfo, map: Seq<u8>, size: nat) -> bool {
     let end = boot.entry.identity_end as nat;
     &&& end % LARGE_PAGE as nat == 0
     &&& end >= IDENTITY_MIN
+    &&& end <= LOWER_HALF_END
     &&& forall|i: int|
         0 <= i < count(map, size) && (#[trigger] descriptor(map, size, i)).kind() == Kind::Ram
             ==> descriptor(map, size, i).end() * PAGE_SIZE as nat <= end
