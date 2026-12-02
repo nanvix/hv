@@ -1,21 +1,27 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The partition calls as hv's dispatcher hands them over (hv-hypercall's `PartitionCalls`): the
-//! table's calls, with the ABI's status for each failure. The status says why the call isn't
-//! valid, as hv-spec's `explains` does, from the reason that the table reports.
+//! The partition and memory calls as hv's dispatcher hands them over (hv-hypercall's
+//! `PartitionCalls` and `MemoryCalls`): the table's calls, with the ABI's status for each
+//! failure. The status says why the call isn't valid, as hv-spec's `explains` does, from the
+//! reason that the table reports.
 
 use hv_abi_verus::hypercall::{Status, status as code};
-use hv_hypercall::handler::{Model, PartitionCalls};
+use hv_abi_verus::memory::{Access, access};
 #[cfg(verus_only)]
-use hv_spec::hypercall::Call;
+use hv_hypercall::handler::spec::perms;
+use hv_hypercall::handler::{MemoryCalls, Model, PartitionCalls};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::create;
+#[cfg(verus_only)]
+use hv_spec::hypercall::rep::rep_effect;
+#[cfg(verus_only)]
+use hv_spec::hypercall::{Call, Output, Rep};
 use hv_spec::state::State;
 use vstd::prelude::*;
 
 use crate::partition::{Error, Partitions, Reason};
-use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
+use crate::ports::{AddressSpace, Iommu, Rights, RootEpt, Shootdown};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -40,6 +46,57 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
         Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
+    }
+}
+
+/// The rights that ABI access rights `a` grant.
+fn rights_of(a: Access) -> (r: Rights)
+    ensures
+        r@ == perms(a),
+{
+    Rights {
+        read: a.0 & access::READ.0 != 0,
+        write: a.0 & access::WRITE.0 != 0,
+        execute: a.0 & access::EXECUTE.0 != 0,
+    }
+}
+
+/// The ABI access rights that grant rights `r`.
+fn access_of(r: Rights) -> (a: Access)
+    ensures
+        perms(a) == r@,
+{
+    let read = if r.read {
+        access::READ.0
+    } else {
+        0
+    };
+    let write = if r.write {
+        access::WRITE.0
+    } else {
+        0
+    };
+    let execute = if r.execute {
+        access::EXECUTE.0
+    } else {
+        0
+    };
+    proof {
+        proofs::lemma_access(read, write, execute);
+    }
+    Access(read | write | execute)
+}
+
+/// Stops hv on this CPU for good, with the table locked: an IOMMU didn't drop in time what it
+/// caches of the frames that the reps deposited, so DMA to them may not have ended, and no later
+/// call may hand them out. The other CPUs stop at their next call that takes the lock.
+#[verifier::exec_allows_no_decreases_clause]
+#[allow(clippy::empty_loop, reason = "verified code has no spin-loop hint, and the CPU stops here")]
+fn stop()
+    ensures
+        false,
+{
+    loop {
     }
 }
 
@@ -158,6 +215,168 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> PartitionCalls for Par
                     );
                 }
                 (Err(status(e)), post)
+            },
+        }
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> MemoryCalls for Partitions<A, S, E, I> {
+    fn begin_reps(&mut self, _s: Ghost<State>) {
+        proof {
+            self.lemma_begin_reps(_s@);
+        }
+    }
+
+    fn end_reps(&mut self, _s: Ghost<State>) {
+        if Partitions::end_reps(self).is_err() {
+            stop();
+        }
+    }
+
+    fn deposit(&mut self, pre: Ghost<State>, frame: u64) -> (r: (
+        Result<(), Status>,
+        Ghost<State>,
+    )) {
+        let (r, post) = Partitions::deposit_memory(self, frame, pre);
+        match r {
+            Ok(()) => (Ok(()), post),
+            Err(e) => {
+                proof {
+                    proofs::lemma_rep_fails(pre@, Rep::Deposit { frame: frame as nat }, e);
+                }
+                (Err(status(e)), post)
+            },
+        }
+    }
+
+    fn withdraw(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>)) {
+        let (r, post) = Partitions::withdraw_memory(self, pre);
+        match r {
+            Ok(frame) => (Ok(frame), post),
+            Err(e) => {
+                proof {
+                    proofs::lemma_rep_fails(pre@, Rep::Withdraw, e);
+                }
+                (Err(status(e)), post)
+            },
+        }
+    }
+
+    fn map_gpa(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+        frame: u64,
+        access: Access,
+        large: bool,
+    ) -> (r: (Result<(), Status>, Ghost<State>)) {
+        proof {
+            proofs::lemma_max_gfn();
+        }
+        let (r, post) = Partitions::map_gpa(
+            self,
+            partition,
+            gfn,
+            frame,
+            rights_of(access),
+            large,
+            pre,
+        );
+        let ghost rep = Rep::MapGpa {
+            partition: partition as nat,
+            gfn: gfn as nat,
+            frame: frame as nat,
+            perms: perms(access),
+            large,
+        };
+        match r {
+            Ok(()) => {
+                proof {
+                    proofs::lemma_pool_moves(rep_effect(pre@, rep, Output::None), post@);
+                }
+                (Ok(()), post)
+            },
+            Err(e) => {
+                proof {
+                    if e is InsufficientMemory {
+                        proofs::lemma_pool_moves(pre@, post@);
+                    }
+                    proofs::lemma_rep_fails(pre@, rep, e);
+                }
+                (Err(status(e)), post)
+            },
+        }
+    }
+
+    fn unmap_gpa(&mut self, pre: Ghost<State>, partition: u64, gfn: u64, large: bool) -> (r: (
+        Result<(), Status>,
+        Ghost<State>,
+    )) {
+        let (r, post) = Partitions::unmap_gpa(self, partition, gfn, large, pre);
+        let ghost rep = Rep::UnmapGpa { partition: partition as nat, gfn: gfn as nat, large };
+        match r {
+            Ok(()) => {
+                proof {
+                    proofs::lemma_pool_moves(rep_effect(pre@, rep, Output::None), post@);
+                }
+                (Ok(()), post)
+            },
+            Err(e) => {
+                proof {
+                    proofs::lemma_rep_fails(pre@, rep, e);
+                }
+                (Err(status(e)), post)
+            },
+        }
+    }
+
+    fn protect_gpa(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+        access: Access,
+        large: bool,
+    ) -> (r: (Result<(), Status>, Ghost<State>)) {
+        let (r, post) = Partitions::protect_gpa(
+            self,
+            partition,
+            gfn,
+            rights_of(access),
+            large,
+            pre,
+        );
+        match r {
+            Ok(()) => (Ok(()), post),
+            Err(e) => {
+                proof {
+                    let rep = Rep::ProtectGpa {
+                        partition: partition as nat,
+                        gfn: gfn as nat,
+                        perms: perms(access),
+                        large,
+                    };
+                    proofs::lemma_rep_fails(pre@, rep, e);
+                }
+                (Err(status(e)), post)
+            },
+        }
+    }
+
+    fn query_gpa(&self, _pre: Ghost<State>, partition: u64, gfn: u64) -> (r: Result<
+        Option<(u64, Access)>,
+        Status,
+    >) {
+        match Partitions::query_gpa(self, partition, gfn) {
+            Ok(Some((frame, rights))) => Ok(Some((frame, access_of(rights)))),
+            Ok(None) => Ok(None),
+            Err(e) => {
+                proof {
+                    let rep = Rep::QueryGpa { partition: partition as nat, gfn: gfn as nat };
+                    proofs::lemma_rep_fails(_pre@, rep, e);
+                }
+                Err(status(e))
             },
         }
     }
