@@ -25,6 +25,7 @@ image = '\EFI\hv\hv.elf'
 log = "debug"
 serial = "com2"          # "none" without a serial port
 reserve_mib = 1_024
+deposit_mib = 2048
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -37,6 +38,7 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             log_level: LogLevel::DEBUG,
             serial_port: 0x2f8,
             reserve_mib: 1024,
+            deposit_mib: Some(2048),
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -55,6 +57,7 @@ fn applies_defaults() {
     assert_eq!(config.hv.log_level, LogLevel::INFO);
     assert_eq!(config.hv.serial_port, 0x3f8);
     assert_eq!(config.hv.reserve_mib, 256);
+    assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
 }
@@ -103,7 +106,27 @@ fn rejects_invalid_values() {
         "`hv.reserve_mib` must be",
     );
     rejects("[hv]\nreserve_mib = '256'", 2, "`hv.reserve_mib` must be");
+    rejects("[hv]\ndeposit_mib = 0", 2, "`hv.deposit_mib` must be");
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
+}
+
+#[test]
+fn caps_deposits_by_the_reserve() {
+    assert_eq!(with_hv("deposit_mib = 65536").deposit_mib, Some(65536));
+    let config = with_hv("reserve_mib = 64\ndeposit_mib = 16384");
+    assert_eq!(config.deposit_mib, Some(16384));
+    let too_large = MINIMAL.replacen("[root]", "deposit_mib = 65537\n[root]", 1);
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 65536 MiB, 256 times",
+    );
+    let too_large = MINIMAL.replacen("[root]", "reserve_mib = 64\ndeposit_mib = 16385\n[root]", 1);
+    rejects(
+        &too_large,
+        0,
+        "`hv.deposit_mib` must be at most 16384 MiB, 256 times",
+    );
 }
 
 #[test]
