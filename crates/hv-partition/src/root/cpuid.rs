@@ -122,8 +122,9 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         r == spec::view(leaf, subleaf, native, cr4, config),
 {
     let c = config;
+    let supervisor_state = leaf == 0xd && subleaf >= 2 && native.ecx & 1 != 0;
     if hypervisor_leaf(leaf) || (leaf == 5 && c.hide_monitor) || (leaf == 0xd && subleaf == 8)
-        || leaf == 0x12 || leaf == 0x14 {
+        || leaf == 0x12 || leaf == 0x14 || (supervisor_state && !c.xsaves) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
         let hidden = if c.hide_monitor {
