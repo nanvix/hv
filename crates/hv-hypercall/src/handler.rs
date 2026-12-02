@@ -321,10 +321,13 @@ pub trait VpCalls: Model {
     /// Runs the call of the VMCALL with registers `regs` from the CPU with index `cpu`, which is
     /// hv-spec's CPU `cpu`, with hv's copy of the input page `input`, once the generic checks have
     /// passed. Writes its output, if any, to the start of `output`, as hv-spec encodes it, and
-    /// returns its status, the length of the output, the state after it, its output, and the state
-    /// that it ran in: `pre` with the VPs that other CPUs ran meanwhile as the call found them,
-    /// since the call holds no VP that runs. The call decodes from some copy of the other pages
-    /// that it reads.
+    /// returns its status, the length of the output, the state after it as the components hold
+    /// it, its output, the state that it ran in, and the state after it. The state that it ran in
+    /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
+    /// holds no VP that runs. The components' state after it is the state after it, or that state
+    /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
+    /// running fails, and leaves the components as they were. The call decodes from some copy of
+    /// the other pages that it reads.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -332,7 +335,7 @@ pub trait VpCalls: Model {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>))
+    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -344,13 +347,14 @@ pub trait VpCalls: Model {
             final(self).refines(r.2@),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, cpu as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
             exists|i: Inputs|
                 {
                     &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
                     &&& i.page == input@
                     &&& crate::call::spec::simple_ran(
                         r.4@,
-                        r.2@,
+                        r.5@,
                         #[trigger] decode(r.4@, i),
                         r.0,
                         r.3@,
