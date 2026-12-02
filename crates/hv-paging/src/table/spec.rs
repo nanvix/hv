@@ -45,6 +45,12 @@ pub open spec fn leaf_of<F: Format>(entry: u64, level: nat) -> Option<Leaf<F::At
     }
 }
 
+/// Whether `v` and `va` select the same entries at `level` and at every level above it, up to
+/// `levels`: whether a page that an entry at `level` maps contains both or neither.
+pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
+    forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
+}
+
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
 /// at `target`.
 pub open spec fn visits<F: Format>(
@@ -102,6 +108,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames that hold the tables.
     pub open(super) spec fn frames(&self) -> Set<u64> {
         self.contents().dom()
+    }
+
+    /// `self` has the same root, levels, and bounds as `other`.
+    pub open spec fn same_shape(&self, other: &Self) -> bool {
+        &&& self.spec_root() == other.spec_root()
+        &&& self.spec_levels() == other.spec_levels()
+        &&& self.spec_max_leaf() == other.spec_max_leaf()
+        &&& self.spec_max_phys() == other.spec_max_phys()
     }
 
     /// `t` is a table of the tree, at `level`.
