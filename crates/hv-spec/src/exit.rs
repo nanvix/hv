@@ -103,6 +103,14 @@ pub enum Exit {
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
     Deliverable,
+    /// hv returns a child's CPU to the root on its own, right after an exit that it handled (owner
+    /// decision). It does so after it reflects an exception whose exit interrupted another event
+    /// delivery, and after 64 consecutive exits that it handled itself, so a child can never pin
+    /// a CPU in hv. `info` is the VMCS's report of that exit. The child's state stays as hv left
+    /// it: the reflected exception, and any event whose delivery it cut short, wait in the VP's
+    /// registers (the ABI's pending-interruption state, which that exit's `handled_effect` set)
+    /// until the VMM dispatches the VP again.
+    Yield,
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
@@ -298,6 +306,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         _ => post == handled(pre, v, exit, info),
     }
 }

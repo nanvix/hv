@@ -120,6 +120,7 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
             frame,
         ),
         Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
+        Step::Invalidate { partition } => env::proofs::lemma_invalidate(pre, post, partition),
     }
 }
 

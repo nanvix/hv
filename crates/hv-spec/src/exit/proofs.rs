@@ -108,7 +108,8 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::TripleFault
         | Exit::PortIo { .. }
         | Exit::Hlt
-        | Exit::Deliverable => {
+        | Exit::Deliverable
+        | Exit::Yield => {
             lemma_to_root(pre, cpu, e, info);
         },
         Exit::Vmcall => {
