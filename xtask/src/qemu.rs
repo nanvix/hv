@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use self::scenario::{Scenario, Serial};
+use self::scenario::{Kernel, Scenario, Serial};
 use crate::workspace::Workspace;
-use crate::{build, esp, tools};
+use crate::{build, elf, esp, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
@@ -45,34 +45,49 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let name = &args.scenario;
     let scenarios = workspace.root.join("tests").join("scenarios");
     let scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
-    // Hiding VMX also keeps OVMF from writing IA32_FEATURE_CONTROL, which faults under WHPX.
+    let qemu = tools::dir(workspace, "qemu", None)?;
+    let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
+    // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
+    let exposes_vmx = || -> Result<bool> {
+        let output = process::stdout(Command::new(&program).arg("--version"))?;
+        let version = version(&String::from_utf8_lossy(&output));
+        Ok(version.is_some_and(|version| version >= (11, 2)))
+    };
     let (accel, cpu) = match (args.accel, scenario.vmx) {
-        (Accel::Whpx, true) => ("whpx", "host"),
-        (Accel::Whpx, false) => ("whpx", "host,-vmx"),
         (Accel::Tcg, false) => ("tcg", "max"),
         (Accel::Tcg, true) => bail!("{name} needs VT-x, which only WHPX provides"),
+        (Accel::Whpx, _) if exposes_vmx()? => ("whpx", "host"),
+        (Accel::Whpx, false) => ("whpx", "host,-vmx"),
+        (Accel::Whpx, true) => bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on"),
     };
-    let qemu = tools::dir(workspace, "qemu", None)?;
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    write_esp(workspace, &scenario, args.release, &dir)?;
-    let firmware = qemu.join("share");
-    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
-        .context("failed to copy the OVMF variables")?;
-    let mut command = Command::new(qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}")));
+    let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
     command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    let code = firmware.join("edk2-x86_64-code.fd");
-    let code = code.to_string_lossy().replace(',', ",,");
-    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
-    command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
     // intel-iommu must come before the other PCI devices.
     command.args(["-device", "intel-iommu,intremap=off"]);
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
-    command.args(["-device", "nvme,serial=hvesp,drive=esp", "-nic", "none"]);
+    match &scenario.kernel {
+        Some(kernel) => boot_kernel(
+            &mut command,
+            workspace,
+            kernel,
+            &scenario.hv_features,
+            args.release,
+            &dir,
+        )?,
+        None => boot_esp(
+            &mut command,
+            workspace,
+            &scenario,
+            args.release,
+            &qemu,
+            &dir,
+        )?,
+    }
+    command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
@@ -172,17 +187,81 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
+/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
+/// if it's among the images, is built with the cargo features `hv_features`.
+fn boot_kernel(
+    command: &mut Command,
+    workspace: &Workspace,
+    kernel: &Kernel,
+    hv_features: &[String],
+    release: bool,
+    dir: &Path,
+) -> Result<()> {
+    let images = build::build(workspace, release, hv_features)?;
+    let image = |package: &str| {
+        images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))
+    };
+    command.arg("-kernel").arg(image(&kernel.package)?);
+    if let Some(cmdline) = &kernel.cmdline {
+        command.args(["-append", cmdline]);
+    }
+    if let Some(package) = &kernel.initrd {
+        let path = image(package)?;
+        let data = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let flat =
+            elf::flatten(&data).with_context(|| format!("failed to flatten {}", path.display()))?;
+        fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
+        command.args(["-initrd", "initrd.img"]);
+    }
+    Ok(())
+}
+
+/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`.
+fn boot_esp(
+    command: &mut Command,
+    workspace: &Workspace,
+    scenario: &Scenario,
+    release: bool,
+    qemu: &Path,
+    dir: &Path,
+) -> Result<()> {
+    write_esp(workspace, scenario, release, dir)?;
+    let firmware = qemu.join("share");
+    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
+        .context("failed to copy the OVMF variables")?;
+    let code = firmware.join("edk2-x86_64-code.fd");
+    let code = code.to_string_lossy().replace(',', ",,");
+    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
+    command.args(["-drive", &code]);
+    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
+    Ok(())
+}
+
 /// Writes the scenario's ESP image to `dir/esp.img`.
 fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
-    let images = build::build(workspace, release)?;
+    let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
+    let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
     for (path, source) in &scenario.esp.files {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
-        let path = path.replace('\\', "/");
-        files.push((path.trim_start_matches('/').to_owned(), data));
+        files.push((esp_path(path), data));
+    }
+    for (path, package) in &scenario.esp.kernels {
+        let image = images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))?;
+        let data =
+            fs::read(image).with_context(|| format!("failed to read {}", image.display()))?;
+        let flat = elf::flatten(&data)
+            .with_context(|| format!("failed to flatten {}", image.display()))?;
+        files.push((esp_path(path), flat));
     }
     fs::write(dir.join("esp.img"), esp::build(&files)?).context("failed to write the ESP image")
 }
@@ -202,18 +281,38 @@ fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
 }
 
 /// Checks QEMU's exit code: a guest that writes `value` to isa-debug-exit makes QEMU exit with
-/// `(value << 1) | 1`.
+/// `(value << 1) | 1`. Codes from 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
 fn check_exit(code: Option<i32>, expected: u8) -> Result<()> {
+    const NTSTATUS_ERROR: u32 = 0xc000_0000;
     let expected = u32::from(expected);
     match code.map(i32::cast_unsigned) {
         Some(code) if code == (expected << 1) | 1 => Ok(()),
         Some(0) => bail!("the guest reset or powered off without writing isa-debug-exit"),
+        Some(code) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
         Some(code) if code & 1 == 1 && code != 1 => bail!(
             "the guest wrote {:#x} to isa-debug-exit, expected {expected:#x}",
             code >> 1
         ),
         code => bail!("QEMU failed (exit code {code:?})"),
     }
+}
+
+/// The major and minor version in `qemu --version` output. A release candidate, numbered x.y.90
+/// and up, counts as the release it precedes.
+fn version(output: &str) -> Option<(u32, u32)> {
+    let words = output.split_whitespace();
+    let version = words.skip_while(|&word| word != "version").nth(1)?;
+    let mut numbers = version.split('.').map(str::parse::<u32>);
+    let (major, minor) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+    let candidate = numbers
+        .next()
+        .and_then(Result::ok)
+        .is_some_and(|micro| micro >= 90);
+    Some(if candidate {
+        (major, minor + 1)
+    } else {
+        (major, minor)
+    })
 }
 
 #[cfg(test)]
