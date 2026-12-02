@@ -157,6 +157,8 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
                 }
             }
             Disposition::Handle => complete(block, info),
+            Disposition::ToRoot if info.exit == Exit::Gated => return Stop::Yield,
+            Disposition::Nmi if info.exit == Exit::Gated => {}
             _ => return Stop::Exit(info),
         }
         handled += 1;
@@ -435,6 +437,37 @@ fn hv_returns_a_child_to_the_root_after_a_run_of_handled_exits() {
     cpu.load(&mut root);
     cpu.script(cpuids());
     cpu.script([Run::exit(Exit::Hypercall, 3)]);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut Pending::default(), true),
+        stop(Exit::Hypercall, 3)
+    );
+}
+
+#[test]
+fn a_gated_entry_runs_nothing_and_keeps_the_injection_for_later() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    cpu.script([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hlt, 1)]);
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(run(&mut cpu, &mut vp, &mut pending, false), Stop::Yield);
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    assert_eq!(pending.redo, Some(interrupt));
+    assert!(vp.injected.is_empty() && vp.entered.is_empty());
+    assert!(!vp.launched, "a gated first entry leaves the block clear");
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut pending, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        (vp.injected.as_slice(), vp.launched),
+        ([interrupt].as_slice(), true)
+    );
+    // At the root, hv serves its mailbox and enters again.
+    let mut cpu = Cpu::new(1, caps(true));
+    let mut root = Block::new(0x2000, caps(true).forced);
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
         run(&mut cpu, &mut root, &mut Pending::default(), true),
         stop(Exit::Hypercall, 3)
