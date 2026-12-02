@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Verified parsers for the ACPI tables that hv reads at boot.
 //!
 //! Every parser is a pure function over a byte slice that the caller maps from physical memory. Verus

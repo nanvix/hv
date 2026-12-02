@@ -10,12 +10,15 @@ and the serial logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root
 | Key | Meaning |
 |---|---|
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
-| `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1` |
-| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX, with `-cpu host`; the others get `-cpu host,-vmx` on WHPX or `-cpu max` on TCG |
+| `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write |
+| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `qemu-args` | More QEMU arguments, appended last |
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |
 | `[esp.files]` | More ESP files, each an ESP path and a source path relative to the repository root, for example `'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"` |
+| `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
+
+A failed run prints the last lines of both serial logs.
 
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.
