@@ -105,7 +105,7 @@ fn run<P: Processor>(
         }
         let info = cpu.enter(block);
         interrupted = info.interrupted.or(held);
-        match route(info.exit, root, false) {
+        match route(info.exit, root, false, false) {
             Disposition::Deliver => {}
             Disposition::Handle => complete(block, info),
             _ => {
