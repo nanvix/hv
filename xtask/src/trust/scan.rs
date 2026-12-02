@@ -18,7 +18,8 @@ pub struct Finding {
 }
 
 /// The `verifier` attributes that trust the item they annotate.
-const ATTRIBUTES: [&str; 4] = [
+const ATTRIBUTES: [&str; 5] = [
+    "external",
     "external_body",
     "external_fn_specification",
     "external_type_specification",
@@ -50,7 +51,7 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
             TokenTree::Group(group) => {
                 if group.delimiter() == Delimiter::Bracket
                     && previous() == "#"
-                    && let Some(kind) = trusting(&text(i))
+                    && let Some(kind) = trusting(group.stream())
                 {
                     let keyword = (i..tokens.len()).find(|&j| ITEMS.contains(&text(j).as_str()));
                     let mut item = path.clone();
@@ -66,7 +67,9 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
             }
             TokenTree::Punct(punct) if punct.as_char() == ';' => scope = None,
             TokenTree::Ident(ident) => match ident.to_string().as_str() {
-                "mod" | "fn" if matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) => {
+                "mod" | "fn" | "trait"
+                    if matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) =>
+                {
                     scope = Some(text(i + 1));
                 }
                 // An impl block, rather than an `impl Trait` type: it follows an item or an
@@ -97,13 +100,36 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
     }
 }
 
-/// The trusting `verifier` attribute in `attribute`, the text of `#[...]`'s brackets, if any.
-fn trusting(attribute: &str) -> Option<&'static str> {
-    let attribute = attribute.replace(' ', "");
-    ATTRIBUTES.into_iter().find(|name| {
-        attribute.contains(&format!("verifier::{name}"))
-            || attribute.contains(&format!("verifier({name})"))
-    })
+/// The trusting `verifier` attribute in `attribute`, the tokens in `#[...]`'s brackets, if any:
+/// `verifier::<name>` or `verifier(<name>)`, at the top or nested, as in `cfg_attr`. Only paths
+/// count, so literals, such as the text of a doc comment, never match.
+fn trusting(attribute: TokenStream) -> Option<&'static str> {
+    let tokens: Vec<_> = attribute.into_iter().collect();
+    let punct =
+        |i: usize, c| matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    tokens
+        .iter()
+        .enumerate()
+        .find_map(|(i, token)| match token {
+            TokenTree::Ident(ident) if ident == "verifier" => {
+                let name = match tokens.get(i + 1) {
+                    Some(TokenTree::Group(group))
+                        if group.delimiter() == Delimiter::Parenthesis =>
+                    {
+                        group.stream().into_iter().next()
+                    }
+                    _ if punct(i + 1, ':') && punct(i + 2, ':') => tokens.get(i + 3).cloned(),
+                    _ => None,
+                };
+                let name = name.and_then(|name| match name {
+                    TokenTree::Ident(name) => Some(name.to_string()),
+                    _ => None,
+                })?;
+                ATTRIBUTES.into_iter().find(|&attribute| attribute == name)
+            }
+            TokenTree::Group(group) => trusting(group.stream()),
+            _ => None,
+        })
 }
 
 /// The type that an `impl` block implements, from the tokens after `impl`.
