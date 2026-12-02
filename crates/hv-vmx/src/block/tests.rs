@@ -8,7 +8,7 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::discover;
+use crate::caps::{PROC2_USER_WAIT, discover};
 use crate::filter::Bitmaps;
 use crate::fixtures::{NESTED, host};
 
@@ -275,4 +275,12 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
     root.set_intercepts(fewest);
     assert_eq!(proc1(&root) & 0x18_0800, 0);
     assert!(root.vmcs.check(&caps));
+}
+
+#[test]
+fn only_the_roots_blocks_run_user_waits_natively() {
+    let (_, child) = block_of(true);
+    let (_, root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
 }
