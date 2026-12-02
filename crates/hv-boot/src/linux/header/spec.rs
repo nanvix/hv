@@ -59,7 +59,7 @@ pub open spec fn parse(s: Seq<u8>) -> Result<SetupHeader, Error> {
         Err(Error::No64BitEntry)
     } else if !valid_alignment(le_u32(s, KERNEL_ALIGNMENT as int) as u64) {
         Err(Error::Alignment)
-    } else if code_size(s) == 0 || code_size(s) > le_u32(s, INIT_SIZE as int) {
+    } else if code_size(s) <= ENTRY_64 || code_size(s) > le_u32(s, INIT_SIZE as int) {
         Err(Error::Size)
     } else if code_size(s) > s.len() - code_offset(s) {
         Err(Error::Truncated)
@@ -87,7 +87,7 @@ impl SetupHeader {
         &&& self.loadable()
         &&& FIELDS_END <= self.header_end <= MAX_HEADER_END
         &&& self.header_end <= self.code_offset
-        &&& 0 < self.code_size <= self.init_size
+        &&& ENTRY_64 < self.code_size <= self.init_size
         &&& self.code_offset + self.code_size <= len
         &&& self.xloadflags & XLF_KERNEL_64 != 0
     }
