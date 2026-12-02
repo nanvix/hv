@@ -5,3 +5,4 @@
 
 pub mod cpuid;
 pub mod cr;
+pub mod exits;
