@@ -73,6 +73,33 @@ What's verified:
 - The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
   pointers ([trusted base](../TRUSTED.md)).
 
+## The root's EPT
+
+The root's EPT is an identity map, built at boot with `hv_ept::root::build` from runs of frames: every frame
+that the root may reach, each run with the EPT memory type that the host's physical-type map gives it. Each
+frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
+root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
+use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
+
+What's verified: `check` accepts exactly the runs that `build` can map (aligned, sorted, disjoint, below
+MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and `build` returns tables whose view maps
+exactly the runs' frames onto themselves (`hv_ept::root::spec::identity`). Through hv-hwspec's EPT walk,
+hardware translates as the view says (`hv_paging::ept::proofs::lemma_walk`).
+
+`hv_ept::root::RootEpt` keeps the tables as deposits and withdrawals change them. A deposit hides a frame:
+`hide` splits the large page around it down to 4 KiB, with tables from hv's own memory, never the pool, and
+unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: `reveal`
+maps the page back into its slot, so it needs no memory and can't fail. Both keep `RootEpt`'s invariant: a
+hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
+keeps its slot. Neither invalidates what processors cache; their callers do.
+
+The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
+variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
+undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped: only the large pages
+that cross a run's ends are split, with tables from hv's own memory, and the leaves in between are rewritten. If
+hv runs out of memory, no type changes. Hidden frames keep their slots and take the new type when they come back.
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
