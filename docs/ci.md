@@ -1,0 +1,115 @@
+# CI
+
+hv's CI runs on GitHub-hosted Ubuntu runners (`ubuntu-26.04`). There's no self-hosted runner, so the QEMU scenarios
+that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every job runs one `cargo xtask` command, so the same
+checks run on a development machine.
+
+## What runs when
+
+| Workflow | Runs on | Jobs |
+|---|---|---|
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `crates/hv-abi/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+
+Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
+ready for review runs them. `main` requires the six checks of `ci.yml` and resolved review conversations.
+`linux-artifacts` isn't required: its path filter keeps it from running on most pull requests, and a required check
+that never runs blocks the merge.
+
+The jobs of `ci.yml`:
+
+| Job | Command | Passes when |
+|---|---|---|
+| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`, every trusted item has a `docs/TRUSTED.md` entry, and no entry is stale |
+| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean |
+| `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
+| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
+| `test` | `cargo xtask test` | The host tests pass |
+| `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
+
+On a pull request, `lint`, `build`, `test`, and `verify` cover only the packages that its changes can affect. They run
+with `--affected HEAD^1`, which diffs the pull request's merge commit against its first parent, the base branch.
+xtask maps each changed file to the package whose directory holds it, and adds every package that depends on one,
+directly or not. A change can't affect any other package, so the narrower check loses nothing. A pull request that
+touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec` alone; one that touches only
+`docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
+share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
+`clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
+`cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
+`main`, runs on demand, and the nightly stability runs check everything.
+
+A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
+since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each
+job's first step after the checkout finds that out from the same diff, before any setup, and the job then reports
+success within seconds, so the required checks still appear. Nothing in `lint` applies to documentation today.
+`trust-report` always runs, because it reads `docs/TRUSTED.md`.
+
+A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
+own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
+group would drop the runs of merges that land close together.
+
+`gh workflow run CI --ref <branch>` runs `ci.yml` on demand, on the branch's head. Like a push to `main`, the run
+checks every package, does every job's work, and reports the same six checks, in a concurrency group of its commit.
+It gives `main` a result when GitHub drops the event of a push, as it does during an Actions outage.
+
+`verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
+"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify` once with each of the Z3 seeds 1, 2,
+and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
+(`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
+
+`linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
+`hv-abi` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
+`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
+`kernel-hv` RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
+three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
+rebuilds for: the source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier
+one's restores its RPMs and skips the build. The packages float with the Azure Linux repositories, so expect a cold
+build when they publish updates. The images join the artifact later.
+
+`hvdrv` builds `hv-abi`'s modules into the kernel with the kernel's rustc (1.94.1), in edition 2021 and with warnings
+as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
+to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pull request skips the RPMs unless it
+also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
+take an hour. Its artifact then holds only the package list.
+
+## Tools and caches
+- The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
+  `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
+  `boot-smoke` job prints their versions.
+- Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
+  by digest. Pull requests start from `main`'s caches.
+- The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
+
+## Reproducing CI locally
+On the Windows development machine, with the tools installed under `%LOCALAPPDATA%\hv\tools`
+(`docs/dev-setup.md`):
+
+```powershell
+cargo xtask trust-report
+cargo xtask lint
+cargo xtask build
+cargo xtask test
+cargo xtask verify
+cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
+cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
+```
+
+CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, and `HV_QEMU_DIR`; set them to use other
+installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that `tools/versions.toml` pins.
+CI leaves Verus at one solver thread per CPU; on a shared machine, `HV_VERUS_THREADS=<n>` or `--threads <n>` limits
+it.
+
+The Linux-artifact job runs `cargo xtask build-image` and `cargo xtask rpms`, as a development machine does, with
+`HV_CACHE_DIR` so that its cache is a directory that CI can save.
+
+## QEMU on hosted runners
+CI runs QEMU under TCG, even though hosted runners have KVM. An evaluation on 2026-12-01 sampled 24 runners (22 on
+Azure and 2 on AWS; 18 AMD EPYC and 6 Intel Xeon):
+- `/dev/kvm` was present on all of them, with nested virtualization: SVM on the AMD runners, VMX on the Intel ones;
+- under KVM, OVMF hung early in 33 of 172 boots, with one or two CPUs, and with or without `intel-iommu`;
+- under TCG, all 52 boots passed, and they were as fast: about 1.4 s for `boot-smoke`'s payload.
+
+Scenarios that don't need VT-x therefore run in CI under TCG. Those that need it run locally: TCG can't emulate
+VT-x, most runners are AMD, and boots under KVM aren't reliable.
