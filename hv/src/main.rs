@@ -74,6 +74,7 @@ fn summarize(boot: &BootInfo) {
     for (name, range) in ranges {
         info!("{name} at {:#x}, {} bytes", range.base, range.size);
     }
+    info!("partitions: at most {}", boot.hv.partition_cap());
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {
