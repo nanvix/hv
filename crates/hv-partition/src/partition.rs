@@ -6,16 +6,17 @@
 //!
 //! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
 //! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
-//! table refines hv-spec's state together with hv-mm's frame table and the CPUs, and each call
-//! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
-//! child's translations, so DeletePartition has every CPU drop what it caches of the child before
-//! either can be reused (T4).
+//! table refines hv-spec's state together with hv-mm's frame table, the root's EPT and identity
+//! device domain, and the CPUs and IOMMUs, and each call refines its hv-spec transition.
+//! Identifiers and EPT roots are the tags under which CPUs cache a child's translations, so
+//! DeletePartition has every CPU drop what it caches of the child before either can be reused
+//! (T4).
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
 use vstd::prelude::*;
 
-use crate::ports::{AddressSpace, Shootdown};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
@@ -24,13 +25,18 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::{Frame, Perms, ROOT};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::{abi_properties, pool_moves};
 
 pub mod memory;
+pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -61,6 +67,8 @@ pub enum Reason {
     InUse,
     /// The frame isn't the root's RAM.
     Access,
+    /// The pool has no free frame to withdraw.
+    NoResources,
 }
 
 /// Why a call failed.
@@ -92,12 +100,22 @@ pub struct Child<A> {
     tsc_offset: Option<u64>,
 }
 
-/// The partition table, with hv's frames and the CPUs' view of the address spaces, which the
-/// partition and memory calls change together.
-pub struct Partitions<A, S> {
+/// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
+/// and its EPT generation.
+pub struct Root<E, I> {
+    ept: E,
+    iommu: I,
+    /// The EPT generation, renewed whenever a translation of the root is removed.
+    generation: u64,
+}
+
+/// The partition table, with hv's frames, the root's memory, and the CPUs' view of the address
+/// spaces, which the partition and memory calls change together.
+pub struct Partitions<A, S, E, I> {
     frames: Frames,
     /// The slot of each identifier; the root's, 0, stays empty.
     children: Vec<Option<Child<A>>>,
+    root: Root<E, I>,
     /// The last generation that hv issued. Generations are never reused.
     generation: u64,
     cpus: S,
@@ -120,18 +138,28 @@ fn next(generation: u64) -> (next: u64)
     }
 }
 
-impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
-    /// The table at boot, with slots for `capacity` identifiers, the root's included. It refines
-    /// every initial state of hv-spec with hv's frames and CPUs whose last generation is 0.
-    pub fn new(frames: Frames, capacity: usize, cpus: S) -> (table: Self)
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+    /// The table at boot, with slots for `capacity` identifiers, the root's included, and the
+    /// root's EPT and identity domain: identity maps over the frames that the root may access,
+    /// which hid the pool's frames. It refines every initial state of hv-spec with hv's frames,
+    /// CPUs, and IOTLBs, and last generation 0.
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
+            ept.wf(),
+            iommu.wf(),
+            ept.view() == root_identity(frames@, Perms::all()),
+            iommu.view() == root_identity(frames@, Perms::dma()),
+            forall|f: Frame|
+                #![trigger frames@[f]]
+                frames@.contains_key(f) && frames@[f] is HvPool ==> ept.hidden().contains(f)
+                    && iommu.hidden().contains(f),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.last_gen == 0
-                    ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.iotlb == iommu.iotlb()
+                    && s.last_gen == 0 ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -142,16 +170,28 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         {
             children.push(None);
         }
-        let table = Partitions { frames, children, generation: 0, cpus, pending: None };
+        let root = Root { ept, iommu, generation: 0 };
+        let table = Partitions { frames, children, root, generation: 0, cpus, pending: None };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.last_gen
-                    == 0 implies table.refines(s) by {
+                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.iotlb
+                    == table.root.iommu.iotlb() && s.last_gen == 0 implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }
         table
+    }
+
+    /// The root's EPT generation. A CPU that returns to the root from a child flushes the root
+    /// first if the generation that it recorded for the root is older (§4.5).
+    pub fn root_generation(&self) -> (generation: u64)
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> s.partitions[ROOT].ept_gen == generation as nat,
+    {
+        self.root.generation
     }
 
     /// The EPT root of child `p`, and its EPT generation, if `p` is a child. A dispatch of `p`'s

@@ -1,13 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_mm::region::{Region, RegionKind};
-use hv_mm::table::{FrameTable, Owner};
+use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::mock::{Cpus, Flush, Space};
-
-type Table = Partitions<Space, Cpus>;
+use crate::partition::tests::Table;
+use crate::ports::mock::Flush;
 
 const RW: Rights = Rights {
     read: true,
@@ -18,16 +16,7 @@ const RW: Rights = Rights {
 /// A table with two children, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200, whose
 /// pool holds the root's deposits of frames 0x80..0x88.
 fn table() -> Table {
-    let region = |start, pages, kind| Region { start, pages, kind };
-    let regions = [
-        region(0, 0x100, RegionKind::Ram),
-        region(0x100, 0x100, RegionKind::Hv),
-    ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
-    for frame in 0x80..0x88 {
-        assert_eq!(frames.deposit(frame), Ok(()));
-    }
-    let mut t = Partitions::new(frames, 4, Cpus::default());
+    let mut t = crate::partition::tests::table(4, 8);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
     t

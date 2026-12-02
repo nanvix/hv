@@ -6,23 +6,36 @@ use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
 use crate::ports::Rights;
-use crate::ports::mock::{Cpus, Flush, Space};
+use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space};
 
-type Table = Partitions<Space, Cpus>;
+pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200,
-/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them.
-fn table(capacity: usize, pool: u64) -> Table {
+/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which the root's
+/// identity maps hid.
+pub(super) fn table(capacity: usize, pool: u64) -> Table {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
         region(0x100, 0x100, RegionKind::Hv),
     ];
     let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
-    for frame in 0x80..0x80 + pool {
+    let deposits = 0x80..0x80 + pool;
+    for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    Partitions::new(frames, capacity, Cpus::default())
+    let ept = RootMap {
+        hidden: deposits.clone().collect(),
+        ..RootMap::default()
+    };
+    let iommu = Domain {
+        map: RootMap {
+            hidden: deposits.collect(),
+            ..RootMap::default()
+        },
+        ..Domain::default()
+    };
+    Partitions::new(frames, capacity, Cpus::default(), ept, iommu)
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
