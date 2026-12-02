@@ -129,11 +129,14 @@ sequenceDiagram
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
-  - the features that work only through MSRs that the root's MSR policy denies, or whose XSAVE states would load
-    such MSRs: silicon debug, DCA, HDC, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user
-    interrupts, TSX force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. Their leaves, and
-    the CPUID subleaves of their XSAVE states, read as zero;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
+    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
+    HRESET, PPIN, and Key Locker's IWKey backup, whose leaves read as zero;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
+- XSAVE states come from an allowlist, because hv's model of XSETBV's checks goes only up to AMX. XCR0 offers x87,
+  SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states and HWP, and only when XSAVES is enabled.
+  Every other state is hidden, and its CPUID subleaf reads as zero: MPX, Processor Trace, PASID, HDC, user
+  interrupts, architectural LBRs, and any later one, such as APX, whose feature bit is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
@@ -153,7 +156,7 @@ Intercepts are minimal: the root runs on (almost) bare hardware.
 | Any MSR that the root's MSR policy doesn't list | One verified policy says, for each MSR and direction, whether the root accesses it natively or hv intercepts it, and how hv answers | Denied with #GP |
 | CPUID | The CPUID policy | As above |
 | CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, which the root reads as clear | Setting an owned bit gets #GP, as on a CPU without the feature; CR0 isn't intercepted, and CR0.NE stays set |
-| XSETBV | XSAVE features must be supported and switched | Checked |
+| XSETBV and `IA32_XSS` writes | The XSAVE states must be in the allowlist, which hv supports and switches | A state outside it, or an `IA32_XSS` write without XSAVES, gets #GP |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized in one shadow and folded into the identity EPT's memory types |
 | `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR and BTF: a write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden |
 | `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
