@@ -33,6 +33,22 @@ pub open spec fn visible(e: MadtEntry, apic_ids: Seq<u32>) -> bool {
     }
 }
 
+pub open spec fn visible_to(apic_ids: Seq<u32>) -> spec_fn(MadtEntry) -> bool {
+    |e: MadtEntry| visible(e, apic_ids)
+}
+
+/// The interrupt controller structures of `t[pos..end]`, decoded as `Madt::entries` decodes them:
+/// `entries::spec::entries` over a byte sequence.
+pub open spec fn structures(t: Seq<u8>, pos: int, end: int) -> Seq<MadtEntry>
+    decreases end - pos,
+{
+    if has_entry(t, pos, end, false) {
+        seq![entry(t, pos)] + structures(t, pos + entry_len(t, pos, false), end)
+    } else {
+        seq![]
+    }
+}
+
 /// The bytes of the structures of `t[pos..end]` that the root's copy keeps.
 pub open spec fn visible_bytes(t: Seq<u8>, pos: int, end: int, apic_ids: Seq<u32>) -> Seq<u8>
     decreases end - pos,
@@ -62,6 +78,17 @@ pub open spec fn is_copy(t: Seq<u8>, apic_ids: Seq<u32>, c: Seq<u8>) -> bool {
     &&& c.subrange(10, FIXED_LEN as int) == t.subrange(10, FIXED_LEN as int)
     &&& spec_checksum(c) == 0
     &&& c.subrange(FIXED_LEN as int, c.len() as int) == structures
+}
+
+/// `c` is a valid MADT whose structures are those of `t` that stay visible to `apic_ids`, in their
+/// order.
+pub open spec fn filtered(t: Seq<u8>, apic_ids: Seq<u32>, c: Seq<u8>) -> bool {
+    &&& valid_madt(c)
+    &&& structures(c, FIXED_LEN as int, c.len() as int) == structures(
+        t,
+        FIXED_LEN as int,
+        t.len() as int,
+    ).filter(visible_to(apic_ids))
 }
 
 } // verus!
