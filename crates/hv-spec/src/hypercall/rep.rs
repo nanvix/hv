@@ -7,6 +7,8 @@ use vstd::prelude::*;
 
 use super::*;
 
+pub mod proofs;
+
 verus! {
 
 /// Rep `r` is valid in `s`: it can succeed. An unmap rep is valid for every guest frame of a child,
