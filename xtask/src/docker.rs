@@ -135,9 +135,10 @@ pub fn images(workspace: &Workspace) -> Result<()> {
     run(workspace, "images", &["stage"])?;
     let checkout = checkout(workspace);
     for name in names {
+        // The build container's name, so that no other build of the checkout runs meanwhile.
         let mut docker = Command::new("docker");
         docker.args(["run", "--rm", "--privileged"]);
-        docker.args(["--name", &format!("hv-imagecustomizer-{checkout}")]);
+        docker.args(["--name", &format!("hv-build-{checkout}")]);
         docker.args(["--volume", &format!("hv-cache-{checkout}:/cache")]);
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
