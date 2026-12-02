@@ -2,10 +2,22 @@
 
 Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
 sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
-hv's root, where the `vmx-root-payloads` scenario runs it on every CPU.
+hv's root, where the `vmx-root-payloads` scenario runs it on every CPU. `vmx-root-payloads-smt`
+does the same on four cores of two threads each, where hv parks one thread of each core as an SMT
+sibling, and the root sees only the other.
 
-The payload is a static PIE for `x86_64-unknown-none`; `cargo xtask build` builds it. QEMU's
-`-kernel` boots it natively through its Xen PVH note.
+The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
+the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
+build` builds it. QEMU's `-kernel` boots it natively through its Xen PVH note, and hv's root loader
+boots its flat image, a bzImage, through the Linux boot protocol.
+
+The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a time, through a
+trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
+`sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
+another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
+It also sends INIT-SIPI-SIPI to x2APIC IDs that the MADT doesn't list, hv's parked SMT siblings
+among them, which must start nothing.
+Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
 ## Command line
 
@@ -21,17 +33,22 @@ The payload ignores every other word.
 ## Output
 
 Each check prints one line on the console: `PASS: <case>: <check>`, `FAIL: <case>: <check>`, or
-`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. Then come
-`SUMMARY: <n> passed, <n> failed, <n> skipped` and `payloads: passed` or `payloads: failed`.
+`SKIP: <case>: <check> (<why>)` for a check that doesn't apply where the payload runs. An AP's
+checks name it after the outcome, by x2APIC ID: `PASS: cpu <n>: <case>: <check>`. Then come
+`SUMMARY: <n> passed, <n> failed, <n> skipped`, over every CPU, and `payloads: passed` or
+`payloads: failed`.
 
 The run ends through QEMU's isa-debug-exit device: 0x20 when every check passed, 0x21 otherwise
 (QEMU then exits with 65 or 67). The codes differ from hv's own, 0x10 and 0x11.
 
 ## Running it natively
 
+`cargo xtask qemu payloads-native [--accel tcg]` runs it with 4 CPUs and checks the outcome. By
+hand:
+
 ```powershell
 cargo xtask build
-qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -m 512M `
+qemu-system-x86_64 -accel whpx -cpu host,-vmx -machine q35 -smp 4 -m 512M `
   -kernel target\x86_64-unknown-none\debug\payloads -append "env=native" `
   -serial file:com1.log -serial file:com2.log -device isa-debug-exit,iobase=0xf4,iosize=0x04 `
   -display none -monitor none -no-reboot -nic none
@@ -45,6 +62,7 @@ payload boot it.
 
 ## Adding a case
 
-A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in `cases::ALL`. It
-reports each check with `Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and
-asks `Harness::env` for the expectations that depend on where it runs.
+A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed in
+`cases::EVERY_CPU`, which every CPU runs, or in `cases::BSP`. It reports each check with
+`Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and asks `Harness::env` for
+the expectations that depend on where it runs, and `Harness::bsp` for those that depend on the CPU.
