@@ -66,7 +66,10 @@ impl<'a> Madt<'a> {
         sdt::header(self.bytes)
     }
 
-    /// `Local Interrupt Controller Address`: where every processor's local APIC is mapped.
+    /// `Local Interrupt Controller Address`: the 32-bit physical address of every processor's local
+    /// APIC. A `LocalApicAddressOverride` entry, when the table has one, replaces it with a 64-bit
+    /// address (ACPI 6.5 §5.2.12.8), so a caller that maps the local APIC must check
+    /// [`Self::entries`] for one.
     pub fn local_apic_address(&self) -> (r: u32)
         ensures
             r == crate::bytes::spec::spec_u32(self.spec_table()@, 36),
