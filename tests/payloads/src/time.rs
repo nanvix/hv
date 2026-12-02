@@ -50,11 +50,39 @@ pub fn init(acpi: &Acpi) -> Result<(), &'static str> {
 /// Polls `done` until it holds, for `us` microseconds at most, and returns whether it held. A PM
 /// timer that stops counting ends the wait.
 pub fn wait_for(us: u64, done: impl Fn() -> bool) -> bool {
-    let (mask, ticks) = (MASK.load(Ordering::Relaxed), us * FREQUENCY / 1_000_000);
+    wait(us * FREQUENCY / 1_000_000, done) == End::Done
+}
+
+/// Waits `us` microseconds at least. Fails if the PM timer stops counting first, or doesn't count.
+pub fn delay(us: u64) -> Result<(), &'static str> {
+    // The ticks in `us`, rounded up, and one more: the first read may come at the end of a tick.
+    let ticks = (us * FREQUENCY).div_ceil(1_000_000) + 1;
+    if wait(ticks, || false) == End::Stopped {
+        Err("the PM timer doesn't count, or stopped counting")
+    } else {
+        Ok(())
+    }
+}
+
+/// How a wait ended.
+#[derive(PartialEq, Eq)]
+enum End {
+    Done,
+    Elapsed,
+    Stopped,
+}
+
+/// Polls `done` until it holds, until the PM timer has counted `ticks`, or until it stops counting.
+fn wait(ticks: u64, done: impl Fn() -> bool) -> End {
+    let mask = MASK.load(Ordering::Relaxed);
     let (mut last, mut elapsed, mut still) = (read(), 0, 0);
-    while !done() {
-        if elapsed >= ticks || still >= STUCK {
-            return false;
+    loop {
+        if done() {
+            return End::Done;
+        } else if elapsed >= ticks {
+            return End::Elapsed;
+        } else if still >= STUCK {
+            return End::Stopped;
         }
         hint::spin_loop();
         let now = read();
@@ -62,7 +90,6 @@ pub fn wait_for(us: u64, done: impl Fn() -> bool) -> bool {
         elapsed += u64::from(now.wrapping_sub(last) & mask);
         last = now;
     }
-    true
 }
 
 /// The PM timer's count, or 0 before [`init`].
