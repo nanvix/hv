@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! The guest state that a control block holds: registers, activity, and what blocks events.
-//! INIT and SIPI are hv-level signals on every platform, so hv never enters a VP that waits for
-//! a SIPI: it parks the CPU instead, and never depends on the CPU's wait-for-SIPI activity
-//! state, which nested VMX lacks (docs/nested-probe.md).
+//! INIT and SIPI are hv-level signals on every platform (`signal::ApSignal`), so hv never enters
+//! a VP that waits for a SIPI: it parks the CPU instead, and never depends on the CPU's
+//! wait-for-SIPI activity state, which nested VMX lacks (docs/nested-probe.md).
 
 use vstd::prelude::*;
 
 use crate::caps::Caps;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
