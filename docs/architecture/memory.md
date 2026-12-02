@@ -155,6 +155,11 @@ sequenceDiagram
 - Deposits come only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped, and that stay allocated
   until they're withdrawn. That keeps the root's own drivers correct; the IOTLB drain is what keeps hv safe from
   any DMA still in flight.
+- On VT-d, removing a page from the root domain splits any large page that holds it down to 4 KiB pages. The split
+  tables come from hv's own reserve, never the pool, whose pages the root's devices may still reach until the
+  drain. A removal leaves the page's absent entry in place, so a withdrawal fills it again without memory, and
+  without an invalidation, since hv refuses units that cache non-present entries. The drain is a domain-selective
+  IOTLB invalidation of the root domain, with both drain hints, followed by a wait, on every unit.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, and the root's metadata.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the

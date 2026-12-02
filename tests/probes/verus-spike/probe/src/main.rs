@@ -3,8 +3,9 @@
 
 //! Verus toolchain spike: runs the verified bitmap allocator on bare metal under QEMU (throwaway).
 //!
-//! It's a UEFI application (`x86_64-unknown-uefi`) that prints its result to COM1 and exits QEMU
-//! through `isa-debug-exit`.
+//! The same code builds as a UEFI application (`x86_64-unknown-uefi`) and as an ELF that QEMU boots
+//! directly (`x86_64-unknown-none`). Either one prints its result to COM1 and exits QEMU through
+//! `isa-debug-exit`.
 
 #![no_std]
 #![no_main]
@@ -13,6 +14,8 @@ extern crate alloc;
 
 mod demo;
 mod heap;
+#[cfg(target_os = "none")]
+mod pvh;
 mod serial;
 #[cfg(target_os = "uefi")]
 mod uefi;

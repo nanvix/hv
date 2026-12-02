@@ -188,7 +188,9 @@ the highest vector, once the VP can take it, opening the interrupt or NMI window
 answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
 table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
+leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
+follows CR4.OSXSAVE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and
+IA32_XSS. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
 The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
