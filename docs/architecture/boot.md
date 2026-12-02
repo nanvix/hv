@@ -16,9 +16,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
-line, and hv's settings, which are the serial port, the log level, the size of hv's reserved memory, and the capacity
-of its deposit pool (by default COM1, `info`, 256 MiB, and 1/64 of the root's RAM frames). Unknown keys are errors,
-like malformed values, so a typo stops the boot instead of being ignored.
+line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
+its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
+of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
+shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
+values, so a typo stops the boot instead of being ignored.
 
 ## End-to-end sequence
 
@@ -108,9 +110,10 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, the size that the boot configuration sets, which the loader places below 512 GiB when it can:
-  hv's VT-d structures come from it, and a VT-d unit ignores address bits at or above its host address width, which
-  is at least 39 bits on real hardware;
+- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
+  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
+  size is the one that the boot configuration sets, plus 21 KiB for each partition up to the partition cap, which
+  BootInfo carries too;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
@@ -150,9 +153,12 @@ physical placement from its addresses. The linker layout itself is part of the [
 
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
-whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its consoles
-(serial and GOP) and the log ring, with BootInfo's console settings once its magic and version match. These tables
-live in hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
+console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
+record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
+once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
+hv draw over its own memory.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.

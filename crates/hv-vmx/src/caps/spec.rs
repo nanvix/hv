@@ -66,6 +66,16 @@ pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
     }
 }
 
+/// Whether control-capability MSR `msr` allows every control in `used` to be 1, and forces on
+/// (its allowed 0-settings, bits 31:0) only controls in `forceable` that it allows to be 1 (A.3
+/// to A.5). Then the forced controls plus any of `used` make an allowed setting
+/// (`proofs::lemma_controls_allowed`).
+pub open spec fn controls_ok(msr: u64, used: u64, forceable: u64) -> bool {
+    let forced = msr & 0xffff_ffff;
+    let allowed = msr >> 32;
+    used & !allowed == 0 && forced & !allowed == 0 && forced & !forceable == 0
+}
+
 /// Whether IA32_VMX_BASIC reports VMCS regions that hv can use (A.1): at most 4 KBytes (bits
 /// 44:32), not limited to 32-bit physical addresses (bit 48), and accessed write-back (bits 53:50
 /// hold 6).
@@ -83,6 +93,11 @@ pub open spec fn widths_ok(c: VmxCaps) -> bool {
 /// Whether a processor with capabilities `c` has everything hv needs from VMX.
 pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& vmcs_ok(c.basic)
+    &&& controls_ok(c.pinbased, PIN_USED, PIN_FORCEABLE)
+    &&& controls_ok(c.procbased, PROC_USED, PROC_FORCEABLE)
+    &&& controls_ok(c.procbased2, PROC2_USED, PROC2_USED)
+    &&& controls_ok(c.exit, EXIT_USED, EXIT_FORCEABLE)
+    &&& controls_ok(c.entry, ENTRY_USED, ENTRY_FORCEABLE)
     &&& c.ept_vpid_cap & EPT_VPID_USED == EPT_VPID_USED
     &&& bit(c.misc, 5)
     &&& widths_ok(c)
