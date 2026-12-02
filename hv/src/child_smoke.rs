@@ -10,11 +10,14 @@
 //! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
 //! itself, so every later dispatch returns once hv has handled 64 exits in a row. The bootstrap
 //! processor builds the child and dispatches it three times, each AP dispatches it once as it
-//! starts, and the bootstrap processor dispatches it once more after the APs.
+//! starts, and the bootstrap processor dispatches it once more after the APs, and then again with
+//! an interrupt waiting, which ends the run and stays for the root.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hv_intrinsics::msr;
+use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -35,8 +38,8 @@ use vstd::prelude::{Ghost, Tracked};
 
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
-use crate::stop;
 use crate::vmx::physical;
+use crate::{apic, stop};
 
 /// A 4-KByte page of the child's setup.
 #[repr(C, align(4096))]
@@ -338,4 +341,47 @@ pub unsafe fn migrate(cpu: &PerCpu) {
         last: None,
     };
     rejoin(cpu.index, vmx, &mut binding);
+}
+
+/// The vector of the interrupt that the CPU sends itself while the child runs.
+const VECTOR: u32 = 0xef;
+
+/// The first of the x2APIC's interrupt-request registers, 32 vectors each.
+const IRR_MSR: u32 = 0x820;
+
+/// Whether `VECTOR` waits in this CPU's local APIC.
+fn requested() -> bool {
+    // SAFETY: in x2APIC mode the interrupt-request registers are read-only MSRs.
+    let irr = unsafe { msr::read(IRR_MSR + VECTOR / 32) };
+    irr & (1 << (VECTOR % 32)) != 0
+}
+
+/// Sends `cpu` a fixed interrupt, which waits while hv runs with interrupts disabled, and then
+/// dispatches the child: the interrupt ends the run at its first entry, and since hv doesn't
+/// acknowledge interrupts on exits, it still waits in the local APIC afterwards, for the root to
+/// take when hv enters it.
+///
+/// # Safety
+///
+/// As for `migrate`.
+pub unsafe fn interrupt(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees.
+    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
+        stop::fatal(|| error!("child: CPU {}: not in VMX operation", cpu.index));
+    };
+    let index = cpu.index;
+    let mut binding = Binding {
+        cpu: u64::from(index),
+        last: None,
+    };
+    // A fixed interrupt to this CPU itself: the self shorthand, level assert, and the vector.
+    apic::send(Icr((1 << 18) | (1 << 14) | u64::from(VECTOR)));
+    while !requested() {
+        hv_intrinsics::cpu::pause();
+    }
+    let stop = go(index, vmx, &mut binding);
+    if stop != Stop::Interrupted || !requested() {
+        stop::fatal(|| error!("child: CPU {index}: {stop:?} with the interrupt sent"));
+    }
+    info!("child: CPU {index}: a physical interrupt ended the run, and waits for the root");
 }

@@ -7,7 +7,9 @@
 # and then loops on CPUID, which hv handles itself, so each later dispatch returns once hv has
 # handled 64 exits in a row. The bootstrap processor builds the child and dispatches it until then,
 # each AP dispatches it as it starts, and the bootstrap processor dispatches it again once the APs
-# are online. It needs VT-x, so it runs only on WHPX.
+# are online. Last, the bootstrap processor sends itself an interrupt and dispatches the child: the
+# interrupt ends the run at once and still waits in the local APIC for the root, since hv doesn't
+# acknowledge interrupts on exits. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -29,4 +31,5 @@ com1 = [
     "hv: child: CPU 3: back after 64 exits that hv handled",
     "hv: 4 of 4 CPUs online",
     "hv: child: CPU 0: back after 64 exits that hv handled",
+    "hv: child: CPU 0: a physical interrupt ended the run, and waits for the root",
 ]
