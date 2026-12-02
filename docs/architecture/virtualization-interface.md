@@ -1,0 +1,200 @@
+# The virtualization interface
+
+Plan: §5 (crate roles) and the `virt-arch-abstraction` entry in §9.4, with §4.3–§4.6, the nested-VMX gate
+([nested-probe.md](../nested-probe.md)), and the `vmx-enable`, `root-vmx`, and `svm-backend` entries.
+
+hv's VP, exit, and world-switch logic is written once, against an arch-neutral interface. A **backend** implements
+the interface for one virtualization extension: VMX now, SVM later (M8). The routing of exits, the priorities of
+event injection, the INIT/SIPI handling, and their proofs therefore exist once, above both backends.
+
+## Components
+
+```mermaid
+flowchart TB
+    subgraph CORE["hv core (arch-neutral)"]
+        WS["World switch and run loop"]
+        EH["Exit handlers"]
+        AP["INIT/SIPI state machine"]
+        PM["Partition and address-space managers"]
+    end
+    subgraph IF["Virtualization interface"]
+        CAP["Capabilities"]
+        CB["Control blocks"]
+        PR["Processors"]
+        EX["Exits and routing"]
+        EV["Events and windows"]
+        NP["Nested-paging formats"]
+        FL["Invalidation"]
+        SG["AP signals"]
+    end
+    subgraph BE["Backends"]
+        VMX["VMX: VMCS, EPT, INVEPT/INVVPID"]
+        SVM["SVM (M8): VMCB, NPT, ASIDs"]
+    end
+    SPEC[("Abstract model (hv-spec)")]
+    CORE --> IF
+    IF --> VMX
+    IF -.-> SVM
+    IF -. "spec hooks" .-> SPEC
+```
+
+| Part | Responsibility | VMX | SVM |
+|---|---|---|---|
+| Capabilities | What a backend offers: forced and available intercepts, how runs are time-bounded, a halted state, optional features | Capability MSRs | CPUID leaf 8000_000Ah |
+| Control block | One VP's guest state and controls, through typed accessors with exact effects | The VMCS, plus the registers it lacks | The VMCB, plus the registers it lacks |
+| Processor | A CPU's virtualization context: load, clear, check, enter, flush | VMXON region and current VMCS | Host save area |
+| Exits | Normalized exit reasons with their operands, and where each goes | Exit reason and qualification | Exit code and EXITINFO |
+| Events | One injection per entry, and windows for the events that wait | Entry interruption information; window exiting | EVENTINJ; virtual interrupt and IRET intercepts |
+| Nested paging | What a leaf of a partition's nested tables means: rights and a memory type | EPT | NPT |
+| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | ASID flushes |
+| AP signals | INIT and SIPI as hv-level signals | x2APIC ICR intercept | The same |
+
+## Capabilities and the nested-VMX fallbacks
+
+The interface treats every feature that nested VMX lacks as optional, so hv runs under QEMU/WHPX on its fallbacks:
+- **Intercepts:** a backend may force some exits on (nested VMX forces HLT, MWAIT, and MONITOR exiting) and may lack
+  others (WBINVD exiting). Every control block has the forced intercepts on, and only available ones.
+- **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
+  so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
+- **Halted state:** where the backend has one (VMX's HLT activity state, present under nesting), hv resumes a halted
+  VP in the guest. Otherwise the VP waits in hv.
+- **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
+- The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
+  controls. Entry validity is still checked per CPU.
+
+## Control blocks and processors
+
+A control block holds one VP's registers, activity, event blocking, pending injection, windows, intercepts, guest
+timer, and translation tags. hv reads and writes it only through typed accessors. A processor loads, clears, and
+enters blocks on its CPU.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Inactive: created
+    Inactive --> Active: load on CPU c
+    Active --> Launched: enter on CPU c
+    Launched --> Launched: enter on CPU c
+    Active --> Inactive: clear on CPU c
+    Launched --> Inactive: clear on CPU c
+    note right of Inactive
+        Only an inactive block may be
+        loaded on another CPU, as VMCS migration requires.
+    end note
+```
+
+**What an entry requires:**
+- the CPU's current block, active on that CPU;
+- a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
+  exit, and a block exactly as the hardware saved it at an exit passes (the backend's one trusted assumption);
+- an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
+  shut down;
+- the forced intercepts on, and only available ones.
+
+**What a run promises:**
+- it changes only the guest's own registers, activity, and blocking, and consumes the injection: delivered, or
+  reported as interrupted by the exit. The controls stay as hv set them;
+- it ends only in an exit that the block's controls enable;
+- the CPU caches translations only under the tag of the block's nested tables.
+
+## Exits and routing
+
+A backend decodes every exit into a normalized exit: the reason, its operands, the instruction length, and any event
+delivery that the exit interrupted. hv routes it by partition:
+
+| Exit | At the root | At a child |
+|---|---|---|
+| CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
+| MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
+| HLT | hv resumes the root halted (forced under nesting) | the VMM |
+| MONITOR, MWAIT, GETSEC, INVD, PAUSE, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, or reflection |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
+| External interrupts | not enabled | return to the root, which takes the interrupt |
+| NMIs | hv's mailbox work, or re-injection into the root | return to the root |
+| The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls) |
+| Interrupt and NMI windows, the guest timer | inject what waits | inject what waits |
+| Native INIT | dropped | dropped |
+| Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
+| Malformed nested tables | platform reset | platform reset |
+
+```mermaid
+flowchart LR
+    P["plan the VP's events"] --> C{"block passes<br/>the checks?"}
+    C -- "no" --> R["don't enter"]
+    C -- "yes" --> E["enter, run until an exit"]
+    E --> X{"route the exit"}
+    X -- "handle" --> H["serve it from the VP's state and policy"] --> P
+    X -- "deliver" --> P
+    X -- "to the root" --> T["return to the root VP with the exit message"]
+    X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]
+```
+
+## Events and windows
+
+Each entry injects at most one event: first a delivery that the last exit interrupted, then a pending NMI, then the
+pending interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an
+interrupt or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+
+## Nested paging and invalidation
+
+- A nested-paging format describes a leaf by its rights and memory type. The generic table engine and the
+  per-partition manager serve EPT and NPT alike.
+- Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
+  and NPT express every right set the model allows.
+- A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3).
+- CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
+  flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. Tags are bound
+  to partitions one to one, and reused only after every CPU has flushed them (T4).
+
+## INIT and SIPI
+
+INIT and SIPI are hv-level signals on every platform (owner decision, 2026-12-01). hv intercepts the root's x2APIC
+ICR writes and delivers INIT and SIPI to the target CPU's root VP itself. It never relies on the wait-for-SIPI
+activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    Running: Active or halted
+    Parked: Waiting for a SIPI, its CPU parked in hv
+    Stopped: Shut down
+    Running --> Parked: INIT
+    Stopped --> Parked: INIT
+    Parked --> Parked: INIT
+    Parked --> Running: SIPI, at the vector's page
+    note right of Running
+        A SIPI to a VP that
+        isn't waiting is lost.
+    end note
+```
+
+## Verification
+
+- Contracts are stated over a ghost view of each control block and CPU. A backend proves them against the hardware
+  models (VMX: hv-hwspec's VMCS, entry-check, and TLB models), with one trusted assumption: the guest state that an
+  exit saves passes the entry checks.
+- Spec hooks tie the interface to the abstract model: each exit's routing agrees with the model's exit relation (an
+  exit that hv serves, or one that returns the CPU to the root); a fresh injection is the model's injection of a
+  pending event; INIT and SIPI are the model's INIT and SIPI steps; hv enters only VPs that the model lets run; and a
+  partition flush is the model's flush of that partition (T4).
+- A mock backend runs the generic code in host tests, and checks every precondition as it goes.
+
+## Design rationale
+
+- **One interface above both backends:** the policy (routing, injection priorities, INIT/SIPI, invalidation rules)
+  and its proofs exist once, and the SVM backend adds only the hardware mapping.
+- **Normalized exits, separate from the exit messages:** hv's exits carry what its handlers need; the messages that
+  VMMs read keep the TLFS layouts ([hypercall interface](hypercall-interface.md)).
+- **Typed accessors with exact effects** rather than raw control-block fields, so the generic code's proofs don't
+  depend on VMCS or VMCB encodings.
+
+## Open points
+
+- The naming between a block's registers and the model's register identifiers, which the ABI's register calls
+  define (`hv-abi-v0`, `world-switch`).
+- Creating control blocks from deposited frames (`world-switch`, `hypercall-core`).
+- The nested-paging format as an extension of the shared table format (`ept-manager`).
+- The SVM entry-check model and its mapping of these contracts (`svm-backend`).
+
+Related: [partitions and the world switch](partitions-and-world-switch.md), [exits and interrupts](exits-and-interrupts.md),
+[memory](memory.md), [boot](boot.md), [verification](verification.md).
