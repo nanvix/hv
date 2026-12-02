@@ -13,13 +13,15 @@ use hv_paging::table::PageTable;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use crate::second_stage::proofs::lemma_walk;
+use crate::second_stage::proofs::{lemma_reaches, lemma_walk};
 #[cfg(verus_only)]
 use hv_hwspec::addr::{Perms, PhysMem};
 #[cfg(verus_only)]
+use hv_hwspec::iotlb::{SsCached, ss_walk_reaches};
+#[cfg(verus_only)]
 use hv_hwspec::vtd::{VtdCaps, ss_walk_from};
 #[cfg(verus_only)]
-use hv_paging::table::spec::{agrees, low, same_page};
+use hv_paging::table::spec::{agrees, keeps_tables, low, same_page};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -97,6 +99,15 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     /// The memory of the tables.
     pub closed spec fn contents(&self) -> Map<u64, Seq<u64>> {
         self.table.contents()
+    }
+
+    /// `new` has the same root and keeps every entry of the tables that references a table, on
+    /// every walk: a unit's walk reaches in `new` the paging-structure entries that it reaches
+    /// here.
+    pub open spec fn kept_by(&self, new: &Self) -> bool {
+        &&& new.spec_root() == self.spec_root()
+        &&& forall|va: u64| #[trigger]
+            keeps_tables::<SecondStage>(self.contents(), new.contents(), self.spec_root(), 4, va)
     }
 
     /// An empty domain whose tables live in `mem`, which holds no frame yet, with frames from
@@ -239,14 +250,14 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     /// Hides frame `frame`, which it maps, from the domain: it splits the page that maps the
     /// frame down to 4 KiB pages, with tables from its allocator, and unmaps the frame's page.
     /// The units may still cache the frame's translation until an invalidation. If it runs out
-    /// of tables, it maps and hides what it did before.
+    /// of tables, it maps and hides what it did before. Either way, it keeps the tables.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).spec_root() == old(self).spec_root(),
+            old(self).kept_by(final(self)),
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             r is Ok ==> {
@@ -261,6 +272,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         let va = frame * 0x1000;
         proof {
             proofs::lemma_frame_addr(frame as nat);
+            assert(self.table@(va) is Some);
         }
         let level = match self.table.lookup(va) {
             Some(leaf) => leaf.level,
@@ -275,8 +287,15 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 return Err(OutOfMemory);
             }
         }
+        let ghost mid = *self;
         if level >= 2 {
             let split = self.split(va, 2);
+            proof {
+                if level == 3 {
+                    let now = *self;
+                    old(self).lemma_kept_trans(&mid, &now);
+                }
+            }
             if split.is_err() {
                 return Err(OutOfMemory);
             }
@@ -285,6 +304,10 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.table.unmap(va, 1);
         self.hidden = Ghost(self.hidden@.insert(frame as nat));
         proof {
+            if level >= 2 {
+                let now = *self;
+                old(self).lemma_kept_trans(&pre, &now);
+            }
             assert forall|f: nat| #[trigger]
                 self.mapped().contains(f) == pre.mapped().remove(frame as nat).contains(f) by {
                 if f < spec::FRAMES && f != frame {
@@ -307,7 +330,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     }
 
     /// Splits the page at `level`, 2 or 3, that maps `va` into pages one level down, which keep
-    /// its translations, and so the domain's view.
+    /// its translations, and so the domain's view. It keeps the tables.
     fn split(&mut self, va: u64, level: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -316,7 +339,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             va < 0x1_0000_0000_0000,
         ensures
             final(self).wf(),
-            final(self).spec_root() == old(self).spec_root(),
+            old(self).kept_by(final(self)),
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).mapped() == old(self).mapped(),
@@ -364,14 +387,14 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     }
 
     /// Reveals frame `frame`, which it hid, mapping it to itself again in the slot that hiding
-    /// left, which needs no memory.
+    /// left, which needs no memory. It keeps the tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).spec_root() == old(self).spec_root(),
+            old(self).kept_by(final(self)),
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
@@ -454,6 +477,30 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             proofs::lemma_walk_level(self.table.contents(), self.table.spec_root(), 4, addr);
             proofs::lemma_page_offset(leaf.addr, addr, leaf.level as nat);
         }
+    }
+
+    /// A unit's walk of `addr`, from the pointer that a context entry holds, reaches in memory
+    /// `pn`, which holds the tables of `new`, every paging-structure entry `c` that it reaches in
+    /// memory `pm`, which holds the domain's tables, if `new` keeps them.
+    pub proof fn lemma_reaches(
+        &self,
+        new: &Self,
+        pm: PhysMem,
+        pn: PhysMem,
+        caps: VtdCaps,
+        addr: u64,
+        c: SsCached,
+    )
+        requires
+            self.wf(),
+            self.kept_by(new),
+            agrees(pm, self.contents()),
+            agrees(pn, new.contents()),
+            ss_walk_reaches(pm, caps, addr, 4, self.spec_root() | 1, Perms::all(), c),
+        ensures
+            ss_walk_reaches(pn, caps, addr, 4, self.spec_root() | 1, Perms::all(), c),
+    {
+        lemma_reaches(&self.table, new.contents(), pm, pn, caps, addr, c);
     }
 }
 

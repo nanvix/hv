@@ -16,7 +16,12 @@
 //! hidden since the last drain (docs/PLAN.md §4.5). A drain leaves no IOTLB entry, so from then
 //! on the mapped frames alone are allowed. `cache_ok` thus holds:
 //! - from hv's takeover on (`lemma_contexts_invalidated`, `lemma_global`);
-//! - through fills (`lemma_fill`), evictions (`lemma_evict`), and drains (`lemma_drain`).
+//! - through fills (`lemma_fill`), evictions (`lemma_evict`), and drains (`lemma_drain`);
+//! - through hides and reveals (`Iommu::lemma_cache_kept`).
+//!
+//! The lemmas relate the states before and after a hide or a reveal. In between, each of
+//! hv-paging's steps keeps the tables and writes to a table already in the tree only once, after
+//! it fills any new table, so every state that the hardware sees relates to them in the same way.
 //!
 //! Through such caches, a request reaches only allowed frames (`lemma_access`).
 

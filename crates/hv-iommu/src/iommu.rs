@@ -125,6 +125,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
+    /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
+    /// domain that keeps every entry of this domain's tables that references a table.
+    pub closed spec fn kept_by(&self, new: &Self) -> bool {
+        &&& new.units@ == self.units@
+        &&& new.tables == self.tables
+        &&& new.limit@ == self.limit@
+        &&& self.domain.kept_by(&new.domain)
+    }
+
     /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
@@ -169,13 +178,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
+    /// Either way, it keeps the tables.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
                 &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
@@ -195,14 +207,17 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     }
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
-    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0).
+    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
+    /// keeps the tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),

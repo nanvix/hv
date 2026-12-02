@@ -7,15 +7,56 @@ use hv_hwspec::addr::PageSize;
 use hv_hwspec::bits::mask;
 use hv_hwspec::table::{level_shift, table_index};
 use hv_paging::format::{Entry, page_size};
-use hv_paging::table::spec::{low, same_page, walk};
+use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::spec::{keeps_tables, low, same_page, walk};
 use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
 use vstd::prelude::*;
 
+use super::Domain;
 use super::spec::*;
 use crate::second_stage::SecondStage;
 use crate::second_stage::spec::interp;
 
 verus! {
+
+impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+    /// What `c` keeps of `b`, which keeps this domain's tables, it keeps of this domain.
+    pub(super) proof fn lemma_kept_trans(&self, b: &Self, c: &Self)
+        requires
+            self.kept_by(b),
+            b.kept_by(c),
+        ensures
+            self.kept_by(c),
+    {
+        assert forall|va: u64| #[trigger]
+            keeps_tables::<SecondStage>(self.contents(), c.contents(), self.spec_root(), 4, va) by {
+            lemma_keeps_trans(self.contents(), b.contents(), c.contents(), self.spec_root(), 4, va);
+        }
+    }
+}
+
+/// Tables that `c` keeps of `b`, which keeps them of `a`, `c` keeps of `a`.
+pub proof fn lemma_keeps_trans(
+    a: Map<u64, Seq<u64>>,
+    b: Map<u64, Seq<u64>>,
+    c: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+)
+    requires
+        keeps_tables::<SecondStage>(a, b, table, level, va),
+        keeps_tables::<SecondStage>(b, c, table, level, va),
+    ensures
+        keeps_tables::<SecondStage>(a, c, table, level, va),
+    decreases level,
+{
+    if level > 0 {
+        if let Entry::Table { addr } = interp(a[table][table_index(va, level) as int], level) {
+            lemma_keeps_trans(a, b, c, addr, (level - 1) as nat, va);
+        }
+    }
+}
 
 /// A walk from a table at `level` finds pages at `level` or below, and at level 3 or below.
 pub proof fn lemma_walk_level(mem: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64)
