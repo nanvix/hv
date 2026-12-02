@@ -200,11 +200,11 @@ What the requirements mean here:
 | Item | Value |
 |---|---|
 | Machine | An Intel workstation laptop with UEFI firmware |
-| CPU | Intel Core i9-12900H (Alder Lake, hybrid: 6 P-cores with Hyper-Threading + 8 E-cores = 14 cores / 20 threads) |
+| CPU | Intel Alder Lake hybrid, 14 cores / 20 threads |
 | RAM | 64 GB |
 | OS | Windows 11 |
 | Hypervisor | Hyper-V is running, so Windows already uses VT-x |
-| Firmware capabilities | VT-x, **VT-d (IOMMU, DMA protection)**, Secure Boot, NX, **APIC virtualization** |
+| Firmware capabilities | VT-x and VT-d |
 | WMI virtualization flags | `VirtualizationFirmwareEnabled=False` and `SLAT=False`. That's expected while a hypervisor is running; VT-x is on, because Hyper-V uses it |
 | Serial port | None |
 
@@ -943,8 +943,8 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-01: **done** (merged, and every "Done when" item met), **in review** (the work is in open PRs),
-**in progress** (being worked on), or **pending** (not started).
+Status as of the evening of 2026-12-01: **done** (merged, and every "Done when" item met), **in review** (the
+work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
@@ -952,30 +952,30 @@ Status as of 2026-12-01: **done** (merged, and every "Done when" item met), **in
 | 2 | `dev-env-setup` | Setting up the Windows dev environment | M0 | — | in review |
 | 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | in review |
 | 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | in review |
-| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | in review |
-| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review; the owner's review of the architecture and the threat model is pending |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in progress |
+| 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
+| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | in review; the Linux-artifact jobs wait on `azurelinux-images` |
-| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in progress |
+| 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | in review |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | pending |
 | 11 | `openvmm-backend-spike` | Spiking the OpenVMM virt_hv backend | M0 | `repo-scaffold`, `design-docs` | in review |
 | 12 | `uefi-loader` | Building the hvloader UEFI app | M1 | `xtask-build-test` | in review |
-| 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in progress |
-| 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | in progress |
+| 13 | `hv-early` | Bringing up hv entry and consoles | M1 | `uefi-loader`, `spec-model` | in review |
+| 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | in review |
 | 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | in review |
-| 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | pending |
-| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in progress |
-| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | pending |
+| 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | in review |
+| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in review |
+| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | in review |
 | 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | pending |
-| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | pending |
-| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | pending |
-| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | pending |
-| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | pending |
-| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | pending |
+| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | in review |
+| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | in review |
+| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | in review |
+| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | in review |
+| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | in review |
 | 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | pending |
-| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | in progress |
-| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | pending |
-| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | pending |
+| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | in review |
+| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | in review |
+| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
 | 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | pending |
 | 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | pending |
 | 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | pending |
@@ -1764,19 +1764,19 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - what happens when the root touches the hidden IOMMU registers (`root-vmx`, `vtd-iommu`);
   - unexplained NMIs, or physical INITs, that arrive while a child runs (`world-switch`);
   - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
-  - whether hv scrubs pages on withdrawal, and how an exhausted pool is reported (`hypercall-core`,
-    `hv-abi-v0`);
-  - whether one frame may be mapped at several GPAs of a child, and which memory types child mappings get
-    (`spec-model`, `ept-manager`);
-  - where the run page lives (`hv-abi-v0`);
+  - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
-- **From the SMT and AP decisions:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
-  `smp-bringup`), and whether bare metal keeps the wait-for-SIPI path, since nested VMX needs parked APs anyway
-  (`root-vmx`).
+- **From the SMT decision:** how the root's MADT hides the SMT siblings that hv parks (`acpi-root-view`,
+  `smp-bringup`).
 - **x2APIC destination mode:** without interrupt remapping, device interrupts must use x2APIC physical destination
   mode, which Linux picks by itself only under a hypervisor it recognizes. Does the root get it from its command
   line (`x2apic_phys`) or from its FADT (`root-vmx`, `acpi-root-view`)?
 - **The rep-call time bound** (`hypercall-core`).
+- **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
+  write-back with the child's PAT in effect, the run page is two root pages that `CreateVp` registers, and an
+  exhausted pool fails a call with `INSUFFICIENT_MEMORY` (or a withdrawal with `NO_RESOURCES`) (`docs/abi.md`);
+  INIT and SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner,
+  2026-12-01).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
