@@ -7,8 +7,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
-  hardware models, the linker layout, and the components listed below.
+  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
+  layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -32,91 +32,82 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
-of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
-drivers.
+The categories follow PLAN.md §6.3, plus one for library specifications. Each entry goes in the category of the code
+it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console drivers.
 
 ### Assembly entry, exit, and trampolines
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
-| hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios |
-| hv's NMI entry, `hv_nmi_entry` | `hv/src/nmi.rs` | Assembly: saves the registers that a call may clobber, calls the NMI handler, restores them, and returns with `iretq` | Review against SDM Vol. 3A §7.14.2 and the System V ABI; boot-smoke's kick round trip |
-
-### hv wiring
-
-Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
-exception dispatch, and the boot sequence that composes the verified components. Entries name modules, not items.
-
-| Item | Location | Why it's trusted | How it's validated |
-|---|---|---|---|
-| hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
-| hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §8.2.3; every scenario loads them |
-| hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
-| hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
-| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §11.12; boot-smoke's kick round trip |
-| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring and the GOP console | Every scenario checks hv's serial log |
-| hv's NMI handler | `hv/src/nmi.rs` | Serves the CPU's mailbox and returns; ignores NMIs that no request explains | boot-smoke's kick round trip |
-| hv's per-CPU data | `hv/src/percpu.rs` | Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it |
-| hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request, kicks the target with NMIs until it acks, and serves the CPU's own mailbox, one service at a time, until a round comes back empty | boot-smoke's kick round trip |
-| hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
 
 ### Instruction wrappers
 
-Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, specified with `external_body`.
-
-Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
-it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
-boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
+Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, and for the memory-mapped registers of
+the devices that hv drives, specified with `external_body`.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
-| `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
-| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
-| `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin-wait loops of the AP startup and the kick round trips in smp-smoke |
-| `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
-| `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
-| `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
-| `hv_intrinsics::cr::read_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr3` | Exception diagnostics print it |
-| `hv_intrinsics::cr::write_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr3, r64` | Boot switches to hv's page tables |
-| `hv_intrinsics::cr::read_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr4` | Boot enables SMEP and SMAP |
-| `hv_intrinsics::cr::write_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr4, r64` | Boot enables SMEP and SMAP |
-| `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
-| `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
-| `hv_intrinsics::msr::fence` | `crates/hv-intrinsics/src/msr.rs` | Executes `mfence` and `lfence` | Every IPI that hv sends: the AP startup and the kick round trips in smp-smoke |
-| `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
-| `hv_intrinsics::port::read_u32` | `crates/hv-intrinsics/src/port.rs` | Executes `in eax, dx` | The ACPI PM timer reads of TSC calibration |
-| `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
-| `hv_intrinsics::segment::load_gdt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lgdt` | Boot loads hv's GDT |
-| `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
-| `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
-| `hv_intrinsics::segment::load_segments` | `crates/hv-intrinsics/src/segment.rs` | Reloads CS with a far return, then DS, ES, SS, FS, and GS | Boot switches to hv's GDT |
+| `hv_iommu::regs::Mmio` | `crates/hv-iommu/src/regs.rs` | Volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps their first 4-KByte page (`WINDOW`) uncached; outside `verus!` | Review against VT-d §8.3 and §11.2; QEMU scenarios once hv maps the units |
+| `hv_iommu::regs::Regs::new` | `crates/hv-iommu/src/regs.rs` | Takes a unit over: assumes that firmware hands it over with no command in progress, and keeps GSTS_REG's enables for hv's commands to repeat | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::ver` | `crates/hv-iommu/src/regs.rs` | Reads VER_REG, the model's version register | Review against VT-d §11.4.1; host tests |
+| `hv_iommu::regs::Regs::cap` | `crates/hv-iommu/src/regs.rs` | Reads CAP_REG, the model's capability register | Review against VT-d §11.4.2; host tests |
+| `hv_iommu::regs::Regs::ecap` | `crates/hv-iommu/src/regs.rs` | Reads ECAP_REG, the model's extended capability register | Review against VT-d §11.4.3; host tests |
+| `hv_iommu::regs::Regs::status` | `crates/hv-iommu/src/regs.rs` | Reads GSTS_REG: TES, RTPS, QIES, and IRES report the model's state, which may progress as `regs::spec::progress` allows | Review against VT-d §11.4.5; host tests |
+| `hv_iommu::regs::Regs::set_rtaddr` | `crates/hv-iommu/src/regs.rs` | Writes RTADDR_REG with a 4-KByte-aligned root table and TTM = 00b (legacy mode), when no "set root table pointer" is in progress | Review against VT-d §11.4.6; host tests |
+| `hv_iommu::regs::Regs::set_root_table_pointer` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with SRTP and the current enables, with no command in progress: RTPS clears until the unit latches RTADDR_REG | Review against VT-d §11.4.4 and §11.4.5; host tests |
+| `hv_iommu::regs::Regs::set_te` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with TE set and the other enables unchanged, with no command in progress | Review against VT-d §11.4.4; host tests |
+| `hv_iommu::regs::Regs::fault_status` | `crates/hv-iommu/src/regs.rs` | Reads FSTS_REG, which has no side effect and leaves the model's state alone | Review against VT-d §11.4.9; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::fault_record` | `crates/hv-iommu/src/regs.rs` | Reads a 128-bit fault-recording register in the register page that hv maps, as two 64-bit reads without side effects | Review against VT-d §11.4.14; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::clear_fault` | `crates/hv-iommu/src/regs.rs` | Writes 1 to a fault-recording register's F bit (bit 127), which clears only that record and leaves the model's state alone | Review against VT-d §7.1.3 and §11.4.14; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::clear_overflow` | `crates/hv-iommu/src/regs.rs` | Writes FSTS_REG with only PFO set, which clears PFO alone (its other write-1-to-clear bits are written 0) and leaves the model's state alone | Review against VT-d §11.4.9; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::mask_fault_events` | `crates/hv-iommu/src/regs.rs` | Writes FECTL_REG with IM set, which masks the unit's fault-event interrupt (IP is read-only) and leaves the model's state alone | Review against VT-d §11.4.9.2 (FECTL_REG); host tests with a simulated unit |
+| `hv_iommu::regs::Regs::disable_pmr`, `Regs::pmr_status` | `crates/hv-iommu/src/regs.rs` | Writes 0 to PMEN_REG, which turns off the protected memory regions (EPM) without touching translation, and reads PMEN_REG, whose PRS reports when the unit stops enforcing them; neither changes the model's state, which doesn't include the regions | Review against VT-d §11.4.13 (PMEN_REG); host tests with a simulated unit |
+| `hv_iommu::regs::Regs::clear_ire` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with IRE clear and the other enables unchanged, with no command in progress: GSTS_REG.IRES follows, and interrupts are no longer remapped | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::queue_ends` | `crates/hv-iommu/src/regs.rs` | Reads IQH_REG and IQT_REG, which have no side effects and leave the model's state alone | Review against VT-d §11.4.9.1 and §11.4.9.2; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::clear_qie` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with QIE clear and the other enables unchanged, with no command in progress and every descriptor that hv submitted completed. The caller first waits until IQH_REG = IQT_REG, so that the unit has fetched firmware's descriptors too: a unit may refuse otherwise, as QEMU's does, and the model doesn't track firmware's queue. QIES follows, and the model's queue starts empty | Review against VT-d §6.5.2 and §11.4.4; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::set_iqa` | `crates/hv-iommu/src/regs.rs` | Writes IQA_REG while queued invalidation is off: the queue is the 4-KByte-aligned frame given, with QS = 0 (256 slots) and DW = 0 (128-bit descriptors) | Review against VT-d §11.4.9.3; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::set_qie` | `crates/hv-iommu/src/regs.rs` | Writes 0 to IQT_REG, then GCMD_REG with QIE set and the other enables unchanged, with no command in progress and queued invalidation off: the unit starts at slot 0 with nothing submitted | Review against VT-d §6.5.2, §11.4.4, and §11.4.9; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::submit` | `crates/hv-iommu/src/regs.rs` | A fence, which makes hv's earlier memory writes visible to the unit, then a write of the new tail to IQT_REG: the unit takes the descriptors that the queue's frame holds in the slots up to the new tail (the queue's `TableMem` makes its writes visible to the unit, flushing them from the CPU caches if the unit doesn't snoop), and hv overwrites no slot that the unit may still fetch (`fits`) | Review against VT-d §6.5.2 and §11.4.9.2; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::wait_status` | `crates/hv-iommu/src/regs.rs` | Reads a status word while the unit may progress: `Status::new` zeroed the word, and the caller vouches (an `unsafe fn`) that no wait names it but those submitted to this unit, so a value other than 0 is the data of one of the unit's completed waits | Review against VT-d §6.5.2.8; host tests with a simulated unit |
+| `hv_iommu::regs::Status::new`, `Status::read` | `crates/hv-iommu/src/regs.rs` | Volatile 32-bit accesses to a status word at a virtual address that maps its physical address: `new` zeroes it and `read` reads it. The caller of `new` vouches that the word is in an hv frame that no device and no partition writes (until translation with hv's tables is on, that relies on firmware's DMA protection, or on devices staying idle after `ExitBootServices`) | Review against VT-d §6.5.2.8; host tests with a simulated unit |
+| `hv_iommu::mem::VtdMem` | `crates/hv-iommu/src/mem.rs` | The memory of hv's VT-d tables and queues: volatile 8-byte accesses to frames at their physical address plus an offset and, after each write, if any unit doesn't snoop its table walks (ECAP_REG.C = 0), a CLFLUSH of the written line, which is ordered before hv's later register writes. So the units read what `contents` says. `adopt` and `forget` change only the view; `new`'s caller vouches for the mapping, for hv's exclusive use of each frame, and for `flush` | Review against VT-d §11.4.3 and SDM Vol. 2A (CLFLUSH); host tests |
 
 ### hvloader (the UEFI phase)
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review, and `hvloader-core`'s host tests |
 
 ### Output-only console drivers
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; every QEMU scenario logs through it |
-| `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | Every QEMU scenario checks hv's serial log |
-| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
 
 ### Hardware models
 
-The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a model's module (for example
-`hv_hwspec::paging`), not its individual items.
+The models in `hv-hwspec`, and the register layouts that hv's drivers decode, reviewed against the Intel manuals.
+Entries name a model's module (for example `hv_hwspec::paging`), not its individual items.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hv_hwspec::bits` | `crates/hv-hwspec/src/bits.rs` | The bit-range notation that the models transcribe the specifications' formats in: `mask(hi, lo)`, `bit`, and `bits` are assumed to select exactly bits `hi:lo` | Review against the SDM's and the VT-d specification's notation; `bits::proofs` evaluates the address-field masks |
+| `hv_hwspec::addr` | `crates/hv-hwspec/src/addr.rs` | The translation models' vocabulary: address kinds and frame numbers, page sizes, memory as walks read it (one 64-bit value per 8-byte-aligned address), and permissions that a hierarchical translation ANDs across the entries it uses | Review against SDM Vol. 3A §5.1.4, §5.5.4, and §5.6, Vol. 3C §31.3.1 and §31.3.3.2, and VT-d §3.2; `addr::proofs` evaluates the page sizes |
+| `hv_hwspec::table` | `crates/hv-hwspec/src/table.rs` | How paging, EPT, and VT-d second-stage translation index their 4-KByte tables of 512 entries: 9 address bits per level above the page offset | Review against SDM Vol. 3A §5.2 and §5.5.4, Vol. 3C §31.3.2, and VT-d §3.7 |
+| `hv_hwspec::paging` | `crates/hv-hwspec/src/paging.rs` | 4-level and 5-level paging: canonical addresses, entry formats and reserved bits, the walk, access rights, and the accessed and dirty updates. Assumes that HLAT paging, protection keys, and shadow stacks are off, as hv keeps them | Review against SDM Vol. 3A §5.5 to §5.8, Tables 5-14 to 5-20, and §5.10.2.2, case by case for the access rights of §5.6.1; `paging::proofs` shows that accessed and dirty updates never change a translation |
+| `hv_hwspec::ept` | `crates/hv-hwspec/src/ept.rs` | The EPT walk: entry formats, misconfigurations, permissions, and memory-type fields, for 4-level and 5-level EPT. Assumes that EPT accessed and dirty flags and supervisor shadow-stack control (EPTP bits 6 and 7), mode-based execute control, EPT paging-write control, sub-page write permissions, guest-paging verification, and #VE are off, so that the processor never writes EPT entries | Review against SDM Vol. 3C §31.3.2, §31.3.3, Tables 31-1 to 31-7, Table 27-9, and Appendix A.10; `ept::proofs` shows that a walk depends only on the entries it reads |
+| `hv_hwspec::memtype` | `crates/hv-hwspec/src/memtype.rs` | Memory types: the MTRR, PAT, and EPT encodings, the fixed, variable, and default MTRRs (with the overlaps that the SDM leaves undefined), how the MTRR or EPT type combines with the PAT type, and the types of EPT-translated accesses and of EPT paging structures. Assumes normal caching (CR0.CD = 0), except where the EPT types handle CR0.CD = 1. SMRRs and the other range registers are left out | Review against SDM Vol. 3A §14.11, §14.12, and Tables 14-7 to 14-11 (Table 14-7 entry by entry), and Vol. 3C §31.3.7 and Table 27-9; `memtype::proofs` shows that, with CR0.CD = 0, EPT with IPAT clear keeps the PAT's effect |
+| `hv_hwspec::vtd` | `crates/hv-hwspec/src/vtd.rs` | VT-d DMA remapping in legacy mode for requests without PASID: root and context entries, second-stage and pass-through translation, the interrupt address range, what a request does, and how a unit's DMAR entry and its VER_REG, CAP_REG, and ECAP_REG report its capabilities. Assumes legacy mode (RTADDR_REG.TTM = 00b), SSIRWE = 0, CM = 0, and RWBF = 0, which hv must check at boot | Review against VT-d §3.4.2, §3.7, §3.9, §3.15, §8.1, §9.1, §9.3, §11.4.1 to §11.4.3, and Tables 30 and 41 to 47; `vtd::proofs` decodes the registers of QEMU's unit |
+| `hv_hwspec::tlb` | `crates/hv-hwspec/src/tlb.rs` | The ghost TLB: the guest-physical and combined mappings that a processor may cache (at any time, from walks or from cached entries) and use (only with its current EPTRTA and VPID), its evictions, and what INVEPT, INVVPID, and VM entries and exits guarantee to invalidate | Review against SDM Vol. 3A §5.10.2 and §5.10.3, Vol. 3C §31.4, and the INVEPT and INVVPID instruction references; `tlb::proofs` shows that fresh cached mappings translate as walks do, which tags invalidation cleans, and that fresh caches give only fresh accesses |
+| `hv_hwspec::iotlb` | `crates/hv-hwspec/src/iotlb.rs` | The VT-d translation caches: the context-cache, the IOTLB (fractured entries included), and the second-stage paging-structure caches, with their source-id and domain-id tags; pending requests; and what context-cache invalidation, IOTLB invalidation, and draining guarantee. Draining follows the unit's version and the invalidation's hints: a unit with VER_REG major version 2 or later always drains, and an older one drains reads and writes only when DR and DW ask and CAP_REG reports DRD and DWD | Review against VT-d §6.2, §6.5.1 to §6.5.4, §11.4.1, §11.4.2, and Tables 17 to 23; `iotlb::proofs` shows when invalidation leaves translation to memory, that fills keep fresh caches fresh, and that fresh caches give only the accesses that memory allows |
+| `hv_hwspec::vmx::caps` | `crates/hv-hwspec/src/vmx/caps.rs` | The capabilities that VM entry checks against, which hv reads at boot: the VMX capability MSRs, MAXPHYADDR less TME's key-ID bits, the linear-address width, and CPUID features, with the checks that depend on them alone. Which IA32_DEBUGCTL bits are supported is model-specific, so hv must supply a conservative `debugctl_supported` | Review against SDM Vol. 3D Appendix A, Vol. 3A §2.2.1, §2.5, §4.5, and §5.5.1, and Vol. 3C §29.2.1, §29.2.2, and §29.3.1.1 |
+| `hv_hwspec::vmx::controls` | `crates/hv-hwspec/src/vmx/controls.rs` | The VMX control fields and their bit positions; the modeled subset of the controls, outside of which hv sets nothing; and the VM-entry checks on the control vectors, the VM-execution and VM-exit controls, the EPT pointer, and event injection | Review against SDM Vol. 3C §27.6 to §27.8, Tables 27-5 to 27-18, and §29.2.1, and Vol. 3D A.3 to A.6 and A.10, each modeled control against every check that names it |
+| `hv_hwspec::vmx::host` | `crates/hv-hwspec/src/vmx/host.rs` | The host-state area and the VM-entry checks on it, for VM entries from 64-bit mode | Review against SDM Vol. 3C §27.5 and §29.2.2 to §29.2.4 |
+| `hv_hwspec::vmx::guest` | `crates/hv-hwspec/src/vmx/guest.rs` | The guest-state area and the VM-entry checks on its control registers, MSRs, segment and descriptor-table registers, RIP and RFLAGS, non-register state, and PDPTEs, applied to guest-settable state as the hardware applies them. FRED and shadow VMCSs are left out | Review against SDM Vol. 3C §27.4, Tables 27-2 to 27-4, and §29.3.1.1 to §29.3.1.6, and Vol. 3A §5.4.1 |
+| `hv_hwspec::vmx::entry` | `crates/hv-hwspec/src/vmx/entry.rs` | `vm_entry_checks_pass`, the VM-entry checks as a whole, which T8 is stated with, for VM entries in 64-bit mode at CPL 0 outside SMM and SEAM, without blocking by MOV SS, and with a current VMCS that isn't a shadow VMCS. Assumed sound in one direction: such a VMCS that passes the modeled checks passes the hardware's | Review against SDM Vol. 3C §29.1 to §29.3 |
+| `hv_hwspec::apic` | `crates/hv-hwspec/src/apic.rs` | x2APIC IPIs: the ICR fields and reserved bits, the delivery modes, which local APICs an IPI addresses, and what an accepted IPI does in VMX root and non-root operation, including blocking by NMI and virtual NMIs. xAPIC mode, lowest-priority delivery, and SMIs are left out. The model keeps the architectural INIT VM exit; under the nested VT-x setup that docs/nested-probe.md tested (QEMU with WHPX), INIT IPIs to a CPU that runs a guest were dropped instead, so hv doesn't rely on INIT exits there, a limitation of that deployment | Review against SDM Vol. 3A §13.6, §13.12.1.3, §13.12.9, and §13.12.10, and Vol. 3C §26.8, §28.2, and Tables 27-3 and 27-5 |
+| `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
+| `hv_iommu::caps::spec` | `crates/hv-iommu/src/caps/spec.rs` | Where CAP_REG and ECAP_REG hold RWBF, CM, PLMR, PHMR, C, QI, FRO, and NFR, the capabilities that hv reads besides those of the model's `vtd_caps` (FRO and NFR locate the fault-recording registers, and C says whether table writes must be flushed from the CPU caches); `Caps::new` proves that its view is `hv_hwspec::vtd::vtd_caps`. `supported`, hv's requirements, is a definition, not an assumption | Review against VT-d §11.4.2 and §11.4.3; host tests decode the registers of QEMU's intel-iommu |
+| `hv_iommu::regs::spec` | `crates/hv-iommu/src/regs/spec.rs` | How a unit's command interface and invalidation queue change on their own between hv's accesses (`progress`): a command in progress may complete, a completed "set root table pointer" latches RTADDR_REG as the root table the unit translates with, TES, QIES, and IRES follow TE, QIE, and IRE, and `completed` (the longest prefix of the submitted descriptors that the unit has completed) grows, since a wait completes only after the descriptors ahead of it. How the unit reads its queue (`queued`: 128-bit slots, around one 4-KByte frame), and what a completed wait wrote (`waited`) | Review against VT-d §6.5.2, §6.5.2.8, and §11.4.4 to §11.4.6; host tests with a simulated unit |
+| `hv_iommu::descriptor::spec` | `crates/hv-iommu/src/descriptor/spec.rs` | The layout of the invalidation descriptors that hv submits (`decode`): global context-cache invalidations, global and domain-selective IOTLB invalidations with their drain hints, and invalidation waits with a status write, as the model's `ContextInvalidation`, `IotlbInvalidation`, and `DrainHints` | Review against VT-d §6.5.2.1, §6.5.2.3, and §6.5.2.8; host tests encode each descriptor |
 
 ### Linker layout
 
@@ -135,22 +126,5 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 `assume_specification` entries for Rust `core` and `alloc` items, and external type specifications.
 
-hv-abi is plain Rust, so `hv-abi-verus` specifies its types for Verus (see that crate's docs). The specifications are
-transparent: Verus sees a type's fields, and accepts such a specification only if they're all public, so it assumes
-nothing about the type beyond what safe Rust allows on it.
-
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| `hv_abi_verus::boot::spec::ExBootInfo` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::BootInfo` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExPhysRange` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::PhysRange` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExConsole` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::Console` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExLogLevel` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::LogLevel` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExMemoryMap` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryMap` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExMemoryDescriptor` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryDescriptor` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExMemoryType` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::MemoryType` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExFirmwareTables` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::FirmwareTables` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExFramebuffer` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::Framebuffer` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExPixelFormat` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::PixelFormat` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExHvMemory` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::HvMemory` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExEntryState` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::EntryState` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |
-| `hv_abi_verus::boot::spec::ExRootPayloads` | `crates/hv-abi-verus/src/boot/spec.rs` | Makes hv-abi's `boot::RootPayloads` usable in verified code, as plain data | Transparent: Verus takes the public fields from the type's definition |

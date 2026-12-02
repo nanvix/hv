@@ -1,0 +1,66 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+use crate::descriptor::{iotlb_domain, wait};
+use crate::mem::VtdMem;
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+
+/// Memory for tables in host pages, which it reaches at their addresses.
+fn host_mem() -> VtdMem {
+    // SAFETY: the tests' frames are host pages that only their tables and queues use.
+    unsafe { VtdMem::new(0, true) }
+}
+
+#[test]
+fn drains_every_unit_after_a_hide() {
+    let sims = [Sim::default(), Sim::default()];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    let mut domain = Domain::new(host_mem(), HostFrames::new(16), 3, 1 << 48).unwrap();
+    assert_eq!(domain.map(0, 0x8_0000), Ok(()));
+    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    for (sim, word) in sims.iter().zip(&words) {
+        let frame = queues.alloc().unwrap();
+        let mut queue = host_mem();
+        queue.adopt(frame);
+        let root = iommu.root();
+        // SAFETY: the test builds no waits of its own.
+        let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
+        iommu.add(unit.unwrap());
+        assert_eq!(sim.rta.get(), root);
+    }
+    assert_eq!(iommu.count(), 2);
+    assert_eq!(iommu.hide(0x4_1234), Ok(()));
+    assert_eq!(iommu.drain(), Ok(()));
+    for (sim, word) in sims.iter().zip(&words) {
+        assert_eq!(
+            sim.completed.borrow()[3..],
+            [iotlb_domain(ROOT_DID), wait(word.addr(), 2)]
+        );
+    }
+    iommu.reveal(0x4_1234);
+    assert_eq!(iommu.take_fault(1), None);
+}
+
+#[test]
+fn reports_a_unit_that_doesnt_drain() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut queues = HostFrames::new(1);
+    let mut frames = HostFrames::new(2);
+    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
+    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    let frame = queues.alloc().unwrap();
+    let mut queue = host_mem();
+    queue.adopt(frame);
+    let root = iommu.root();
+    // SAFETY: the test builds no waits of its own.
+    let unit = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
+    iommu.add(unit.unwrap());
+    sim.stuck.set(true);
+    assert_eq!(iommu.drain(), Err(Timeout));
+}

@@ -1,0 +1,101 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::cell::Cell;
+
+use super::*;
+use crate::descriptor::{context_global, iotlb_global, wait};
+use crate::regs::sim::{Pages, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::{EPM, IM, PRS, SRTP, TE};
+
+/// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
+/// table at 0x7000.
+fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
+    let (pages, frame) = Pages::one();
+    // SAFETY: the test builds no waits of its own.
+    unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
+}
+
+#[test]
+fn starts_a_unit_that_firmware_left_off() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let unit = start(&sim, &word).unwrap();
+    assert_eq!(unit.caps().haw, 48);
+    assert_eq!(sim.fectl.get(), IM);
+    assert_eq!(sim.rta.get(), 0x7000);
+    assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
+    assert_eq!(*sim.commands.borrow(), [QIE, QIE | SRTP, QIE | TE]);
+    assert_eq!(
+        *sim.completed.borrow(),
+        [context_global(), iotlb_global(), wait(word.addr(), 1)]
+    );
+}
+
+#[test]
+fn takes_over_a_unit_that_firmware_left_on() {
+    let sim = Sim {
+        gsts: Cell::new(TE | SRTP | QIE | IRE),
+        rta: Cell::new(0x5000),
+        head: Cell::new(9),
+        tail: Cell::new(9),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    start(&sim, &word).unwrap();
+    assert_eq!(sim.rta.get(), 0x7000);
+    assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
+    // Interrupt remapping and firmware's queue go off, and translation stays on throughout.
+    assert_eq!(
+        *sim.commands.borrow(),
+        [TE | QIE, TE, TE | QIE, TE | QIE | SRTP]
+    );
+}
+
+#[test]
+fn waits_for_firmwares_queue() {
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(3),
+        tail: Cell::new(5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn drops_faults_recorded_before_the_takeover() {
+    let sim = Sim::default();
+    sim.record_fault(0x1000, 5 << 32);
+    sim.record_fault(0x2000, 5 << 32);
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    assert_eq!(sim.fsts.get(), 0);
+    assert_eq!(unit.take_fault(), None);
+    assert!(!unit.take_overflow());
+    // A blocked DMA read from 00:02.0 of 0xd000, recorded once hv runs the unit.
+    sim.record_fault(0xd000, 1 << 62 | 5 << 32 | 0x10);
+    let fault = Fault {
+        source_id: 0x10,
+        page: 0xd000,
+        read: true,
+        reason: 5,
+    };
+    assert_eq!(unit.take_fault(), Some(fault));
+}
+
+#[test]
+fn turns_protected_memory_off_once_translating() {
+    // A unit with a protected low-memory region (CAP_REG.PLMR) that firmware enabled.
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(start(&sim, &word).unwrap().caps().plmr);
+    assert_eq!(sim.pmen.get(), 0);
+    assert_eq!(sim.gsts.get() & TE, TE);
+}

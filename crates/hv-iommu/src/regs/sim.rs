@@ -1,0 +1,344 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A simulated remapping unit for host tests, with the capabilities of QEMU's intel-iommu
+//! (docs/nested-probe.md). It completes each command at once, unless it's stuck, and has QEMU's
+//! one fault-recording register. Its invalidation queue and status words are host memory
+//! ([`Pages`], [`Word`]): a "physical address" is a host address.
+
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::boxed::Box;
+use std::cell::{Cell, RefCell};
+use std::vec::Vec;
+
+use hv_paging::mem::FrameAlloc;
+
+use super::*;
+
+/// The DMAR's Host Address Width, VER_REG, CAP_REG, and ECAP_REG of QEMU's intel-iommu.
+pub const QEMU_HAW_FIELD: u8 = 47;
+
+pub const QEMU_VER: u32 = 0x10;
+
+pub const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
+
+pub const QEMU_ECAP: u64 = 0xf42;
+
+/// QEMU's fault-recording register (CAP_REG.FRO).
+pub const QEMU_FRCD: usize = 0x220;
+
+/// FSTS_REG.PPF.
+const PPF: u32 = 1 << 1;
+
+#[derive(Default)]
+pub struct Sim {
+    pub gsts: Cell<u32>,
+    pub rtaddr: Cell<u64>,
+    /// The root table that the unit translates with.
+    pub rta: Cell<u64>,
+    /// The unit leaves every command in progress.
+    pub stuck: Cell<bool>,
+    /// The values written to GCMD_REG, in order.
+    pub commands: RefCell<Vec<u32>>,
+    pub fsts: Cell<u32>,
+    /// The fault-recording register: its low and high halves.
+    pub frcd: Cell<(u64, u64)>,
+    /// IQA_REG, and the queue's head and tail slots.
+    pub iqa: Cell<u64>,
+    pub head: Cell<u64>,
+    pub tail: Cell<u64>,
+    /// The descriptors that the unit completed, in order.
+    pub completed: RefCell<Vec<Descriptor>>,
+    /// FECTL_REG.
+    pub fectl: Cell<u32>,
+    /// PMEN_REG, and capabilities that the unit has beyond QEMU's, and QEMU's that it lacks.
+    pub pmen: Cell<u32>,
+    pub extra_cap: Cell<u64>,
+    pub missing_cap: Cell<u64>,
+}
+
+impl Sim {
+    /// Records a fault, as QEMU does: the record and FSTS_REG.PPF, or FSTS_REG.PFO if the record
+    /// is taken.
+    pub fn record_fault(&self, lo: u64, hi: u64) {
+        if self.frcd.get().1 >> 63 != 0 {
+            self.fsts.set(self.fsts.get() | PFO);
+        } else {
+            self.frcd.set((lo, hi | 1 << 63));
+            self.fsts.set(self.fsts.get() | PPF);
+        }
+    }
+}
+
+impl Bus for &Sim {
+    fn read32(&self, offset: usize) -> u32 {
+        match offset {
+            VER => QEMU_VER,
+            GSTS => self.gsts.get(),
+            FSTS => self.fsts.get(),
+            PMEN => self.pmen.get(),
+            _ => panic!("32-bit read of {offset:#x}"),
+        }
+    }
+
+    fn read64(&self, offset: usize) -> u64 {
+        match offset {
+            CAP => (QEMU_CAP | self.extra_cap.get()) & !self.missing_cap.get(),
+            ECAP => QEMU_ECAP,
+            IQH => self.head.get() << 4,
+            IQT => self.tail.get() << 4,
+            QEMU_FRCD => self.frcd.get().0,
+            o if o == QEMU_FRCD + 8 => self.frcd.get().1,
+            _ => panic!("64-bit read of {offset:#x}"),
+        }
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        match offset {
+            GCMD => self.command(value),
+            FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
+            FECTL => self.fectl.set(value),
+            PMEN => {
+                assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
+                // PRS follows EPM, unless the unit is stuck.
+                if !self.stuck.get() {
+                    self.pmen.set(value | (value >> 31));
+                }
+            }
+            o if o == QEMU_FRCD + 12 => {
+                assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
+                let (lo, hi) = self.frcd.get();
+                self.frcd.set((lo, hi & !(1 << 63)));
+                self.fsts.set(self.fsts.get() & !PPF);
+            }
+            _ => panic!("32-bit write of {offset:#x}"),
+        }
+    }
+
+    fn write64(&self, offset: usize, value: u64) {
+        match offset {
+            RTADDR => self.rtaddr.set(value),
+            IQA => {
+                assert_eq!(self.gsts.get() & QIE, 0, "IQA write with QIE set");
+                self.iqa.set(value);
+            }
+            IQT => {
+                assert_eq!(value & !0xff0, 0, "IQT {value:#x}");
+                self.tail.set(value >> 4);
+                self.fetch();
+            }
+            _ => panic!("64-bit write of {offset:#x}"),
+        }
+    }
+}
+
+impl Sim {
+    fn command(&self, value: u32) {
+        self.commands.borrow_mut().push(value);
+        let status = self.gsts.get();
+        let changed = (value ^ status) & ENABLES;
+        let srtp = value & SRTP != 0;
+        assert_eq!(
+            value & !(ENABLES | SRTP),
+            0,
+            "GCMD {value:#x}: unknown command"
+        );
+        assert!(
+            changed.count_ones() + u32::from(srtp) <= 1,
+            "GCMD {value:#x}: two commands"
+        );
+        if changed & value & QIE != 0 {
+            // QEMU warns of a queue enabled with a tail other than 0, against the spec.
+            assert_eq!(
+                self.tail.get(),
+                0,
+                "QIE set with IQT {:#x}",
+                self.tail.get()
+            );
+            self.head.set(0);
+        }
+        if changed & QIE != 0 && value & QIE == 0 {
+            // QEMU keeps a queue with descriptors that it hasn't fetched.
+            if self.head.get() != self.tail.get() {
+                return;
+            }
+            self.head.set(0);
+        }
+        if srtp {
+            self.gsts.set(status & !SRTP);
+            if !self.stuck.get() {
+                self.rta.set(self.rtaddr.get());
+                self.gsts.set(status | SRTP);
+            }
+        } else if !self.stuck.get() {
+            self.gsts.set(status ^ changed);
+        }
+    }
+
+    /// Completes the descriptors from the head up to the tail, unless the unit is stuck.
+    fn fetch(&self) {
+        if self.gsts.get() & QIE == 0 || self.stuck.get() {
+            return;
+        }
+        while self.head.get() != self.tail.get() {
+            let at = (self.iqa.get() + 16 * self.head.get()) as *const u64;
+            // SAFETY: tests put the queue in host memory that they own, at its host address.
+            let d = unsafe {
+                Descriptor {
+                    lo: core::ptr::read_volatile(at),
+                    hi: core::ptr::read_volatile(at.add(1)),
+                }
+            };
+            match d.lo & 0xf {
+                1 | 2 => {}
+                5 => {
+                    assert_ne!(d.lo & 1 << 5, 0, "wait {d:x?} without a status write");
+                    // SAFETY: as for the queue.
+                    unsafe {
+                        core::ptr::write_volatile((d.hi & !3) as *mut u32, (d.lo >> 32) as u32)
+                    }
+                }
+                _ => panic!("descriptor {d:x?}"),
+            }
+            self.completed.borrow_mut().push(d);
+            self.head.set((self.head.get() + 1) % SLOTS);
+        }
+    }
+}
+
+const PAGE: Layout = match Layout::from_size_align(0x1000, 0x1000) {
+    Ok(layout) => layout,
+    Err(_) => panic!("page layout"),
+};
+
+/// Table memory in host pages, which the simulated unit reads at their host addresses.
+pub struct Pages(Vec<u64>);
+
+impl Pages {
+    /// Memory with one zeroed page, and the page's address.
+    pub fn one() -> (Pages, u64) {
+        // SAFETY: `PAGE` isn't zero-sized.
+        let page = unsafe { alloc_zeroed(PAGE) } as u64;
+        assert_ne!(page, 0, "out of memory");
+        (Pages(Vec::from([page])), page)
+    }
+
+    fn entry(&self, frame: u64, index: u64) -> *mut u64 {
+        assert!(self.0.contains(&frame) && index < 512);
+        (frame + 8 * index) as *mut u64
+    }
+}
+
+impl TableMem for Pages {
+    fn read(&self, frame: u64, index: u64) -> u64 {
+        // SAFETY: the entry lies in a page that `self` owns.
+        unsafe { core::ptr::read_volatile(self.entry(frame, index)) }
+    }
+
+    fn write(&mut self, frame: u64, index: u64, entry: u64) {
+        // SAFETY: as for `read`.
+        unsafe { core::ptr::write_volatile(self.entry(frame, index), entry) }
+    }
+
+    fn adopt(&mut self, _: u64) {
+        unreachable!("tests don't adopt frames");
+    }
+
+    fn forget(&mut self, _: u64) {
+        unreachable!("tests don't forget frames");
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        for &page in &self.0 {
+            // SAFETY: `one` allocated the page with `PAGE`.
+            unsafe { dealloc(page as *mut u8, PAGE) }
+        }
+    }
+}
+
+/// A frame allocator over host pages: frame `f` is the page at host address `f`. It hands out at
+/// most `limit` pages at a time.
+pub struct HostFrames {
+    pages: Vec<u64>,
+    limit: usize,
+}
+
+impl HostFrames {
+    pub fn new(limit: usize) -> HostFrames {
+        HostFrames {
+            pages: Vec::new(),
+            limit,
+        }
+    }
+
+    /// The pages that the allocator handed out and that haven't come back.
+    pub fn pages(&self) -> &[u64] {
+        &self.pages
+    }
+}
+
+impl FrameAlloc for HostFrames {
+    fn alloc(&mut self) -> Option<u64> {
+        if self.pages.len() == self.limit {
+            return None;
+        }
+        // SAFETY: `PAGE` isn't zero-sized.
+        let page = unsafe { alloc_zeroed(PAGE) } as u64;
+        assert_ne!(page, 0, "out of memory");
+        self.pages.push(page);
+        Some(page)
+    }
+
+    fn release(&mut self, frame: u64) {
+        let i = self
+            .pages
+            .iter()
+            .position(|&p| p == frame)
+            .expect("unknown frame");
+        self.pages.swap_remove(i);
+        // SAFETY: `alloc` allocated the page with `PAGE`.
+        unsafe { dealloc(frame as *mut u8, PAGE) }
+    }
+}
+
+impl Drop for HostFrames {
+    fn drop(&mut self) {
+        for &page in &self.pages {
+            // SAFETY: `alloc` allocated the page with `PAGE`.
+            unsafe { dealloc(page as *mut u8, PAGE) }
+        }
+    }
+}
+
+/// A status word in host memory. It must outlive the queue that names it.
+pub struct Word(*mut u32);
+
+impl Word {
+    /// A word that isn't 0 yet.
+    pub fn alloc() -> Word {
+        Word(Box::into_raw(Box::new(u32::MAX)))
+    }
+
+    pub fn addr(&self) -> u64 {
+        self.0 as u64
+    }
+
+    pub fn status(&self) -> Status {
+        // SAFETY: the word is host memory that only the test writes.
+        unsafe { Status::new(self.0 as usize, self.addr()) }
+    }
+
+    pub fn get(&self) -> u32 {
+        // SAFETY: `alloc` allocated the word.
+        unsafe { core::ptr::read_volatile(self.0) }
+    }
+}
+
+impl Drop for Word {
+    fn drop(&mut self) {
+        // SAFETY: `alloc` allocated the word, and the queue that named it is gone.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
