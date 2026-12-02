@@ -23,6 +23,7 @@ pub open spec fn code(kind: Kind) -> u32 {
         Kind::Nvs => 4,
         Kind::Unusable => 5,
         Kind::Pmem => 7,
+        Kind::SoftReserved => 0xefff_ffff,
     }
 }
 
