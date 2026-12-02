@@ -3,14 +3,14 @@
 # Licensed under the MIT License.
 
 # Builds the hv-spike module against kernel-hv-devel and lints it with the kernel's
-# clippy, and runs hv-abi's tests under the kernel's rustc and hv's
-# (docs/r4l-notes.md). Runs in the build container (docker/README.md), with the
-# kernel-hv repository at /rpms:
+# clippy; builds its user-space test with hv's toolchain; and runs hv-abi's tests
+# under the kernel's rustc and hv's (docs/r4l-notes.md). Runs in the build
+# container (docker/README.md), with the kernel-hv repository at /rpms:
 #
 #   docker run --rm -v <repo>:/src:ro -v <repo>/target/images/rpms:/rpms:ro \
 #     -v <out>:/out hv-build:<hash> bash /src/root/hvdrv-spike/build.sh
 #
-# Output in /out: hv_spike.ko.
+# Outputs in /out: hv_spike.ko and hv-spike-test.
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -29,6 +29,7 @@ echo "kernel-hv-devel $release; $(rustc --version); $(rustup run "$hv_rust" rust
 
 echo "== Formatting"
 rustfmt --check --edition 2021 --style-edition 2024 "$src"/*.rs
+rustup run "$hv_rust" rustfmt --check --edition 2024 "$src"/tests/*.rs
 
 echo "== The module, with warnings as errors, then the kernel's clippy"
 mkdir -p "$tmp/module" "$tmp/clippy"
@@ -48,5 +49,12 @@ rustup run "$hv_rust" rustc --edition 2024 --test -Dwarnings \
     /src/crates/hv-abi/src/lib.rs -o "$tmp/hv-abi-hv"
 "$tmp/hv-abi-hv" -q
 
-cp "$tmp/module/hv_spike.ko" /out/
-echo "Built /out/hv_spike.ko"
+echo "== The user-space test, with $hv_rust"
+rustup run "$hv_rust" rustc --edition 2024 --crate-type rlib --crate-name hv_abi -O \
+    -Dwarnings /src/crates/hv-abi/src/lib.rs --out-dir "$tmp/test"
+rustup run "$hv_rust" clippy-driver --edition 2024 -O -Dwarnings \
+    --extern hv_abi="$tmp/test/libhv_abi.rlib" "$src/tests/roundtrip.rs" \
+    -o "$tmp/hv-spike-test"
+
+cp "$tmp/module/hv_spike.ko" "$tmp/hv-spike-test" /out/
+echo "Built /out/hv_spike.ko and /out/hv-spike-test"
