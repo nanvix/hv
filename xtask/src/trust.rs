@@ -120,13 +120,13 @@ fn module_at(workspace: &Workspace, location: &str) -> Option<String> {
 }
 
 /// The (item, location) pairs in the rows of the Markdown tables that have Item and Location
-/// columns.
+/// columns, outside code blocks and HTML comments.
 fn entries(markdown: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     // Inside a table: the Item and Location columns, if it has them.
     let mut table = None;
-    for line in markdown.lines() {
-        let Some(cells) = cells(line) else {
+    for line in live_lines(markdown) {
+        let Some(cells) = cells(&line) else {
             table = None;
             continue;
         };
@@ -151,6 +151,49 @@ fn entries(markdown: &str) -> Vec<(String, String)> {
         }
     }
     entries
+}
+
+/// The lines of `markdown` that a reader sees: a line of a fenced code block becomes empty, and so
+/// does the text of an HTML comment. An example or a commented-out row then lists nothing, and an
+/// empty line ends a table, as the code block or comment does.
+fn live_lines(markdown: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    // The fence of the open code block, and whether an HTML comment is open.
+    let mut fence = None;
+    let mut comment = false;
+    for line in markdown.lines() {
+        let start = line.trim_start();
+        if let Some(open) = fence {
+            if start.starts_with(open) {
+                fence = None;
+            }
+            lines.push(String::new());
+            continue;
+        }
+        if !comment && let Some(open) = ["```", "~~~"].into_iter().find(|f| start.starts_with(f)) {
+            fence = Some(open);
+            lines.push(String::new());
+            continue;
+        }
+        let mut live = String::new();
+        let mut rest = line;
+        loop {
+            let delimiter = if comment { "-->" } else { "<!--" };
+            let Some(at) = rest.find(delimiter) else {
+                if !comment {
+                    live.push_str(rest);
+                }
+                break;
+            };
+            if !comment {
+                live.push_str(&rest[..at]);
+            }
+            comment = !comment;
+            rest = &rest[at + delimiter.len()..];
+        }
+        lines.push(live);
+    }
+    lines
 }
 
 /// The cells of `line` if it's a table row, without backticks: a row contains a `|`, its outer pipes

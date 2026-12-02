@@ -33,6 +33,10 @@ flowchart LR
 - **Container builds:** `kernel-hv`, `hvdrv`, the root tools, OpenVMM, and all Linux images build only inside the
   pinned container, locally and in CI alike. Sources are mounted read-only, build trees stay in named Docker
   volumes, and only the outputs cross over to Windows, because bind mounts from NTFS are slow.
+- **Image builds:** the Image Customizer runs in a privileged container of its own, because it attaches loop
+  devices, and it sees only the build cache. Steps in the build container stage its inputs (the digest-checked
+  base image, the image definitions, and the local RPM repository), then check its outputs and extract the root's
+  kernel, initramfs, and command line for the hv boot medium.
 - **Pins:** every external version is pinned in one place.
 
 ## Nesting levels

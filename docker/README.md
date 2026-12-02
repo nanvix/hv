@@ -89,6 +89,43 @@ image changes; delete `/cache/rpms/<package>` to force a rebuild. The rpmbuild t
 |---|---|---|
 | `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |
 
+### `images`
+
+The Image Customizer needs a privileged container (it attaches loop devices), so it can't run
+inside the build container. `cargo xtask images` therefore runs three steps, after `rpms`:
+
+1. `images.sh stage` in the build container: checks that `rpms` has run, fetches the pinned
+   `minimal-os` base image from its registry into `/cache/images/base.vhdx`, checking every digest,
+   generates the images' SSH key pair once, and stages `images/azurelinux/` in
+   `/cache/images/config`.
+2. The Image Customizer (`azurelinux.image-customizer`, pinned by digest), once for every
+   `images/azurelinux/<name>.yaml`, into `/cache/images/<name>.raw`. It sees only the cache volume
+   and installs `kernel-hv` from `/cache/rpms` (it indexes that directory in place, so it must be
+   writable). Its container takes the build container's name, so no other build of the checkout
+   runs meanwhile, and its telemetry is off:
+
+   ```powershell
+   docker run --rm --privileged --name hv-build-<checkout> -v hv-cache-<checkout>:/cache `
+     <image-customizer>@<image-customizer-digest> --build-dir /build `
+     --image-file /cache/images/base.vhdx --config-file /cache/images/config/<name>.yaml `
+     --rpm-source /cache/rpms --output-image-format raw --output-image-file /cache/images/<name>.raw `
+     --disable-telemetry
+   ```
+
+3. `images.sh finish` in the build container: checks the images, builds the minimal child, and
+   publishes them to `/out`.
+
+| Output (`<repo>\target\images`) | Contents |
+|---|---|
+| `root.raw` | The root disk: GPT with an ESP (shim and GRUB) and an ext4 root with `kernel-hv` |
+| `root-boot\` | The root's `vmlinuz`, `initramfs.img`, and kernel `config` and `release`, plus `cmdline`: the disk's own command line, with `root=PARTUUID=…`. These go on the hv ESP |
+| `child.raw` | An Azure Linux 4 child's disk, with the stock kernel, booted through UEFI |
+| `minimal\` | The minimal direct-boot child's `vmlinuz` and `initramfs.img` (`images/minimal/`) |
+| `ssh\` | The SSH key pair that the images authorize for root |
+
+The root's serial console is COM2 (`ttyS1`, with root logged in automatically), because COM1
+belongs to hv. The children's console is their COM1.
+
 ### `openvmm`
 
 `openvmm.sh` (`cargo xtask openvmm`) builds `openvmm` from the `third_party/openvmm` submodule
