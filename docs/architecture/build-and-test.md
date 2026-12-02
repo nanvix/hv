@@ -58,8 +58,8 @@ flowchart TB
   ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
   `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
   run a partition), and no APICv, VMCS shadowing, PML, or WBINVD exiting, and it forces HLT, MWAIT, and MONITOR
-  exiting. So hv's fallbacks are mandatory there: parked APs with the x2APIC ICR intercept, no preemption timer, and
-  no APICv.
+  exiting. hv parks APs and intercepts the x2APIC ICR on every platform anyway, so the fallbacks that nesting forces
+  are no preemption timer and no APICv.
 - An hv triple fault hangs QEMU/WHPX instead of resetting it, so hv's panic path resets the platform explicitly,
   and xtask keeps its timeouts.
 - Nested VMX needs QEMU 11.2. QEMU 11.1.0 can't boot OVMF while CPUID shows VMX, and runs only with
@@ -132,14 +132,16 @@ flowchart LR
 - The PR workflow runs on every pull request, whatever its base branch, and on every push to `main`. Its jobs are
   independent, and each runs one `cargo xtask` command, so CI and the development host share their entry points.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
-- `main` is protected. `lint`, `build`, and `test` are required checks, and `verify`, `boot-smoke`, and
-  `trust-report` become required once their jobs are on `main`.
+- `main` is protected: it requires resolved review conversations and the `lint`, `build`, and `test` checks, and
+  `verify`, `boot-smoke`, and `trust-report` become required once their jobs are on `main`.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
   on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
   verified".
+- CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
+  prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
 ## Design rationale
 

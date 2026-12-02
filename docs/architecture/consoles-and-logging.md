@@ -28,8 +28,8 @@ stateDiagram-v2
 ```
 
 After the hand-over, hv draws only on panic. After a panic, hv resets the platform explicitly, through the chipset's
-reset control register (port 0xCF9), or, in test runs, through QEMU's `isa-debug-exit` device: under QEMU/WHPX, a
-triple fault of hv itself would hang the VM instead of resetting it.
+reset control register (port 0xCF9), or, when CPUID reports a hypervisor, as in test runs, through QEMU's
+`isa-debug-exit` device: under QEMU/WHPX, a triple fault of hv itself would hang the VM instead of resetting it.
 
 ## Log flow
 
