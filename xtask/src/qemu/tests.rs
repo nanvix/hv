@@ -1,4 +1,17 @@
-use super::{check_exit, first_missing, printable, version};
+use super::{check_exit, first_missing, hv_toml, printable, version};
+
+#[test]
+fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
+    let cmdline = r#"root=PARTUUID=0f1e console=ttyS1,115200 hv.test="a \b""#;
+    let config: toml::Table = toml::from_str(&hv_toml(cmdline)).unwrap();
+    assert_eq!(config["hv"]["image"].as_str(), Some(r"\EFI\hv\hv.elf"));
+    assert_eq!(config["root"]["kernel"].as_str(), Some(r"\EFI\hv\vmlinuz"));
+    assert_eq!(
+        config["root"]["initrd"].as_str(),
+        Some(r"\EFI\hv\initramfs.img")
+    );
+    assert_eq!(config["root"]["cmdline"].as_str(), Some(cmdline));
+}
 
 #[test]
 fn exit_codes_map_to_outcomes() {

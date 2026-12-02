@@ -12,9 +12,9 @@ use std::str::Chars;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use self::scenario::{Kernel, Scenario, Serial};
+use self::scenario::{Kernel, Root, Scenario, Serial};
 use crate::workspace::Workspace;
 use crate::{build, elf, esp, process, tools};
 
@@ -218,7 +218,8 @@ fn boot_kernel(
     Ok(())
 }
 
-/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`.
+/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`, and
+/// its root disk, if any, whose writes QEMU discards.
 fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
@@ -238,6 +239,20 @@ fn boot_esp(
     command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
     command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
+    if let Some(root) = &scenario.root {
+        let disk = workspace.root.join(&root.disk);
+        ensure!(
+            disk.is_file(),
+            "{} is missing: cargo xtask images builds it",
+            disk.display()
+        );
+        let disk = disk.to_string_lossy().replace(',', ",,");
+        command.args([
+            "-drive",
+            &format!("if=none,id=root,format=raw,file={disk},snapshot=on"),
+        ]);
+        command.args(["-device", "nvme,serial=hvroot,drive=root"]);
+    }
     Ok(())
 }
 
@@ -246,6 +261,9 @@ fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Pa
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
+    if let Some(root) = &scenario.root {
+        files.extend(root_files(workspace, root)?);
+    }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
     for (path, source) in &scenario.esp.files {
         let source = workspace.root.join(source);
@@ -264,6 +282,48 @@ fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Pa
         files.push((esp_path(path), flat));
     }
     fs::write(dir.join("esp.img"), esp::build(&files)?).context("failed to write the ESP image")
+}
+
+/// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
+/// passes them the disk's command line and the scenario's arguments.
+fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
+    let boot = workspace.root.join(&root.boot);
+    let read = |name: &str| {
+        let path = boot.join(name);
+        fs::read(&path).with_context(|| {
+            format!(
+                "failed to read {}: cargo xtask images builds it",
+                path.display()
+            )
+        })
+    };
+    let cmdline = String::from_utf8(read("cmdline")?).context("the root's cmdline isn't UTF-8")?;
+    let cmdline = [cmdline.trim(), root.cmdline.as_deref().unwrap_or_default()].join(" ");
+    Ok(vec![
+        ("EFI/hv/vmlinuz".to_owned(), read("vmlinuz")?),
+        ("EFI/hv/initramfs.img".to_owned(), read("initramfs.img")?),
+        (
+            "EFI/hv/hv.toml".to_owned(),
+            hv_toml(cmdline.trim()).into_bytes(),
+        ),
+    ])
+}
+
+/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`.
+fn hv_toml(cmdline: &str) -> String {
+    let table = |entries: &[(&str, &str)]| -> toml::Value {
+        let entries = entries
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.into()));
+        toml::Value::Table(entries.collect())
+    };
+    let hv = table(&[("image", r"\EFI\hv\hv.elf")]);
+    let root = table(&[
+        ("kernel", r"\EFI\hv\vmlinuz"),
+        ("initrd", r"\EFI\hv\initramfs.img"),
+        ("cmdline", cmdline),
+    ]);
+    toml::Table::from_iter([("hv".to_owned(), hv), ("root".to_owned(), root)]).to_string()
 }
 
 /// Waits for `child` to exit. Once `timeout` passes, kills it and returns `None`.
