@@ -101,6 +101,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
         inv(s),
         in_setup(s, p),
         part.aspace == s.partitions[p].aspace,
+        part.large == s.partitions[p].large,
         part.vps == s.partitions[p].vps,
         part.ept_gen == s.partitions[p].ept_gen,
     ensures
