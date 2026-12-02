@@ -40,6 +40,7 @@ pub fn set_root_table<B: Bus>(regs: &mut Regs<B>, rta: u64) -> (r: Result<(), Ti
             regs.hw().rtaddr == rta,
             regs.hw().te == old(regs).hw().te,
             regs.hw().te == regs.hw().tes,
+            regs.hw().qie == regs.hw().qies,
             regs.hw().srtp == !regs.hw().rtps,
             !regs.hw().srtp ==> regs.hw().rta == rta,
         decreases POLLS - polls,
@@ -70,6 +71,7 @@ pub fn enable_translation<B: Bus>(regs: &mut Regs<B>) -> (r: Result<(), Timeout>
         invariant
             regs.hw().te,
             !regs.hw().srtp,
+            regs.hw().qie == regs.hw().qies,
             regs.hw().rta == old(regs).hw().rta,
         decreases POLLS - polls,
     {
