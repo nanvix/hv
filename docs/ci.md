@@ -57,11 +57,11 @@ and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image` and the
 RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)), and uploads `target/images/` as the
 `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the `kernel-hv` RPMs. A cold
-`kernel-hv` build takes 2 to 2.5 hours on the runner's 4 CPUs, so the job's timeout is 4 hours, and the built RPMs
-are cached under a key that covers what `rpms.sh` rebuilds for: the source RPM, the image's packages, and
-`packaging/rpm/kernel-hv`. A run whose inputs match an earlier one's restores its RPMs and skips the build. The
-packages float with the Azure Linux repositories, so expect a cold build when they publish updates. The images join
-the artifact later.
+`kernel-hv` build takes about an hour on the runner's 4 CPUs (59 minutes in #503's run), so the job's timeout is 2
+hours, and the built RPMs are cached under a key that covers what `rpms.sh` rebuilds for: the source RPM, the image's
+packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier one's restores its RPMs and skips the
+build. The packages float with the Azure Linux repositories, so expect a cold build when they publish updates. The
+images join the artifact later.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
