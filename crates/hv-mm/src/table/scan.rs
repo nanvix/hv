@@ -1,15 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Reading the table in runs: frames next to each other with one owner. hv builds the IOMMU's
-//! identity domain and the root's memory map from them at boot.
+//! Reading the table by owner: in runs, frames next to each other with one owner, and in counts.
+//! hv builds the IOMMU's identity domain and the root's memory map from the runs at boot, and
+//! sizes its pool from the count of the root's frames.
 
 use alloc::vec::Vec;
 
 use super::*;
 use crate::table::build::Range;
 #[cfg(verus_only)]
-use crate::table::spec::state_of;
+use crate::table::spec::{state_of, valid_code};
 #[cfg(verus_only)]
 use hv_spec::state::FrameState;
 
@@ -105,6 +106,65 @@ impl FrameTable {
             frame = end;
         }
         runs
+    }
+
+    /// The number of frames below `bound` that `owner` owns. It reads the codes once, and the
+    /// reserved frames above them all at once.
+    pub fn count(&self, owner: Owner, bound: u64) -> (count: u64)
+        requires
+            self.wf(),
+            owner.wf(),
+            bound <= self.spec_frames(),
+        ensures
+            count as nat == spec::count(self@, owner@, bound as nat),
+    {
+        let code = encode(owner);
+        proof {
+            super::proofs::lemma_state_of_injective(code);
+            assert(state_of(RESERVED) == FrameState::Reserved);
+        }
+        let span = self.codes.len() as u64;
+        let end = if bound < span {
+            bound
+        } else {
+            span
+        };
+        let mut found: u64 = 0;
+        let mut frame: u64 = 0;
+        while frame < end
+            invariant
+                self.wf(),
+                valid_code(code),
+                state_of(code) == owner@,
+                forall|other: u16|
+                    valid_code(other) && #[trigger] state_of(other) == state_of(code) ==> other
+                        == code,
+                span == self.codes@.len(),
+                frame <= end <= span,
+                end <= bound <= self.spec_frames(),
+                end == bound || end == span,
+                found <= frame,
+                found as nat == spec::count(self@, owner@, frame as nat),
+            decreases end - frame,
+        {
+            assert(self@[frame as nat] == state_of(self.codes@[frame as int]));
+            if self.codes[frame as usize] == code {
+                found += 1;
+            }
+            frame += 1;
+        }
+        proof {
+            assert forall|f: nat| end <= f < bound implies #[trigger] self@[f]
+                == FrameState::Reserved by {
+                assert(f >= self.codes@.len());
+            }
+            proofs::lemma_count_run(self@, owner@, FrameState::Reserved, end as nat, bound as nat);
+        }
+        if code == RESERVED {
+            found + (bound - end)
+        } else {
+            found
+        }
     }
 }
 
