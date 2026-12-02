@@ -12,6 +12,6 @@ debug-exit = 0x10
 [serial]
 com1 = [
     "hvloader: starting hv",
-    "hv: BootInfo v1",
+    "hv: BootInfo v2",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
 ]
