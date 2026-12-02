@@ -72,7 +72,9 @@ pub struct GpaPagesHeader {
     pub flags: u64,
 }
 
-/// Access rights: readable or executable, and writable only if readable.
+/// Access rights: readable, and writable or executable as well, as `READ` plus any of the others.
+/// hv doesn't map execute-only or write-only pages: VMX's EPT rejects write-only translations, and
+/// execute-only ones need a processor feature that not every processor has.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Access(pub u64);
@@ -86,10 +88,7 @@ impl Access {
 
     /// The rights are valid for a mapping.
     pub const fn is_valid(self) -> bool {
-        let read = self.0 & Self::READ.0 != 0;
-        let write = self.0 & Self::WRITE.0 != 0;
-        let execute = self.0 & Self::EXECUTE.0 != 0;
-        self.0 & Self::RESERVED == 0 && (read || execute) && (read || !write)
+        self.0 & Self::RESERVED == 0 && self.0 & Self::READ.0 != 0
     }
 }
 
