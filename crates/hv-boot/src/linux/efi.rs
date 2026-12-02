@@ -78,6 +78,11 @@ pub const MEMMAP: usize = CONFIG_END;
 /// The size of a memory descriptor (`efi_memory_desc_t`).
 pub const DESC_SIZE: usize = 40;
 
+/// The most descriptors that the memory map holds. Linux maps the map early with x86's
+/// `early_memremap`, which maps at most 64 pages (`NR_FIX_BTMAPS`), and the map starts [`MEMMAP`]
+/// bytes into the page that the tables start on: 6,548 descriptors end within those 64 pages.
+pub const MAX_DESCRIPTORS: usize = 6548;
+
 /// `EFI_MEMORY_WB`: the memory can be cached write-back.
 pub const MEMORY_WB: u64 = 0x8;
 
@@ -314,21 +319,25 @@ fn write_memmap(b: &mut [u8], map: &[Region])
 
 /// Writes the system table, the vendor's name, the configuration table that lists `tables`, and
 /// the memory map of `map`, whose regions are page-aligned, into `b`, which is all zeros and lies
-/// at the physical address `base`. Returns where the system table and the memory map are.
+/// at the page-aligned physical address `base`. Returns where the system table and the memory map
+/// are; the map ends within 64 pages of the start of its first page, as Linux needs to map it early.
 pub fn write(b: &mut [u8], base: u64, tables: Tables, map: &[Region]) -> (info: Info)
     requires
-        map.len() <= MAX_ENTRIES,
+        map.len() <= MAX_DESCRIPTORS,
         old(b)@.len() == MEMMAP + map.len() * DESC_SIZE,
         forall|i: int| 0 <= i < old(b)@.len() ==> #[trigger] old(b)@[i] == 0,
+        base % PAGE == 0,
         base + MEMMAP + map.len() * DESC_SIZE <= u64::MAX,
         e820::spec::sorted(map@),
         spec::paged(map@),
     ensures
         spec::valid(final(b)@, base, tables, map@),
         info == spec::info(base, map@.len()),
+        (base + MEMMAP) % 0x1000 + map@.len() * DESC_SIZE <= 0x4_0000,
 {
     proof {
         proofs::lemma_offsets(map.len() as int, map.len() as int);
+        proofs::lemma_early(base as int, map.len() as int);
     }
     write_systab(b, base, tables);
     write_memmap(b, map);
