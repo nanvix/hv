@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 //! Little-endian field reads.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
