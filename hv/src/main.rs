@@ -39,7 +39,7 @@ use core::{slice, str};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
-use hv_intrinsics::cr;
+use hv_intrinsics::{cpu, cr};
 
 use crate::log::{error, info};
 use crate::percpu::Role;
@@ -48,13 +48,19 @@ use crate::trampoline::Trampoline;
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
 
+/// CR4.OSXSAVE, which XSETBV needs: hv runs the root's XSETBV for it (`root::platform`). It goes on
+/// where CPUID.01H:ECX\[26\] enumerates XSAVE.
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CPUID_XSAVE: u32 = 1 << 26;
+
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, starts the log, validates the BootInfo, lists the CPUs
-/// and calibrates the TSC from the ACPI tables, builds its frame table and the root's EPT, brings
-/// VT-d up, starts the pool that the root deposits frames into, moves to its own page tables, logs
-/// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs
-/// the DMA faults that VT-d recorded, and shares what the root's vCPUs need. Then it stops, since
-/// nothing loads the root kernel yet.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
+/// table and the root's EPT, brings VT-d up, starts the pool that the root deposits frames into,
+/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
+/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's
+/// vCPUs need. Then it stops, since nothing loads the root kernel yet.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -66,8 +72,16 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
-    unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
+    // SAFETY: hv's IDT handles #MC, and hv uses no extended state of its own, so XCR0 holds only
+    // the root's. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe {
+        let xsave = if cpu::cpuid(1, 0).ecx & CPUID_XSAVE != 0 {
+            CR4_OSXSAVE
+        } else {
+            0
+        };
+        cr::write_cr4(cr::read_cr4() | CR4_MCE | xsave)
+    };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -80,6 +94,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpu.index, cpu.apic_id
     );
     let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -268,6 +283,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
+    info!("partitions: at most {}", boot.hv.partition_cap());
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {
