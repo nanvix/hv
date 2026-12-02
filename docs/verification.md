@@ -49,22 +49,30 @@ rlimit = 10                   # the crate's budget, see below
 workspace = true
 ```
 
-The workspace pins vstd and declares the cfgs that Verus sets:
+The workspace pins vstd and the VerusSync macros, and declares the cfgs that Verus sets:
 
 ```toml
 [workspace.dependencies]
+verus_state_machines_macros = "=0.0.0-2026-11-29-0413"
 vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)", "cfg(verus_only)"] }
 ```
 
-- **Edition 2024** works: verified crates inherit the workspace edition.
+- **Edition 2024** works: verified crates inherit the workspace edition. A standalone `verus <file>` run
+  needs `--edition=2024` to match them, since it otherwise compiles an older edition, where let chains are
+  an error and `gen` isn't reserved.
 - **`no_std`:** vstd without its default features is `no_std`, and its `alloc` feature adds the `Vec` and
   `Box` specifications. Never enable `std`: Cargo unifies features across the build, and the bare-metal
   targets have no `std`.
 - **Verified dependencies** are ordinary Cargo dependencies. cargo-verus verifies them too and gives each
   dependent their exported specifications (`.vir` files next to the `.rlib`).
+- **Concurrency protocols** are VerusSync tokenized state machines
+  ([architecture](architecture/verification.md#concurrency-proofs)). A crate that defines one also depends
+  on `verus_state_machines_macros = { workspace = true }`, the release that matches vstd. The
+  `tokenized_state_machine!` expansion tests a third cfg, `verus_keep_ghost_body`, which the workspace
+  declares with the other two.
 - **Metadata keys** are hyphenated in this release: `verify`, `no-vstd`, `is-vstd`, `is-core`,
   `is-builtin`, `is-builtin-macros`, and `fmt-as-rust`, plus `trusted_crates`.
 - **Verified for `x86_64-unknown-none`**, the target hv runs on, so results don't depend on the host.
@@ -78,6 +86,7 @@ Each module `foo` follows [CONTRIBUTING.md](../CONTRIBUTING.md). With Verus:
 | `foo.rs` | `#[cfg(verus_keep_ghost)] mod proofs;`, `#[cfg(verus_keep_ghost)] pub mod spec;`, and `#[cfg(test)] mod tests;`, then the code and its contracts inside `verus! { … }` |
 | `foo/spec.rs` | Spec functions, `View` impls, and invariants. An invariant over private fields is `pub open(super) spec fn wf(&self)`: anyone can name it, and only `foo` and its children see its body. `spec` is public when public contracts use its items |
 | `foo/proofs.rs` | Lemmas, as `pub(super) proof fn lemma_…`. Bit-level facts are `#[verifier::bit_vector]` lemmas |
+| `foo/protocol.rs` | For code that follows a concurrency protocol through ghost atomics: the VerusSync machine (`tokenized_state_machine!`), with its fields, transitions, invariants, and `#[inductive]` proofs. Those proofs call `foo/proofs.rs`'s lemmas by full path (`crate::foo::proofs::lemma_…`), since the machine expands into a module of its own. The file starts with `#![allow(dead_code, non_snake_case)]`: only ghost code reads the machine's fields, and its module is named after the machine |
 | `foo/tests.rs` | Unit tests: plain Rust outside `verus!`, run with the ghost code erased |
 | `<crate>/tests/` | Integration and property tests against the public API |
 
@@ -90,13 +99,18 @@ Plain builds erase the ghost code ([pipeline](#build-pipeline)), which shapes a 
   (`spec::num_free(self@)`, `proofs::lemma_new(..)`); a ghost-only import in a module with executable
   code carries `#[cfg(verus_only)]`. Neither cfg ever guards executable code, and a gated module holds no
   executable items or impls: either would let the binary differ from the verified code.
+- **Protocol modules** are declared without a cfg (`mod protocol;`), unlike `spec` and `proofs`: the
+  executable structs name the machine's token types in their `Tracked<…>` fields, so plain builds compile
+  the machine too, with its ghost code erased. A field that only ghost code reads still counts as unused
+  there, so it carries `#[allow(dead_code)]` with a comment saying why.
 - **A parameter used only in contracts** is unused once they're erased, and clippy rejects it. Pass it
   as `Ghost<T>` instead.
 - **Mutable references** use this release's syntax: `requires` clauses name the entry value (`*x` or
   `*old(x)`), and `ensures` clauses say `old(x)` or `final(x)`, for example `final(self)@`.
 - **`global layout usize is size == 8;`** lets proofs assume a 64-bit `usize`, and plain builds check it
-  with a static assertion. Its expansion trips `unused_braces` in plain builds, so use it only in crates
-  whose proofs need it.
+  with a static assertion. But `cargo xtask verify` rejects it in a crate without trusted items, which it
+  verifies with `--no-cheating`, and its expansion trips `unused_braces` in plain builds, so keep widths
+  explicit instead (see [Budgets and proof stability](#budgets-and-proof-stability)).
 
 ### Pitfalls
 
@@ -113,6 +127,9 @@ Verus `0.2026.11.29.f823b28` and verusfmt 0.7.4 get these wrong or surprising:
 - **Ghost-only dependencies:** a crate that uses a dependency only in ghost-only modules (a spec crate
   whose modules are all gated, say) doesn't use it in plain builds, and Cargo warns
   (`cargo::unused_dependencies`). Add `use vstd as _;` (or the dependency's name) to `lib.rs`.
+- **vstd's `Set` and `Map` are finite:** `Set::new(f)` returns an `Option<Set<A>>`, which is `None` when
+  `f` holds for infinitely many values, and `Map::new` takes the domain as a `Set` (`Map::new(dom, f)`).
+  For possibly infinite sets and maps, use `ISet` and `IMap`.
 - **verusfmt** writes an array repeat expression without the space, `[0;N]`: keep its output, since
   rustfmt doesn't format inside `verus!`. It also adds a blank line after a comment that directly follows
   an `if` block, which moves a `// SAFETY:` comment there one line away from its `unsafe` block. clippy's
@@ -179,13 +196,43 @@ which re-exports each hv-abi module under the same name, and depend on that crat
   Verus keeps its default. A different thread count is a different set of Verus options, so the crates
   that get it are verified again.
 
+## Probes in QEMU
+
+`tests/probes/verus-spike/probe` links the sample crate into both kinds of hv binary: a UEFI application
+(`x86_64-unknown-uefi`), and an ELF that QEMU's `-kernel` boots directly through its Xen PVH note
+(`x86_64-unknown-none`). Each prints one line to COM1 and exits through `isa-debug-exit`, with status 33
+on success and 35 on failure. The probe is its own workspace, so build it from its directory. QEMU isn't on
+`PATH` ([dev-setup.md](dev-setup.md)), so resolve the pinned one first, from the repository root:
+
+```powershell
+Import-Module .\tools\HvTools.psm1
+$qemu = Get-HvToolDir qemu
+cd tests\probes\verus-spike\probe
+cargo build --target x86_64-unknown-none    # target\x86_64-unknown-none\debug\verus-spike-probe
+cargo build --target x86_64-unknown-uefi    # target\x86_64-unknown-uefi\debug\verus-spike-probe.efi
+& "$qemu\qemu-system-x86_64.exe" -accel whpx -machine q35 -m 512 -nic none -display none -monitor none `
+  -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial file:probe.log <boot>
+```
+
+- ELF: `<boot>` is `-kernel target\x86_64-unknown-none\debug\verus-spike-probe`.
+- UEFI: copy the `.efi` to `esp\EFI\BOOT\BOOTX64.EFI` and the OVMF variables (`$qemu\share\edk2-i386-vars.fd`)
+  to `ovmf-vars.fd`; `<boot>` is
+  `-drive "if=pflash,format=raw,readonly=on,file=$qemu\share\edk2-x86_64-code.fd"
+  -drive if=pflash,format=raw,file=ovmf-vars.fd
+  -drive if=none,id=esp,format=raw,readonly=on,file=fat:esp -device virtio-blk-pci,drive=esp`.
+  Quote a `-drive` value that names `$qemu`: PowerShell 7 doesn't expand a variable inside an unquoted,
+  comma-separated argument. A read-only `fat:` drive needs virtio-blk: q35's default disk refuses it.
+
+Both pass with WHPX and with `-accel tcg`, and print
+`verus-spike-probe (<target>): allocated [Some(0), Some(1), Some(2)], freed 1, reallocated Some(1),
+997 of 1000 frames free: PASS`.
+
 ## Build pipeline
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
-PR passes: `cargo xtask verify`.** Today it runs `cargo verus verify` for each verified crate, with
-`--rlimit 60` for all of them; the target is one `cargo verus focus` per crate, under that crate's budget
-([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal targets, but
-hv doesn't use it.
+PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
+budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
+targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -204,9 +251,9 @@ hv doesn't use it.
 
 vstd, `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros` come from crates.io, at
 the versions that the Verus release names. Cargo builds them from source for whichever target a command
-selects: erased for plain builds, and through the Verus driver for verification, which verifies vstd and
-exports `vstd.vir`. The release zip's prebuilt `libvstd.rlib` and `vstd.vir` are for the host with `std`;
-only direct `verus <file>` runs use them.
+selects: erased for plain builds, and through the Verus driver for verification, which exports `vstd.vir`
+(`cargo verus verify` also verifies vstd; `focus` doesn't). The release zip's prebuilt `libvstd.rlib` and
+`vstd.vir` are for the host with `std`; only direct `verus <file>` runs use them.
 
 ## Budgets and proof stability
 
@@ -215,12 +262,59 @@ only direct `verus <file>` runs use them.
   with another budget. The rlimit counts solver resources (roughly seconds), so a budget means the same on
   every machine. Verus's default is 10. A function that needs more than its crate's budget gets
   `#[verifier::rlimit(<n>)]` and a comment that says why: the attribute holds however the crate is
-  verified, as a dependency included. `cargo xtask verify` doesn't read the budgets yet; it passes
-  `--rlimit 60` to every crate.
+  verified, as a dependency included. `cargo xtask verify` gives each crate its budget; its
+  `--rlimit <n>` replaces them all.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
-  `assume`, `admit`, `external_body`, and `assume_specification`.
+  `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
+  (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
+  items, which VerusSync's own soundness argument covers, as part of Verus.
+- **No `global` layout directives:** `--no-cheating` also rejects Verus's `global layout usize is size == 8;`
+  and `global size_of usize == 8;`, as "`external_body`/`assume_specification` not allowed": the verifier
+  takes the layout as an assumption, which only the static assertion checks. Keep widths explicit instead.
+  Use `u64` for addresses, sizes, and counts. Where Rust needs a `usize`, as for an index, convert with a
+  check that the value fits: test `x <= usize::MAX as u64` before the `as usize`, or take the bound from a
+  spec that states it. Then no proof depends on `usize`'s width. A directive also changes how Verus
+  encodes `usize` arithmetic for the whole crate: added to the bitmap spike, it made an unrelated lemma's
+  postcondition fail.
 - **Stability:** a proof must not depend on luck. Nightly CI (the `Verification stability` workflow)
   re-verifies every crate with other Z3 seeds (`--smt-option smt.random_seed=<n>` for n = 1, 2, 3) and with
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+
+## Timings
+
+Measured on 2026-12-01 with the sample crate (24 functions) and `-j 8`, on a 20-thread Intel Alder Lake
+machine that other build jobs kept at 90–100% CPU load, so expect wide variation. Linux ran in the pinned
+Azure Linux 4 image (`mcr.microsoft.com/azurelinux/core:4-2026113001`) on Docker Desktop, through
+`tests/probes/verus-spike/verify-linux.sh`.
+
+| Run | Windows 11, native | Linux, container |
+|---|---|---|
+| Cold: build the dependencies, verify vstd (2,095 functions) and the crate | 183 s | 196 s |
+| The crate alone: wall clock (Verus's `--time` total) | 6.4 s (3.0 s) | 4 s (2.9 s) |
+| Nothing to do | 4 s | 1 s |
+
+- The crate's proofs take 0.5–0.7 s of SMT time and 1.4 million rlimit units in all; its costliest
+  query still passes with `--rlimit 0.2`.
+- Without `VERUS_Z3_PATH`, every run repeats the vstd verification: 2 to 15 minutes, depending on load.
+- `cargo verus focus` builds its own copy of the dependencies in `target/verus-partial`; its first run took
+  4.5 minutes.
+- Building the probe cold with plain cargo took 39 s for `x86_64-unknown-none` (including the host
+  proc-macros), then 9 s for `x86_64-unknown-uefi`; with `cargo verus build`, which verifies vstd and the
+  crate again for each target, 121 s and 85 s. Both pipelines' binaries pass in QEMU, and their ELFs'
+  loadable sections differ by 16 bytes of `.text`.
+
+The Linux run, in the image that `tools/versions.toml` pins by digest (`[azurelinux]`: `build-image`,
+then `@`, then `build-image-digest`), with named volumes for the caches:
+
+```powershell
+docker run --rm --name hv-verus-spike-linux -v <repo>:/src:ro `
+  -v hv-verus-spike-rustup:/root/.rustup -v hv-verus-spike-cargo:/root/.cargo -v hv-verus-spike-target:/target `
+  <build-image>@<build-image-digest> bash /src/tests/probes/verus-spike/verify-linux.sh
+```
+
+The script reads its other pins from `/src/tools/versions.toml` and checks each download's SHA-256:
+rustup-init (`[azurelinux]`) and the Verus Linux release (`[verus]`). It empties the target volume before
+the cold run, so every invocation measures all three runs again; the rustup and cargo volumes keep the
+toolchain and the crates.io downloads.

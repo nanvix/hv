@@ -16,7 +16,7 @@ verus! {
 /// The ICR fields in the form that the executable code reads them.
 pub(super) proof fn lemma_fields(icr: u64)
     ensures
-        icr_reserved_clear(icr) == (icr & 0xfff3_3000 == 0),
+        icr_reserved_clear(icr) == (icr & 0xfff3_2000 == 0),
         bits(icr, 10, 8) == (icr >> 8u64) & 7,
         (icr >> 8u64) & 7 <= 7,
         icr_vector(icr) == icr & 0xff,
@@ -29,12 +29,12 @@ pub(super) proof fn lemma_fields(icr: u64)
 {
     assert(mask(31, 20) == (u64::MAX >> 32u64) & (u64::MAX << 20u64));
     assert(mask(17, 16) == (u64::MAX >> 46u64) & (u64::MAX << 16u64));
-    assert(mask(13, 12) == (u64::MAX >> 50u64) & (u64::MAX << 12u64));
+    assert(mask(13, 13) == (u64::MAX >> 50u64) & (u64::MAX << 13u64));
     assert(mask(10, 8) == (u64::MAX >> 53u64) & (u64::MAX << 8u64));
     assert(mask(7, 0) == (u64::MAX >> 56u64) & (u64::MAX << 0u64));
     assert(mask(19, 18) == (u64::MAX >> 44u64) & (u64::MAX << 18u64));
     assert(((u64::MAX >> 32u64) & (u64::MAX << 20u64)) | ((u64::MAX >> 46u64) & (u64::MAX << 16u64))
-        | ((u64::MAX >> 50u64) & (u64::MAX << 12u64)) == 0xfff3_3000u64) by (bit_vector);
+        | ((u64::MAX >> 50u64) & (u64::MAX << 13u64)) == 0xfff3_2000u64) by (bit_vector);
     assert((icr & ((u64::MAX >> 53u64) & (u64::MAX << 8u64))) >> 8u64 == (icr >> 8u64) & 7u64)
         by (bit_vector);
     assert((icr >> 8u64) & 7u64 <= 7u64) by (bit_vector);
