@@ -69,8 +69,8 @@ Child modules can see their parent's private items, so this split needs no extra
 non-trivial reasoning into lemmas, so that executable signatures stay readable.
 
 - No `assume` or `admit` on `main`.
-- Every `external_body` and `assume_specification` has an entry in [docs/TRUSTED.md](docs/TRUSTED.md), and
-  `cargo xtask trust-report` must not grow without review.
+- Every `external_body`, `axiom fn`, and `assume_specification` has an entry in
+  [docs/TRUSTED.md](docs/TRUSTED.md), and `cargo xtask trust-report` must not grow without review.
 - Verification commands, budgets, and the build pipeline are in `docs/verification.md`.
 
 ### Tests
@@ -91,7 +91,8 @@ non-trivial reasoning into lemmas, so that executable signatures stay readable.
 - `verusfmt --check` and Verus verification for every touched verified crate.
 - The tests you added or touched.
 
-Once xtask lands, `cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these.
+`cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these, and CI runs them on every pull request
+that's ready for review ([docs/ci.md](docs/ci.md)).
 
 ## Never commit
 Secrets, disk images, ISOs, firmware, packages, archives, or build outputs.
