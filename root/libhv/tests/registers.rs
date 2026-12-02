@@ -51,8 +51,10 @@ fn refuses_more_registers_than_a_call_takes() {
 fn sets_and_gets_state() {
     let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     let vp = partition.create_vp(0).unwrap();
+    assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), 0);
     let xsave: Vec<u8> = (0..=255).collect();
     vp.set_state(StateType::XSAVE, &xsave).unwrap();
+    assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), xsave.len());
     let mut buffer = [0; 4096];
     let size = vp.get_state(StateType::XSAVE, &mut buffer).unwrap();
     assert_eq!(buffer[..size], xsave);
@@ -61,6 +63,17 @@ fn sets_and_gets_state() {
         .unwrap_err();
     assert_eq!(error.request(), "GET_VP_STATE");
     assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
+}
+
+#[test]
+fn reports_why_the_states_size_is_unknown() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    fake.fail_next(io::ErrorKind::Unsupported, Status::FEATURE_UNAVAILABLE);
+    let error = vp.state_size(StateType::APIC).unwrap_err();
+    assert_eq!(error.request(), "GET_VP_STATE");
+    assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
 }
 
 #[test]
