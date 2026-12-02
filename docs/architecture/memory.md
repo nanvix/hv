@@ -230,7 +230,6 @@ sequenceDiagram
   (`ept-manager`, `world-switch`).
 - Whether hv scrubs pages on withdrawal (`hypercall-core`).
 - How an exhausted pool is reported, so the root can deposit and retry (`hv-abi-v0`).
-- The memory types of child mappings (`ept-manager`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).
