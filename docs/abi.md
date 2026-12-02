@@ -31,9 +31,10 @@ and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor'
 ## Discovery
 
 CPUID leaves from `4000_0000h` describe hv. Only the root sees them, even though its hypervisor bit (CPUID.1:ECX
-bit 31) stays hidden. A child's hypervisor leaves, `4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them
-from the child's CPUID table, such as with the HV#1 leaves of OpenVMM's emulator. The leaves ignore the subleaf, and
-registers or leaves not listed read as zero.
+bit 31) stays hidden, so hvdrv probes `4000_0000h` directly and checks the signature. A child's hypervisor leaves,
+`4000_0000h` to `4FFF_FFFFh`, belong to its VMM: hv answers them from the child's CPUID table, such as with the HV#1
+leaves of OpenVMM's emulator. For the root, the leaves ignore the subleaf, and registers or leaves not listed read as
+zero.
 
 | Leaf | Contents |
 |---|---|
@@ -108,9 +109,11 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 A call fails exactly when its inputs or the state don't allow it, with a status that says why. A call that is
 allowed may still fail with `INSUFFICIENT_MEMORY` if it needs metadata: `CreatePartition`, `CreateVp`,
 `SetVpCpuid`, and the deposit, withdraw, and map reps. hvdrv then deposits pages and calls again, from the first
-rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` means that hv's pool is at the capacity
-that hv fixed at boot, so depositing more can't help: hvdrv then fails the request (with `ENOMEM`) instead of
-retrying, until deletions free metadata.
+rep that didn't complete. A deposit that fails with `INSUFFICIENT_MEMORY` can't succeed by depositing more, so
+hvdrv fails the request (with `ENOMEM`) instead of retrying. Either hv's pool is at the capacity that hv fixed at
+boot, which deletions free again, or removing the page from the root's mappings needs a page-table split for which
+hv's boot-time memory has no table left. Nothing frees that, since split tables stay, so hv sizes its boot-time
+memory for the splits that it allows.
 
 ## Calls
 
@@ -188,13 +191,16 @@ the highest vector, once the VP can take it, opening the interrupt or NMI window
 answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
 table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
+leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
+follows CR4.OSXSAVE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and
+IA32_XSS. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
 The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
-position counts the bytes logged before it: `LogRead` returns bytes from the position, or from the oldest kept byte
-if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call. `Stats`
+position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
+kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
+until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).
@@ -223,8 +229,8 @@ the XMM registers too, and the APIC registers stay the VMM's until stage B.
 ## The run page
 
 Each VP has a run page: two root pages that `CreateVp` registers and `DeleteVp` releases, which hv, hvdrv, and the
-VMM share. They're never hv frames (T2). The VMM can write them at any time, so hv reads each input once, when a
-dispatch starts, and checks its own copy; it writes its outputs when the dispatch ends.
+VMM share. They're never hv frames (T2). The VMM can write them at any time, so hv reads each input once, when the
+call that takes it starts, and checks its own copy; it writes its outputs when the call or the dispatch ends.
 
 **Page 0, control:**
 
@@ -233,15 +239,18 @@ dispatch starts, and checks its own copy; it writes its outputs when the dispatc
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
 | 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
-| 265 | Interrupt window | VMM | hv | 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
+| 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt |
 | 266 | NMI window | VMM | hv | The same for an NMI |
 | 267 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
 XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4, CR8, EFER, DR7, the pending
-interruption, and the interrupt state are read only there. Every register or state call, `TranslateGva`, and
-`DispatchVp` first apply the dirty fields, as `SetVpRegisters` would, and clear the dirty bits.
+interruption, and the interrupt state are read only there. The calls that read registers or state, and
+`TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
+state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
+dirty bits when they succeed. A reserved dirty bit fails these calls with `INVALID_PARAMETER`, and so does a window
+field above 1 or a malformed injection for `DispatchVp`.
 
 ## Exit messages
 

@@ -12,9 +12,16 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bytes;
+pub mod dmar;
+pub mod entries;
+pub mod records;
+pub mod rsdp;
+pub mod rsdt;
 pub mod sdt;
+pub mod sleep;
 #[cfg(test)]
 mod testing;
+pub mod xsdt;
 
 use vstd::prelude::*;
 
@@ -31,6 +38,8 @@ pub enum Error {
     Length,
     /// The bytes don't sum to zero.
     Checksum,
+    /// An entry's length is out of range, or the entries don't exactly cover their part of the table.
+    Entry,
 }
 
 } // verus!

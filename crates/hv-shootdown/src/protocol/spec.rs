@@ -1,0 +1,113 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What the protocol's states mean: a CPU's word, flushes, and freshness, and the invariants of
+//! a CPU's state and of the operations in progress.
+
+use vstd::prelude::*;
+
+use super::{Local, Op, Phase, Word};
+
+verus! {
+
+impl Phase {
+    /// The partition that the CPU dispatches, if any.
+    pub open spec fn partition(self) -> Option<nat> {
+        match self {
+            Phase::Idle => None,
+            Phase::Published { p } => Some(p),
+            Phase::Checked { p, .. } => Some(p),
+            Phase::Inside { p } => Some(p),
+        }
+    }
+}
+
+impl Local {
+    /// The generation that the CPU last flushed for partition `p`, 0 if it never has.
+    pub open spec fn flushed_gen(self, p: nat) -> nat {
+        if self.flushed.contains_key(p) {
+            self.flushed[p]
+        } else {
+            0
+        }
+    }
+
+    /// The CPU's state once it flushes partition `p` at generation `g`: its TLB drops every
+    /// translation of `p`.
+    pub open spec fn flush(self, p: nat, g: nat) -> Local {
+        Local {
+            flushed: self.flushed.insert(p, g),
+            tlb: self.tlb.filter(|e: (nat, nat)| e.0 != p),
+            ..self
+        }
+    }
+
+    /// The word that the CPU publishes in this state.
+    pub open spec fn word(self) -> Word {
+        match self.phase.partition() {
+            Some(p) => Word { partition: Some(p), flushed: self.flushed_gen(p) },
+            None => Word { partition: None, flushed: 0 },
+        }
+    }
+
+    /// Whether the CPU can't use a translation of partition `p` from before generation `g`: if
+    /// it has read p's generation, it read `g` or later or flushed `p` at `g` or later, and if it
+    /// runs `p`, it flushed `p` at `g` or later.
+    pub open spec fn fresh(self, p: nat, g: nat) -> bool {
+        match self.phase {
+            Phase::Checked { p: q, g: read } => q == p ==> read >= g || self.flushed_gen(p) >= g,
+            Phase::Inside { p: q } => q == p ==> self.flushed_gen(p) >= g,
+            _ => true,
+        }
+    }
+
+    /// The invariant of a CPU's state, against the generations `gens` of the live partitions and
+    /// the last generation issued, `last`. The CPU reads, runs, and caches translations of live
+    /// partitions only. Its flushes are at generations that were issued, and that the partitions
+    /// have had. It caches translations of a partition under the generation that it flushed for
+    /// the partition or a later one.
+    pub open spec fn ok(self, gens: Map<nat, nat>, last: nat) -> bool {
+        &&& match self.phase {
+            Phase::Checked { p, g } => gens.contains_key(p) && self.flushed_gen(p) <= g <= gens[p],
+            Phase::Inside { p } => gens.contains_key(p),
+            _ => true,
+        }
+        &&& forall|p: nat| #[trigger]
+            self.flushed.contains_key(p) ==> self.flushed[p] <= last && (gens.contains_key(p)
+                ==> self.flushed[p] <= gens[p])
+        &&& forall|e: (nat, nat)| #[trigger]
+            self.tlb.contains(e) ==> gens.contains_key(e.0) && self.flushed_gen(e.0) <= e.1
+                <= gens[e.0]
+    }
+}
+
+impl Op {
+    /// The generation of the unmap in progress.
+    pub open spec fn generation(self) -> nat {
+        match self {
+            Op::Issued { generation } => generation,
+            Op::Unmap { generation, .. } => generation,
+            _ => 0,
+        }
+    }
+
+    /// The CPUs that the unmap in progress hasn't seen yet.
+    pub open spec fn waiting(self) -> Set<nat> {
+        match self {
+            Op::Unmap { waiting, .. } => waiting,
+            _ => Set::empty(),
+        }
+    }
+
+    /// Whether the generation of the unmap in progress is in order with its partition's, `g`,
+    /// and with the last one issued, `last`.
+    pub open spec fn ok(self, g: nat, last: nat) -> bool {
+        match self {
+            Op::Issued { generation } => g < generation <= last,
+            Op::Unmap { generation, .. } => generation == g,
+            _ => true,
+        }
+    }
+}
+
+} // verus!
