@@ -28,8 +28,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models (`hv-hwspec`);
-    - widening an existing entry's trust;
-    - trusted code that itself makes a security decision.
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
   - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
@@ -92,7 +95,7 @@ exception dispatch, and the boot sequence that composes the verified components.
 | hv's root EPT at boot | `hv/src/root/ept.rs` | Hands hv-ept's verified `RootEpt::new` the runs of the frame table's root, shared, and reserved frames, each with the memory type that hv-ept's verified MTRR map gives it from the bootstrap processor's MTRRs (as RAM, as firmware memory where the memory map lists it, or as MMIO in the map's holes), with page sizes from IA32_VMX_EPT_VPID_CAP and table frames from the boot pool; reads the MTRRs into the root's shadow | boot-smoke logs the EPT's runs under WHPX |
 | hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request and kicks the target with an NMI until it acks, sending one only when it sets the target's kick flag, so at most one kick is in flight to a CPU. A CPU that takes an NMI consumes its flag, which tells kicks from the root's NMIs, and serves its own mailbox, one service at a time, until a round comes back empty. `PING` and `ROOT_SIGNAL` need nothing but the ack | smp-smoke's kick round trips and its root INIT/SIPI round trips |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
-| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
+| hv's TSC calibration | `hv/src/tsc.rs` | Reads CPUID leaves 0x15 and 0x16 where they exist, else counts TSC ticks over 10 ms of the PM timer or the HPET, whose registers the FADT and the HPET table name, reading the TSC in order after each timer read; reads the HPET only where its registers are aligned and on the entry identity map; `hv_smp::tsc` does the arithmetic. hv's timed waits use the result | boot-smoke logs the frequency: under WHPX, the PM timer and the HPET both give the host's 2918.4 MHz (38.4 MHz × 76) within 0.01% |
 | hv's VMX bring-up | `hv/src/vmx.rs` | Puts each CPU into VMX root operation as it starts, through the verified `hv_vmx::cpu::enter`, with a VMXON region of its own in hv's image, whose physical address it derives from where BootInfo says the image is, and with the host state of the CPU's descriptor tables: hv's GDT selectors, the CPU's GDT and TSS, and the shared IDT. It records the CPU's VMX state in its per-CPU data, which only that CPU sets, once, before it comes online. Once the APs are online, the bootstrap processor publishes the capabilities that the CPUs in VMX operation share, once: their offers met by the verified `hv_vmx::offer::meet`, which each CPU adopts before it runs a guest, so hv-virt's generic code sees the same capabilities on every CPU | vmx-smoke: VMXON on 4 of 4 CPUs, each of which then runs a trivial guest, and the bootstrap processor runs it again with the shared capabilities; smp-smoke: 8 of 8 online CPUs in VMX operation |
 
 ### Instruction wrappers
@@ -112,7 +115,8 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
-| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | The AP startup delays in smp-smoke |
+| `hv_intrinsics::cpu::read_tsc_ordered` | `crates/hv-intrinsics/src/cpu.rs` | Executes `lfence`, `rdtsc`, and `lfence` | TSC calibration against the PM timer and the HPET: boot-smoke logs the frequency under WHPX and TCG |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
