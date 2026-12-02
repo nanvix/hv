@@ -33,6 +33,13 @@ pub enum Owner {
     Reserved,
 }
 
+/// Why the table refused an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A frame is outside the table, or in a state that the operation doesn't accept.
+    Invalid,
+}
+
 /// The owner of each frame below the limit. A frame below `codes.len()` has a 2-byte code; the
 /// frames from there to the limit are MMIO or nothing at all, and `Reserved`.
 pub struct FrameTable {

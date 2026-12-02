@@ -9,9 +9,13 @@ use super::*;
 use crate::region::{Region, RegionKind};
 #[cfg(verus_only)]
 use crate::table::spec::{state_of, valid_code, with_range};
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -26,11 +30,12 @@ impl FrameTable {
     pub fn new(regions: &[Region], limit: u64) -> (table: FrameTable)
         requires
             crate::region::spec::valid(regions@, limit as nat),
-            LOW_FRAMES <= limit,
+            LOW_FRAMES <= limit <= usize::MAX,
         ensures
             table.wf(),
             table.spec_frames() == limit,
             table@ == spec::initial(regions@, limit as nat),
+            spec::booting(table@),
     {
         let span = match regions.len() {
             0 => LOW_FRAMES,
@@ -49,6 +54,7 @@ impl FrameTable {
                 table.inv(),
                 table.limit == limit,
                 table@ == spec::described(regions@, i as int, limit as nat),
+                spec::booting(table@),
             decreases regions@.len() - i,
         {
             let region = regions[i];
@@ -62,6 +68,105 @@ impl FrameTable {
             i += 1;
         }
         table
+    }
+
+    /// Marks frames `start..start + pages` reserved: a range that the firmware keeps and the root
+    /// may access, such as an RMRR or an ACPI table. hv marks them before it allocates anything.
+    /// Fails, changing nothing, if the range leaves the table or holds frames of hv's.
+    pub fn reserve(&mut self, start: u64, pages: u64) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            spec::booting(old(self)@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_frames() && forall|f: nat|
+                start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Hv),
+            match result {
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Reserved,
+                ),
+                Err(_) => final(self)@ == old(self)@,
+            },
+    {
+        if pages > self.limit || start > self.limit - pages {
+            return Err(Error::Invalid);
+        }
+        let ghost initial = self@;
+        let end = (start + pages).min(self.codes.len() as u64);
+        if start < end {
+            if self.has_code(start, end, HV) {
+                return Err(Error::Invalid);
+            }
+            self.set_range(start, end, RESERVED);
+        }
+        assert(self@ =~= with_range(
+            initial,
+            start as nat,
+            (start + pages) as nat,
+            FrameState::Reserved,
+        ));
+        Ok(())
+    }
+
+    /// Gives hv frames `start..start + pages` of MMIO that it keeps from the root, such as the
+    /// IOMMU's registers. Fails, changing nothing, if the range leaves the first 4 GiB and the
+    /// memory map or holds RAM.
+    pub fn claim(&mut self, start: u64, pages: u64) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            spec::booting(old(self)@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            spec::booting(final(self)@),
+            result is Ok <==> start + pages <= old(self).spec_span() && forall|f: nat|
+                start <= f < start + pages ==> !(#[trigger] old(self)@[f] is Root),
+            match result {
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    start as nat,
+                    (start + pages) as nat,
+                    FrameState::Hv,
+                ),
+                Err(_) => final(self)@ == old(self)@,
+            },
+    {
+        let span = self.codes.len() as u64;
+        if pages > span || start > span - pages || self.has_code(start, start + pages, ROOT) {
+            return Err(Error::Invalid);
+        }
+        self.set_range(start, start + pages, HV);
+        Ok(())
+    }
+
+    /// Whether a frame in `start..end` has code `code`.
+    fn has_code(&self, start: u64, end: u64, code: u16) -> (found: bool)
+        requires
+            self.inv(),
+            start <= end <= self.codes@.len(),
+        ensures
+            found <==> exists|f: nat| start <= f < end && #[trigger] self@[f] == state_of(code),
+    {
+        let mut frame = start;
+        while frame < end
+            invariant
+                self.inv(),
+                start <= frame <= end <= self.codes@.len(),
+                forall|f: nat| start <= f < frame ==> self@[f] != state_of(code),
+            decreases end - frame,
+        {
+            if self.codes[frame as usize] == code {
+                assert(self@[frame as nat] == state_of(code));
+                return true;
+            }
+            frame += 1;
+        }
+        false
     }
 
     /// Gives frames `start..end` the owner that `code` stands for, extending the codes to them.
