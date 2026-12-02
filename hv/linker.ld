@@ -30,6 +30,13 @@ SECTIONS
     .data : { *(.data .data.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
+    /* The bootstrap processor's stack, above a guard page that hv's page tables leave unmapped. */
+    . = ALIGN(4K);
+    __stack_guard = .;
+    . += 4K;
+    __boot_stack = .;
+    .boot_stack (NOLOAD) : { *(.boot_stack) } :data
+
     /* The end of hv's image, on a page boundary: BootInfo must place at least this much. */
     . = ALIGN(4K);
     __hv_end = .;
