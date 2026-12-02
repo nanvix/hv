@@ -1,0 +1,79 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The console: a 16550 UART. Under hv, COM1 is hv's, and the root's console is on COM2
+//! (docs/PLAN.md section 4.7).
+
+use core::fmt::{self, Write};
+use core::hint;
+use core::sync::atomic::{AtomicU16, Ordering};
+
+use crate::x86;
+
+/// COM2's I/O ports.
+pub const DEFAULT: u16 = 0x2f8;
+
+const DATA: u16 = 0;
+const INTERRUPT_ENABLE: u16 = 1;
+const FIFO_CONTROL: u16 = 2;
+const LINE_CONTROL: u16 = 3;
+const MODEM_CONTROL: u16 = 4;
+const LINE_STATUS: u16 = 5;
+const TRANSMIT_EMPTY: u8 = 1 << 5;
+
+static BASE: AtomicU16 = AtomicU16::new(DEFAULT);
+
+/// Makes the UART at `base` the console, programmed for 115200 baud, 8N1, and no interrupts.
+pub fn init(base: u16) {
+    BASE.store(base, Ordering::Relaxed);
+    // SAFETY: the UART's registers have no memory effects.
+    unsafe {
+        x86::outb(base + INTERRUPT_ENABLE, 0);
+        x86::outb(base + LINE_CONTROL, 0x80); // divisor latch access
+        x86::outb(base + DATA, 1); // divisor 1: 115200 baud
+        x86::outb(base + INTERRUPT_ENABLE, 0);
+        x86::outb(base + LINE_CONTROL, 0x03); // 8N1
+        x86::outb(base + FIFO_CONTROL, 0x07); // enable and clear the FIFOs
+        x86::outb(base + MODEM_CONTROL, 0x03); // DTR and RTS
+    }
+}
+
+/// Prints `args` on the console.
+pub fn print(args: fmt::Arguments) {
+    // The UART never fails.
+    let _ = Uart(BASE.load(Ordering::Relaxed)).write_fmt(args);
+}
+
+/// Prints a line on the console.
+macro_rules! println {
+    ($($arg:tt)*) => {
+        $crate::console::print(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+pub(crate) use println;
+
+struct Uart(u16);
+
+impl Uart {
+    fn put(&self, byte: u8) {
+        // SAFETY: the UART's registers have no memory effects.
+        unsafe {
+            while x86::inb(self.0 + LINE_STATUS) & TRANSMIT_EMPTY == 0 {
+                hint::spin_loop();
+            }
+            x86::outb(self.0 + DATA, byte);
+        }
+    }
+}
+
+impl Write for Uart {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            if byte == b'\n' {
+                self.put(b'\r');
+            }
+            self.put(byte);
+        }
+        Ok(())
+    }
+}
