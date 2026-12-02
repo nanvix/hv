@@ -12,7 +12,7 @@ before ExitBootServices, and logs raw values to COM1.
 
 Everything hv needs to virtualize the root and run children either works under nesting or has a
 fallback that the plan already sketches. The bare-metal Linux KVM runner of §7.5 isn't needed.
-Required fallbacks for nested (QEMU/WHPX) runs:
+The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (QEMU/WHPX) runs:
 
 1. **QEMU 11.2.** QEMU 11.1.0 can't boot OVMF while CPUID shows VMX (finding 1). `-cpu host,-vmx`
    works around this but clears CPUID.1:ECX.VMX. Use the 11.2 build that
@@ -24,8 +24,13 @@ Required fallbacks for nested (QEMU/WHPX) runs:
    use the preemption timer.
 3. **No wait-for-SIPI, and INIT doesn't exit.** IA32_VMX_MISC[8] is 0, VM entry with activity state 3
    fails, and an INIT IPI to a CPU that runs L2 is dropped without a VM exit. hv must park APs in
-   hv, intercept the root's ICR writes on both paths (xAPIC MMIO and x2APIC MSR 0x830), and emulate
-   INIT/SIPI itself. The §4.2 fallback becomes mandatory under nesting, re-INIT included.
+   hv, intercept the root's ICR writes, and emulate INIT/SIPI itself, re-INIT included. The owner
+   made that the design on every platform: INIT and SIPI for the root's CPUs are hv's own signals,
+   and hv never uses the wait-for-SIPI state. Only the x2APIC ICR (MSR 0x830) is intercepted: hv
+   switches every LAPIC to x2APIC mode before it starts the root and presents the x2APIC as locked,
+   so the root can't go back to xAPIC mode, and hv traps no xAPIC MMIO
+   ([root partition](architecture/root-partition.md#the-lapic-contract)). The owner decided both on
+   2026-12-01, and the probe shows that L2's x2APIC MSR accesses pass through under nesting.
 4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits: resume it in the HLT
    activity state (supported), and hide MONITOR/MWAIT from the root's CPUID under nesting.
 5. **No APIC virtualization.** These are all missing: virtualize APIC accesses, APIC-register
@@ -41,7 +46,20 @@ Required fallbacks for nested (QEMU/WHPX) runs:
    - EPT paging structures must be write-back (UC isn't offered);
    - size XSAVE areas from CPUID.(0xD,0).ECX, because 11.1.0 reports a static EBX (§4.4);
    - reload the GDTR and IDTR limits after VM exits, which return them as 0xffff. This is
-     architectural, and it broke the probe's AP runs until fixed.
+     architectural, and it broke the probe's AP runs until fixed;
+   - QEMU's VT-d has a single fault-recording register (CAP.NFR = 0), and it drops new faults
+     while that record is pending, so hv's fault handler sees one fault at a time;
+   - QEMU's VT-d reports version 1.0, with read and write draining on request (CAP.DRD and DWD),
+     and needs no write-buffer flushing (CAP.RWBF = 0). hv refuses to start unless VT-d drains and
+     RWBF = 0 (owner decision). For hv to start under QEMU, that check, and the hardware model
+     behind it ([#123](https://github.com/nanvix/hv/pull/123)), which assumes version 2 or later
+     (where VT-d always drains), must also accept draining on request;
+   - there's no interrupt remapping under WHPX, which has no split irqchip, so the runs use
+     `intremap=off`;
+   - VT-d reports that its page walks don't snoop the CPU caches (ECAP.C = 0), so hv must flush its
+     root, context, and second-level table writes from the CPU caches before VT-d uses them.
+
+   The raw VT-d registers are [below](#raw-vt-d-registers).
 
 ## Setup
 
@@ -70,7 +88,9 @@ qemu-system-x86_64.exe -accel whpx -machine q35 -cpu host -smp 4 -m 2G `
   IA32_VMX_BASIC raises #GP. `ssd=off` changes nothing the probe can see.
 - `edu` is only for the DMA checks; its `dma_mask` lets it reach all of RAM. `-nic none` keeps
   firmware network DMA out of the VT-d checks.
-- To rerun: `tests/probes/vmx-probe/run.ps1 [-Cpu host] [-QemuDir <dir>] [-Mode all|reset-…]`.
+- To rerun: `tests/probes/vmx-probe/run.ps1 -QemuDir <the 11.2 install> [-Mode all|reset-…]`. The
+  script defaults to the 11.1.0 install with `-Cpu host`, which hangs in OVMF (finding 1), so pass
+  `-Cpu 'host,-vmx'` on 11.1.0 (quoted: unquoted, PowerShell passes `host -vmx`).
 
 ## Results
 
@@ -86,7 +106,7 @@ Results are the same on all four vCPUs and on both QEMU builds, unless the table
 | 5 | VMX preemption timer | FAIL | not offered: pin-based bit 6 is never allowed |
 | 6 | Wait-for-SIPI | FAIL | IA32_VMX_MISC[8] = 0, and entry with activity state 3 fails (exit 33, invalid guest state). An INIT IPI to a CPU in L2 causes no exit, and the CPU keeps running after VMXOFF, so the INIT was dropped |
 | 7 | MSR and I/O bitmaps | PASS | Exactly the intercepted MSRs exit (low and high ranges, reads and writes); MSRs outside the bitmap ranges always exit. Ports in bitmaps A and B exit. COM1 passed through to L2 prints, then exits once hidden |
-| 8 | `intel-iommu` | PASS | DMAR is present: one DRHD at 0xfed90000 with explicit device scopes, no INCLUDE_PCI_ALL. The VT-d 1.0 registers read back. Stretch goal: with an empty root table, an `edu` DMA is blocked and logs fault reason 1 with source ID 00:02.0. Through a 4-level second-level table the DMA lands on the remapped page, and an unmapped IOVA faults with reason 5 |
+| 8 | `intel-iommu` | PASS | DMAR is present: one DRHD at 0xfed90000 with explicit device scopes, no INCLUDE_PCI_ALL. The VT-d 1.0 registers read back ([raw values](#raw-vt-d-registers)). Stretch goal: with an empty root table, an `edu` DMA is blocked and logs fault reason 1 with source ID 00:02.0. Through a 4-level second-level table the DMA lands on the remapped page, and an unmapped IOVA faults with reason 5 |
 | 9 | Guest reset | PASS, caveats | An L2 triple fault gives L1 exit 2. A platform reset (0xcf9 from L1 or L2, or 0xfe to port 0x64) ends QEMU with code 0 under `-no-reboot`. Without it, 11.1.0 hangs on the reboot, and 11.2 reboots with all 4 CPUs. An L1 triple fault pauses the VM on both |
 | 10 | L2 on ≥ 2 vCPUs | PASS | The BSP and 3 APs meet at a barrier inside L2 and update a shared counter (non-blocking StartupAllAPs) |
 | + | VMCS migration | PASS | VMCLEAR on the BSP mid-run, then VMPTRLD and VMLAUNCH on an AP: L2 continues with its registers and stack |
@@ -147,6 +167,21 @@ be set; "required" lists the bits beyond the architectural default-1 bits that m
 | 0x491 IA32_VMX_VMFUNC | `0x0000000000000000` | |
 | 0x492 IA32_VMX_PROCBASED_CTLS3 | #GP | no tertiary controls |
 | 0x493 IA32_VMX_EXIT_CTLS2 | `0x0000000000000000` | |
+
+## Raw VT-d registers
+
+The registers of the single DRHD, at 0xfed90000, before the DMA checks. They're identical on both
+builds.
+
+| Register | Value | Notes |
+|---|---|---|
+| 0x000 VER | `0x00000010` | version 1.0 |
+| 0x008 CAP | `0x80d2008c222f0606` | 16-bit domain IDs (ND = 6); no write-buffer flushing (RWBF = 0) and no caching mode (CM = 0); 3- and 4-level tables (SAGAW = 0x6); MGAW 48 bits; one fault-recording register (NFR = 0), at 0x220 (FRO); 2 MiB and 1 GiB pages; page-selective invalidation (PSI), with MAMV = 18; read and write draining (DRD, DWD) |
+| 0x010 ECAP | `0x0000000000000f42` | page walks don't snoop the CPU caches (C = 0); queued invalidation (QI); pass-through (PT); no device TLBs, interrupt remapping, extended interrupt mode, or snoop control; IOTLB registers at 0xf0 (IRO) |
+| 0x01c GSTS, 0x034 FSTS | `0x00000000`, `0x00000000` | translation off, no fault pending |
+
+While the blocked-DMA check's fault is recorded, QEMU drops the device's next fault ("New fault
+is not recorded due to compression of faults").
 
 ## Appendix: raw CPUID (VMX-relevant leaves)
 
