@@ -1,0 +1,55 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
+//! sections 4.3 and 8.2).
+//!
+//! The same image boots natively, through its PVH note (QEMU's `-kernel`), and as hv's root. Its
+//! command line says where it runs, which sets what each test expects, and picks the console
+//! (`cmdline`). The payload reports every check on the console, and ends the run through QEMU's
+//! isa-debug-exit device (`exit`).
+
+#![no_std]
+#![no_main]
+
+mod boot;
+mod cases;
+mod cmdline;
+mod console;
+mod exit;
+mod harness;
+mod x86;
+
+use core::panic::PanicInfo;
+
+use crate::cmdline::Options;
+use crate::console::println;
+
+/// The payload's Rust entry point, which the entry code calls on the boot stack with the boot
+/// protocol and the address of its boot information.
+extern "C" fn start(protocol: u32, info: usize) -> ! {
+    let setup = boot::Info::parse(protocol, info)
+        .and_then(|boot| Ok((Options::parse(boot.cmdline)?, boot)));
+    console::init(
+        setup
+            .as_ref()
+            .map_or(console::DEFAULT, |(options, _)| options.console),
+    );
+    let (options, boot) = setup.unwrap_or_else(|error| {
+        println!("payloads: {error}");
+        exit::exit(false)
+    });
+    println!(
+        "payloads: booted through {}, env {}",
+        boot.protocol, options.env
+    );
+    let passed = harness::run(options.env, cases::ALL);
+    println!("payloads: {}", if passed { "passed" } else { "failed" });
+    exit::exit(passed)
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    println!("payloads: {info}");
+    exit::exit(false)
+}

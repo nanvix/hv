@@ -7,8 +7,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification in
-  the code has exactly one entry here, and so does every other trusted item: assembly, hardware models, the linker
-  layout, and the components listed below.
+  the code has exactly one entry here, and so does every other trusted item: assembly, hv's unverified wiring,
+  hardware models, the linker layout, and the components listed below.
 - `cargo xtask trust-report` inventories the trusted items in the code. CI fails when an inventoried item has no
   entry here, or when an entry for a Rust item no longer matches the code. For a hardware-model entry, the check is
   that its module still exists.
@@ -32,9 +32,9 @@ points to it.
 
 ## Categories
 
-The categories follow PLAN.md §6.3, plus two: hv wiring, and library specifications. Each entry goes in the
-category of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under
-the console drivers.
+The categories follow PLAN.md §6.3, plus two: hv's wiring and library specifications. Each entry goes in the category
+of the code it belongs to: for example, a `#[verifier::external]` routine of a console driver goes under the console
+drivers.
 
 ### Assembly entry, exit, and trampolines
 
@@ -45,8 +45,8 @@ the console drivers.
 
 ### hv wiring
 
-The hv binary's unverified Rust: the glue that connects the verified crates to the processor and the platform,
-which no hardware model covers. Entries name modules, not items.
+Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
+exception dispatch, and the boot sequence that composes the verified components. Entries name modules, not items.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -64,8 +64,8 @@ Wrappers for the VMX, MSR, port I/O, control-register, and XSAVE instructions, s
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
-callers' obligations in their documentation. All of them are reviewed against the SDM, and hv's boot runs them
-in every QEMU scenario.
+callers' obligations in their documentation. All of them are reviewed against the SDM. The last column names the
+boot step that is to run each one in every QEMU scenario; until hv calls a wrapper, review is its only check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
