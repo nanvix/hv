@@ -9,9 +9,9 @@
 //! The model keeps XMM0 to XMM15, which the register calls reach too, as registers, so that the
 //! two kinds of call agree on them, and everything else of the area as one model-only register,
 //! `XSAVE_REST`: an integer whose little-endian bytes are the area's, with the XMM registers'
-//! bytes, XSTATE_BV's SSE bit, and XCOMP_BV, which E(v) fixes, zeroed. The area's layout is the
-//! CPU's: the sizes and alignments of the components come from the CPU's CPUID leaf 0Dh, which a
-//! child's CPUID table must report unchanged.
+//! bytes, XSTATE_BV's SSE bit, and XCOMP_BV, which E(v) fixes, zeroed, and MXCSR as XRSTORS loads
+//! it. The area's layout is the CPU's: the sizes and alignments of the components come from the
+//! CPU's CPUID leaf 0Dh, which a child's CPUID table must report unchanged.
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
@@ -112,8 +112,11 @@ pub open spec fn xcomp_bv(e: u64) -> u64 {
 
 /// XSAVE state `state` is an area with components `e` that XRSTORS takes: it holds the area, its
 /// header names the compacted format of `e` and only components of `e`, and its reserved header
-/// bytes are zero. MXCSR, which XRSTORS loads whatever the header says, sets no reserved bit:
-/// every CPU with XSAVES supports DAZ, so its MXCSR_MASK is FFFFh.
+/// bytes are zero. MXCSR's bytes set no reserved bit (every CPU with XSAVES supports DAZ, so its
+/// MXCSR_MASK is FFFFh), even where XSTATE_BV's SSE bit is clear and XRSTORS ignores them: a
+/// stricter check than XRSTORS's, so that hv can check the areas that it holds without reading
+/// their headers. No area that XSAVES writes fails it, as these bytes only ever hold a value that
+/// MXCSR held.
 pub open spec fn area_valid(e: u64, state: Seq<u8>) -> bool {
     &&& state.len() >= area_size(e)
     &&& le_u64(state, 520) == xcomp_bv(e)
@@ -143,9 +146,28 @@ pub open spec fn xcomp_byte(k: int) -> bool {
     520 <= k < 528
 }
 
+/// Byte `k` of an area is MXCSR's: bytes 24 to 27 of the legacy area.
+pub open spec fn mxcsr_byte(k: int) -> bool {
+    24 <= k < 28
+}
+
+/// MXCSR's byte `k` of an area, `mxcsr_byte(k)`, for MXCSR's initial value, 1F80h.
+pub open spec fn mxcsr_init(k: int) -> u8 {
+    if k == 24 {
+        0x80
+    } else if k == 25 {
+        0x1f
+    } else {
+        0
+    }
+}
+
 /// `XSAVE_REST`'s value for area `state` with components `e`: its bytes, with the XMM registers',
-/// XCOMP_BV, and XSTATE_BV's SSE bit zeroed.
+/// XCOMP_BV, and XSTATE_BV's SSE bit zeroed. If that bit is clear, MXCSR's bytes are those of its
+/// initial value, 1F80h: XRSTORS loads that value then, and XSAVES clears the bit only when MXCSR
+/// holds it, without writing these bytes, as with the XMM registers (`xmms`).
 pub open spec fn rest(e: u64, state: Seq<u8>) -> nat {
+    let sse = le_u64(state, 512) & 2 != 0;
     le_value(
         Seq::new(
             area_size(e),
@@ -154,6 +176,8 @@ pub open spec fn rest(e: u64, state: Seq<u8>) -> nat {
                     0
                 } else if k == 512 {
                     state[k] & 0xfd
+                } else if mxcsr_byte(k) && !sse {
+                    mxcsr_init(k)
                 } else {
                     state[k]
                 },
