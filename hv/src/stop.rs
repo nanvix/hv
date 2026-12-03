@@ -185,8 +185,9 @@ fn others(me: &PerCpu) -> impl Iterator<Item = &'static PerCpu> {
 }
 
 /// Stops this CPU for good, once another CPU reports a fatal error: it says so to the reporting
-/// CPU, which may take the log over from a record that it left unfinished, and halts. hv runs with
-/// interrupts off, and in the NMI handler, which this never returns from, NMIs stay blocked too.
+/// CPU, which may take the log over from a record that it left unfinished, and halts in a loop,
+/// with interrupts off, as hv always runs. An SMI that wakes the CPU resumes the loop, and an NMI
+/// stops it again in the NMI handler, which never returns from it, so NMIs then stay blocked too.
 fn park() -> ! {
     percpu::current().stopped.store(true, Ordering::Release);
     halt()
