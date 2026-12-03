@@ -145,9 +145,11 @@ impl DirectRam {
     ///
     /// # Safety
     ///
-    /// Each word that a load reaches must be RAM, mapped at its address plus `offset`, for as long
-    /// as the value lives. hv reads a child's memory only where the child's address space maps
-    /// it, during a call that keeps those frames from going back to the root.
+    /// `offset` must be a multiple of 8, as the base of hv's direct map is, so that the address of
+    /// an 8-byte-aligned word stays aligned. Each word that a load reaches must be RAM, mapped at
+    /// its address plus `offset`, for as long as the value lives. hv reads a child's memory only
+    /// where the child's address space maps it, during a call that keeps those frames from going
+    /// back to the root.
     #[verifier::external_body]
     pub unsafe fn new(offset: u64) -> Self {
         DirectRam { offset, words: Ghost::assume_new() }
@@ -164,8 +166,8 @@ impl DirectRam {
     {
         let word = addr.wrapping_add(self.offset) as *mut u64;
         // SAFETY: the word is RAM mapped at its address plus the offset (`DirectRam::new`), and
-        // 8-byte aligned. Other processors may store to it meanwhile, so the load is atomic and
-        // reads it whole.
+        // 8-byte aligned, since the address and the offset are. Other processors may store to it
+        // meanwhile, so the load is atomic and reads it whole.
         let word = unsafe { AtomicU64::from_ptr(word) };
         word.load(Ordering::Relaxed)
     }
