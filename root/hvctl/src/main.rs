@@ -134,7 +134,8 @@ fn list(dir: &Path) -> Result<()> {
             Err(_) => "invalid",
         };
         let pid = (state.pid).map_or_else(String::new, |pid| format!(" (pid {pid})"));
-        println!("{name:<24} {vmm:<8} {}{pid}", state.state);
+        let failure = (state.failure).map_or_else(String::new, |why| format!(" ({why})"));
+        println!("{name:<24} {vmm:<8} {}{pid}{failure}", state.state);
     }
     Ok(())
 }
@@ -205,7 +206,12 @@ fn exec(dir: &Path, name: &str) -> Result<()> {
         pin(&cpus)?;
     }
     let (program, args) = vmm::command(&manifest);
-    let error = Command::new(program).args(args).exec();
+    let mut command = Command::new(program);
+    command.args(args);
+    if program == vmm::OPENVMM {
+        command.stdin(vmm::stdin().context("failed to make OpenVMM's standard input")?);
+    }
+    let error = command.exec();
     Err(error).with_context(|| format!("failed to run {program}"))
 }
 
