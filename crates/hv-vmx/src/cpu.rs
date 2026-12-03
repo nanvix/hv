@@ -21,6 +21,8 @@ verus! {
 /// The architectural MSRs that hv reads or writes here (SDM Vol. 4).
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+
 const IA32_SYSENTER_CS: u32 = 0x174;
 
 const IA32_SYSENTER_ESP: u32 = 0x175;
@@ -85,11 +87,11 @@ pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let cpuid_1_ecx = cpuid(1, 0).ecx;
-    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx) = if max_leaf >= 7 {
+    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx, cpuid_7_edx) = if max_leaf >= 7 {
         let leaf = cpuid(7, 0);
-        (leaf.eax, leaf.ebx, leaf.ecx)
+        (leaf.eax, leaf.ebx, leaf.ecx, leaf.edx)
     } else {
-        (0, 0, 0)
+        (0, 0, 0, 0)
     };
     let cpuid_7_1_eax = if max_leaf >= 7 && leaf7_eax >= 1 {
         cpuid(7, 1).eax
@@ -108,10 +110,10 @@ pub fn read_raw() -> Raw {
     };
     let vmx = cpuid_1_ecx & 0x20 != 0;
     // SAFETY: capability MSRs read without side effects, and each one is read only where it's
-    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; MSRs 480H to 48AH by
-    // CPUID.01H:ECX[5] (A.1); the TRUE MSRs by IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2
-    // by bit 63 of IA32_VMX_PROCBASED_CTLS (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of
-    // that (A.10).
+    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; IA32_ARCH_CAPABILITIES by
+    // CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 48AH by CPUID.01H:ECX[5] (A.1); the TRUE MSRs by
+    // IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2 by bit 63 of IA32_VMX_PROCBASED_CTLS
+    // (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that (A.10).
     unsafe {
         let basic = read_msr_if(vmx, 0x480);
         let controls = Controls {
@@ -131,10 +133,12 @@ pub fn read_raw() -> Raw {
         Raw {
             cpuid_1_ecx,
             cpuid_7_ebx,
+            cpuid_7_edx,
             cpuid_7_1_eax,
             cpuid_80000001_edx,
             cpuid_80000008_eax,
             tme_activate: read_msr_if(leaf7_ecx & 0x2000 != 0, IA32_TME_ACTIVATE),
+            arch_capabilities: read_msr_if(cpuid_7_edx & 0x2000_0000 != 0, IA32_ARCH_CAPABILITIES),
             basic,
             controls,
             true_controls,
