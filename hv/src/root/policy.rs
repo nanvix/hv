@@ -3,7 +3,8 @@
 
 //! The root's policies on each CPU (`hv_vp::root::Policy`): the configuration of its CPUID view,
 //! the CPU's MSR values that its MSR policy reports or keeps, its port policy, the XCR0 states
-//! that its CPUID view reports, and hv's discovery leaves (docs/architecture/root-partition.md).
+//! that its CPUID view reports, hv's discovery leaves, and whether the backend enters a vCPU in
+//! the HLT activity state (docs/architecture/root-partition.md).
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
@@ -158,6 +159,7 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
         discovery: discovery(facts.tsc_hz),
+        halt_state: caps.halt_state,
     }
 }
 
