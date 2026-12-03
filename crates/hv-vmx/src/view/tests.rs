@@ -49,6 +49,7 @@ fn injections_have_the_sdm_layout() {
 fn a_new_shadow_blocks_by_sti_only_with_interrupts_enabled() {
     assert_eq!(blocking(0, true, true, false), 1);
     assert_eq!(blocking(0, false, true, false), 2);
+    assert_eq!(blocking(1, false, true, false), 2);
     assert_eq!(blocking(2, true, true, true), 0xa);
     assert_eq!(blocking(0x1b, true, false, false), 0x10);
 }
