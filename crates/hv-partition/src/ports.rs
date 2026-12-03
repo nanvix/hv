@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The interfaces through which the partition and memory calls change what other components own:
-//! a child's address space (its EPT), the root's EPT and identity device domain, and what the CPUs
-//! and IOMMUs cache of them.
+//! The interfaces through which the partition, memory, and VP calls change what other components
+//! own: a child's address space (its EPT), the root's EPT and identity device domain, what the
+//! CPUs and IOMMUs cache of them, and the children's VPs.
 //!
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
@@ -19,6 +19,9 @@ use vstd::prelude::*;
 pub mod mock;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod vps;
+
+pub use vps::Vps;
 
 verus! {
 
@@ -60,7 +63,7 @@ pub struct Rights {
 /// keeps only its root table, which stays the same for as long as the address space lives, so an
 /// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
 /// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
-/// once a change removes or narrows a translation.
+/// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -146,8 +149,9 @@ pub trait AddressSpace: Sized {
     ;
 
     /// Maps guest frame `gfn` of child `p`, which isn't mapped, to frame `frame` with rights
-    /// `rights`, which are readable. The tables it adds come from the pool; when it fails, the
-    /// translations are unchanged.
+    /// `rights`, which are readable. The tables it adds come from the pool. When it fails, the
+    /// translations and the tables are unchanged: it links no table that it would have to unlink
+    /// again, which a CPU could still reach through what it caches, with no invalidation to follow.
     fn map(&mut self, frames: &mut Frames, p: u16, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -174,7 +178,9 @@ pub trait AddressSpace: Sized {
                 gfn as nat,
                 Mapping { frame: frame as nat, perms: rights@ },
             ),
-            r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).view() == old(self).view() && final(self).tables() == old(
+                self,
+            ).tables(),
             final(self).large() == old(self).large(),
     ;
 
@@ -245,10 +251,21 @@ pub trait AddressSpace: Sized {
             },
     ;
 
+    /// Whether any guest frame of the large page from guest frame `gfn` on is mapped.
+    fn maps_any(&self, gfn: u64) -> (r: bool)
+        requires
+            self.wf(),
+            gfn % LARGE_PAGE == 0,
+        ensures
+            r == exists|g: nat|
+                spec::large_range(gfn as nat).contains(g) && #[trigger] self.view().contains_key(g),
+    ;
+
     /// Maps the large page of child `p` from guest frame `gfn` on, none of whose guest frames is
     /// mapped, to the frames from `frame` on with rights `rights`, which are readable, as one
     /// whole: a 2 MiB leaf, or a table of 512 4 KiB entries (`LARGE_PAGE`). Both are multiples of
-    /// 512. The tables it adds come from the pool; when it fails, the translations are unchanged.
+    /// 512. The tables it adds come from the pool. When it fails, the translations and the tables
+    /// are unchanged, as for `map`.
     fn map_large(
         &mut self,
         frames: &mut Frames,
@@ -288,6 +305,7 @@ pub trait AddressSpace: Sized {
             r is Err ==> {
                 &&& final(self).view() == old(self).view()
                 &&& final(self).large() == old(self).large()
+                &&& final(self).tables() == old(self).tables()
             },
     ;
 
@@ -364,18 +382,35 @@ pub trait AddressSpace: Sized {
 }
 
 /// The root's EPT: the identity map, with every right, over the frames that the root may access
-/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again.
+/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again. The memory
+/// types of its translations follow the root's MTRRs (§4.3), whose values it keeps.
 ///
 /// Hiding a frame may split a large page, with a table from hv's own memory rather than the pool,
 /// whose frames the root may still reach until the invalidation that ends a deposit. Revealing a
 /// frame that it hid needs no memory: the split left the table. It never invalidates what CPUs
-/// cache: its callers do that once a hide.
+/// cache: its callers do that once a hide, and around a retype.
+///
+/// A retype comes in two steps, because no CPU may hold a large translation and a smaller one of
+/// another memory type for one frame. The SDM's TLB application note leaves that undefined, and
+/// on CPUs without PSCHANGE_MC_NO it's the iTLB-multihit machine check (CVE-2018-12207). So it
+/// first splits the large pages that the new types cut, keeping their types, and changes the
+/// types only after the CPUs have dropped the large translations.
 pub trait RootEpt: Sized {
+    /// The root's MTRR values.
+    type Mtrrs;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
+
+    /// The MTRR values that the memory types of its translations follow.
+    spec fn mtrrs(&self) -> Self::Mtrrs;
+
+    /// Each of its translations maps frames with one memory type under MTRR values `mtrrs`, so
+    /// giving them those types changes no page size.
+    spec fn fits(&self, mtrrs: Self::Mtrrs) -> bool;
 
     spec fn wf(&self) -> bool;
 
@@ -411,13 +446,59 @@ pub trait RootEpt: Sized {
             ),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
     ;
+
+    /// The MTRR values that the memory types of its translations follow.
+    fn current_mtrrs(&self) -> (mtrrs: &Self::Mtrrs)
+        requires
+            self.wf(),
+        ensures
+            *mtrrs == self.mtrrs(),
+    ;
+
+    /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
+    /// translation and its memory type, and returns whether it split any. The tables come from
+    /// hv's own memory. When there aren't enough, it fails with the translations, their types and
+    /// the MTRR values as they were; pages that it split may stay split. When it returns that it
+    /// split none, every page already fit the new types. CPUs may still cache large translations
+    /// that an earlier split cut, such as a hide's that failed, so that's no reason to skip the
+    /// invalidation before a retype. The memory types follow the MTRR values, which it keeps.
+    fn split_mtrrs(&mut self, new: &Self::Mtrrs) -> (r: Result<bool, NoMemory>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).mtrrs() == old(self).mtrrs(),
+            r is Ok ==> final(self).fits(*new),
+            r == Ok::<bool, NoMemory>(false) ==> old(self).fits(*new),
+    ;
+
+    /// Gives the root's frames, the hidden ones included, the memory types of MTRR values `new`,
+    /// which it fits, and returns whether any frame's type changed. It splits nothing and needs
+    /// no memory. The translations and the hidden frames stay as they are: hv-spec's mappings
+    /// have no memory type.
+    fn retype_mtrrs(&mut self, new: &Self::Mtrrs) -> (changed: bool)
+        requires
+            old(self).wf(),
+            old(self).fits(*new),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).mtrrs() == *new,
+    ;
 }
 
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
 /// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
 /// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
-/// hidden frame's translation until a drain.
+/// hidden frame's translation until a drain. The IOMMUs record the DMA that the domain refuses,
+/// which hv collects as faults.
 pub trait Iommu: Sized {
+    /// A DMA that an IOMMU refused, as it recorded it.
+    type Fault;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -477,6 +558,18 @@ pub trait Iommu: Sized {
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+    ;
+
+    /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
+    /// change.
+    fn next_fault(&mut self) -> (fault: Option<Self::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
     ;
 }
 

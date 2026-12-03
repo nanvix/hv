@@ -59,7 +59,10 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
         write: true,
         execute: false,
     };
-    assert_eq!(t.map_gpa(1, 0, 0x20, rights, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        t.map_gpa(1, 0, 0x20, rights, false, Ghost::assume_new()).0,
+        Ok(())
+    );
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(deposit(&mut t, 0x20), Err(Error::Invalid(Reason::InUse)));
     for frame in [0x80, 0x100, 0x1ff, 1 << 24, u64::MAX] {
