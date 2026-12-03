@@ -181,6 +181,9 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                     segments[b].virt,
                     segments[b].pages,
                 ),
+            forall|a: int, b: int|
+                #![trigger segments[a], segments[b]]
+                0 <= a < i && 0 <= b < i ==> spec::no_writable_alias(segments[a], segments[b]),
         decreases segments.len() - i,
     {
         let s = &layout.segments[i];
@@ -202,10 +205,16 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                         s.virt,
                         s.pages,
                     ),
+                forall|b: int|
+                    0 <= b < j ==> spec::no_writable_alias(#[trigger] segments[b], *s)
+                        && spec::no_writable_alias(*s, segments[b]),
             decreases i - j,
         {
             let t = &layout.segments[j];
             if !apart(t.virt, t.pages, s.virt, s.pages) {
+                return false;
+            }
+            if aliased(t, s) || aliased(s, t) {
                 return false;
             }
             j += 1;
@@ -230,8 +239,20 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                     segments[b].virt,
                     segments[b].pages,
                 ),
+            forall|a: int, b: int|
+                #![trigger segments[a], segments[b]]
+                0 <= a < segments.len() && 0 <= b < segments.len() ==> spec::no_writable_alias(
+                    segments[a],
+                    segments[b],
+                ),
             forall|c: int| 0 <= c < k ==> spec::range_ok(#[trigger] ranges[c], max),
             forall|c: int| 0 < c < k ==> spec::sorted(ranges[c - 1], #[trigger] ranges[c]),
+            forall|a: int, c: int|
+                #![trigger segments[a], ranges[c]]
+                0 <= a < segments.len() && 0 <= c < k ==> spec::no_direct_alias(
+                    segments[a],
+                    ranges[c],
+                ),
         decreases ranges.len() - k,
     {
         let r = &layout.direct[k];
@@ -244,9 +265,45 @@ pub fn check(layout: &Layout, caps: Caps) -> (ok: bool)
                 return false;
             }
         }
+        let mut i: usize = 0;
+        while i < layout.segments.len()
+            invariant
+                segments == layout.segments@,
+                ranges == layout.direct@,
+                k < ranges.len(),
+                *r == ranges[k as int],
+                spec::range_ok(*r, max),
+                i <= segments.len(),
+                forall|a: int|
+                    0 <= a < segments.len() ==> spec::segment_ok(#[trigger] segments[a], max),
+                forall|a: int| 0 <= a < i ==> spec::no_direct_alias(#[trigger] segments[a], *r),
+            decreases segments.len() - i,
+        {
+            let s = &layout.segments[i];
+            if matches!(s.access, Access::ReadExecute) && !apart(s.phys, s.pages, r.phys, r.pages) {
+                return false;
+            }
+            i += 1;
+        }
         k += 1;
     }
     true
+}
+
+/// Whether segment `w` is a writable alias of a frame of segment `s`, which is executable.
+fn aliased(s: &Segment, w: &Segment) -> (r: bool)
+    requires
+        0 < s.pages <= 0x8_0000_0000,
+        0 < w.pages <= 0x8_0000_0000,
+    ensures
+        r == !spec::no_writable_alias(*s, *w),
+{
+    matches!(s.access, Access::ReadExecute) && matches!(w.access, Access::ReadWrite) && !apart(
+        s.phys,
+        s.pages,
+        w.phys,
+        w.pages,
+    )
 }
 
 /// Why `build` failed.

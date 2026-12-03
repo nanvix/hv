@@ -27,11 +27,23 @@ impl RegisterName {
     /// The [`InterruptState`].
     pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
     /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
+    /// `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` if both it and
+    /// [`Self::PENDING_INTERRUPTION`] are pending. `SET_VP_REGISTERS` accepts the pair, but an
+    /// exit never leaves both pending.
     pub const PENDING_EVENT0: Self = Self(0x0001_0004);
     /// The second half of a TLFS pending event, which an emulator writes along with
     /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this
     /// register reads as zero and takes only zero.
     pub const PENDING_EVENT1: Self = Self(0x0001_0005);
+    /// The [`PendingDebugException`]s that the VP's next entry delivers: those that an interrupt
+    /// shadow or a halt held back when it exited, such as a single step over `MOV SS`. hv sets the
+    /// single-step bit itself when it completes an instruction for a VP whose RFLAGS.TF is set, as
+    /// the processor would, and no other write changes the register implicitly. With an interrupt
+    /// shadow, VM entry needs the single-step bit set exactly when RFLAGS.TF is (and the guest's
+    /// IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` otherwise. A
+    /// VMM that saves and restores a VP's registers saves and restores this one too. It resets to
+    /// zero, and INIT clears it.
+    pub const PENDING_DEBUG_EXCEPTION: Self = Self(0x0001_0007);
 
     pub const RAX: Self = Self(0x0002_0000);
     pub const RCX: Self = Self(0x0002_0001);
@@ -107,8 +119,12 @@ impl RegisterName {
     pub const MTRR_FIX64K_00000: Self = Self(0x0008_0070);
     pub const TSC_AUX: Self = Self(0x0008_007b);
     pub const XSS: Self = Self(0x0008_008b);
+    /// `IA32_S_CET`. Children don't see CET in v0, whose CPUID bits hv hides, so this register,
+    /// [`Self::SSP`], and [`Self::INTERRUPT_SSP_TABLE_ADDR`] read as zero and take only zero.
     pub const S_CET: Self = Self(0x0008_008d);
+    /// The shadow-stack pointer: zero only in v0, as with [`Self::S_CET`].
     pub const SSP: Self = Self(0x0008_008e);
+    /// `IA32_INTERRUPT_SSP_TABLE_ADDR`: zero only in v0, as with [`Self::S_CET`].
     pub const INTERRUPT_SSP_TABLE_ADDR: Self = Self(0x0008_0093);
     /// `IA32_TSC_DEADLINE`. The VMM's APIC (stage A) has no TSC-deadline mode, which the VP's
     /// CPUID then hides, so in v0 the register reads as zero and takes only zero.
@@ -216,6 +232,17 @@ impl PendingException {
     pub const PARAMETER_SHIFT: u32 = 64;
 }
 
+/// Pending debug exceptions, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
+/// breakpoints 0 to 3 that were met; bit 4, a single step. The other bits are zero.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingDebugException(pub u64);
+
+impl PendingDebugException {
+    pub const BREAKPOINTS: u64 = 0xf;
+    pub const SINGLE_STEP: u64 = 1 << 4;
+}
+
 const _: () = {
     assert!(size_of::<RegisterName>() == 4);
     assert!(size_of::<RegisterAssoc>() == 32 && align_of::<RegisterAssoc>() == 16);
@@ -224,6 +251,7 @@ const _: () = {
     assert!(size_of::<PendingInterruption>() == 8);
     assert!(size_of::<InterruptState>() == 8);
     assert!(size_of::<PendingException>() == 16);
+    assert!(size_of::<PendingDebugException>() == 8);
 };
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Caps, Intercepts, Native, TimeBound};
+use super::{CHILD_EXCEPTIONS, Caps, Intercepts, Native, TimeBound};
 
 const NONE: Intercepts = Intercepts {
     external_interrupt: false,
@@ -11,19 +11,24 @@ const NONE: Intercepts = Intercepts {
     monitor: false,
     pause: false,
     wbinvd: false,
+    rdpmc: false,
+    exceptions: 0,
 };
 
-/// What nested VMX under QEMU/WHPX reports (docs/nested-probe.md).
+/// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md). It has no halted entry: WHPX
+/// rejects VM entries in the HLT activity state, although it advertises that state.
 fn nested_vmx() -> Caps {
     let mut forced = NONE;
     (forced.hlt, forced.mwait, forced.monitor) = (true, true, true);
     let mut available = forced;
     (available.external_interrupt, available.nmi, available.pause) = (true, true, true);
+    available.rdpmc = true;
+    available.exceptions = u32::MAX;
     Caps {
         forced,
         available,
         time_bound: TimeBound::ExternalInterrupt,
-        halt_state: true,
+        halt_state: false,
         native: Native {
             rdtscp: true,
             invpcid: true,
@@ -53,4 +58,21 @@ fn allows_takes_only_available_exits() {
     assert!(caps.allows(x));
     x.wbinvd = true;
     assert!(!caps.allows(x));
+}
+
+#[test]
+fn a_child_always_intercepts_db_ac_and_rdpmc() {
+    let caps = nested_vmx();
+    let asked = Intercepts {
+        exceptions: 1 << 14,
+        ..caps.forced
+    };
+    assert!(!asked.child_safe());
+    let x = asked.for_child();
+    assert!(x.child_safe() && caps.allows(x));
+    assert_eq!(x.exceptions, (1 << 14) | CHILD_EXCEPTIONS);
+    let mut without_ac = x;
+    without_ac.exceptions &= !(1 << 17);
+    assert!(!without_ac.child_safe());
+    assert!(!Intercepts { rdpmc: false, ..x }.child_safe());
 }

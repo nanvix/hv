@@ -29,6 +29,17 @@ build() {
 }
 
 build kernel-hv "$(pin azurelinux kernel-srpm)"
+# openvmm-hv builds from the third_party/openvmm submodule, which `cargo xtask rpms` checks is at
+# the pinned commit, so the pins key its rebuilds.
+build openvmm-hv "$(pin openvmm commit)" "$(pin openvmm rust-toolchain)" "$(pin openvmm mu-msvm)" \
+    "$(pin openvmm mu-msvm-asset)" "$(pin openvmm mu-msvm-sha256)" "$(pin openvmm rpm-release)"
+# hvdrv-kmod builds in seconds, so it's rebuilt every time, for that kernel-hv.
+rm -rf /cache/rpms/hvdrv-kmod
+bash /src/packaging/rpm/hvdrv-kmod/build.sh /cache/rpms/kernel-hv /cache/rpms/hvdrv-kmod
+# hv-tools builds from the tree's Rust sources, which build() doesn't hash, so it's rebuilt every
+# time too; Cargo's build directory in /cache/hv-tools keeps that quick.
+rm -rf /cache/rpms/hv-tools
+bash /src/packaging/rpm/hv-tools/build.sh /cache/rpms/hv-tools
 
 rm -rf /out/rpms
 mkdir -p /out/rpms
