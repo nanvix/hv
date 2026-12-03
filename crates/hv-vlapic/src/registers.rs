@@ -28,9 +28,13 @@ use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
 #[cfg(verus_only)]
+use hv_hwspec::lapic::receive_fixed;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{
     lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
 };
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::timer_mode;
 #[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
 
@@ -167,6 +171,42 @@ impl Registers {
         self.ldr = 0;
         self.xapic_id = self.x2apic_id as u8;
         self.icr &= 0xffff_ffff;
+    }
+
+    /// The timer mode that the LVT timer entry selects, its bits 18:17.
+    pub fn timer_mode(&self) -> (r: u64)
+        ensures
+            r == timer_mode(self@),
+    {
+        proof {
+            lemma_timer_mode(self.lvt[0]);
+        }
+        (self.lvt[0] as u64 >> 17u64) & 3
+    }
+
+    /// The timer's expiry, as the registers see it: unless the LVT timer entry is masked, the
+    /// vLAPIC takes the entry's vector as an edge-triggered fixed interrupt.
+    pub fn fire_timer(&mut self)
+        ensures
+            ({
+                let entry = old(self)@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Timer)];
+                if entry & LVT_MASK != 0 {
+                    final(self)@ == old(self)@
+                } else {
+                    &&& receive_fixed(
+                        old(self)@.ints,
+                        final(self)@.ints,
+                        (entry & 0xff) as u8,
+                        false,
+                    )
+                    &&& final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ })
+                }
+            }),
+    {
+        let entry = self.lvt[0];
+        if entry & 0x1_0000 == 0 {
+            self.fixed.receive((entry & 0xff) as u8, false);
+        }
     }
 
     /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's

@@ -12,11 +12,11 @@ use super::Vlapic;
 verus! {
 
 impl View for Vlapic {
-    type V = (u64, Apic);
+    type V = (u64, Apic, u64);
 
-    /// IA32_APIC_BASE as it is, and the registers' view.
-    open(super) spec fn view(&self) -> (u64, Apic) {
-        (self.base, self.regs@)
+    /// IA32_APIC_BASE as it is, the registers' view, and the timer's deadline.
+    open(super) spec fn view(&self) -> (u64, Apic, u64) {
+        (self.base, self.regs@, self.deadline)
     }
 }
 
