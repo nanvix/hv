@@ -24,6 +24,13 @@ them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.
 calls with hv-abi's encodings, through one input and one output page. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
 finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+The `memory` case deposits pages and maps them into a child, 4 KiB and 2 MiB at a time, then
+queries, protects, and unmaps them, with the frames and guest pages that hv refuses, and rep calls
+that run from a rep start index, as after hv returns early from a long one. Its pages lie in
+`.bss`, which it never touches: deposited pages leave the root's reach until it withdraws them.
+The `dispatch` case checks what hv refuses before it reads a call's input (control words that name
+no call or don't have its form, and pages that are misaligned, the same, or not the root's RAM),
+reads hv's log with LogRead to its end, and follows hv's counters and a child's with Stats.
 
 ## Command line
 
