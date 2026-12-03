@@ -220,13 +220,13 @@ pub const fn feature_bits(leaf: u32, subleaf: u32) -> [u32; 4] {
 pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
 
 /// Leaf 7's features that hv offers a child in subleaf 0: the instruction-set extensions,
-/// FSGSBASE, SMEP, SMAP, UMIP, PKU, RDPID, and the speculation controls of `IA32_SPEC_CTRL`
-/// (STIBP and SSBD), but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker, PKS, user
-/// interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, the hybrid flag, or the MSRs that only
-/// the VMM could answer (`IA32_TSC_ADJUST`, `IA32_ARCH_CAPABILITIES`, `IA32_CORE_CAPABILITIES`,
-/// and `IA32_FLUSH_CMD`). Not yet LA57, until hv's checks before entry take 57-bit addresses, or
-/// IBRS and IBPB (EDX bit 26), until hv handles a child's `IA32_PRED_CMD`.
-pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c];
+/// FSGSBASE, SMEP, SMAP, UMIP, PKU, RDPID, the speculation controls of `IA32_SPEC_CTRL` (IBRS,
+/// STIBP, and SSBD), and IBPB, which hv runs for a child's `IA32_PRED_CMD`, but not SGX, MPX, RDT,
+/// Processor Trace, WAITPKG, CET, Key Locker, PKS, user interrupts, ENQCMD, PCONFIG,
+/// architectural LBRs, AMX, the hybrid flag, or the MSRs that only the VMM could answer
+/// (`IA32_TSC_ADJUST`, `IA32_ARCH_CAPABILITIES`, `IA32_CORE_CAPABILITIES`, and `IA32_FLUSH_CMD`).
+/// Not yet LA57, until hv's checks before entry take 57-bit addresses.
+pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c];
 
 /// Leaf 7's features that hv offers a child in subleaf 1: the instruction-set extensions, LASS,
 /// and LAM, but not FRED, LKGS, AMX, HRESET, or the immediate and list forms of RDMSR and WRMSR.
