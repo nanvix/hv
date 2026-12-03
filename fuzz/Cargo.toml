@@ -43,12 +43,16 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
+hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
+# The root workspace's vstd, which an xtask test checks this against.
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
 
 [[bin]]
 name = "acpi-dmar"

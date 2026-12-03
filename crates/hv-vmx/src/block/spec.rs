@@ -27,6 +27,13 @@ pub open spec fn descriptor(g: VmcsGuest, s: Segment) -> Descriptor {
     }
 }
 
+/// Guest state `g` with its segment registers zeroed: what a write to a segment register leaves
+/// as it was.
+pub open spec fn without_segments(g: VmcsGuest) -> VmcsGuest {
+    let z = Descriptor { selector: 0, base: 0, limit: 0, access_rights: 0 };
+    VmcsGuest { es: z, cs: z, ss: z, ds: z, fs: z, gs: z, ldtr: z, tr: z, ..g }
+}
+
 /// What hv-virt sees of part `p` of segment register `d`.
 pub open spec fn part(d: Descriptor, p: Part) -> u64 {
     match p {
@@ -151,6 +158,28 @@ pub proof fn lemma_regs(r: Reg)
 {
     lemma_int_range(0, 71);
     set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+}
+
+/// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
+/// before, and the rest of the shadow that hv-virt sees is unchanged. Opaque, so that callers
+/// frame a register by name rather than by the view's cases.
+#[verifier::opaque]
+pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
+    &&& forall|k: Reg| #[trigger]
+        new.reg_view(k) == if k == r {
+            v
+        } else {
+            old.reg_view(k)
+        }
+    &&& new.vmcs.region == old.vmcs.region && new.vmcs.launched == old.vmcs.launched
+    &&& new.vmcs.checked.controls == old.vmcs.checked.controls
+    &&& new.vmcs.checked.guest.activity == old.vmcs.checked.guest.activity
+    &&& new.vmcs.checked.guest.interruptibility == old.vmcs.checked.guest.interruptibility
+    &&& new.vmcs.unchecked.exception_bitmap == old.vmcs.unchecked.exception_bitmap
+    &&& new.vmcs.unchecked.cr0_mask == old.vmcs.unchecked.cr0_mask
+    &&& new.vmcs.unchecked.cr0_read_shadow == old.vmcs.unchecked.cr0_read_shadow
+    &&& new.vmcs.unchecked.cr4_mask == old.vmcs.unchecked.cr4_mask
+    &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
 }
 
 impl Block {

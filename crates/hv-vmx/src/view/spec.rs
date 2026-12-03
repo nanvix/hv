@@ -98,6 +98,28 @@ pub open spec fn pending_debug(pending: u64) -> u64 {
     (pending & 0xf) | (pending >> 14 & 1) << 4
 }
 
+/// The breakpoints that DR7 value `dr7` enables, locally or globally, as B0 to B3 would report
+/// them.
+pub open spec fn enabled_breakpoints(dr7: u64) -> u64 {
+    (if dr7 & 3 != 0 {
+        1u64
+    } else {
+        0
+    }) | (if dr7 & 0xc != 0 {
+        2u64
+    } else {
+        0
+    }) | (if dr7 & 0x30 != 0 {
+        4u64
+    } else {
+        0
+    }) | (if dr7 & 0xc0 != 0 {
+        8u64
+    } else {
+        0
+    })
+}
+
 /// NMI-window exiting (primary bit 22).
 pub open spec fn nmi_window(proc1: u32) -> bool {
     proc1 & 0x40_0000 != 0
