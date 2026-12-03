@@ -1,0 +1,16 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hvdrv-uapi"
+description = "hvdrv's /dev/hv interface, in plain Rust"
+version.workspace = true
+edition.workspace = true
+# hvdrv includes this crate with `#[path]` and builds it with the kernel's rustc (docs/hvdrv.md).
+rust-version = "1.94.1"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
