@@ -30,8 +30,8 @@ into transitions as follows. That each one meets `refines` is the composition th
 - **A root exit that hv handles itself** (an ICR or MTRR write, INIT, SIPI) is one transition, on the CPU that
   took it, from the exit to the next entry: hv-spec's exit and inject steps.
 - **A hypercall** is one transition, from its VMCALL exit to the return to the root. It's coarse on purpose:
-  - hv holds PARTITIONS from the dispatcher's first table call until the call ends, so other CPUs' table calls
-    don't interleave with it;
+  - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
+    call until the call ends, so other CPUs' table calls don't interleave with it;
   - the guests that other CPUs run meanwhile make model runs, which T7 folds into `runs_settle`;
   - the call linearizes at its table update under the lock. Its shootdown then invalidates the other CPUs' caches,
     and the call returns only once the shootdown has finished;
