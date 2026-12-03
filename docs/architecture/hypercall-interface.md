@@ -41,8 +41,8 @@ flowchart TB
 ## Discovery
 
 The CPUID leaves from `0x4000_0000` up return hv's vendor signature, the ABI version, features, the call classes the
-partition may use, its limits (VPs, and the width of a child's guest-physical addresses), and the TSC frequency
-([ABI](../abi.md#discovery)). They're
+partition may use, its limits (VPs, the width of a child's guest-physical addresses, and the partition cap), and the
+TSC frequency ([ABI](../abi.md#discovery)). They're
 root-only: the root always sees them, even though its hypervisor bit is hidden, and `hvdrv` uses them to find hv.
 For a child, that range belongs to its VMM: hv returns what the VMM put there in the child's CPUID policy, such as
 the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leaves.
@@ -140,45 +140,20 @@ sequenceDiagram
   call that they allow can still fail, but only for lack of hv memory (`INSUFFICIENT_MEMORY`), and the root then
   deposits pages and retries. For a rep call, both apply to each rep: the reps before a failed one keep their
   effects, and the root retries from the rep that failed.
+- hv holds at most as many partitions as the cap that `hv.toml` sets ([boot](boot.md)), the root's included, so at
+  most one fewer children, and discovery reports the cap, so tools can refuse a child early and show the limit. A
+  full partition table is a state that doesn't allow `CreatePartition`: it fails with `NO_RESOURCES`, never with
+  `INSUFFICIENT_MEMORY`, since no deposit can free a slot, so hv's answer never asks for one (owner decision,
+  2026-12-02).
+- Every frame that returns to hv's pool, from a deleted VP or partition, a pruned table, or any other metadata, is
+  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
+  page that hv never used included. So the root never gets back a child's state or hv's metadata (owner decision,
+  2026-12-02; [memory](memory.md#deposits-and-withdrawals)).
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
 
-## The dispatcher
-
-The root's exit handling hands each root VMCALL to the dispatcher, which owns all of the ABI's decoding:
-
-```mermaid
-flowchart TD
-    V["A root VMCALL exit"] --> C{"Root kernel, CPL 0?"}
-    C -- "no" --> UD["invalid-opcode fault, RIP unchanged"]
-    C -- "yes" --> R{"Register checks"}
-    R -- "fail" --> ST["status in RAX, no effect"]
-    R -- "pass, a call with pages" --> CP["copy the input page, once,<br/>into a per-CPU buffer"]
-    R -- "pass, a fast call" --> DV
-    CP --> DV{"Decode and validate the inputs"}
-    DV -- "fail" --> ST
-    DV -- "pass" --> HD["the call class's handler:<br/>typed arguments, state preconditions, the work"]
-    HD --> OUT["write the outputs once: to the output page,<br/>after re-checking its frame, or to RDX and R8"]
-    OUT --> RET["status and reps completed in RAX"]
-```
-
-- **The register checks,** in order: reserved control-word bits, an unknown call code, the call's form (the fast
-  flag and the rep fields, with a rep count above the start index), and the rep count limit. For a call with pages,
-  they go on with the pages that the call uses: page alignment, distinct input and output pages when it uses both,
-  and that each page is root memory: a `Root` or `Shared` frame, never hv's, the pool's, a `Reserved` one, or MMIO.
-  A fast call passes its inputs in RDX and R8 instead, so there are no pages to check.
-- **One copy in:** only then does hv copy a call's input page into a per-CPU buffer, and it decodes and validates
-  only that copy.
-- **Handlers by class:** each call class's component (partitions, memory, and later VPs, events, and policy) gets
-  typed arguments and checks the state's preconditions; the diagnostics calls, `LogRead` and `Stats`, are the
-  dispatcher's own.
-- **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
-  them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
-  that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the
-  frame's ownership when it writes, so it never writes a frame that became hv's in the meantime: a root that
-  deposits its own output page during the call just loses the output.
-- **`DispatchVp`:** the dispatcher decodes and checks it, then hands the VP to the world switch, which completes the
-  VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
+hv's side of each call, from the VMCALL exit through the verified dispatcher to the components that hold hv's state,
+is on the [hypercall dispatch](hypercall-dispatch.md) page.
 
 ## Tearing down a child
 
@@ -193,7 +168,7 @@ sequenceDiagram
     Note over H: the acknowledged shootdown,<br/>and the frames return to Root
     D->>H: DeleteVp, for each of the child's VPs (each idle)
     D->>H: DeletePartition, now that the child is empty
-    Note over H: the child's remaining metadata frees into the pool
+    Note over H: the child's remaining metadata frees into the pool,<br/>zeroed before hv reuses it or the root withdraws it
     D->>H: WithdrawMemory for the pages it deposited for the child
     Note over D: unpin the child's RAM
 ```

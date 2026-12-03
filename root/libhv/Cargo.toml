@@ -1,0 +1,26 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "libhv"
+description = "A safe Rust API over hvdrv's /dev/hv, for the root partition's VMMs and tools"
+version.workspace = true
+edition.workspace = true
+# OpenVMM's virt_hv links libhv, so it builds with OpenVMM's toolchain too (tools/versions.toml).
+rust-version = "1.97.1"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hv-abi = { path = "../../crates/hv-abi" }
+hvdrv-uapi = { path = "../hvdrv/uapi" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+libhv-fake = { path = "fake" }
+
+[lints]
+workspace = true
