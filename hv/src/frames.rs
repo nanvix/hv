@@ -44,17 +44,20 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
             },
         })
         .collect();
-    // What hv keeps for good: its own memory, and what hvloader handed over with it.
+    // What hv keeps for good: its own memory, and what hvloader handed over with it. An absent
+    // persistent log region has no frames.
     let hv: Vec<Range> = [
         layout.image,
         layout.pool,
         layout.trampoline,
+        layout.persistent_log,
         layout.page_tables,
         layout.stack,
         layout.boot_info,
         layout.memory_map,
     ]
     .into_iter()
+    .filter(|frames| frames.start < frames.end)
     .map(|frames: Frames| Range {
         start: frames.start,
         pages: frames.end - frames.start,
