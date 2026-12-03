@@ -126,11 +126,15 @@ fn get(p: Partition, property: Property) -> Call {
     Call::GetPartitionProperty { p, property }
 }
 
+/// From now on, the hides in the root's EPT fail if `ept`, and those in its IOMMU domain if
+/// `iommu`.
+fn full(ept: bool, iommu: bool) -> Call {
+    Call::RootMapsFull { ept, iommu }
+}
+
 /// The seeds, each with its file name.
 pub fn seeds() -> Vec<(&'static str, Input)> {
-    use Call::{
-        CreatePartition, DeletePartition, FinalizePartition, QueryGpaPages, RootMapsFull, RootRam,
-    };
+    use Call::{CreatePartition, DeletePartition, FinalizePartition, QueryGpaPages, RootRam};
     let c1 = child(1);
     let c2 = child(2);
     vec![
@@ -275,15 +279,25 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                     deposit(0x20),
                 ]),
                 reps(vec![Rep::WithdrawMemory; 12]),
+                RootRam { frame: ram(0x20) },
+                RootRam { frame: ram(0x23) },
+                RootRam { frame: ram(0x80) },
             ]),
         ),
         (
             "no-table-for-a-split",
             run(vec![
-                RootMapsFull(true),
+                full(true, false),
                 reps(vec![deposit(0x30)]),
-                RootMapsFull(false),
+                RootRam { frame: ram(0x30) },
+                full(false, true),
                 reps(vec![deposit(0x30)]),
+                RootRam { frame: ram(0x30) },
+                full(false, false),
+                reps(vec![deposit(0x30)]),
+                RootRam { frame: ram(0x30) },
+                reps(vec![Rep::WithdrawMemory]),
+                RootRam { frame: ram(0x30) },
             ]),
         ),
         (
@@ -466,9 +480,10 @@ impl Call {
                 out.items(reps, Rep::encode);
                 out.bool(*drain_times_out);
             }
-            Call::RootMapsFull(full) => {
+            Call::RootMapsFull { ept, iommu } => {
                 variant(out, 7);
-                out.bool(*full);
+                out.bool(*ept);
+                out.bool(*iommu);
             }
             Call::RootRam { frame } => {
                 variant(out, 8);
