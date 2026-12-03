@@ -50,11 +50,12 @@ pub trait Processor {
             caps == self.caps(),
     ;
 
-    /// Checks `block` for an entry on this CPU. A false result means only that hv mustn't enter
-    /// it.
+    /// Checks `block` for an entry on this CPU: the result is exactly the backend's entry checks
+    /// (`valid`), so hv refuses an entry only when it would fail them (DispatchVp's invalid-state
+    /// status, T7).
     fn check(&self, block: &Self::Block) -> (ok: bool)
         ensures
-            ok ==> self.valid(block),
+            ok == self.valid(block),
     ;
 
     /// Makes `block` current on this CPU (VMX: VMPTRLD), which needs it inactive or active here.
@@ -102,10 +103,11 @@ pub trait Processor {
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
-    /// VMRESUME once launched; SVM: VMRUN). The exit leaves the block valid, which a backend can
-    /// make sure of without trusting the hardware: VMX checks the state that the exit saved and,
-    /// should a check fail, puts back the guest state from before the entry and reports an
-    /// unsupported exit.
+    /// VMRESUME once launched; SVM: VMRUN). A child's block runs only with the intercepts that a
+    /// child can't turn off, so no guest can hold the CPU in a loop of exception deliveries
+    /// without an exit. The exit leaves the block valid, which a backend can make sure of without
+    /// trusting the hardware: VMX checks the state that the exit saved and, should a check fail,
+    /// puts back the guest state from before the entry and reports an unsupported exit.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -113,6 +115,7 @@ pub trait Processor {
             old(self).valid(old(block)),
             old(block).guest().activity.enterable(old(self).caps()),
             old(self).caps().allows(old(block).guest().intercepts),
+            old(block).placement().child ==> old(block).guest().intercepts.child_safe(),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
