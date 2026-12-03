@@ -11,7 +11,8 @@
 //! locked for the whole execution, so no other call sees a translation that a rep changed, or a
 //! frame that a rep returned to the root, before that invalidation. The tables that an unmap
 //! unlinked stay quarantined until then, and a rep that takes pool frames carries out the pending
-//! invalidation first, so no call reuses a table that a CPU may still walk (T4).
+//! invalidation first, so no call reuses a table that a CPU may still walk (T4). Nor does it take
+//! a deposited frame that a CPU that runs the root, or an IOTLB, may still reach (`pool_hidden`).
 
 use hv_mm::table::Owner;
 
@@ -91,7 +92,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Carries out the pending invalidation, if any: every CPU that runs its partition flushes
-    /// it, and acks. The tables that left that partition's EPT before may then be taken again.
+    /// it, and acks. The tables that left that partition's EPT before may then be taken again, and
+    /// the root is flushed at its generation.
     pub(super) fn finish_pending(&mut self)
         requires
             old(self).wf(),
@@ -109,6 +111,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Some(p) => released(old(self).quarantine@, p as nat),
                 None => old(self).quarantine@,
             },
+            final(self).root_flushed() == final(self).generation(ROOT),
             forall|s: State|
                 #![trigger final(self).refines_reps(s)]
                 old(self).refines_reps(s) ==> final(self).refines_reps(s),
@@ -119,6 +122,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.pending = None;
             self.quarantine = Ghost(released(self.quarantine@, p as nat));
         }
+        self.root_flushed = Ghost(self.generation(ROOT));
         proof {
             assert forall|s: State|
                 #![trigger self.refines_reps(s)]
@@ -131,7 +135,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Gives partition `p`, the root or a child, the next generation, after a rep removed or
     /// narrowed one of its translations, and leaves its invalidation pending, after carrying out
     /// the one that another partition left, if any, which releases that partition's quarantined
-    /// frames.
+    /// frames. Unless `p` is the root, the root is then flushed at its generation.
     pub(super) fn pend(&mut self, p: u16)
         requires
             old(self).cpus.generation(p as nat) is Some,
@@ -152,6 +156,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).quarantine@ == pended(old(self).quarantine@, old(self).pending, p),
             final(self).history == old(self).history,
             final(self).from == old(self).from,
+            final(self).root_flushed() == if p == 0 {
+                old(self).root_flushed()
+            } else {
+                final(self).generation(ROOT)
+            },
     {
         match self.pending {
             Some(q) if q != p => {
@@ -160,6 +169,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
             _ => {},
         }
+        self.root_flushed = Ghost(
+            if p == 0 {
+                self.root_flushed@
+            } else {
+                self.generation(ROOT)
+            },
+        );
         self.cpus.bump(p);
         self.pending = Some(p);
     }
@@ -281,8 +297,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(!pre@.in_run_page(frame as nat));
         }
         // The rep may take pool frames, so the pending invalidation, if any, is done first: no
-        // table that a CPU may still walk is taken.
+        // table that a CPU may still walk is taken, and no deposited frame that a CPU that runs
+        // the root may still reach.
         self.finish_pending();
+        // Nor one that an IOTLB may still cache: while a drain is pending, the rep takes none and
+        // fails, as hv-spec allows a map rep to. hv's dispatcher never gets here, since an
+        // execution's reps are of one call, and end_reps drains before any later call; the check
+        // keeps "no take before the drain" the table's own (`pool_hidden`).
+        if self.root.drain {
+            return (Err(Error::InsufficientMemory), pre);
+        }
         let ghost before = *self;
         proof {
             assert(before.refines_reps(pre@));
@@ -311,6 +335,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_quarantine_kept(before, mid);
             assert(before.child(p as nat).space.view().submap_of(mid.child(p as nat).space.view()));
             super::coverage::lemma_covers_grow(before, mid, p as nat);
+            super::pool_side::lemma_taken(before, mid, pre@);
             super::o1::table::lemma_discs_child(before, mid, p as nat);
         }
         if mapped.is_err() {
@@ -530,8 +555,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             ));
         }
-        // The rep may take pool frames, so the pending invalidation, if any, is done first.
+        // The rep may take pool frames, so the pending invalidation, if any, is done first, and
+        // while a drain is pending, it takes none, as `map_gpa` explains.
         self.finish_pending();
+        if self.root.drain {
+            return (Err(Error::InsufficientMemory), pre);
+        }
         let ghost before = *self;
         proof {
             assert(before.refines_reps(pre@));
@@ -552,6 +581,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_quarantine_kept(before, mid);
             assert(before.child(p).space.view().submap_of(mid.child(p).space.view()));
             super::coverage::lemma_covers_grow(before, mid, p);
+            super::pool_side::lemma_taken(before, mid, pre@);
             super::o1::table::lemma_discs_child(before, mid, p);
         }
         if mapped.is_err() {
@@ -588,10 +618,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.quarantine == mid.quarantine,
                 self.history == mid.history,
                 self.from == mid.from,
+                self.root_flushed == mid.root_flushed,
                 self.frames@.dom() == mid.frames@.dom(),
                 forall|h: nat|
                     frame <= h < frame + LARGE_PAGE ==> #[trigger] mid.frames@.contains_key(h)
                         && mid.frames@[h] is Root,
+                forall|h: nat|
+                    in_page(frame as nat, h) ==> #[trigger] pre@.frames.contains_key(h)
+                        && pre@.frames[h] is Root,
                 forall|h: nat|
                     #![trigger self.frames@[h]]
                     self.frames@.contains_key(h) ==> self.frames@[h] == if frame <= h < frame + k {
@@ -715,6 +749,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         p as nat,
                     ).space.view());
                     super::coverage::lemma_covers_grow(before, *self, p as nat);
+                    super::pool_side::lemma_hidden_kept(before, *self);
                     super::o1::table::lemma_discs_child(before, *self, p as nat);
                     proofs::lemma_skipped(before, *self, pre@, p as nat, gfn as nat);
                 }
@@ -779,6 +814,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_newer(before, pre@, p as nat);
             super::coverage::lemma_covers_bump(before, *self, p as nat);
+            super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
@@ -1134,6 +1170,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_newer(before, pre@, p);
             super::coverage::lemma_covers_bump(before, *self, p);
+            super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
         }
@@ -1225,6 +1262,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_newer(before, pre@, p as nat);
             super::coverage::lemma_covers_bump(before, *self, p as nat);
+            super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
@@ -1305,6 +1343,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_newer(before, pre@, p);
             super::coverage::lemma_covers_bump(before, *self, p);
+            super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
         }

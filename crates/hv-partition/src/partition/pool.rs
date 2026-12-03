@@ -7,10 +7,11 @@
 //! A pool frame is out of the root's reach, and its devices': the root's EPT and its identity
 //! device domain hide it. A deposit removes translations, so the root gets the next generation,
 //! and the reps of a VMCALL execution leave the invalidation of the root, on every CPU that runs
-//! it, and the drain of the IOTLBs for `end_reps`. The table is locked for the whole execution,
-//! and every call that takes pool frames holds that lock, so no frame that a rep deposited is
-//! used before both are done; if the drain fails, hv stops. Withdrawing a frame reveals it again,
-//! which needs no memory, and adds translations, which needs no invalidation.
+//! it, and the drain of the IOTLBs for `end_reps`; if the drain fails, hv stops. No frame that a
+//! rep deposited holds metadata before both are done (`pool_hidden`): a rep that takes pool frames
+//! carries out the pending invalidation first, and takes none while a drain is pending.
+//! Withdrawing a frame reveals it again, which needs no memory, and adds translations, which needs
+//! no invalidation.
 
 use hv_mm::table::Owner;
 
@@ -99,6 +100,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proof {
                 super::proofs::lemma_quarantine_kept(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_discs_root(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
@@ -119,6 +121,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
                 super::proofs::lemma_quarantine_kept(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_extends(
                     before.root.ept.history(),
                     hidden.root.ept.history(),
@@ -148,6 +151,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
                 super::proofs::lemma_quarantine_kept(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_extends(
                     before.root.ept.history(),
                     hidden.root.ept.history(),
@@ -181,6 +185,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, 0, *self);
             super::coverage::lemma_covers_root_bump(before, *self);
+            super::pool_side::lemma_hidden_deposited(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
@@ -247,6 +252,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             super::proofs::lemma_quarantine_kept(before, *self);
             super::coverage::lemma_covers_root_grow(before, *self);
+            super::pool_side::lemma_hidden_withdrawn(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
         }
