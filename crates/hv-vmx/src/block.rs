@@ -136,8 +136,10 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-    /// present becomes unusable, and a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back.
+    /// present becomes unusable, and the pending debug exceptions and DR7 together decide whether
+    /// a pending breakpoint is enabled. No write changes another register, so a single-step trap
+    /// that blocking holds back is SingleStep in `PendingDebug`, which hv sets where the processor
+    /// would raise it.
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
@@ -156,6 +158,7 @@ impl Block {
             Reg::Cr3 => self.set_cr3(v),
             Reg::Cr4 => self.set_cr4(v),
             Reg::Dr7 => self.set_dr7(v),
+            Reg::PendingDebug => self.set_pending_debug(v),
             Reg::Efer => self.set_efer(v),
             Reg::Pat => self.set_pat(v),
             Reg::DebugCtl => self.set_debugctl(v),
@@ -232,7 +235,6 @@ impl Block {
             spec::assigned(*old(self), *final(self), Reg::Rflags, v),
     {
         self.vmcs.checked.guest.rflags = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::assigned);
         }
@@ -268,11 +270,29 @@ impl Block {
         }
     }
 
+    /// DR7. A pending breakpoint's enabled-breakpoint bit follows it (`view::breakpoints_under`).
     fn set_dr7(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Dr7, v),
     {
         self.vmcs.checked.guest.dr7 = v;
+        let pending = self.vmcs.checked.guest.pending_debug;
+        self.vmcs.checked.guest.pending_debug = view::breakpoints_under(pending, v);
+        proof {
+            reveal(spec::assigned);
+        }
+    }
+
+    /// The pending debug exceptions in the ABI's layout (`view::pending_field`), under the
+    /// block's DR7.
+    fn set_pending_debug(&mut self, v: u64)
+        requires
+            v < 0x20,
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::PendingDebug, v),
+    {
+        let dr7 = self.vmcs.checked.guest.dr7;
+        self.vmcs.checked.guest.pending_debug = view::pending_field(v, dr7);
         proof {
             reveal(spec::assigned);
         }
@@ -303,7 +323,6 @@ impl Block {
             spec::assigned(*old(self), *final(self), Reg::DebugCtl, v),
     {
         self.vmcs.checked.guest.debugctl = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::assigned);
         }
@@ -463,21 +482,6 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
         Segment::Gs => set_part(&mut g.gs, p, v),
         Segment::Ldtr => set_part(&mut g.ldtr, p, v),
         Segment::Tr => set_part(&mut g.tr, p, v),
-    }
-}
-
-/// The pending debug exceptions `pending`, kept consistent while blocking by STI or MOV SS, or
-/// the HLT state, holds a single-step trap back (§29.3.1.5): BS (bit 14) is set iff RFLAGS.TF
-/// is and IA32_DEBUGCTL.BTF isn't.
-fn single_step(g: &VmcsGuest) -> u64 {
-    if g.interruptibility & 3 != 0 || g.activity == 1 {
-        if g.rflags & 0x100 != 0 && g.debugctl & 2 == 0 {
-            g.pending_debug | 0x4000
-        } else {
-            g.pending_debug & !0x4000
-        }
-    } else {
-        g.pending_debug
     }
 }
 

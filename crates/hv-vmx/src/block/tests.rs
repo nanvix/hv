@@ -118,14 +118,36 @@ fn an_ap_enters_at_its_sipi_vector_as_after_init() {
 }
 
 #[test]
-fn blocking_holds_a_single_step_trap_back() {
+fn a_single_step_trap_that_blocking_holds_back_is_single_step() {
     let (caps, mut block) = translated();
-    // Blocking by STI, then RFLAGS.TF: the trap waits in BS of the pending debug exceptions.
+    // Blocking by STI, then RFLAGS.TF: VM entry needs the trap pending in BS, and no RFLAGS
+    // write puts it there.
     block.vmcs.checked.guest.interruptibility = 1;
     block.write(Reg::Rflags, 0x302);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0x10);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
     assert!(block.vmcs.check(&caps));
     block.write(Reg::Rflags, 0x202);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn pending_debug_exceptions_take_the_abi_layout() {
+    let (caps, mut block) = translated();
+    // DR7 enables breakpoint 1 (L1); B0, B1, and SingleStep are pending.
+    block.write(Reg::Dr7, 0x404);
+    block.write(Reg::PendingDebug, 0x13);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+    assert!(block.vmcs.check(&caps));
+    // Neither breakpoint is enabled any more, then breakpoint 0 is (G0).
+    block.write(Reg::Dr7, 0x400);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4003);
+    block.write(Reg::Dr7, 0x402);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
 }
