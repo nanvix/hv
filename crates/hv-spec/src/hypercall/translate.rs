@@ -76,15 +76,16 @@ pub open spec fn mem(aspace: Map<Gfn, Mapping>, memory: Map<nat, nat>) -> PhysMe
         }
 }
 
-/// The PKRU of VP `vp`: PKRU's state, if the VP's CPUID enables it and XSTATE_BV (bit 9, in byte
-/// 513) holds it, and 0, its initial configuration, otherwise. Its state is the last component of
-/// the VP's XSAVE area, since PKRU (component 9) is the highest of `xsave::CHILD_XSTATE`.
+/// The PKRU of VP `vp`: PKRU's state, if the VP's CPUID enables it, XSTATE_BV (bit 9, in byte 513)
+/// holds it, and it lies past the XSAVE header, as on every CPU; and 0, its initial configuration,
+/// otherwise. Its state is the last component of the VP's XSAVE area, since PKRU (component 9) is
+/// the highest of `xsave::CHILD_XSTATE`.
 pub open spec fn pkru(vp: Vp) -> u64 {
     let e = xsave::features(vp.cpuid);
     let area = xsave::area(e, vp.regs);
     let size = xsave::layout(9).0;
     let end = xsave::area_size(e);
-    if xsave::has(e, 9) && area[513] & 2 != 0 && 4 <= size <= end {
+    if xsave::has(e, 9) && area[513] & 2 != 0 && 4 <= size && xsave::HEADER_END + size <= end {
         le_u32(area, end - size) as u64
     } else {
         0
