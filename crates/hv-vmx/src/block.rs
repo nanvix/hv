@@ -260,6 +260,22 @@ impl Block {
         self.child
     }
 
+    /// Drops blocking by NMI (bit 3) from the guest's interruptibility state, which an exit that
+    /// cut an NMI's delivery short saved with it (`Processor::enter`). Nothing else changes, not
+    /// even the pending debug exceptions, which `set_blocking` recomputes.
+    pub(crate) fn unblock_nmi(&mut self)
+        ensures
+            final(self).guest() == (Guest { nmi_blocked: false, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+    {
+        let intr = self.vmcs.checked.guest.interruptibility;
+        self.vmcs.checked.guest.interruptibility = intr & !8;
+        proof {
+            assert(intr & !8u32 & 8 == 0 && intr & !8u32 & 3 == intr & 3) by (bit_vector);
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
     /// DR6.
     fn set_beside(&mut self, r: Reg, v: u64)
