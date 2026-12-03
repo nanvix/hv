@@ -188,7 +188,9 @@ impl Filter {
     ///
     /// # Safety
     ///
-    /// `pa` is the physical address of `bitmaps`.
+    /// `pa` is the physical address of `bitmaps`, and its three frames are physically contiguous: the
+    /// processor reads I/O bitmap B at `pa + 0x1000` and the MSR bitmap at `pa + 0x2000`, so
+    /// frames that are only virtually contiguous would let it read unrelated memory as bitmaps.
     pub unsafe fn new(bitmaps: &'static Bitmaps, pa: u64) -> (f: Filter)
         requires
             pa % 0x1000 == 0,
