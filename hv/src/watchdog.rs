@@ -21,12 +21,31 @@ use crate::nmi::Frame;
 use crate::percpu::{self, PerCpu};
 use crate::{smp, stop, tsc};
 
-/// How long a CPU may stay in hv for a partition before the watchdog stops hv, in microseconds.
+/// How long a CPU may stay in hv for a partition before the watchdog stops hv, in microseconds, on
+/// bare metal.
 const THRESHOLD_US: u64 = 2_000_000;
 /// How often a CPU checks the others, at most, in microseconds.
 const INTERVAL_US: u64 = 100_000;
-/// How long a check waits for the stuck CPU to report, in microseconds.
+/// How long a check waits for the stuck CPU to report, in microseconds, on bare metal.
 const REPORT_US: u64 = 100_000;
+/// How many times longer the threshold and the wait for the report are under a hypervisor. hv's
+/// CPUs are then vCPUs, which the host may deschedule in hv as anywhere else, and a vCPU that it
+/// doesn't run for longer than the threshold looks stuck. Under nested CI, a false stop then takes
+/// a host stall of 10 s, in the short time that a CPU spends in hv for an exit.
+const NESTED_SCALE: u64 = 5;
+/// CPUID.01H:ECX\[31\]: a hypervisor is present.
+const CPUID_HYPERVISOR: u32 = 1 << 31;
+
+/// The threshold and the wait for the report, in microseconds: [`NESTED_SCALE`] times longer under
+/// a hypervisor.
+fn limits() -> (u64, u64) {
+    let scale = if cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0 {
+        NESTED_SCALE
+    } else {
+        1
+    };
+    (THRESHOLD_US * scale, REPORT_US * scale)
+}
 
 /// Marks this CPU as in hv for a partition, from now on: at a VM exit.
 #[allow(
@@ -49,9 +68,9 @@ pub fn leave() {
 }
 
 /// Checks the other CPUs, at most every 100 ms on this CPU. One that has been in hv for a partition
-/// for longer than 2 s gets an NMI that asks it to report and stop hv; if it doesn't stop hv within
-/// 100 ms, this CPU does. Before calibration, the TSC can't tell how long a CPU has been in hv, so
-/// nothing happens.
+/// for longer than 2 s (10 s under a hypervisor) gets an NMI that asks it to report and stop hv; if
+/// it doesn't stop hv within 100 ms (500 ms), this CPU does. Before calibration, the TSC can't tell
+/// how long a CPU has been in hv, so nothing happens.
 #[allow(
     dead_code,
     reason = "the root's and the children's exit handlers call it, on the integration line"
@@ -67,6 +86,7 @@ pub fn check() {
         return;
     }
     me.checked.store(now, Ordering::Relaxed);
+    let (threshold, report) = limits();
     for cpu in percpu::cpus() {
         if cpu.index == me.index {
             continue;
@@ -76,13 +96,13 @@ pub fn check() {
         // than the read, as the processor may read the TSC before it loads the stamp, counts as no
         // time in hv.
         let elapsed = cpu::read_tsc().saturating_sub(since);
-        if since == 0 || elapsed < ticks(hz, THRESHOLD_US) {
+        if since == 0 || elapsed < ticks(hz, threshold) {
             continue;
         }
         cpu.report.store(true, Ordering::Release);
         smp::kick(cpu);
         // Once the stuck CPU reports, stopping hv parks this one.
-        let _ = tsc::wait(REPORT_US, stop::stopping);
+        let _ = tsc::wait(report, stop::stopping);
         if !stop::stopping() && cpu.in_hv_since.load(Ordering::Acquire) != since {
             // The CPU went back to its partition, or entered hv again, meanwhile: it wasn't stuck.
             cpu.report.store(false, Ordering::Relaxed);
@@ -104,7 +124,7 @@ pub fn check() {
 pub fn stuck(cpu: &PerCpu) -> bool {
     let since = cpu.in_hv_since.load(Ordering::Acquire);
     let hz = tsc::hz();
-    since != 0 && hz != 0 && cpu::read_tsc().saturating_sub(since) >= ticks(hz, THRESHOLD_US)
+    since != 0 && hz != 0 && cpu::read_tsc().saturating_sub(since) >= ticks(hz, limits().0)
 }
 
 /// Reports, from this CPU's NMI handler, that the watchdog found it in hv for too long, with where

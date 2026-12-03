@@ -74,11 +74,12 @@ pub fn hang(cpu: &crate::percpu::PerCpu) {
     }
 }
 
-/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 10 s: the
-/// watchdog stops hv long before, unless it fails to catch the hang.
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s: the
+/// watchdog stops hv long before, even with the longer threshold under a hypervisor (10 s), unless
+/// it fails to catch the hang.
 #[cfg(feature = "test-hang")]
 pub fn watch() {
-    let _ = crate::tsc::wait(10_000_000, || {
+    let _ = crate::tsc::wait(30_000_000, || {
         crate::watchdog::check();
         false
     });

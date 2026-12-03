@@ -140,12 +140,17 @@ Instead, the watchdog (`hv/src/watchdog.rs`) counts on the CPUs themselves:
   serves its mailbox, which the hung CPU may hold, and logs how long the CPU has been in hv and where the NMI
   interrupted it (RIP, RSP, and RFLAGS from the processor's frame), then stops hv through the fatal path. If hv
   isn't stopping 100 ms after the kick, because the hung CPU blocks NMIs, the checking CPU stops hv itself.
+- **Under a hypervisor,** as in CI, hv's CPUs are vCPUs, which the host may deschedule, in hv as anywhere else,
+  and one that the host doesn't run for longer than the threshold looks stuck. No threshold rules that out, so
+  when CPUID reports a hypervisor, the threshold and the wait for the report are five times longer: 10 s and
+  500 ms. A false stop then takes a host stall of 10 s within the short time that a CPU spends in hv for an exit.
 - **One report.** The first CPU that stops hv reports; a fatal error on another CPU meanwhile only halts that
   CPU, so a checking CPU whose wait ran out can't reset the machine under the hung CPU's report.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
 
 The `watchdog-hang` scenario checks it on main: with hv's `test-hang` hook, CPU 1 hangs in hv with interrupts
-off once it's online, and the bootstrap processor runs the checks; after two seconds, CPU 1's report stops hv.
+off once it's online, and the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor,
+CPU 1's report stops hv.
 
 ```mermaid
 sequenceDiagram

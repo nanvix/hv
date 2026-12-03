@@ -3,8 +3,9 @@
 
 # hv's watchdog end to end (docs/architecture/crash-diagnostics.md). With hv's test-hang hook, CPU 1
 # hangs in hv once it's online, as if it handled a partition's exit and never went back, while the
-# bootstrap processor runs the watchdog's checks. After 2 s, a check sends CPU 1 an NMI, whose
-# handler reports where the NMI interrupted it and stops hv with the failure status.
+# bootstrap processor runs the watchdog's checks. QEMU reports a hypervisor, so after 10 s rather
+# than bare metal's 2 s, a check sends CPU 1 an NMI, whose handler reports where the NMI interrupted
+# it and stops hv with the failure status.
 timeout-secs = 120
 debug-exit = 0x11
 smp = 2
