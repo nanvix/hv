@@ -22,4 +22,10 @@ pub open spec fn le_u64(s: Seq<u8>, off: int) -> u64 {
     (le_u32(s, off) as u64) | ((le_u32(s, off + 4) as u64) << 32)
 }
 
+/// `new` is `old`, except perhaps for the `n` bytes from `off`.
+pub open spec fn unchanged(old: Seq<u8>, new: Seq<u8>, off: int, n: int) -> bool {
+    &&& new.len() == old.len()
+    &&& forall|i: int| 0 <= i < old.len() && !(off <= i < off + n) ==> #[trigger] new[i] == old[i]
+}
+
 } // verus!

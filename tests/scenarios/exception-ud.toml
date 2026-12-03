@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots, logs its summary, and then raises #UD on purpose (its test-ud hook). Its exception
+# handler logs the vector, the error code, and the registers, and stops hv with the failure status
+# (docs/architecture/boot.md, "hv's first steps").
+timeout-secs = 120
+debug-exit = 0x11
+hv-features = ["test-ud"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+    "hv: error: exception 6 (#UD), error code 0x0, at 0xffffffff8",
+    "hv: error: cs 0x8, rflags ",
+    "hv: error: rax ",
+]
