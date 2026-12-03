@@ -18,7 +18,7 @@ use hv_spec::state::{Activity, Event};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::agrees;
 
-use super::alike::{blocking, lemma_plan_inputs, redo_wf};
+use super::alike::{blocking, lemma_blocking_held};
 use super::view::lemma_held;
 use crate::record::Record;
 
@@ -50,7 +50,6 @@ pub proof fn lemma_blocking_agrees(regs: Regs, activity: Activity)
 /// of the record's view, while the VP is active or halted, as it is whenever hv plans its entry.
 pub proof fn lemma_record_agrees<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        redo_wf(rec.redo),
         rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
     ensures
         agrees(
@@ -59,7 +58,7 @@ pub proof fn lemma_record_agrees<B: ControlBlock>(rec: Record<B>, events: Set<Ev
             rec.view(events).activity,
         ),
 {
-    lemma_plan_inputs(rec, events);
+    lemma_blocking_held(rec, events);
     lemma_held(rec, events, name::RFLAGS.0 as nat);
     lemma_held(rec, events, name::INTERRUPT_STATE.0 as nat);
     assert(rec.view(events).activity == hv_spec::state::Activity::Active);
