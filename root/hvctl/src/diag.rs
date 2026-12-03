@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use libhv::hv_abi::diag::{ExitCounts, ExitStats, HvStats};
 use libhv::{Hv, LogChunk};
 
@@ -65,7 +65,7 @@ pub fn stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
         log_bytes,
     } = hv.stats()?;
     let mut lines = vec![("partitions", partitions)];
-    if let Some(children) = hv.info()?.max_partitions.checked_sub(1) {
+    if let Some(children) = max_children(hv)? {
         lines.push(("partitions_max", children.into()));
     }
     lines.extend([
@@ -77,6 +77,26 @@ pub fn stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{name:<14} {value}")?;
     }
     Ok(())
+}
+
+/// Checks that hv holds fewer children than the most it can, when it reports its partition limit,
+/// so that a VMM can create one more.
+pub fn room(hv: &Hv) -> Result<()> {
+    if let Some(max) = max_children(hv)? {
+        let children = hv.stats()?.partitions;
+        ensure!(
+            children < max.into(),
+            "hv holds as many children as it can ({max}, partitions_max in `hvctl stats`): stop \
+             one first"
+        );
+    }
+    Ok(())
+}
+
+/// The most children that hv holds, one fewer than its partition limit, which counts the root;
+/// `None` from an hv that doesn't report the limit.
+fn max_children(hv: &Hv) -> Result<Option<u32>> {
+    Ok(hv.info()?.max_partitions.checked_sub(1))
 }
 
 /// Writes hv's VM exits to `out`: a line for each basic exit reason that the root's or the
