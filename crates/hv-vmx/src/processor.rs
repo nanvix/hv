@@ -245,16 +245,6 @@ impl Processor for Cpu {
         }
         let decoded = match ran {
             Ok(exit) => {
-                // An exit that interrupts an NMI's delivery leaves the blocking by NMI that the
-                // delivery set, though no handler runs: drop it, so that hv can inject the NMI
-                // again, which VM entry refuses under blocking by NMI (§29.3.1.5).
-                if exits::cuts_nmi_short(&exit) {
-                    let intr = block.vmcs.checked.guest.interruptibility;
-                    block.vmcs.checked.guest.interruptibility = intr & !8;
-                    proof {
-                        assert(intr & !8u32 & 8 == 0) by (bit_vector);
-                    }
-                }
                 let info = exits::decode(&exit, block);
                 if self.passes(block) {
                     Some(info)

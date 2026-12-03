@@ -40,7 +40,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
-        info.interrupted == Some(Injection::Nmi) ==> nmi_cut_short(raw.idt_vectoring_info),
+        info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -59,20 +59,6 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     }
 }
 
-/// Whether IDT-vectoring information `info` reports that the exit interrupted an NMI's delivery:
-/// it's valid (bit 31), with interruption type NMI (2, bits 10:8) (§30.2.4).
-pub open spec fn nmi_cut_short(info: u32) -> bool {
-    info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
-}
-
-/// `nmi_cut_short`, for the exit that `raw` reports.
-pub fn cuts_nmi_short(raw: &run::Exit) -> (r: bool)
-    ensures
-        r == nmi_cut_short(raw.idt_vectoring_info),
-{
-    raw.idt_vectoring_info & 0x8000_0000 != 0 && (raw.idt_vectoring_info >> 8) & 7 == 2
-}
-
 /// The event that interruption information `info` describes (§30.2.2, §30.2.4), with error code
 /// `error_code` and, for a software interrupt or exception, instruction length `length`; `None`
 /// if `info` isn't valid, or has an interruption type that IDT-vectoring information doesn't use
@@ -80,7 +66,7 @@ pub fn cuts_nmi_short(raw: &run::Exit) -> (r: bool)
 fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
     ensures
         r is Some ==> info & 0x8000_0000 != 0,
-        r == Some(Injection::Nmi) ==> nmi_cut_short(info),
+        r == Some(Injection::Nmi) ==> run::nmi_cut_short(info),
 {
     if info & 0x8000_0000 == 0 {
         return None;
