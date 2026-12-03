@@ -115,7 +115,7 @@ Each unit goes through the same steps:
 Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
 send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
 blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
-changed table line back from the CPU caches.
+changed table line back from the CPU caches, with CLFLUSH: hv doesn't start on a processor without it.
 
 ## The BootInfo hand-off
 
