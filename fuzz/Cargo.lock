@@ -74,9 +74,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-acpi"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-fuzz"
 version = "0.0.0"
 dependencies = [
+ "hv-acpi",
  "hv-guest",
  "hv-mm",
  "hv-paging",
