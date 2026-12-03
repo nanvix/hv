@@ -1,0 +1,279 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! T6 over the model: no step carries the registers of VPs outside a child into what the child
+//! sees. Two states agree for child `p` when they differ at most in the registers of VPs outside
+//! `p`, which is what `erase_foreign_regs` forgets. The steps outside hv's handlers keep them
+//! agreeing.
+use vstd::prelude::*;
+
+use super::super::*;
+use crate::env::pend;
+use crate::invariant::*;
+use crate::state::proofs::lemma_running;
+
+verus! {
+
+/// VPs `a` and `b` agree: they're equal, or, for VPs outside the observer (`foreign`), equal but
+/// for their registers.
+pub open spec fn vp_agree(a: Vp, b: Vp, foreign: bool) -> bool {
+    if foreign {
+        Vp { regs: b.regs, ..a } == b
+    } else {
+        a == b
+    }
+}
+
+/// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one.
+pub open spec fn part_agree(a: Partition, b: Partition, foreign: bool) -> bool {
+    &&& Partition { vps: b.vps, ..a } == b
+    &&& a.vps.dom() == b.vps.dom()
+    &&& forall|i: VpIndex| #[trigger]
+        a.vps.contains_key(i) ==> vp_agree(a.vps[i], b.vps[i], foreign)
+}
+
+/// States `s1` and `s2` agree for child `p`: equal but for the registers of VPs outside `p`.
+pub open spec fn agree(s1: State, s2: State, p: PartitionId) -> bool {
+    &&& State { partitions: s2.partitions, ..s1 } == s2
+    &&& s1.partitions.dom() == s2.partitions.dom()
+    &&& forall|q: PartitionId| #[trigger]
+        s1.partitions.contains_key(q) ==> part_agree(s1.partitions[q], s2.partitions[q], q != p)
+}
+
+/// States agree exactly when erasing the registers of the VPs outside `p` makes them equal.
+pub proof fn lemma_erase_agree(s1: State, s2: State, p: PartitionId)
+    ensures
+        erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p) <==> agree(s1, s2, p),
+{
+    let (e1, e2) = (erase_foreign_regs(s1, p), erase_foreign_regs(s2, p));
+    if e1 == e2 {
+        assert(s1.partitions.dom() == e1.partitions.dom());
+        assert forall|q: PartitionId| #[trigger] s1.partitions.contains_key(q) implies part_agree(
+            s1.partitions[q],
+            s2.partitions[q],
+            q != p,
+        ) by {
+            let (a, b) = (s1.partitions[q], s2.partitions[q]);
+            assert(e1.partitions[q] == e2.partitions[q]);
+            if q != p {
+                assert(erase_regs(a) == erase_regs(b));
+                assert(erase_regs(a).vps.dom() == a.vps.dom());
+                assert forall|i: VpIndex| #[trigger] a.vps.contains_key(i) implies vp_agree(
+                    a.vps[i],
+                    b.vps[i],
+                    true,
+                ) by {
+                    assert(erase_regs(a).vps[i] == erase_regs(b).vps[i]);
+                }
+            }
+        }
+    }
+    if agree(s1, s2, p) {
+        assert forall|q: PartitionId| #[trigger]
+            s1.partitions.contains_key(q) implies e1.partitions[q] == e2.partitions[q] by {
+            let (a, b) = (s1.partitions[q], s2.partitions[q]);
+            if q == p {
+                assert(a.vps =~= b.vps);
+            } else {
+                assert(erase_regs(a).vps =~= erase_regs(b).vps);
+            }
+        }
+        assert(e1.partitions =~= e2.partitions);
+    }
+}
+
+/// Agreeing states hold the same VPs, and VPs that agree.
+pub proof fn lemma_agree_vp(s1: State, s2: State, p: PartitionId, v: VpRef)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+    ensures
+        s2.has_vp(v),
+        vp_agree(s1.vp(v), s2.vp(v), v.partition != p),
+{
+    assert(part_agree(s1.partitions[v.partition], s2.partitions[v.partition], v.partition != p));
+}
+
+/// Agreeing states hold the same partitions, which agree.
+pub proof fn lemma_agree_part(s1: State, s2: State, p: PartitionId, q: PartitionId)
+    requires
+        agree(s1, s2, p),
+        s1.partitions.contains_key(q),
+    ensures
+        s2.partitions.contains_key(q),
+        part_agree(s1.partitions[q], s2.partitions[q], q != p),
+        s1.aspace(q) == s2.aspace(q),
+{
+}
+
+/// Replacing a VP with VPs that agree keeps states agreeing.
+pub proof fn lemma_agree_with_vp(s1: State, s2: State, p: PartitionId, v: VpRef, a: Vp, b: Vp)
+    requires
+        agree(s1, s2, p),
+        s1.partitions.contains_key(v.partition),
+        vp_agree(a, b, v.partition != p),
+    ensures
+        agree(s1.with_vp(v, a), s2.with_vp(v, b), p),
+{
+    let (t1, t2) = (s1.with_vp(v, a), s2.with_vp(v, b));
+    assert(t1.partitions.dom() =~= t2.partitions.dom());
+    assert forall|q: PartitionId| #[trigger] t1.partitions.contains_key(q) implies part_agree(
+        t1.partitions[q],
+        t2.partitions[q],
+        q != p,
+    ) by {
+        if q == v.partition {
+            let (x, y) = (s1.partitions[q], s2.partitions[q]);
+            assert(part_agree(x, y, q != p));
+            assert(t1.partitions[q].vps.dom() =~= t2.partitions[q].vps.dom());
+            assert forall|i: VpIndex| #[trigger]
+                t1.partitions[q].vps.contains_key(i) implies vp_agree(
+                t1.partitions[q].vps[i],
+                t2.partitions[q].vps[i],
+                q != p,
+            ) by {
+                if i != v.index {
+                    assert(x.vps.contains_key(i));
+                }
+            }
+        }
+    }
+}
+
+/// Replacing a VP's registers keeps states agreeing, if the VP is outside `p` or both states get
+/// the same registers.
+pub proof fn lemma_agree_regs(s1: State, s2: State, p: PartitionId, v: VpRef, r1: Regs, r2: Regs)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+        v.partition == p ==> r1 == r2,
+    ensures
+        agree(
+            s1.with_vp(v, Vp { regs: r1, ..s1.vp(v) }),
+            s2.with_vp(v, Vp { regs: r2, ..s2.vp(v) }),
+            p,
+        ),
+{
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_with_vp(s1, s2, p, v, Vp { regs: r1, ..s1.vp(v) }, Vp { regs: r2, ..s2.vp(v) });
+}
+
+/// Replacing a partition with partitions that agree keeps states agreeing.
+pub proof fn lemma_agree_with_partition(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    q: PartitionId,
+    a: Partition,
+    b: Partition,
+)
+    requires
+        agree(s1, s2, p),
+        part_agree(a, b, q != p),
+    ensures
+        agree(s1.with_partition(q, a), s2.with_partition(q, b), p),
+{
+    assert(s1.with_partition(q, a).partitions.dom() =~= s2.with_partition(q, b).partitions.dom());
+}
+
+/// Changing the fields other than the partitions alike keeps states agreeing.
+pub proof fn lemma_agree_fields(s1: State, s2: State, p: PartitionId, t1: State, t2: State)
+    requires
+        agree(s1, s2, p),
+        t1.partitions == s1.partitions,
+        t2.partitions == s2.partitions,
+        (State { partitions: t2.partitions, ..t1 }) == t2,
+    ensures
+        agree(t1, t2, p),
+{
+}
+
+/// Invalidating a partition keeps states agreeing.
+pub proof fn lemma_agree_shrunk(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    q: PartitionId,
+    aspace: Map<Gfn, Mapping>,
+)
+    requires
+        agree(s1, s2, p),
+        s1.partitions.contains_key(q),
+    ensures
+        agree(s1.shrunk(q, aspace), s2.shrunk(q, aspace), p),
+{
+    let (t1, t2) = (s1.shrunk(q, aspace), s2.shrunk(q, aspace));
+    lemma_agree_part(s1, s2, p, q);
+    assert(t1.cpus =~= t2.cpus);
+    lemma_agree_with_partition(s1, s2, p, q, t1.partitions[q], t2.partitions[q]);
+    assert(t1.partitions == s1.with_partition(q, t1.partitions[q]).partitions);
+    assert(t2.partitions == s2.with_partition(q, t2.partitions[q]).partitions);
+}
+
+/// A pending event at a VP keeps states agreeing.
+pub proof fn lemma_agree_pend(s1: State, s2: State, p: PartitionId, v: VpRef, e: Event)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+    ensures
+        agree(pend(s1, v, e), pend(s2, v, e), p),
+{
+    let (u1, u2) = (s1.vp(v), s2.vp(v));
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_with_vp(
+        s1,
+        s2,
+        p,
+        v,
+        Vp { events: u1.events.insert(e), ..u1 },
+        Vp { events: u2.events.insert(e), ..u2 },
+    );
+}
+
+/// T6 for the steps outside hv's handlers: the VP that runs sets only its own registers, to the
+/// step's, and the other steps change caches, frames, or pending events.
+pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        !(step is Hypercall),
+        !(step is Exit),
+        !(step is Inject),
+    ensures
+        agree(t1, t2, p),
+{
+    match step {
+        Step::Run { cpu, regs } => {
+            lemma_running(s1, cpu);
+            lemma_agree_regs(s1, s2, p, s1.running(cpu), regs, regs);
+        },
+        Step::TlbFill { cpu, gfn } => {
+            lemma_running(s1, cpu);
+            lemma_agree_part(s1, s2, p, s1.running(cpu).partition);
+            lemma_agree_fields(s1, s2, p, t1, t2);
+        },
+        Step::DeviceInterrupt { route } => {
+            let source = IrqSource::Device { device: route.device };
+            lemma_agree_pend(s1, s2, p, route.target, Event { source, vector: route.vector });
+        },
+        Step::PlatformNmi { cpu } => {
+            let r = VpRef { partition: ROOT, index: cpu };
+            assert(s1.partitions[ROOT].vps.contains_key(cpu));
+            lemma_agree_pend(s1, s2, p, r, Event { source: IrqSource::Platform, vector: 2 });
+        },
+        Step::Ipi { cpu, target, vector } => {
+            let source = IrqSource::Vp { from: s1.running(cpu) };
+            lemma_agree_pend(s1, s2, p, target, Event { source, vector });
+        },
+        Step::Invalidate { partition } => {
+            lemma_agree_shrunk(s1, s2, p, partition, s1.aspace(partition));
+            lemma_agree_part(s1, s2, p, partition);
+        },
+        _ => lemma_agree_fields(s1, s2, p, t1, t2),
+    }
+}
+
+} // verus!
