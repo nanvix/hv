@@ -216,7 +216,7 @@ fn offered(leaf: u32, subleaf: u32) -> (r: [u32; 4])
     if leaf == 1 {
         [0, 0, 0x76fa_3203, 0x1f8b_fbff]
     } else if leaf == 7 && subleaf == 0 {
-        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
+        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
     } else if leaf == 7 && subleaf == 1 {
         [0x0480_1cf0, 0, 0, 0x4430]
     } else if leaf == 7 && subleaf == 2 {
