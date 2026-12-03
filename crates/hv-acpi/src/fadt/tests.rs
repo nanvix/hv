@@ -13,6 +13,8 @@ fn put(body: &mut [u8], off: usize, value: &[u8]) {
 fn fadt(len: usize) -> Vec<u8> {
     let mut body = vec![0; len - HEADER_LEN];
     put(&mut body, 40, &0x7fb7_8000u32.to_le_bytes());
+    put(&mut body, 48, &0xb2u32.to_le_bytes());
+    put(&mut body, 52, &[0xf0, 0xf1, 0xf2]);
     put(&mut body, 64, &0x604u32.to_le_bytes());
     put(&mut body, 76, &0x608u32.to_le_bytes());
     put(&mut body, 89, &[2, 0, 4]);
@@ -32,6 +34,8 @@ fn fadt(len: usize) -> Vec<u8> {
 fn reads_the_acpi_2_fields() {
     let f = Fadt::parse(&fadt(244)).unwrap();
     assert_eq!(f.dsdt, 0x7fb7_8000);
+    // ACPI_ENABLE and ACPI_DISABLE sit between SMI_CMD and S4BIOS_REQ.
+    assert_eq!((f.smi_cmd, f.s4bios_req), (0xb2, 0xf2));
     assert_eq!((f.pm1a_cnt_blk, f.pm_tmr_blk), (0x604, 0x608));
     assert_eq!((f.pm1_cnt_len, f.pm_tmr_len), (2, 4));
     assert_eq!(f.flags, TMR_VAL_EXT | RESET_REG_SUP);
