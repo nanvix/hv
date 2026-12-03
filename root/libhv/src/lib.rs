@@ -74,7 +74,9 @@ impl Hv {
         })
     }
 
-    /// Creates a child partition, in setup.
+    /// Creates a child partition, in setup. When hv already holds as many partitions as it can,
+    /// this fails with hv's `NO_RESOURCES` (hvdrv's `ENOSPC`), and the error says that the
+    /// partition limit is reached.
     pub fn create_partition(&self) -> Result<Partition> {
         Partition::create(&self.device)
     }
