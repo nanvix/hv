@@ -3,11 +3,26 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
+
 use super::*;
+use crate::hypercall::fast_path::page_msrs;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
+
+/// hv doesn't keep the hypercall page of a partition whose MSR policy holds none of its MSRs.
+pub proof fn lemma_page_not_kept(part: Partition)
+    requires
+        page_msrs().disjoint(part.policy.msrs),
+    ensures
+        !keeps_page(part),
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page_msrs().contains(page[0]));
+}
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
