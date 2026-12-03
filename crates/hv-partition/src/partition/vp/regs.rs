@@ -123,13 +123,15 @@ pub fn taken_ok<V: Vps>(vps: &V, p: u16, i: u32, dirty: &[(u32, u128)], state: O
         }
         k += 1;
     }
-    if let Some(value) = state {
-        if !vps.check(p, i, INTERRUPT_STATE, value) {
-            proof {
-                assert(w.contains_key(INTERRUPT_STATE as nat));
-            }
-            return false;
+    let state_ok = match state {
+        Some(value) => vps.check(p, i, INTERRUPT_STATE, value),
+        None => true,
+    };
+    if !state_ok {
+        proof {
+            assert(w.contains_key(INTERRUPT_STATE as nat));
         }
+        return false;
     }
     proof {
         assert forall|n: RegId| #[trigger] w.contains_key(n) implies V::value_valid(
