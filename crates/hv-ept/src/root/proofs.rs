@@ -17,7 +17,7 @@ use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{disciplined, low, same_page, steps, translates, walk};
+use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
 
 verus! {
 
@@ -974,6 +974,28 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
     assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
 }
 
+/// Each memory of the history has its translations in `memories()`, and the walks of the current
+/// memory read only well-formed entries: where the discipline that each call keeps (`steps_from`)
+/// starts, for the root's EPT as it was built. Its pages are at most 1 GiB.
+pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        ept.memories().len() == ept.history().len(),
+        disciplined::<Ept>(
+            ept.history(),
+            ept.history().len() - 1,
+            ept.table().spec_root(),
+            4,
+            ept.table().spec_max_leaf() as nat,
+            ept.table().spec_max_phys(),
+        ),
+        ept.table().spec_max_leaf() <= 3,
+{
+    ept.table().lemma_disciplined_start();
+}
+
 /// Retyping frames keeps the root's pages: only memory types change.
 pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
     requires
@@ -1088,6 +1110,7 @@ pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, po
             orig.table().spec_max_leaf() as nat,
             orig.table().spec_max_phys(),
         ),
+        growing(post.history(), pre.history().len() - 1),
         pre.table().same_shape(&orig.table()),
         post.table().same_shape(&orig.table()),
     ensures
@@ -1101,6 +1124,11 @@ pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, po
         4,
         orig.table().spec_max_leaf() as nat,
         orig.table().spec_max_phys(),
+    );
+    hv_paging::table::proofs::lemma_growing_concat(
+        pre.history(),
+        orig.history().len() - 1,
+        post.history(),
     );
 }
 
