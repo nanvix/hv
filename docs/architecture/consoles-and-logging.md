@@ -25,15 +25,15 @@ stateDiagram-v2
     HvConsole --> RootOwned: hv starts the root
     HvConsole --> PanicScreen: hv panics
     RootOwned --> PanicScreen: hv panics
-    PanicScreen --> [*]: the panic delay, then a platform reset
+    PanicScreen --> [*]: a test run ends at once; otherwise the panic delay, then a platform reset
 ```
 
 After the hand-over, hv draws only on panic. After a panic, hv shows the panic screen, then stops the platform
-explicitly: when CPUID reports a hypervisor, as in test runs, it first writes QEMU's `isa-debug-exit` device, which
-ends the run at once; otherwise, it waits the panic delay first
-([crash diagnostics](crash-diagnostics.md#the-panic-screen)). Then it resets through the chipset's reset control
-register (port 0xCF9), which also covers a VM without that device. Under QEMU/WHPX, a triple fault of hv itself
-would hang the VM instead of resetting it.
+explicitly. When CPUID reports a hypervisor, as in test runs, it first writes QEMU's `isa-debug-exit` device, which
+ends a QEMU run at once. If the run goes on, as on bare metal or in a VM without that device, hv waits the panic
+delay, when it has drawn a panic screen ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets
+through the chipset's reset control register (port 0xCF9). Under QEMU/WHPX, a triple fault of hv itself would hang
+the VM instead of resetting it.
 
 ## The GOP text console
 
