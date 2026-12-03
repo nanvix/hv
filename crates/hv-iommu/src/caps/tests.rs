@@ -2,17 +2,14 @@
 // Licensed under the MIT License.
 
 use super::*;
-
-/// QEMU's intel-iommu, as the nested-VMX probe read it (docs/nested-probe.md), on a platform
-/// whose DMAR reports Host Address Width 47.
-const QEMU_HAW_FIELD: u8 = 47;
-const QEMU_VER: u32 = 0x10;
-const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
-const QEMU_ECAP: u64 = 0xf42;
+use crate::regs::Regs;
+use crate::regs::sim::{QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim};
 
 #[test]
 fn decodes_qemu_registers() {
-    let caps = Caps::new(QEMU_HAW_FIELD, QEMU_VER, QEMU_CAP, QEMU_ECAP);
+    let sim = Sim::default();
+    let regs = Regs::new(&sim);
+    let caps = Caps::new(QEMU_HAW_FIELD, regs.ver(), regs.cap(), regs.ecap());
     let expected = Caps {
         haw: 48,
         nd: 6,
