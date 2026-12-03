@@ -21,6 +21,7 @@ use hv_smp::x2apic::BROADCAST;
 
 use crate::gdt::{self, CpuTables};
 use crate::log::error;
+use crate::stacks;
 
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
@@ -50,14 +51,24 @@ pub struct PerCpu {
     pub role: Role,
     /// Whether the CPU runs hv and serves its mailbox.
     pub online: AtomicBool,
+    /// Whether a kick, an NMI that another CPU sent, is in flight to the CPU: the sender sets it,
+    /// and the CPU consumes it when it takes an NMI (`smp`).
+    pub kick: AtomicBool,
+    /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
+    /// holder included. Only the CPU itself touches it.
+    pub in_nmi: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
-    /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
+    /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
+    /// once, before it comes online, and so before another CPU reads it.
+    vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
+    /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
-// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, and through
-// its tables, which only that CPU uses.
+// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -68,20 +79,44 @@ impl PerCpu {
             apic_id: 0,
             role: Role::Root,
             online: AtomicBool::new(false),
+            kick: AtomicBool::new(false),
+            in_nmi: AtomicBool::new(false),
             mailbox: Mailbox::new(),
+            vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
 
+    /// The CPU in VMX root operation, if it entered it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
+    /// online: every CPU sets its VMX state before it comes online.
+    pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, the CPU has set its VMX state, if ever, before this,
+        // and never sets it again.
+        unsafe { (*self.vmx.get()).as_ref() }
+    }
+
+    /// Records that the CPU is in VMX root operation as `vmx`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online, and so before
+    /// another CPU reads its VMX state.
+    pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state yet.
+        unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
     /// no reference to them is made.
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn gdt_base(&self) -> u64 {
         CpuTables::gdt_base(self.tables.get())
     }
 
     /// The linear address of the CPU's TSS, as [`Self::gdt_base`].
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn tss_base(&self) -> u64 {
         CpuTables::tss_base(self.tables.get())
     }
@@ -112,7 +147,19 @@ pub unsafe fn install_bsp() {
     unsafe { (*bsp).apic_id = apic_id() };
     COUNT.store(1, Ordering::Release);
     // SAFETY: the entry stays in place for good, and the caller guarantees that this is its CPU.
-    unsafe { install(&*bsp) };
+    // The static IST stacks serve until hv's page tables map the CPU's own.
+    unsafe { install(&*bsp, stacks::boot_ist()) };
+}
+
+/// Moves the IST of the bootstrap processor, which runs this code, onto its own stacks.
+///
+/// # Safety
+///
+/// The bootstrap processor calls this once it runs on hv's page tables, which map the stacks.
+pub unsafe fn adopt_stacks() {
+    let cpu = current();
+    // SAFETY: the tables are this CPU's, and the caller guarantees that the stacks are mapped.
+    unsafe { gdt::set_ist(cpu.tables.get(), stacks::ist(cpu.index)) };
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
@@ -185,16 +232,17 @@ fn role(id: u32, bsp: u32, bits: Option<u32>) -> Role {
     }
 }
 
-/// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, then points
-/// the GS base at it.
+/// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, with the
+/// stacks whose tops are `ist` as its IST stacks, then points the GS base at it.
 ///
 /// # Safety
 ///
-/// `cpu` is listed for the CPU that runs this code, which calls this once.
-pub unsafe fn install(cpu: &'static PerCpu) {
+/// `cpu` is listed for the CPU that runs this code, which calls this once; the stacks stay mapped
+/// until it replaces them, and only this CPU uses them.
+pub unsafe fn install(cpu: &'static PerCpu, ist: [u64; 3]) {
     // SAFETY: the tables stay in place for good, and the caller guarantees that only this CPU
-    // uses them.
-    unsafe { gdt::load(cpu.tables.get()) };
+    // uses them and the stacks.
+    unsafe { gdt::load(cpu.tables.get(), ist) };
     // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
     // have cleared it, came first.
     unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };
