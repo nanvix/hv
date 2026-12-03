@@ -175,7 +175,7 @@ flowchart LR
         subgraph PRW["PR workflow: one cargo xtask command per check"]
             subgraph CHK["checks: one job, whose steps<br/>keep going after a failure"]
                 TR["trust-report"]
-                LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
+                LINT["lint: rustfmt,<br/>clippy per target, verusfmt,<br/>actionlint"]
                 B["build: hv and hvloader"]
                 UT["test: host tests"]
                 BS["boot-smoke:<br/>QEMU under TCG"]
@@ -200,7 +200,9 @@ flowchart LR
   steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
   Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
   `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
-  documentation skips the work of every check but the trust report, which reads TRUSTED.md.
+  documentation skips the work of every check but the trust report, which reads TRUSTED.md. Lint also runs
+  actionlint on the workflows whenever `.github/` changes, so an invalid workflow fails its pull request rather than
+  every later push.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
 - `main` is protected: it requires resolved review conversations, and both jobs of the PR workflow to pass.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
@@ -233,8 +235,8 @@ no executable form, so a target checks the outcomes that the documentation state
   toolchain when it changes, or when a crate that it fuzzes does.
 - Each target's corpus starts from the seeds in `fuzz/corpus/<target>/`, derived from the crate's tests, and the
   nightly runs on `main` keep growing it in their cache.
-- The ACPI parsers' and the guest page-table walker's targets started in `crates/hv-acpi/fuzz` and
-  `crates/hv-guest/fuzz`, with scripts of their own, and are moving into `fuzz/`.
+- A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
+  the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 
 ## Design rationale
 

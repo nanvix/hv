@@ -213,6 +213,17 @@ fn init_discards_the_pending_debug_exceptions_that_the_view_doesnt_hold() {
 }
 
 #[test]
+fn init_discards_blocking_by_smi_and_by_enclave_interruption() {
+    let (_, mut block) = translated();
+    // Blocking by STI, MOV SS, SMI, NMI, and enclave interruption.
+    block.vmcs.checked.guest.interruptibility = 0x1f;
+    block.set_activity(Activity::WaitForSipi);
+    // The blocking that hv-virt sees stays, for INIT's own `set_blocking`.
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 0xb);
+    assert!(block.interruptibility().shadow && block.interruptibility().nmi_blocked);
+}
+
+#[test]
 fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x302);
@@ -223,6 +234,18 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     assert!(block.interruptibility().shadow && !block.vmcs.check(&caps));
     block.set_reg(Reg::PendingDebug, 0x10);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x202);
+    block.set_blocking(true, false);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 1);
+    // A VMM clears IF: blocking by STI would fail the entry checks.
+    block.set_reg(Reg::Rflags, 2);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 2);
+    assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
 }
 
 #[test]
@@ -241,6 +264,7 @@ fn plans_and_intercepts_set_their_controls() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 1 << 14,
     };
     block.set_intercepts(x);
@@ -269,6 +293,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     let x = asked.for_child();

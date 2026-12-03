@@ -22,7 +22,7 @@ use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, CpuidKey, Event, Phase, RunState, Vp};
+use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
 use super::NoMemory;
@@ -40,6 +40,17 @@ pub const MAX_VPS: u32 = 256;
 /// The TSC's register name (hv-abi's `RegisterName::TSC`). A VP's TSC is the host's plus its
 /// child's TSC offset, which writing it sets, for all the child's VPs.
 pub const TSC: u32 = 0x0008_0000;
+
+/// RIP's register name (hv-abi's `RegisterName::RIP`).
+pub const RIP: u32 = 0x0002_0010;
+
+/// The interrupt state's register name (hv-abi's `RegisterName::INTERRUPT_STATE`). Its bit 0 is the
+/// STI or MOV SS interrupt shadow.
+pub const INTERRUPT_STATE: u32 = 0x0001_0003;
+
+/// The internal activity state's register name (hv-abi's
+/// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
+pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,6 +409,31 @@ pub trait Vps: Sized {
                 final(self).vps(p as nat) == old(self).vps(p as nat).insert(
                     i as nat,
                     Vp { activity: Activity::Active, ..vp },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Asserts an interrupt with vector `vector`, or an NMI if it's 2, for VP `i` of child `p`,
+    /// whatever the VP does: the event is pending, from the VMM, and the VP's next entry injects it
+    /// once the VP can take it. A dispatch that runs the VP sees it at its next entry.
+    fn assert(&mut self, p: u16, i: u32, vector: u32)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            vector == 2 || 16 <= vector <= 255,
+        ensures
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { events: vp.events.insert(e), ..vp },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
