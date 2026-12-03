@@ -96,7 +96,7 @@ flowchart LR
 |---|---|---|
 | A child reaches another child's memory | No frame is shared with two children; child-to-child sharing is excluded, now and later | T1 |
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
-| A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot; ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
+| A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot, with a catch-all unit on bare metal so that no device bypasses it; ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | Verified exit handlers |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start while a chipset or firmware lock bit is open | Boot check |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them; each partition's cached translations carry its EPT root, so the VPID that all children share never mixes partitions | T4 |
@@ -129,6 +129,7 @@ flowchart LR
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
-- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, or with the
-  documented dev-only override of the lock-bit check, if QEMU's q35 machine needs one.
+- **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, with the
+  documented dev-only override of the lock-bit check, if QEMU's q35 machine needs one, or with the dev-only override
+  that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks.
 - **Boot authenticity:** whoever controls the boot medium controls hv.

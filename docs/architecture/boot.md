@@ -68,11 +68,15 @@ flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or lat
 must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
 reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
 cache non-present entries, units without queued invalidation or 4-level second-stage tables, and units whose maximum
-guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It then
-enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
-for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
-interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
-DMA-protected and build the structures it depends on: page tables, VMCSs.
+guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It
+also refuses to start unless one unit is the catch-all, whose DMAR entry covers every PCI device that no other unit
+lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
+explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
+start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
+which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
+and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
+writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: page
+tables, VMCSs.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -80,6 +84,8 @@ Why this order:
 - An open lock bit would let the root reprogram the chipset around hv's protections, so hv doesn't start at all.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
+- Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
+  one outside development.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
@@ -88,8 +94,9 @@ Why this order:
 Each unit goes through the same steps:
 
 1. Mask its fault events, and drop the faults it recorded before. hv polls the fault-recording registers instead of
-   taking the fault interrupt, which firmware may have aimed anywhere. QEMU's unit records no new fault while one
-   is pending.
+   taking the fault interrupt, which firmware may have aimed anywhere: at boot, once its units run, and at run time
+   whenever the root asks for hv's counters or reads its log (owner decision, 2026-12-02). QEMU's unit records no
+   new fault while one is pending.
 2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
 3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off.
 4. Start hv's own queue.
@@ -220,9 +227,10 @@ flowchart LR
   after its start-up timeout. Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
-  valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
-  into RAM. Other addresses, such as device registers and AML's operation regions, stay as the firmware wrote them,
-  and the root's EPT keeps hv's memory out of their reach.
+  valid checksum if it has one. Otherwise hv stops the boot: in v0 it refuses an invalid table rather than leave it
+  out of the root's view (owner decision, 2026-12-02), until real firmware shows that it must be more lenient. So the
+  root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
+  operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
   with the pages of the view and the firmware's ACPI regions.
 

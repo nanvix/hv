@@ -123,6 +123,10 @@ For VPIDs, the rule holds trivially: all children share one VPID, which never pa
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 
+VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
+write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
+maps only frames that the root's devices may reach at that point (owner decision, 2026-12-02).
+
 ## What the proofs don't cover
 
 - Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
