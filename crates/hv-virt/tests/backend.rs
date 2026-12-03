@@ -133,8 +133,10 @@ fn run<P: Processor>(
 }
 
 /// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, and HLT
-/// halts the VP, which then continues after the instruction. The loop emulates no other exit, so
-/// it rejects them rather than skip them as if it had.
+/// halts the VP, which then continues after the instruction. MSR, port, and CR accesses that the
+/// partition's policy gives hv only move the VP past them: their emulation (root-vmx,
+/// world-switch) is beyond this loop. The loop emulates no other exit, so it rejects them rather
+/// than skip them as if it had.
 fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
     match info.exit {
         Exit::Cpuid => {
@@ -143,6 +145,7 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
             }
         }
         Exit::Hlt => block.set_activity(Activity::Halted),
+        Exit::Msr { .. } | Exit::PortIo { .. } | Exit::CrAccess { .. } => {}
         other => panic!("the test loop doesn't emulate {other:?}"),
     }
     skip(block, info.insn_len);
