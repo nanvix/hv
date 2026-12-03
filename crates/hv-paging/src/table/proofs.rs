@@ -9,7 +9,7 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::*;
-use crate::format::{encodable, page_size};
+use crate::format::{MAX_PHYS, encodable, page_size};
 
 verus! {
 
@@ -558,21 +558,6 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         ensures
             self.frames() == self.contents().dom(),
     {
-    }
-
-    /// The frames that hold the tables are 4-KByte aligned, below `max_phys`.
-    pub proof fn lemma_frames_aligned(&self)
-        requires
-            self.wf(),
-        ensures
-            forall|t: u64| #[trigger]
-                self.contents().contains_key(t) ==> t % 0x1000 == 0 && t < self.spec_max_phys(),
-    {
-        assert forall|t: u64| #[trigger] self.contents().contains_key(t) implies t % 0x1000 == 0
-            && t < self.spec_max_phys() by {
-            assert(self.nodes@.dom().contains(t));
-            assert(self.node_ok(t));
-        }
     }
 
     /// The invariant's facts about table `t` and its entry `i`.
@@ -2039,6 +2024,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         ensures
             self.frames().contains(self.spec_root()),
     {
+    }
+
+    /// Every frame that holds a table is at an aligned address below the tables' bound, which is
+    /// at most 2^52.
+    pub proof fn lemma_frames_ok(&self)
+        requires
+            self.wf(),
+        ensures
+            self.spec_max_phys() <= MAX_PHYS,
+            forall|t: u64| #[trigger]
+                self.frames().contains(t) ==> t % 0x1000 == 0 && t < self.spec_max_phys(),
+    {
+        assert forall|t: u64| #[trigger] self.frames().contains(t) implies t % 0x1000 == 0 && t
+            < self.spec_max_phys() by {
+            assert(self.nodes@.contains_key(t));
+            assert(self.node_ok(t));
+        }
     }
 }
 
