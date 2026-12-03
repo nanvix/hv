@@ -68,9 +68,15 @@ pub fn check() {
     }
     me.checked.store(now, Ordering::Relaxed);
     for cpu in percpu::cpus() {
+        if cpu.index == me.index {
+            continue;
+        }
         let since = cpu.in_hv_since.load(Ordering::Acquire);
-        if cpu.index == me.index || since == 0 || now.wrapping_sub(since) < ticks(hz, THRESHOLD_US)
-        {
+        // Read the TSC after the stamp, which the CPU may have taken after `now`. A stamp later
+        // than the read, as the processor may read the TSC before it loads the stamp, counts as no
+        // time in hv.
+        let elapsed = cpu::read_tsc().saturating_sub(since);
+        if since == 0 || elapsed < ticks(hz, THRESHOLD_US) {
             continue;
         }
         cpu.report.store(true, Ordering::Release);
@@ -82,7 +88,7 @@ pub fn check() {
             cpu.report.store(false, Ordering::Relaxed);
             continue;
         }
-        let stuck = milliseconds(now.wrapping_sub(since), hz);
+        let stuck = milliseconds(elapsed, hz);
         stop::fatal(|| {
             error!(
                 "watchdog: CPU {} has been in hv for {stuck} ms, and doesn't answer NMIs",
@@ -98,14 +104,14 @@ pub fn check() {
 pub fn stuck(cpu: &PerCpu) -> bool {
     let since = cpu.in_hv_since.load(Ordering::Acquire);
     let hz = tsc::hz();
-    since != 0 && hz != 0 && cpu::read_tsc().wrapping_sub(since) >= ticks(hz, THRESHOLD_US)
+    since != 0 && hz != 0 && cpu::read_tsc().saturating_sub(since) >= ticks(hz, THRESHOLD_US)
 }
 
 /// Reports, from this CPU's NMI handler, that the watchdog found it in hv for too long, with where
 /// the NMI interrupted it, and stops hv.
 pub fn report(cpu: &PerCpu, frame: &Frame) -> ! {
     let since = cpu.in_hv_since.load(Ordering::Acquire);
-    let stuck = milliseconds(cpu::read_tsc().wrapping_sub(since), tsc::hz());
+    let stuck = milliseconds(cpu::read_tsc().saturating_sub(since), tsc::hz());
     stop::fatal(|| {
         error!("watchdog: CPU {} has been in hv for {stuck} ms", cpu.index);
         error!(

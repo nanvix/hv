@@ -4,7 +4,7 @@
 //! NMIs. An NMI is the kick that makes a CPU serve its mailbox (docs/architecture/root-partition.md),
 //! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2).
 //!
-//! The CPU's kick flag says whether a kick explains an NMI (`smp::nmi`). An NMI that no kick
+//! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
 //! explains comes from the platform or the root. hv drops those until it runs the root, which
 //! will get them instead; a parked CPU drops them for good, as a processor in the wait-for-SIPI
 //! state does. The handler must never fault: the fault's `iretq` would unblock NMIs, and a nested
@@ -53,12 +53,15 @@ extern "C" fn handle(frame: &mut Frame) {
     // The handler may have interrupted a record that holds the log's lock: what it logs skips the
     // lock while the flag is set.
     cpu.in_nmi.store(true, Ordering::Relaxed);
+    // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
+    // among them, is then visible below, even if its kick found this NMI already in flight.
+    let _kicked = smp::take_kick();
     // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
     // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick.
     if cpu.report.swap(false, Ordering::Acquire) && watchdog::stuck(cpu) {
         watchdog::report(cpu, frame);
     }
     // An NMI that no kick explains is dropped for now: root-vmx will pass the root's on to it.
-    let _kicked = smp::nmi();
+    smp::serve();
     cpu.in_nmi.store(false, Ordering::Relaxed);
 }

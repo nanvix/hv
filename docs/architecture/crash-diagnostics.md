@@ -135,10 +135,11 @@ Instead, the watchdog (`hv/src/watchdog.rs`) counts on the CPUs themselves:
 - **Checks.** A CPU in hv runs `watchdog::check` as it handles an exit, which looks at the others at most every
   100 ms of its TSC. If one has been in hv for longer than the threshold, two seconds, it sets that CPU's report
   flag and kicks it with an NMI, as the cross-CPU requests do, so the NMI never reaches the root.
-- **The report.** The NMI interrupts the hung CPU wherever it is. Its handler sees the flag before it serves its
-  mailbox, which the hung CPU may hold, and logs how long the CPU has been in hv and where the NMI interrupted it
-  (RIP, RSP, and RFLAGS from the processor's frame), then stops hv through the fatal path. If hv isn't stopping
-  100 ms after the kick, because the hung CPU blocks NMIs, the checking CPU stops hv itself.
+- **The report.** The NMI interrupts the hung CPU wherever it is. Its handler consumes the kick flag first, so it
+  sees a report flag that came with a kick that found this NMI already in flight. It checks the flag before it
+  serves its mailbox, which the hung CPU may hold, and logs how long the CPU has been in hv and where the NMI
+  interrupted it (RIP, RSP, and RFLAGS from the processor's frame), then stops hv through the fatal path. If hv
+  isn't stopping 100 ms after the kick, because the hung CPU blocks NMIs, the checking CPU stops hv itself.
 - **One report.** The first CPU that stops hv reports; a fatal error on another CPU meanwhile only halts that
   CPU, so a checking CPU whose wait ran out can't reset the machine under the hung CPU's report.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
