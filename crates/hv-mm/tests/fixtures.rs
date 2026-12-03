@@ -4,9 +4,12 @@
 //! Host tests over the UEFI memory maps of QEMU's q35 machine (`tests/fixtures/README.md`): the
 //! frame table that hv builds from each map, its boot-time changes, and the pool at run time.
 
+use std::alloc::{Layout, alloc_zeroed};
+
 use hv_mm::frames::Frames;
 use hv_mm::region::{self, Region, RegionKind};
 use hv_mm::table::{Error, FrameTable, Owner};
+use hv_paging::mem::DirectMem;
 
 /// The fixtures, and whether QEMU had an IOMMU.
 const FIXTURES: [(&str, &str, bool); 6] = [
@@ -122,6 +125,18 @@ fn owner(kind: RegionKind) -> Owner {
     }
 }
 
+/// Memory through which the pool zeroes frames `first..first + 8`, the ones that the pool tests
+/// deposit: a buffer that the tests never free.
+fn memory(first: u64) -> DirectMem {
+    let layout = Layout::from_size_align(8 * 0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    // SAFETY: the pool adopts only frames that the tests deposit, `first..first + 8`, which the
+    // buffer holds at their address plus the offset.
+    unsafe { DirectMem::new(base.wrapping_sub(first * 0x1000)) }
+}
+
 #[test]
 fn the_table_gives_every_frame_its_regions_owner() {
     for (name, map, _) in FIXTURES {
@@ -190,7 +205,7 @@ fn the_pool_takes_only_root_ram_and_conserves_frames() {
         let large: Vec<_> = ram.iter().filter(|r| r.pages > 16).collect();
         assert!(!large.is_empty(), "{name}");
         for region in large {
-            let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8);
+            let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8, memory(region.start));
             assert_eq!(
                 frames.deposit(reserved.start),
                 Err(Error::Invalid),
