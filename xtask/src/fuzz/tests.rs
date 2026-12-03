@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{self, Path, PathBuf};
 use std::process;
 
-use super::{artifacts, dependencies, in_container, targets};
+use super::{artifacts, dependencies, flags, in_container, targets};
 
 /// The repository's file at `path`, parsed.
 fn repository_toml(path: &str) -> toml::Table {
@@ -51,6 +51,53 @@ fn the_targets_are_the_binaries() {
     .unwrap();
     assert_eq!(targets(&manifest).unwrap(), ["hypercalls", "walker"]);
     assert!(targets(&toml::Table::new()).unwrap().is_empty());
+}
+
+#[test]
+fn a_targets_flags_are_its_metadata() {
+    let manifest: toml::Table = toml::from_str(
+        r#"
+        [package.metadata.flags]
+        walker = ["-max_len=1024", "-len_control=0"]
+        slow = ["-timeout=30", "-rss_limit_mb=4096"]
+        bad = ["corpus"]
+        timed = ["-max_total_time=5"]
+        elsewhere = ["-artifact_prefix=/tmp/"]
+        once = ["-runs=1"]
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        flags(&manifest, "walker").unwrap(),
+        ["-max_len=1024", "-len_control=0"]
+    );
+    assert_eq!(
+        flags(&manifest, "slow").unwrap(),
+        ["-timeout=30", "-rss_limit_mb=4096"]
+    );
+    assert!(flags(&manifest, "hypercalls").unwrap().is_empty());
+    assert!(flags(&toml::Table::new(), "walker").unwrap().is_empty());
+    for refused in ["bad", "timed", "elsewhere", "once"] {
+        assert!(flags(&manifest, refused).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn fuzz_gives_flags_only_to_its_targets() {
+    let manifest = repository_toml("fuzz/Cargo.toml");
+    let known = targets(&manifest).unwrap();
+    let metadata = &manifest["package"]["metadata"];
+    for target in metadata
+        .get("flags")
+        .into_iter()
+        .flat_map(|f| f.as_table().unwrap().keys())
+    {
+        assert!(
+            known.contains(target),
+            "{target} has flags but isn't a target"
+        );
+        flags(&manifest, target).unwrap();
+    }
 }
 
 #[test]

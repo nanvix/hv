@@ -77,10 +77,19 @@ dependencies = [
 name = "hv-fuzz"
 version = "0.0.0"
 dependencies = [
+ "hv-guest",
  "hv-mm",
  "hv-paging",
  "hv-partition",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
 ]
 
 [[package]]
