@@ -423,7 +423,10 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     let mut registers = [0; PAGE_SIZE];
     put(&mut registers, 4, 1, 4);
     put(&mut registers, 8, 7, 8);
-    t.directory().register_pages.insert((1, 0), registers);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
     let mut out = [0xff; PAGE_SIZE];
     let page = get_registers(1, 0, 2, &[rip, rax, rip]);
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
@@ -446,7 +449,10 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     }
     // A reserved dirty bit, and a VP that runs.
     put(&mut registers, 4, 1 << 5, 4);
-    t.directory().register_pages.insert((1, 0), registers);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
     let page = get_registers(1, 0, 1, &[rip]);
     let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!(st, code::INVALID_PARAMETER);

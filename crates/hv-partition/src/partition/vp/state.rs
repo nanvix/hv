@@ -318,10 +318,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// first of which is root frame `first`, which the call copies into `state`, over what it
     /// takes from the VP's register page, as SetVpRegisters does, which it copies into `page`.
     /// The state must be an area that the VP can take, and the VP must be able to hold each
-    /// register that the call writes. The call holds a finalized child's VP while it works. It
-    /// takes effect where the VP is as the hold found it, `r.2`. If a dispatch runs the VP, on a
-    /// CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and
-    /// the view stays `pre`.
+    /// register that the call writes. When it succeeds, the call rewrites the VP's register page
+    /// from the VP's state, with no field dirty. The call holds a finalized child's VP while it
+    /// works. It takes effect where the VP is as the hold found it, `r.2`. If a dispatch runs the
+    /// VP, on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP
+    /// runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
     pub fn set_vp_state(
         &mut self,
@@ -561,6 +562,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_xsave_regs_cpuid(vp, self.vps.vps(p as nat)[index as nat], state@);
         }
         self.vps.set_state(slot, index, state);
+        self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }
