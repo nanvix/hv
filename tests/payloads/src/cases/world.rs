@@ -68,6 +68,37 @@ const SPIN_IP: u64 = 0xf004;
 const HANDLER: (usize, [u8; 1]) = (0x500, [0xcf]);
 const DB_ENTRY: (usize, [u8; 4]) = (4, [0x00, 0x05, 0x00, 0x00]);
 const LOOP: (usize, [u8; 2]) = (0x600, [0xeb, 0xfe]);
+/// The #GP handler at 0000:0700, `mov al, 0Dh; out E9h, al; jmp $`, and the IVT's #GP entry at
+/// linear address 34h, which points to it.
+const GP_HANDLER: (usize, [u8; 6]) = (0x700, [0xb0, 0x0d, 0xe6, 0xe9, 0xeb, 0xfe]);
+const GP_ENTRY: (usize, [u8; 4]) = (0x34, [0x00, 0x07, 0x00, 0x00]);
+/// What the #GP handler writes to port E9h.
+const GP_BYTE: u64 = 0x0d;
+/// The code at F000:F300: `mov ecx, 49h; mov eax, 1; xor edx, edx; wrmsr`, an IBPB through
+/// IA32_PRED_CMD, then `mov al, 49h; out E9h, al`, then `mov eax, 2; wrmsr`, a reserved bit, then
+/// `mov al, 4Ah; out E9h, al; jmp $`.
+const PRED_CMD_IP: u64 = 0xf300;
+const PRED_CMD_CODE: (usize, [u8; 33]) = (
+    0x300,
+    [
+        0x66, 0xb9, 0x49, 0x00, 0x00, 0x00, // mov ecx, 49h
+        0x66, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0x66, 0x31, 0xd2, // xor edx, edx
+        0x0f, 0x30, // wrmsr
+        0xb0, 0x49, 0xe6, 0xe9, // mov al, 49h; out e9h, al
+        0x66, 0xb8, 0x02, 0x00, 0x00, 0x00, // mov eax, 2
+        0x0f, 0x30, // wrmsr
+        0xb0, 0x4a, 0xe6, 0xe9, // mov al, 4ah; out e9h, al
+    ],
+);
+/// The code at 0000:0720: `mov ecx, 49h; rdmsr; mov al, 52h; out E9h, al; jmp $`.
+const RDMSR_IP: u64 = 0x720;
+const RDMSR_CODE: (usize, [u8; 14]) = (
+    0x720,
+    [
+        0x66, 0xb9, 0x49, 0x00, 0x00, 0x00, 0x0f, 0x32, 0xb0, 0x52, 0xe6, 0xe9, 0xeb, 0xfe,
+    ],
+);
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 /// The stack pointer that the #DB loop starts with: the low page's top.
@@ -223,6 +254,7 @@ pub fn run(h: &mut Harness) {
         soft_registers(h, child);
         msrs_and_xstate(h, child);
         reserved_star(h, child);
+        pred_cmd(h, child);
         db_loop(h, child);
     }
     if let Some(child) = child {
@@ -248,9 +280,13 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(LOW, DB_ENTRY);
     write(LOW, HANDLER);
     write(LOW, LOOP);
+    write(LOW, GP_ENTRY);
+    write(LOW, GP_HANDLER);
+    write(LOW, RDMSR_CODE);
     write(RESET, (0, CODE));
     write(RESET, SOFT_CODE);
     write(RESET, XSTATE_CODE);
+    write(RESET, PRED_CMD_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -574,6 +610,67 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
     let input = [child, 1 << 32, u64::from(name.0), 0, value, 0];
     // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
     status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
+}
+
+/// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its other
+/// writes and its reads of the MSR raise #GP, as on the CPU.
+fn pred_cmd(h: &mut Harness, child: u64) {
+    set_rsp(STACK);
+    set_rip(PRED_CMD_IP);
+    let mut seen = [0; 3];
+    let mut exits = true;
+    for (k, value) in seen.iter_mut().enumerate() {
+        if k == 2 {
+            // The #GP handler left CS 0: the RDMSR is in the low page.
+            set_rip(RDMSR_IP);
+        }
+        let outcome = dispatch(child);
+        let message = control().message;
+        // SAFETY: as in `exit_to_vmm`.
+        let io = unsafe {
+            message
+                .payload
+                .as_ptr()
+                .cast::<IoPortIntercept>()
+                .read_unaligned()
+        };
+        exits &= outcome == Ok(DispatchOutcome::EXIT)
+            && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+            && io.port == PORT;
+        *value = io.rax & 0xff;
+        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+    }
+    let what = "a VP's IBPB runs in hv without an exit to the VMM";
+    if exits && seen[0] == 0x49 {
+        h.check(what, true);
+    } else {
+        let kind = control().message.header.kind.0;
+        h.check(
+            format_args!("{what} (read {seen:x?}, last message {kind:#x})"),
+            false,
+        );
+    }
+    h.check(
+        "a VP's write of a reserved IA32_PRED_CMD bit raises #GP",
+        seen[1] == GP_BYTE,
+    );
+    h.check(
+        "a VP's read of IA32_PRED_CMD raises #GP",
+        seen[2] == GP_BYTE,
+    );
+}
+
+/// Sets the VP's RSP through its register page, the other general registers as they are.
+fn set_rsp(rsp: u64) {
+    let registers = registers();
+    // SAFETY: as in `db_loop`.
+    unsafe {
+        let mut gp = (&raw const (*registers).gp).read_volatile();
+        gp[4] = rsp;
+        (&raw mut (*registers).gp).write_volatile(gp);
+        let dirty = (&raw const (*registers).dirty).read_volatile();
+        (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_GENERAL_PURPOSE);
+    }
 }
 
 /// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the VMCALL: the

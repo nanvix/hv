@@ -30,8 +30,8 @@ verus! {
 /// The MSRs that hv can handle for a child (hv-abi's `handleable_msrs`), by their bit in a
 /// partition's MSR policy word in the directory: the SYSENTER MSRs, IA32_DEBUGCTL (reads),
 /// IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs, the FS and GS bases, the
-/// kernel GS base, and IA32_TSC_AUX.
-pub const HANDLEABLE: [u32; 16] = [
+/// kernel GS base, IA32_TSC_AUX, and IA32_PRED_CMD (IBPB).
+pub const HANDLEABLE: [u32; 17] = [
     0x174,
     0x175,
     0x176,
@@ -48,11 +48,12 @@ pub const HANDLEABLE: [u32; 16] = [
     0xc000_0101,
     0xc000_0102,
     0xc000_0103,
+    0x49,
 ];
 
 /// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
 /// policy).
-pub const ALL: u64 = 0xffff;
+pub const ALL: u64 = 0x1_ffff;
 
 /// Whether register `n` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
 /// `value_valid`): the internal activity state, the TSC deadline, and pending event 1 hold only
@@ -117,7 +118,7 @@ pub fn handles(first: u32, last: u32) -> (r: bool)
 {
     let mut found: u64 = 0;
     let mut k: usize = 0;
-    while k < 16 {
+    while k < 17 {
         if first <= HANDLEABLE[k] && HANDLEABLE[k] <= last {
             found += 1;
         }
@@ -132,7 +133,7 @@ pub fn handles(first: u32, last: u32) -> (r: bool)
 pub fn bits(ranges: &[(u32, u32)]) -> u64 {
     let mut bits: u64 = 0;
     let mut k: usize = 0;
-    while k < 16 {
+    while k < 17 {
         let mut r: usize = 0;
         while r < ranges.len() {
             if ranges[r].0 <= HANDLEABLE[k] && HANDLEABLE[k] <= ranges[r].1 {

@@ -176,3 +176,14 @@ pub fn ibpb() {
         unsafe { msr::write(PRED_CMD_MSR, IBPB) };
     }
 }
+
+/// Whether the CPU that runs this has IBPB, as `choose` found: whether it has IA32_PRED_CMD.
+#[allow(
+    dead_code,
+    reason = "DispatchVp's handling of a child's IA32_PRED_CMD calls it"
+)]
+pub fn has_ibpb() -> bool {
+    ENUMERATIONS[percpu::current().index as usize]
+        .ibpb
+        .load(Ordering::Relaxed)
+}

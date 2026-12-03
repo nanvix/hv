@@ -41,7 +41,7 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, Cr0Write, OWNED_CR0, OWNED_CR4};
+use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
 use hv_vp::record::{CPUID_ENTRIES, Record};
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
@@ -637,9 +637,9 @@ impl Host<Block> for Child<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        // Of the MSRs that a policy can hold, only IA32_XSS exits: a child reaches the others
-        // natively, and IA32_DEBUGCTL's writes stay the VMM's.
-        msr == IA32_XSS
+        // Of the MSRs that a policy can hold, only IA32_XSS and IA32_PRED_CMD exit: a child
+        // reaches the others natively, and IA32_DEBUGCTL's writes stay the VMM's.
+        (msr == IA32_XSS || msr == IA32_PRED_CMD)
             && HANDLEABLE
                 .iter()
                 .position(|&m| m == msr)
@@ -759,6 +759,17 @@ impl Host<Block> for Child<'_> {
                 unsafe { msr::write(IA32_XSS, value) };
                 done(rec)
             }
+            Exit::Msr {
+                msr: IA32_PRED_CMD,
+                write,
+            } => match exits::pred_cmd(write, pair(rec), mitigation::has_ibpb()) {
+                PredCmd::Ibpb => {
+                    mitigation::ibpb();
+                    done(rec)
+                }
+                PredCmd::Nothing => done(rec),
+                PredCmd::Gp => gp,
+            },
             Exit::Rdpmc => gp,
             Exit::Mwait | Exit::Monitor | Exit::Getsec | Exit::VirtInstruction => ud,
             // The VP's memory is write-back and coherent, so the caches hold nothing to write

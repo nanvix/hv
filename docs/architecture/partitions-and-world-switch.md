@@ -205,6 +205,11 @@ hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler rest
 control goes in it only where every CPU has it. hv leaves the register alone if some CPU lacks it. A CPU that comes
 online after hv chose the value, and lacks one of its controls, runs no guest.
 
+A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
+VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
+as on the CPU (hv-vp's verified `exits::pred_cmd`). A child's `IA32_SPEC_CTRL` is its own, which every entry and
+exit switches.
+
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
 isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the root's
