@@ -34,6 +34,16 @@ pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A)
     &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
 }
 
+/// Whether `leaf` is a page that a table whose pages lie at levels up to `max_leaf` and below
+/// `max_phys` can hold: at such a level, aligned to its size, below `max_phys`, and with valid
+/// attributes.
+pub open spec fn page_ok<F: Format>(leaf: Leaf<F::Attrs>, max_leaf: nat, max_phys: u64) -> bool {
+    &&& 1 <= leaf.level <= max_leaf
+    &&& leaf.addr as nat % page_size(leaf.level as nat) == 0
+    &&& leaf.addr + page_size(leaf.level as nat) <= max_phys
+    &&& F::attrs_wf(leaf.attrs)
+}
+
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
     F::interp(entry, level) is Absent && F::wf(entry, level)
@@ -135,6 +145,33 @@ pub open spec fn visits<F: Format>(
     }
 }
 
+/// Whether every entry that the walk of `va` reads in `old`, from the table at `table` at
+/// `level`, and that references a table, is in `new` too: the tables that `old` links on that
+/// walk stay linked the same way, so a cached copy of such an entry still leads to them.
+pub open spec fn keeps_tables<F: Format>(
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+) -> bool
+    decreases level,
+{
+    if level == 0 {
+        true
+    } else {
+        let i = table_index(va, level) as int;
+        match F::interp(old[table][i], level) {
+            Entry::Table { addr } => {
+                &&& new.contains_key(table)
+                &&& new[table][i] == old[table][i]
+                &&& keeps_tables::<F>(old, new, addr, (level - 1) as nat, va)
+            },
+            _ => true,
+        }
+    }
+}
+
 impl<F: Format, M: TableMem> View for PageTable<F, M> {
     type V = spec_fn(u64) -> Option<Leaf<F::Attrs>>;
 
@@ -203,6 +240,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// a page takes it.
     pub open(super) spec fn slot(&self, va: u64, level: nat) -> bool {
         exists|t: u64| #[trigger] self.slot_at(va, level, t)
+    }
+
+    /// `new` holds every table of the tree that has an entry that references a table, with that
+    /// entry.
+    pub open(super) spec fn keeps_links(&self, new: Map<u64, Seq<u64>>) -> bool {
+        forall|t: u64, i: int|
+            self.nodes@.contains_key(t) && 0 <= i < 512 && F::interp(
+                #[trigger] self.contents()[t][i],
+                self.nodes@[t].level,
+            ) is Table ==> new.contains_key(t) && new[t][i] == self.contents()[t][i]
     }
 
     /// `entry` may be an entry at `level` that references no table: it's well formed and
