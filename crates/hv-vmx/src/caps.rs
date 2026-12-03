@@ -16,7 +16,7 @@
 //! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
 //! machine check when a guest executes from a page whose size the paging structures change. On a
 //! processor that isn't, hv backs a child's large pages with 4 KiB EPT entries instead of 2 MiB
-//! ones (owner decision, 2026-12-02).
+//! ones (owner decision, 2026-12-02), as it does where EPT has no 2-MByte pages.
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use vstd::prelude::*;
@@ -203,6 +203,16 @@ impl Caps {
         self.pschange_mc_no
     }
 
+    /// Whether a child's large page may be a single 2 MiB EPT leaf on the processor: EPT supports
+    /// 2-MByte pages (IA32_VMX_EPT_VPID_CAP[16], A.10), and the processor enumerates
+    /// PSCHANGE_MC_NO.
+    pub fn large_leaf(&self) -> (r: bool)
+        ensures
+            r == self.spec_large_leaf(),
+    {
+        bit(self.vmx.ept_vpid_cap, 16) && self.pschange_mc_no
+    }
+
     /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
     /// VMCS start with (A.1).
     pub fn revision(&self) -> (r: u32)
@@ -217,9 +227,10 @@ impl Caps {
 }
 
 /// Whether children's large pages may be single 2 MiB EPT leaves, given the CPUs that hv adds:
-/// only if every one of them enumerates PSCHANGE_MC_NO (`Caps::pschange_mc_no`, iTLB multihit).
-/// hv adds every CPU in VMX operation, as it meets their offers (`offer::meet`), and publishes
-/// `allowed`.
+/// only if every one of them allows it (`Caps::large_leaf`): its EPT supports 2-MByte pages, and it
+/// enumerates PSCHANGE_MC_NO (iTLB multihit). Otherwise a child's large page is a table of 4 KiB
+/// leaves, which every CPU supports. hv adds every CPU in VMX operation, as it meets their offers
+/// (`offer::meet`), and publishes `allowed`.
 pub struct LargeLeaves {
     pub(crate) all: bool,
     // Ghost state: plain builds erase every read of it.
@@ -239,12 +250,12 @@ impl LargeLeaves {
     /// Adds `cpu`'s capabilities.
     pub fn add(&mut self, cpu: &Caps)
         ensures
-            final(self).seen() == old(self).seen().push(cpu.spec_pschange_mc_no()),
+            final(self).seen() == old(self).seen().push(cpu.spec_large_leaf()),
     {
         proof {
             use_type_invariant(&*self);
         }
-        let b = cpu.pschange_mc_no();
+        let b = cpu.large_leaf();
         let ghost s = self.seen@;
         proof {
             proofs::lemma_every_push(s, b);
@@ -252,7 +263,7 @@ impl LargeLeaves {
         *self = LargeLeaves { all: self.all && b, seen: Ghost(s.push(b)) };
     }
 
-    /// Whether every CPU added enumerates PSCHANGE_MC_NO: none was added, or all were.
+    /// Whether every CPU added allows 2 MiB leaves for children: none was added, or all were.
     pub fn allowed(&self) -> (r: bool)
         ensures
             r == spec::every(self.seen()),
