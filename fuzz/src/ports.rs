@@ -1,25 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Doubles of hv-partition's ports. The address space, the CPUs, and the VP directory are
-//! hv-partition's own ([`crate::doubles`]), which its host tests use, so a change to a port that
-//! updates them keeps the targets building, with one double per port. The root's identity maps,
-//! in its EPT and in its IOMMU domain, have doubles of their own here, since a run turns their
-//! failures on and off and reads what they hid while the partition table owns them: [`Switch`]es
-//! make hides, splits, and drains fail, as a page-table split that finds no table and an IOTLB
-//! drain that times out do, and new MTRR values cut large pages, and their [`Hidden`] sets hold
-//! what they hid. Every double asserts the preconditions that its port's specification gives the
-//! verified code, so a call outside them stops the run as a crash.
+//! The ports of the partition table that the targets run: every double is hv-partition's own
+//! ([`crate::doubles`]), which its host tests use, so a change to a port that updates them keeps
+//! the targets building, with one double per port. The root's identity maps, in its EPT and in its
+//! IOMMU domain, keep their failures in [`Switch`]es and what they hid in [`Hidden`] sets, of which
+//! a run keeps clones: it turns the failures on and off, as a page-table split that finds no table
+//! and an IOTLB drain that times out do, and new MTRR values cut large pages, and it reads what the
+//! maps hid while the partition table owns them. Every double asserts the preconditions that its
+//! port's specification gives the verified code, so a call outside them stops the run as a crash.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
-use std::rc::Rc;
 
 use hv_paging::mem::DirectMem;
-use hv_partition::ports::{Iommu, NoMemory, RootEpt, Timeout};
 
-pub use crate::doubles::ports::{Cpus, Space};
+pub use crate::doubles::ports::{Cpus, Domain, Hidden, RootMap, Space, Switch};
 pub use crate::doubles::vps::Directory;
 
 /// Memory that a pool zeroes the frames that it frees or hands back through: a buffer that holds
@@ -61,130 +56,5 @@ impl Drop for Ram {
     fn drop(&mut self) {
         // SAFETY: `new` allocated the buffer with this layout.
         unsafe { dealloc(self.base, self.layout) };
-    }
-}
-
-/// A failure that the harness turns on and off while the partition table owns the double that
-/// fails: each clone is the same switch.
-#[derive(Clone, Default)]
-pub struct Switch(Rc<Cell<bool>>);
-
-impl Switch {
-    pub fn set(&self, on: bool) {
-        self.0.set(on);
-    }
-
-    fn on(&self) -> bool {
-        self.0.get()
-    }
-}
-
-/// The frames that one of the root's identity maps hid, which the harness reads while the
-/// partition table owns the map: each clone is the same set.
-#[derive(Clone, Default)]
-pub struct Hidden(Rc<RefCell<BTreeSet<u64>>>);
-
-impl Hidden {
-    /// A set that holds `frames`.
-    pub fn new(frames: impl IntoIterator<Item = u64>) -> Self {
-        Hidden(Rc::new(RefCell::new(frames.into_iter().collect())))
-    }
-
-    pub fn contains(&self, frame: u64) -> bool {
-        self.0.borrow().contains(&frame)
-    }
-}
-
-/// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
-/// is on, hides fail, as when a split finds no table.
-pub struct RootMap {
-    pub hidden: Hidden,
-    pub full: Switch,
-}
-
-impl RootMap {
-    fn hide_frame(&mut self, frame: u64) -> Result<(), NoMemory> {
-        if self.full.on() {
-            return Err(NoMemory);
-        }
-        assert!(self.hidden.0.borrow_mut().insert(frame));
-        Ok(())
-    }
-
-    fn reveal_frame(&mut self, frame: u64) {
-        assert!(self.hidden.0.borrow_mut().remove(&frame));
-    }
-}
-
-/// The root's EPT: its identity map, the address of its root table, which `Partitions::new` takes
-/// only in a frame that the frame table marks as hv's, and the MTRR values that its memory types
-/// follow, one value for all of them. While the map's `full` is on, splits fail too; while
-/// `splits` is on, new MTRR values cut a large page.
-pub struct Ept {
-    pub map: RootMap,
-    pub root: u64,
-    pub mtrrs: u64,
-    pub splits: Switch,
-}
-
-impl RootEpt for Ept {
-    type Mtrrs = u64;
-
-    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
-        self.map.hide_frame(frame)
-    }
-
-    fn reveal(&mut self, frame: u64) {
-        self.map.reveal_frame(frame)
-    }
-
-    fn current_mtrrs(&self) -> &u64 {
-        &self.mtrrs
-    }
-
-    fn root(&self) -> u64 {
-        self.root
-    }
-
-    fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
-        if self.map.full.on() {
-            return Err(NoMemory);
-        }
-        Ok(self.splits.on() && self.mtrrs != *new)
-    }
-
-    fn retype_mtrrs(&mut self, new: &u64) -> bool {
-        let changed = self.mtrrs != *new;
-        self.mtrrs = *new;
-        changed
-    }
-}
-
-/// The root's identity domain, which records no faults. While `stuck` is on, drains time out.
-pub struct Domain {
-    pub map: RootMap,
-    pub stuck: Switch,
-}
-
-impl Iommu for Domain {
-    type Fault = u64;
-
-    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
-        self.map.hide_frame(frame)
-    }
-
-    fn reveal(&mut self, frame: u64) {
-        self.map.reveal_frame(frame)
-    }
-
-    fn drain(&mut self) -> Result<(), Timeout> {
-        if self.stuck.on() {
-            return Err(Timeout);
-        }
-        Ok(())
-    }
-
-    fn next_fault(&mut self) -> Option<u64> {
-        None
     }
 }

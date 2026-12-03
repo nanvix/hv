@@ -4,8 +4,8 @@
 use hv_mm::table::Owner;
 
 use super::*;
+use crate::doubles::ports::Flush;
 use crate::partition::tests::{Table, table};
-use crate::ports::mock::Flush;
 use crate::ports::{Rights, Timeout};
 
 fn deposit(t: &mut Table, frame: u64) -> Result<(), Error> {
