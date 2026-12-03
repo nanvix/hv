@@ -70,8 +70,11 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
-    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    // The table holds its cap of partitions, the root's included: a deposit wouldn't help.
+    assert_eq!(create(&mut t), Err(Error::Invalid(Reason::NoResources)));
     assert_eq!(t.cpus.last, 3);
+    assert_eq!(delete(&mut t, 2), Ok(()));
+    assert_eq!(create(&mut t), Ok(2));
 }
 
 #[test]
@@ -103,15 +106,19 @@ fn a_child_tsc_offset_is_0_until_set_and_fixed_once_finalized() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(t.get_property(0, TSC_OFFSET), Ok(0));
     assert_eq!(t.get_property(1, TSC_OFFSET), Ok(0));
+    assert_eq!(t.vps.tsc_offsets[&1], 0);
     assert_eq!(set(&mut t, 1, TSC_OFFSET, u64::MAX), Ok(()));
     assert_eq!(t.get_property(1, TSC_OFFSET), Ok(u64::MAX));
     assert_eq!(set(&mut t, 1, TSC_OFFSET, 5), Ok(()));
+    // The VP directory has the offset for the dispatches of the child's VPs.
+    assert_eq!(t.vps.tsc_offsets[&1], 5);
     assert_eq!(finalize(&mut t, 1), Ok(()));
     assert_eq!(
         set(&mut t, 1, TSC_OFFSET, 6),
         Err(Error::Invalid(Reason::State))
     );
     assert_eq!(t.get_property(1, TSC_OFFSET), Ok(5));
+    assert_eq!(t.vps.tsc_offsets[&1], 5);
     assert_eq!(t.get_property(0, TSC_OFFSET), Ok(0));
 }
 
