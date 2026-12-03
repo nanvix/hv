@@ -5,6 +5,7 @@
 pub use hv_abi::register::*;
 
 pub mod interrupt_state;
+pub mod pending_debug_exception;
 pub mod pending_exception;
 pub mod pending_interruption;
 pub mod register_name;
