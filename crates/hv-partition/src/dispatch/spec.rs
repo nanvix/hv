@@ -7,7 +7,7 @@ use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
-use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
+use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
 use hv_spec::hypercall::{Call, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
@@ -73,6 +73,7 @@ pub open spec fn result_bytes(r: [u32; 4]) -> Seq<u8> {
 /// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
+        Call::CreatePartition => reason == Reason::NoResources && !has_room(s),
         Call::DeletePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::InUse => s.is_child(partition),
