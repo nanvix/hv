@@ -29,7 +29,7 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
 use hv_vp::record::Record;
-use hv_vp::switch::ChildFilter;
+use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
 use hv_vp::vps::Blocks;
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
@@ -222,8 +222,11 @@ fn five_level() -> bool {
 }
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
-/// large enough for every component that the CPU supports in XCR0, if the CPU has XSAVEC, which
-/// the children's compacted areas need. Stops hv if the boot pool can't spare them.
+/// if the CPU has XSAVEC, which the children's compacted areas need, and the components that a
+/// child may enable fit a child's area, a pool frame, in that format. Each area holds every
+/// component that the CPU supports in XCR0, in the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and
+/// in the compacted one, so XSAVEC never writes past it, whichever of them hv saves. Stops hv if
+/// the boot pool can't spare them.
 fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVE: u32 = 1 << 26;
     const XSAVEC: u32 = 1 << 1;
@@ -233,11 +236,32 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     }
     let leaf = cpuid(0xd, 0);
     let host = (u64::from(leaf.edx) << 32) | u64::from(leaf.eax);
-    let size = u64::from(leaf.ecx).div_ceil(4096) * 4096;
+    if compacted(host & CHILD_XSTATE) > PAGE_BYTES as u64 {
+        error!("world: children can't run: their XSAVE components don't fit a frame");
+        return None;
+    }
+    let size = u64::from(leaf.ecx).max(compacted(host)).div_ceil(4096) * 4096;
     let Some(areas) = memory::alloc_frames(size / 4096 * cpus) else {
         stop::fatal(|| error!("world: the boot pool has no room for {cpus} XSAVE areas"));
     };
     Some(Xsave { host, areas, size })
+}
+
+/// The bytes that XSAVEC writes for `components` (SDM Vol. 1 §13.4.3): the legacy area and the
+/// XSAVE header, then each component from 2 on, with CPUID.(EAX=0DH,ECX=i):EAX bytes, at an offset
+/// aligned to 64 bytes where CPUID.(EAX=0DH,ECX=i):ECX[1] says so.
+fn compacted(components: u64) -> u64 {
+    (2..63u32)
+        .filter(|&i| components & (1 << i) != 0)
+        .fold(576, |end, i| {
+            let c = cpuid(0xd, i);
+            let start = if c.ecx & 2 != 0 {
+                end.next_multiple_of(64)
+            } else {
+                end
+            };
+            start + u64::from(c.eax)
+        })
 }
 
 /// What the children's control blocks share, from the bootstrap processor, which runs this, if it
