@@ -88,8 +88,8 @@ how.
   lowest-priority delivery, and the registers across power-up, INIT, and mode switches. A timer model comes next.
   The x2APIC IPI model that hv already uses for the root is approved; the vLAPIC's pieces await approval.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
-- **Trusted:** nothing yet. Exit handling, injection, kicks, and the hv-ctl device come later in `vlapic-hv`, under
-  the usual rules for the trusted base.
+- **Trusted code:** none beyond the models above, which the proofs rely on. Exit handling, injection, kicks, and the
+  hv-ctl device come later in `vlapic-hv`, under the usual rules for the trusted base.
 
 ## Choices where the SDM leaves room
 
