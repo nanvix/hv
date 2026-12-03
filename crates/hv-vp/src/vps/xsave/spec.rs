@@ -7,7 +7,7 @@ use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::CpuidEntry;
 use hv_spec::abi::cpu_support;
 use hv_spec::abi::decode::{le_u32, le_u64};
-use hv_spec::abi::xsave::{area_size, features, has, xcomp_bv};
+use hv_spec::abi::xsave::{area_size, features, has, mxcsr_init, xcomp_bv};
 use hv_spec::state::CpuidKey;
 
 use super::super::policy::Limits;
@@ -59,6 +59,16 @@ pub open spec fn reset_bytes(e: u64, area: Seq<u8>) -> bool {
     &&& forall|k: int|
         0 <= k < 4096 && k != 24 && k != 25 && k != 512 && !(520 <= k < 528) ==> #[trigger] area[k]
             == 0
+}
+
+/// MXCSR's byte `k` (hv-spec's `xsave::mxcsr_byte`) as XRSTORS loads it from XSAVE area `s`: the
+/// area's, or its initial value's, 1F80h, where XSTATE_BV's SSE bit is clear (`xsave::rest`).
+pub open spec fn mxcsr_loaded(s: Seq<u8>, k: int) -> u8 {
+    if le_u64(s, 512) & 2 != 0 {
+        s[k]
+    } else {
+        mxcsr_init(k)
+    }
 }
 
 /// The CPUID key of `leaf`'s entry for `subleaf` if `exact`, or else for every subleaf: the keys

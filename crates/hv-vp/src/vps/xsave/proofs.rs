@@ -16,14 +16,14 @@ use hv_spec::abi::decode::vp::xmm;
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::xsave::{
     CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area, area_end, area_size, features, has,
-    le_value, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
+    le_value, mxcsr_byte, mxcsr_init, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
 };
 use hv_spec::abi::{cpu_support, field, host_cpuid, reg_value, reset_value};
 use hv_spec::prim::Regs;
 use hv_spec::state::CpuidKey;
 
 use super::RESET_FEATURES;
-use super::spec::{keys_distinct, reset_bytes};
+use super::spec::{keys_distinct, mxcsr_loaded, reset_bytes};
 
 verus! {
 
@@ -362,7 +362,8 @@ pub proof fn lemma_xmm_bytes(before: Seq<u8>, mid: Seq<u8>, after: Seq<u8>, x: i
 
 /// The bytes that `xsave::write` writes from XSAVE area `src` are hv-spec's area of components `e`
 /// that registers `regs` hold (`xsave::area`): their XMM registers' bytes, SSE's state in
-/// XSTATE_BV, XCOMP_BV for `e`, and the area's other bytes, which give the rest of the state.
+/// XSTATE_BV, XCOMP_BV for `e`, MXCSR as XRSTORS loads it from `src`, and the area's other bytes,
+/// which give the rest of the state.
 pub proof fn lemma_area_written(e: u64, regs: Regs, src: Seq<u8>, out: Seq<u8>)
     requires
         src.len() == 4096,
@@ -376,12 +377,14 @@ pub proof fn lemma_area_written(e: u64, regs: Regs, src: Seq<u8>, out: Seq<u8>)
             )[(i - 160) % 16],
         forall|i: int| 520 <= i < 528 ==> #[trigger] out[i] == page_le_bytes(xcomp_bv(e))[i - 520],
         out[512] == src[512] | 2,
+        forall|i: int| 24 <= i < 28 ==> #[trigger] out[i] == mxcsr_loaded(src, i),
         forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !(520 <= i < 528)
+            0 <= i < 4096 && !(24 <= i < 28) && !(160 <= i < 416) && i != 512 && !(520 <= i < 528)
                 ==> #[trigger] out[i] == src[i],
     ensures
         out.subrange(0, area_size(e) as int) == area(e, regs),
 {
+    let sse = le_u64(src, 512) & 2 != 0;
     let q = Seq::new(
         area_size(e),
         |k: int|
@@ -389,6 +392,8 @@ pub proof fn lemma_area_written(e: u64, regs: Regs, src: Seq<u8>, out: Seq<u8>)
                 0
             } else if k == 512 {
                 src[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse {
+                mxcsr_init(k)
             } else {
                 src[k]
             },
@@ -399,43 +404,62 @@ pub proof fn lemma_area_written(e: u64, regs: Regs, src: Seq<u8>, out: Seq<u8>)
     let b = src[512];
     assert(b & 0xfd | 2 == b | 2) by (bit_vector);
     let target = area(e, regs);
-    assert forall|k: int| 0 <= k < area_size(e) implies #[trigger] out[k] == target[k] by {}
+    assert forall|k: int| 0 <= k < area_size(e) implies #[trigger] out[k] == target[k] by {
+        if 24 <= k < 28 {
+            assert(out[k] == mxcsr_loaded(src, k));
+        }
+    }
     assert(out.subrange(0, area_size(e) as int) =~= target);
 }
 
 /// The rest of an XSAVE area's state (`xsave::XSAVE_REST`) depends on none of its XMM registers'
-/// bytes, nor on SSE's bit of XSTATE_BV.
+/// bytes, nor on SSE's bit of XSTATE_BV, and on MXCSR's bytes only as XRSTORS loads them.
 pub proof fn lemma_rest_kept(e: u64, s1: Seq<u8>, s2: Seq<u8>)
     requires
         area_size(e) <= s1.len(),
-        s1.len() == s2.len(),
+        area_size(e) <= s2.len(),
         forall|k: int|
-            0 <= k < s1.len() && !(160 <= k < 416) && k != 512 ==> #[trigger] s1[k] == s2[k],
+            0 <= k < area_size(e) && !(24 <= k < 28) && !(160 <= k < 416) && k != 512
+                ==> #[trigger] s1[k] == s2[k],
         s1[512] & 0xfd == s2[512] & 0xfd,
+        forall|k: int| 24 <= k < 28 ==> #[trigger] mxcsr_loaded(s1, k) == mxcsr_loaded(s2, k),
     ensures
         rest(e, s1) == rest(e, s2),
 {
-    assert(Seq::new(
+    let sse1 = le_u64(s1, 512) & 2 != 0;
+    let sse2 = le_u64(s2, 512) & 2 != 0;
+    let q1 = Seq::new(
         area_size(e),
         |k: int|
             if xmm_byte(k) || xcomp_byte(k) {
                 0
             } else if k == 512 {
                 s1[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse1 {
+                mxcsr_init(k)
             } else {
                 s1[k]
             },
-    ) =~= Seq::new(
+    );
+    let q2 = Seq::new(
         area_size(e),
         |k: int|
             if xmm_byte(k) || xcomp_byte(k) {
                 0
             } else if k == 512 {
                 s2[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse2 {
+                mxcsr_init(k)
             } else {
                 s2[k]
             },
-    ));
+    );
+    assert forall|k: int| 0 <= k < area_size(e) implies #[trigger] q1[k] == q2[k] by {
+        if 24 <= k < 28 {
+            assert(mxcsr_loaded(s1, k) == mxcsr_loaded(s2, k));
+        }
+    }
+    assert(q1 =~= q2);
 }
 
 /// Zero bytes have the little-endian value 0.
@@ -500,6 +524,7 @@ pub proof fn lemma_reset_rest_any(e: u64, s: Seq<u8>)
     ensures
         rest(e, s) == reset_value(XSAVE_REST),
 {
+    let sse = le_u64(s, 512) & 2 != 0;
     let q = Seq::new(
         area_size(e),
         |k: int|
@@ -507,10 +532,13 @@ pub proof fn lemma_reset_rest_any(e: u64, s: Seq<u8>)
                 0
             } else if k == 512 {
                 s[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse {
+                mxcsr_init(k)
             } else {
                 s[k]
             },
     );
+    assert(rest(e, s) == le_value(q));
     assert(2u8 & 0xfd == 0) by (bit_vector);
     assert forall|k: int| 0 <= k < q.len() && k != 24 && k != 25 implies #[trigger] q[k] == 0 by {}
     lemma_le_value_low_zeros(q, 24);
