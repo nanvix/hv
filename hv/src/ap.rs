@@ -4,8 +4,9 @@
 //! Starting the APs (docs/architecture/boot.md). The bootstrap processor starts each listed AP in
 //! turn with INIT, a start-up IPI, and another one (SDM Vol. 3A §11.4.4.1), through the trampoline,
 //! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
-//! checks enabled, since the trampoline takes CR4 over from the bootstrap processor: a broadcast
-//! machine check that finds CR4.MCE clear on any thread shuts the machine down. Then it parks.
+//! checks enabled where the processor has them, since the trampoline takes CR4 over from the
+//! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
+//! machine down. Then it parks.
 //!
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
