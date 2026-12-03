@@ -111,12 +111,15 @@ impl FakeHv {
     /// Reads the partition's memory at `gpa` into `buffer`, through the mapping that covers it.
     pub fn read_guest(&self, partition: u64, gpa: u64, buffer: &mut [u8]) {
         let state = self.state();
-        let end = gpa + buffer.len() as u64;
-        let mappings = &state.partitions[&partition].mappings;
-        let mapping = (mappings
-            .iter()
-            .find(|m| m.gpa <= gpa && end <= m.gpa + m.size))
-        .expect("no mapping covers the range");
+        let end = gpa.checked_add(buffer.len() as u64);
+        let mappings =
+            (state.partitions.get(&partition)).map_or(&[][..], |p| p.mappings.as_slice());
+        let covers = |m: &&Mapping| end.is_some_and(|end| m.gpa <= gpa && end <= m.gpa + m.size);
+        let Some(mapping) = mappings.iter().find(covers).copied() else {
+            // Without the lock, so that the fake stays usable while the test unwinds.
+            drop(state);
+            panic!("no mapping covers the range");
+        };
         let address =
             ptr::with_exposed_provenance((mapping.user_address + gpa - mapping.gpa) as usize);
         // SAFETY: libhv's callers keep the memory that they map valid while it's mapped.
