@@ -216,9 +216,9 @@ pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: Ex
 /// FFFF_0FF0H, and DR7 400H; IA32_EFER is 0; CS is F000H with base FFFF_0000H, the other segment
 /// registers 0 with base 0, all with limit FFFFH, attributes 93H for the code and data segments,
 /// 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0 and limit FFFFH; and nothing is
-/// pending or blocked. Everything else is kept: the XMM and other XSAVE state, XCR0, the other
-/// MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which the root never has, since
-/// its CPUID view hides MPX.
+/// pending or blocked, no event and no debug exception. Everything else is kept: the XMM and other
+/// XSAVE state, XCR0, the other MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which
+/// the root never has, since its CPUID view hides MPX.
 #[verifier::opaque]
 pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
     use register_name::*;
@@ -270,6 +270,7 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
             reg(INTERRUPT_STATE) => 0,
             reg(PENDING_EVENT0) => 0,
             reg(PENDING_EVENT1) => 0,
+            reg(PENDING_DEBUG_EXCEPTION) => 0,
         ],
     )
 }
