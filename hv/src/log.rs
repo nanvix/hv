@@ -295,7 +295,8 @@ fn flush(phys: u64, start: u64) {
 /// interrupted never goes on, so the take-over doesn't wait for it; one on another CPU gets up to
 /// a second to end its line, and then the take-over happens anyway: that record then doesn't
 /// release them. From then on, the calling CPU's records always reach them, and other CPUs'
-/// records only reach the serial console.
+/// records only reach the serial console. After that fallback, the report is best-effort: the late
+/// record and the report may write the ring, the screen, and the region at once while hv goes down.
 pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
