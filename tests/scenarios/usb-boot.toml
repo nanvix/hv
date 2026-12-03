@@ -1,0 +1,27 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots from the bare-metal USB image's layout (`cargo xtask image usb`; docs/bare-metal.md):
+# OVMF starts hvloader from the ESP of a USB stick that holds the root disk from `cargo xtask
+# images` with this scenario's ESP in place of its own, and hvloader loads hv, and the root's kernel
+# and initramfs, from it. The ESP's hv.toml is the one that `cargo xtask qemu` writes for root
+# disks, with QEMU's development-only settings, which the USB image's own hv.toml never has.
+#
+# Until hv boots its root (`root-linux-boot`), hv stops after its BootInfo summary.
+timeout-secs = 300
+debug-exit = 0x10
+smp = 2
+memory-mib = 2048
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+
+[usb]
+bus = "usb"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    'hv: cmdline "root=PARTUUID=',
+]

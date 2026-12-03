@@ -5,6 +5,7 @@ mod build;
 mod docker;
 mod elf;
 mod esp;
+mod gpt;
 mod image;
 mod lint;
 mod process;
@@ -43,8 +44,8 @@ enum Command {
     Lint,
     /// Verify the Verus crates with cargo verus
     Verify(verify::Args),
-    /// Build the bare-metal test machine's ESP image (target/images/esp.img)
-    Image(build::Args),
+    /// Build a bare-metal image: `usb`, the test machine's USB image (target/images/usb.raw)
+    Image(image::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
     /// List what the verified crates trust (external_body, assume_specification, ...), and check
