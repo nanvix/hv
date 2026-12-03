@@ -189,6 +189,10 @@ pub struct Platform {
     /// The TSC's frequency, in Hz, which hv calibrates at boot (from CPUID leaves 15h and 16h, or
     /// by counting TSC ticks against the PM timer or the HPET) and reports in its discovery leaves.
     pub tsc_frequency: nat,
+    /// The most partitions that hv hosts at once, the root's included, so at most one less child
+    /// (an owner decision). hv.toml sets it, 256 by default and at most 16,384, hv-mm's limit; hv
+    /// reports it in its discovery leaves.
+    pub partition_cap: nat,
 }
 
 /// The abstract state of the system.
