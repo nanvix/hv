@@ -21,6 +21,7 @@ mod pio;
 mod sipi;
 mod sleep;
 mod smp;
+mod supported;
 mod zeroing;
 
 use crate::harness::Case;
@@ -48,6 +49,7 @@ pub const BSP: [&[Case]; 3] = [
         ("sipi", sipi::run),
         ("ipi", ipi::run),
         ("partitions", partitions::run),
+        ("supported", supported::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
         ("zeroing", zeroing::run),
