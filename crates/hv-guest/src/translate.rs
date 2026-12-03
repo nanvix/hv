@@ -16,6 +16,8 @@ use crate::{ia32e, pae, paging32};
 use hv_hwspec::linear;
 
 #[cfg(verus_keep_ghost)]
+pub(crate) mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
