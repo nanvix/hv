@@ -5,6 +5,8 @@
 
 mod mock;
 
+use std::collections::BTreeSet;
+
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::{Injection, plan};
@@ -110,18 +112,19 @@ enum Stop {
 
 /// A VP's events that wait in hv, across entries and dispatches: the delivery to redo first (one
 /// that an exit interrupted, or an exception that hv reflects; the ABI's pending-interruption
-/// register), a pending NMI, and the pending interrupt.
+/// register), a pending NMI, and the pending interrupts, a set of which hv injects the highest
+/// vector first (the ABI's `AssertInterrupt`).
 #[derive(Debug, Default, PartialEq)]
 struct Pending {
     redo: Option<Injection>,
     nmi: bool,
-    interrupt: Option<u8>,
+    interrupts: BTreeSet<u8>,
 }
 
 impl Pending {
     fn interrupt(vector: u8) -> Self {
         Self {
-            interrupt: Some(vector),
+            interrupts: BTreeSet::from([vector]),
             ..Self::default()
         }
     }
@@ -138,7 +141,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         let p = plan(
             pending.redo,
             pending.nmi,
-            pending.interrupt,
+            pending.interrupts.last().copied(),
             block.interruptibility(),
         );
         let fresh = if pending.redo.is_none() {
@@ -160,7 +163,9 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         }
         let info = cpu.enter(block);
         match fresh {
-            Some(Injection::Interrupt { .. }) => pending.interrupt = None,
+            Some(Injection::Interrupt { vector }) => {
+                pending.interrupts.remove(&vector);
+            }
             Some(Injection::Nmi) => pending.nmi = false,
             _ => {}
         }
@@ -181,7 +186,9 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
                 pending.redo = Some(now);
                 match after.or(held) {
                     Some(Injection::Nmi) => pending.nmi = true,
-                    Some(Injection::Interrupt { vector }) => pending.interrupt = Some(vector),
+                    Some(Injection::Interrupt { vector }) => {
+                        pending.interrupts.insert(vector);
+                    }
                     _ => {}
                 }
                 if to_root {
@@ -503,8 +510,7 @@ fn an_exception_that_a_delivery_raised_returns_the_child_to_the_root_and_goes_fi
         pending,
         Pending {
             redo: Some(ac),
-            nmi: false,
-            interrupt: Some(0x30)
+            ..Pending::interrupt(0x30)
         }
     );
     assert_eq!(cpu.left(), 2, "hv doesn't enter the child again itself");
@@ -514,6 +520,32 @@ fn an_exception_that_a_delivery_raised_returns_the_child_to_the_root_and_goes_fi
         stop(Exit::Hlt, 1)
     );
     assert_eq!(vp.injected, [interrupt, ac, interrupt]);
+}
+
+#[test]
+fn an_exception_keeps_the_interrupt_that_it_cut_short_beside_a_waiting_one() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut vp);
+    let redo = Injection::Interrupt { vector: 0x30 };
+    let mut raised = Run::exit(
+        Exit::Exception {
+            vector: 17,
+            error_code: Some(0),
+            payload: 0,
+            software: false,
+        },
+        0,
+    );
+    raised.exit.interrupted = Some(redo);
+    cpu.script([raised]);
+    let mut pending = Pending {
+        redo: Some(redo),
+        ..Pending::interrupt(0x40)
+    };
+    assert_eq!(run(&mut cpu, &mut vp, &mut pending, false), Stop::Yield);
+    assert_eq!(pending.interrupts, BTreeSet::from([0x30, 0x40]));
 }
 
 #[test]
