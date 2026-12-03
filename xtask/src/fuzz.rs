@@ -7,10 +7,10 @@
 //! `cargo xtask lint` and `test` also check, with the root's toolchain, when it or a crate that it
 //! fuzzes changes.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args as ClapArgs;
@@ -29,7 +29,7 @@ pub struct Args {
     /// List the targets, fuzz/fuzz_targets/<target>.rs
     #[arg(long, conflicts_with_all = ["target", "time", "tmin"])]
     list: bool,
-    /// How long to fuzz, in seconds
+    /// How long to fuzz, or to minimize with --tmin, in seconds
     #[arg(long, default_value_t = 60)]
     time: u64,
     /// Minimize this crash, which a run left in target/images/fuzz/<target>/, instead of fuzzing
@@ -52,16 +52,18 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         "fuzz/ has no target {target}: `cargo xtask fuzz --list` lists them"
     );
     let images = workspace.root.join("target").join("images");
+    let time = args.time.to_string();
     if let Some(artifact) = &args.tmin {
         let artifact = in_container(&images, artifact)?;
-        return docker::run(workspace, "fuzz", &["tmin", target, &artifact]);
+        return docker::run(workspace, "fuzz", &["tmin", target, &artifact, &time]);
     }
-    let started = SystemTime::now();
-    let time = args.time.to_string();
+    // The inputs that this run adds are the failing ones: libFuzzer names an input after its
+    // contents, and the container's clock may not match the host's.
+    let dir = images.join("fuzz").join(target);
+    let before = artifacts(&dir)?;
     let result = docker::run(workspace, "fuzz", &["run", target, &time]);
     if result.is_err() {
-        let dir = images.join("fuzz").join(target);
-        for artifact in artifacts(&dir, started)? {
+        for artifact in artifacts(&dir)?.difference(&before) {
             eprintln!(
                 "note: {} holds an input that fails: `cargo xtask fuzz {target} --tmin {}` \
                  minimizes it",
@@ -103,10 +105,11 @@ pub fn test(workspace: &Workspace) -> Result<Option<Command>> {
 }
 
 /// `cargo <subcommand>` on fuzz/ with the root's toolchain, which builds in target/fuzz: under the
-/// root's target directory, which CI's cache keeps.
+/// root's target directory, which CI's cache keeps. fuzz/Cargo.lock must be up to date, as the
+/// container's read-only checkout needs it to be.
 fn cargo(workspace: &Workspace, subcommand: &str) -> Command {
     let mut cargo = workspace.cargo();
-    cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml"]);
+    cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml", "--locked"]);
     cargo.args(["--target-dir", "target/fuzz"]);
     cargo
 }
@@ -181,23 +184,21 @@ fn in_container(images: &Path, artifact: &Path) -> Result<String> {
     Ok(format!("/out/{}", parts.join("/")))
 }
 
-/// The inputs that libFuzzer left in `dir` since `since`: crashes, leaks, timeouts, and
-/// out-of-memory and slow inputs.
-fn artifacts(dir: &Path, since: SystemTime) -> Result<Vec<PathBuf>> {
+/// The inputs that libFuzzer left in `dir`: crashes, leaks, timeouts, and out-of-memory and slow
+/// inputs.
+fn artifacts(dir: &Path) -> Result<BTreeSet<PathBuf>> {
     const KINDS: [&str; 5] = ["crash-", "leak-", "timeout-", "oom-", "slow-unit-"];
     let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(Vec::new());
+        return Ok(BTreeSet::new());
     };
-    let mut found = Vec::new();
+    let mut found = BTreeSet::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let modified = entry.metadata()?.modified()?;
-        if KINDS.iter().any(|kind| name.starts_with(kind)) && modified >= since {
-            found.push(entry.path());
+        if KINDS.iter().any(|kind| name.starts_with(kind)) {
+            found.insert(entry.path());
         }
     }
-    found.sort();
     Ok(found)
 }
 
