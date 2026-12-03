@@ -16,7 +16,8 @@ on:
     inputs:
       minutes:
         description: How long to fuzz, in minutes, shared among the targets (a minute each at least)
-        default: "20"
+        type: number
+        default: 20
 
 permissions:
   contents: read
@@ -32,7 +33,8 @@ defaults:
 jobs:
   fuzz:
     runs-on: ubuntu-26.04
-    # About 10 minutes to build the build image and the targets, then each target's run.
+    # About 10 minutes to build the build image and the targets, then the 20 minutes of fuzzing. Past 20
+    # targets, each one's minute at least outgrows those 20 minutes: raise the timeout then.
     timeout-minutes: 45
     env:
       HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
@@ -49,15 +51,18 @@ jobs:
       - name: Key the fuzzing caches
         id: key
         run: |
-          pins=$(awk '/^\[/ { section = $0 } section == "[fuzz]" && !/^#/' tools/versions.toml)
+          pins=$(awk '/^\[/ { section = $1 } section == "[fuzz]" && !/^#/' tools/versions.toml)
+          [[ -n $pins ]] || { echo "::error::tools/versions.toml has no [fuzz] section"; exit 1; }
           echo "pins=$(sha256sum <<<"$pins" | cut -c1-16)" >>"$GITHUB_OUTPUT"
 
       - name: Restore the fuzzing tools and build
         id: tools
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # The directory's children, so that the exclusion applies: the cache matches paths without
+          # their descendants, and tar then archives each match whole. The save step's path is the same.
           path: |
-            ${{ runner.temp }}/hv-cache/fuzz
+            ${{ runner.temp }}/hv-cache/fuzz/*
             !${{ runner.temp }}/hv-cache/fuzz/corpus
           key: fuzz-tools-${{ steps.key.outputs.pins }}-${{ hashFiles('fuzz/Cargo.lock') }}
           restore-keys: fuzz-tools-${{ steps.key.outputs.pins }}-
@@ -74,6 +79,7 @@ jobs:
           # An assignment fails the step if --list fails; a `for` over $(...) would run no target.
           targets=$(cargo xtask fuzz --list)
           [[ -n $targets ]] || echo "::warning::fuzz/ has no targets"
+          [[ $FUZZ_MINUTES =~ ^[0-9]+$ ]] || { echo "::error::minutes isn't a number: $FUZZ_MINUTES"; exit 1; }
           count=$(wc -w <<<"$targets")
           seconds=$(( FUZZ_MINUTES * 60 / (count > 0 ? count : 1) ))
           (( seconds >= 60 )) || seconds=60
@@ -94,7 +100,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/hv-cache/fuzz
+            ${{ runner.temp }}/hv-cache/fuzz/*
             !${{ runner.temp }}/hv-cache/fuzz/corpus
           key: fuzz-tools-${{ steps.key.outputs.pins }}-${{ hashFiles('fuzz/Cargo.lock') }}
 
