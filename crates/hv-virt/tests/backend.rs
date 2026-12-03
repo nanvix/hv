@@ -646,3 +646,27 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
     );
     assert_eq!(root.activity(), Activity::Halted);
 }
+
+#[test]
+fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
+    let mut cpu = Cpu::new(0, caps(false));
+    let mut root = root_block(0x1000, caps(false));
+    root.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut root);
+    let delivery = Injection::Interrupt { vector: 0x30 };
+    let mut hlt = Run {
+        writes: vec![(Reg::Rflags, 2)],
+        ..Run::exit(Exit::Hlt, 1)
+    };
+    hlt.exit.interrupted = Some(delivery);
+    cpu.script([hlt]);
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(run(&mut cpu, &mut root, &mut pending, true), Stop::Idle);
+    assert_eq!(
+        pending,
+        Pending {
+            redo: Some(delivery),
+            ..Pending::default()
+        }
+    );
+}
