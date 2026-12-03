@@ -4,7 +4,8 @@
 //! hv's virtual local APIC for children (docs/PLAN.md §4.6, stage B): a state machine per VP,
 //! verified against hv-hwspec's local-APIC models, that hv drives from a child's APIC
 //! accesses, its VMM's interrupts, IPIs within the partition, and timers. So far: sets of
-//! interrupt vectors, and the fixed interrupts' priorities, dispatch, and EOIs.
+//! interrupt vectors, the fixed interrupts' priorities, dispatch, and EOIs, and the register
+//! interface's decoding.
 
 #![no_std]
 
@@ -12,4 +13,5 @@
 use hv_hwspec as _;
 
 pub mod fixed;
+pub mod regs;
 pub mod vectors;
