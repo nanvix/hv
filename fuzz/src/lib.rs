@@ -3,3 +3,5 @@
 
 //! What hv's fuzz targets share (docs/architecture/build-and-test.md, "Fuzzing"): each target in
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
+
+pub mod ports;
