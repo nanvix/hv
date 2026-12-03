@@ -120,7 +120,7 @@ What the requirements mean here:
 | Branch protection | `main` requires the two checks of `ci.yml`: `checks` (trust-report, lint, build, test, and boot-smoke, as steps of one job) and `verify`; and resolved conversations. No required reviews; force pushes and deletion are blocked. Actions get a read-only default token, can't approve PRs, and must be pinned by SHA |
 | Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
 | Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
-| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
+| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. `virt_hv`'s PRs go to the long-lived `hv/main`, from upstream OpenVMM 0f1f0f08, under the `hv-main` ruleset (a PR, resolved threads, merge commits only, Copilot review on push, no deletion or force push), and the orchestrator merges them. GitHub keeps the fork's Actions disabled, so `virt_hv`'s CI runs from nanvix/hv (`virt-hv.yml`, 2026-12-03). The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
 | Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
 | Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
@@ -175,6 +175,8 @@ What the requirements mean here:
 | QEMU pin (2026-12-01) | 11.2.0-rc0 with files from 11.1.0, until a complete 11.2 installer ships | Waiting for a complete 11.2 installer, with 11.1.0 and `-cpu host,-vmx` meanwhile; an MSYS2 build of master | 11.1.0 can't boot OVMF while CPUID shows VMX (§7.4) |
 | Hypercall convention (2026-12-01) | TLFS style, with the TLFS exit-message and register layouts | An hv-specific convention and layouts | Still no Microsoft hypervisor ABI compatibility: call codes and semantics are hv's own |
 | `virt_hv` skeleton (2026-12-01) | Stays on `hv/virt-hv-spike` as a reference; `openvmm-virt-hv` lands it through reviewed PRs | Merging the spike into `hv/main` | |
+| `virt_hv` home and CI (2026-12-03) | `virt_hv`'s PRs go to nanvix/openvmm's long-lived `hv/main` (upstream OpenVMM 0f1f0f08) under the `hv-main` ruleset, and the orchestrator merges them. GitHub keeps the fork's Actions disabled, so `virt_hv`'s CI runs from nanvix/hv: `virt-hv.yml`, a `workflow_dispatch` workflow that takes a nanvix/openvmm ref and runs without caches, so the fork's commits can't write hv's cache. `virt_hv` takes `libhv` as a Cargo git dependency on nanvix/hv, pinned by `rev`, with no copies | Re-enabling the fork's Actions and turning off the heavy upstream workflows (option A, the owner's call) | The owner was unavailable. Copilot's review runs in the fork, and the orchestrator also reviews the larger `virt_hv` code PRs |
+| `virt_hv` guest memory in v0 (2026-12-03) | `hvdrv` pins a snapshot of the pages, so `virt_hv` refuses device memory regions (`supports_device_memory` is false), and every VA invalidation or remap of a mapped range comes after `UNMAP_GPA`. Until the owner rules on read-only pins in `hvdrv` (#934), a read-only guest range is served from a copy, writable anonymous memory that the child maps read-only: the source stays immutable while it's mapped, each copied range is logged, and a tracked item replaces the copy | Dynamic regions through `UNMAP_GPA` hooks, or an MMU notifier in `hvdrv`, which would be an `hvdrv` design change for the owner | Read-only pins (#934) are pending with the owner |
 | Verus pipeline (2026-12-01) | Plain cargo, with `cargo verus verify` as the gate; per-crate rlimit metadata (default 10) | `cargo verus build` for every build; one global `--rlimit 60` | Recommended by `verus-toolchain-spike`; reversible |
 | PR workflow (2026-12-01, evening) | Copilot reviews every ready PR; the author resolves every thread and labels it `ready-to-merge`; the merge captain merges with merge commits; PRs of about 400 lines (600 at most); stacked drafts marked ready by the merge captain at most 3 PRs above `main` (2026-12-02) | The owner reviewing every PR, after an automated pre-review comment; 200-line PRs | Supersedes the morning's PR workflow, stacked-PR, pre-review, and size-cap entries. The owner decides design questions only; `main` requires resolved conversations |
 | Merge throughput (2026-12-02, owner) | Stay on GitHub Free, whose 20 concurrent Actions jobs CI and the Copilot reviews share. The merge captain still marks stacked drafts ready at most 3 PRs above `main`, and at most 8 per pass | A GitHub Team plan; a merge queue | From the owner's merge-throughput study: those 20 jobs are the bottleneck, and a merge queue would slow the draining of stacks by about 41% |
@@ -1850,6 +1852,12 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - THP through `madvise`, and hugetlb pages reserved through `vm.nr_hugepages`, give 2 MiB-contiguous frames.
       A memfd gets THP only when the root's `transparent_hugepage/shmem_enabled` is `advise` or higher, unless
       it's a hugetlb memfd (`MFD_HUGETLB`).
+    - In v0, `virt_hv` refuses device memory regions (`supports_device_memory` is false), and every VA
+      invalidation or remap of a mapped range comes after `UNMAP_GPA`, since `hvdrv` pins a snapshot of the pages
+      (2026-12-03).
+    - Until the owner rules on read-only pins in `hvdrv` (#934), a read-only guest range is served from a copy,
+      writable anonymous memory that the child maps read-only. The source stays immutable while it's mapped, and
+      each copied range is logged.
   - the run loop and exit translation;
   - port I/O and MMIO via `x86emu`, with register and GVA support;
   - pushing the CPUID/MSR policy;
@@ -1858,7 +1866,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - run cancellation and kicks;
   - VP state get/set.
 
-  It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM.
+  It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM. Its PRs go to nanvix/openvmm's
+  `hv/main`, its CI runs from nanvix/hv's `virt-hv.yml` on a fork ref, and it takes `libhv` as a Cargo git
+  dependency pinned by `rev` (2026-12-03).
 - **Notes** (`libhv-hvctl`'s findings, 2026-12-02):
   - OpenVMM has no default firmware, so its command line names the UEFI firmware, and a direct boot needs `--hv`
     for VMBus devices.
