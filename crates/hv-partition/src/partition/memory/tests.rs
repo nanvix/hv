@@ -32,16 +32,24 @@ fn map(t: &mut Table, p: u64, gfn: u64, frame: u64) {
 }
 
 fn protect(t: &mut Table, p: u64, gfn: u64, rights: Rights) -> Result<(), Error> {
-    t.protect_gpa(p, gfn, rights, Ghost::assume_new()).0
+    t.protect_gpa(p, gfn, rights, false, Ghost::assume_new()).0
 }
 
 fn unmap(t: &mut Table, p: u64, gfn: u64) -> Result<(), Error> {
-    t.unmap_gpa(p, gfn, Ghost::assume_new()).0
+    t.unmap_gpa(p, gfn, false, Ghost::assume_new()).0
 }
 
 /// Maps the large page of child `p` from guest frame `gfn` on to the root frames from `frame` on.
 fn map_large(t: &mut Table, p: u64, gfn: u64, frame: u64) -> Result<(), Error> {
     t.map_gpa(p, gfn, frame, RW, true, Ghost::assume_new()).0
+}
+
+fn protect_large(t: &mut Table, p: u64, gfn: u64, rights: Rights) -> Result<(), Error> {
+    t.protect_gpa(p, gfn, rights, true, Ghost::assume_new()).0
+}
+
+fn unmap_large(t: &mut Table, p: u64, gfn: u64) -> Result<(), Error> {
+    t.unmap_gpa(p, gfn, true, Ghost::assume_new()).0
 }
 
 const RX: Rights = Rights {
@@ -158,6 +166,29 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
     assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
     assert_eq!(t.cpus.last, 2);
+}
+
+#[test]
+fn reps_that_take_pool_frames_carry_out_the_pending_invalidation_first() {
+    let mut t = table();
+    map(&mut t, 1, 0x1000, 0x20);
+    assert_eq!(unmap(&mut t, 1, 0x1000), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    map(&mut t, 2, 0x1000, 0x21);
+    let first = Flush::Invalidate {
+        partition: 1,
+        generation: 3,
+    };
+    assert_eq!(t.cpus.flushes, [first]);
+    assert_eq!(unmap(&mut t, 2, 0x1000), Ok(()));
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    let second = Flush::Invalidate {
+        partition: 2,
+        generation: 4,
+    };
+    assert_eq!(t.cpus.flushes, [first, second]);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.cpus.flushes, [first, second]);
 }
 
 #[test]
@@ -352,4 +383,132 @@ fn a_large_mapping_needs_pool_frames_for_its_tables() {
     );
     assert_eq!(t.frames.table().owner(0x400), Owner::Root);
     assert_eq!(t.query_gpa(1, 0x200), Ok(None));
+}
+
+#[test]
+fn protecting_a_large_mapping_changes_all_its_pages_at_once() {
+    let mut t = table();
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x400), Ok(()));
+    assert_eq!(protect_large(&mut t, 1, 0x200, RX), Ok(()));
+    for i in [0, 0x100, 0x1ff] {
+        assert_eq!(t.query_gpa(1, 0x200 + i), Ok(Some((0x400 + i, RX))));
+    }
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 1,
+            generation: 3
+        }]
+    );
+}
+
+#[test]
+fn protecting_large_refuses_pages_that_start_no_large_mapping() {
+    let mut t = table();
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x400), Ok(()));
+    map(&mut t, 1, 0x400, 0x20);
+    let bad = Err(Error::Invalid(Reason::Parameter));
+    for gfn in [0x201, 0x3ff, 0x400, 0x600] {
+        assert_eq!(protect_large(&mut t, 1, gfn, RX), bad);
+    }
+    let exec_only = Rights {
+        read: false,
+        write: false,
+        execute: true,
+    };
+    assert_eq!(protect_large(&mut t, 1, 0x200, exec_only), bad);
+    assert_eq!(
+        protect_large(&mut t, 3, 0x200, RX),
+        Err(Error::Invalid(Reason::Partition))
+    );
+    assert_eq!(t.query_gpa(1, 0x200), Ok(Some((0x400, RW))));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+}
+
+#[test]
+fn unmapping_large_returns_a_large_mappings_512_frames_and_invalidates_once() {
+    let mut t = table();
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x400), Ok(()));
+    let table = t.child_at(1).space.tables[&1];
+    assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    for i in [0, 0x100, 0x1ff] {
+        assert_eq!(t.frames.table().owner(0x400 + i), Owner::Root);
+        assert_eq!(t.query_gpa(1, 0x200 + i), Ok(None));
+    }
+    assert_eq!(t.frames.table().owner(table), Owner::Pool { user: None });
+    assert!(t.child_at(1).space.large.is_empty());
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 1,
+            generation: 3
+        }]
+    );
+}
+
+#[test]
+fn unmapping_large_clears_4k_mappings_in_the_page_and_nothing_else() {
+    let mut t = table();
+    map(&mut t, 1, 0x200, 0x20);
+    map(&mut t, 1, 0x3ff, 0x21);
+    map(&mut t, 1, 0x400, 0x22);
+    assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    for (gfn, frame) in [(0x200, 0x20), (0x3ff, 0x21)] {
+        assert_eq!(t.query_gpa(1, gfn), Ok(None));
+        assert_eq!(t.frames.table().owner(frame), Owner::Root);
+    }
+    assert_eq!(t.query_gpa(1, 0x400), Ok(Some((0x22, RW))));
+    assert_eq!(t.frames.table().owner(0x22), Owner::Shared { child: 1 });
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 1,
+            generation: 3
+        }]
+    );
+}
+
+#[test]
+fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
+    let mut t = table();
+    map(&mut t, 1, 0x400, 0x22);
+    assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    // The last aligned page of the guest frames' range, whose run of 512 doesn't fit in a u64.
+    assert_eq!(unmap_large(&mut t, 1, 0xffff_ffff_ffff_fe00), Ok(()));
+    assert_eq!(
+        unmap_large(&mut t, 1, 0x401),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(
+        unmap_large(&mut t, 3, 0x400),
+        Err(Error::Invalid(Reason::Partition))
+    );
+    assert_eq!(t.query_gpa(1, 0x400), Ok(Some((0x22, RW))));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    assert_eq!(t.cpus.last, 2);
+}
+
+#[test]
+fn mapping_refuses_a_vps_run_page_and_large_pages_that_hold_one() {
+    let mut t = table();
+    // A VP of child 2 whose run page is frames 0x20 and 0x401, as CreateVp registers it.
+    t.vps.run_pages.insert((2, 0), [0x20, 0x401]);
+    assert_eq!(
+        map_rw(&mut t, 1, 0x10, 0x20),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert_eq!(
+        map_large(&mut t, 1, 0x200, 0x400),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert!(t.child_at(1).space.translations.is_empty());
+    assert!(t.child_at(1).space.tables.is_empty());
+    assert_eq!(t.frames.table().owner(0x400), Owner::Root);
+    map(&mut t, 1, 0x10, 0x21);
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x600), Ok(()));
 }
