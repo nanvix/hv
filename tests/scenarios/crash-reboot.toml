@@ -30,3 +30,10 @@ com1 = [
     "hv: error: previous boot: panic at ",
     'hv: cmdline "console=ttyS1,115200 crash-reboot"',
 ]
+
+# The panic screen, while hv waits to reset: its red background, behind the report's last lines,
+# covers most of the display.
+[screen]
+after = "hv: panic screen shown"
+color = 0xa00000
+at-least = 0.5

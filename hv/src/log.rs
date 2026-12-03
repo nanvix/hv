@@ -363,7 +363,8 @@ pub fn panic_screen() -> Option<u16> {
         position = next;
     }
     let seconds = PANIC_SECONDS.load(Ordering::Relaxed);
-    let _ = writeln!(
+    // Without a line break, the footer stays on the screen's last row, and scrolls nothing away.
+    let _ = write!(
         Screen(gop),
         "hv stopped after a fatal error; the platform resets in {seconds} seconds"
     );
