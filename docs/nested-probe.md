@@ -91,14 +91,21 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
    `smp_call_function_many_cond` on the CPUs that wait for its IPIs, and an RCU stall ("timer
    wakeup didn't happen ... cpu=N") for its timer. With the default HLT idle loop it's rare, since
    every HLT exits.
-   - For IPIs, every one of which passes through hv's ICR emulation, hv's mitigation is to kick the
-     CPU of each fixed IPI that it forwards, under a hypervisor only
-     ([#834](https://github.com/nanvix/hv/pull/834)). Nothing forces the pass for a vCPU's own
-     LAPIC timer, which stays a WHPX-only limitation.
-   - Bare metal is unaffected. The fix for both would be external-interrupt exiting, with hv
-     injecting each vector, under a hypervisor. That would change the root's interrupt model, so
-     it's out of scope unless WHPX root runs become unreliable: more than 1 failing root-azurelinux
-     run in 10 (orchestrator, 2026-12-02).
+   - hv's mitigation, under a hypervisor only, is PAUSE exiting for the root. Linux's busy loops
+     spin on PAUSE (`cpu_relax()`): `idle=poll`'s loop, the csd waits, and spinlocks. So each spin
+     passes through hv, and the vCPU's held interrupts arrive on the way back. WHPX offers no
+     PAUSE-loop exiting (fallback 5), which would exit only on long spins, so every PAUSE exits. With
+     `idle=poll`, root-azurelinux passed 15 of 15 runs with it, with no soft lockups or RCU stalls.
+     Without it, all 8 runs stalled, for tens of seconds or for good, and 5 failed (2026-12-03). A
+     kick of each forwarded IPI's target ([#834](https://github.com/nanvix/hv/pull/834)) made no
+     measurable difference: all 5 runs with only the kick stalled. Linux skips the IPI to a CPU that
+     polls for work, and no kick reaches a vCPU's own timer.
+   - A root vCPU in a loop with neither PAUSE nor an exit, such as a compute-bound user process,
+     still gets its interrupts only at its next exit.
+   - Bare metal is unaffected. The full fix would be external-interrupt exiting, with hv injecting
+     each vector, under a hypervisor. That would change the root's interrupt model, so it's out of
+     scope unless WHPX root runs become unreliable: more than 1 failing root-azurelinux run in 10
+     (orchestrator, 2026-12-02).
 
 ## Setup
 
