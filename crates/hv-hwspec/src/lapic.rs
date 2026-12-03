@@ -16,8 +16,10 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use crate::bits::*;
 
+pub mod access;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod regs;
 
 verus! {
 
