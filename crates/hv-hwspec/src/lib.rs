@@ -1,0 +1,27 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Trusted models of the x86-64 hardware that hv relies on.
+//!
+//! Every definition in this crate specifies hardware behavior. The definitions are trusted, not
+//! proven, so hv's proofs are only as good as their fidelity; each one is listed in
+//! `docs/TRUSTED.md`. The lemmas are verified. The crate has no executable code.
+//!
+//! Section numbers refer to the Intel 64 and IA-32 Architectures Software Developer's Manual
+//! (SDM), order number 325462-092US (June 2026), and to the Intel Virtualization Technology for
+//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
+
+#![no_std]
+
+pub mod addr;
+pub mod apic;
+pub mod bits;
+pub mod ept;
+pub mod iotlb;
+pub mod memtype;
+pub mod paging;
+pub mod regs;
+pub mod table;
+pub mod tlb;
+pub mod vmx;
+pub mod vtd;

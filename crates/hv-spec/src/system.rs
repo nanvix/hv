@@ -66,6 +66,17 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
     }
 }
 
+/// `steps` take the system from `s` to `t`, one after the other.
+pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
+    decreases steps.len(),
+{
+    if steps.len() == 0 {
+        s == t
+    } else {
+        exists|mid: State| #[trigger] next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t)
+    }
+}
+
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
 /// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
 /// and reserved frames. The only partition is the root, and the only domain is its identity
