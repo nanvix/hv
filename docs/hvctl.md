@@ -41,7 +41,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
-| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build |
+| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build, which `openvmm-hv` installs as `/usr/share/openvmm/MSVM.fd` |
 | `[boot] image` | Required | `flat`: the payload |
 | `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
 | `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |

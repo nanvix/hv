@@ -168,6 +168,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             pre@.is_child(p as nat),
                             pre@.aspace(p as nat),
                             pre@.frames,
+                            spec::run_pages(pre@),
                             gfn as nat,
                             frame as nat,
                             rights@,
@@ -182,7 +183,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
         if large {
-            return self.map_large_rep(i, gfn, frame, rights, pre);
+            // The large rep's proof is at its budget, so its counts move here.
+            let used = stats::used(&self.frames);
+            let r = self.map_large_rep(i, gfn, frame, rights, pre);
+            let ghost done = *self;
+            self.count(
+                i,
+                if r.0.is_ok() {
+                    LARGE_PAGE
+                } else {
+                    0
+                },
+                0,
+                used,
+            );
+            proof {
+                stats::proofs::lemma_counted(done, *self, r.1@);
+            }
+            return r;
         }
         if !rights.read || gfn >= MAX_GFN {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
@@ -199,9 +217,26 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
             _ => return (Err(Error::Invalid(Reason::Access)), pre),
         }
+        proof {
+            super::proofs::lemma_run_pages(*self, pre@);
+        }
+        if self.vps.in_run_page(frame) {
+            proof {
+                assert(pre@.in_run_page(frame as nat));
+            }
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        proof {
+            assert(!pre@.in_run_page(frame as nat));
+        }
         let ghost before = *self;
+        let used = stats::used(&self.frames);
         let mut child = self.children[i].take().unwrap();
         let mapped = child.space.map(&mut self.frames, i as u16, gfn, frame, rights);
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
+        if mapped.is_ok() {
+            child.mapped = stats::adjust(child.mapped, 1, 0);
+        }
         self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
@@ -282,6 +317,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             pre@.is_child(p),
                             pre@.aspace(p),
                             pre@.frames,
+                            spec::run_pages(pre@),
                             g,
                             f,
                             rights@,
@@ -295,7 +331,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost start = *self;
         proof {
             assert(pre@.partitions[p] == self.child_view(p));
-            proofs::lemma_no_run_pages(*self, pre@);
+            super::proofs::lemma_run_pages(*self, pre@);
         }
         if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
             || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
@@ -329,10 +365,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(spec::large_map_reason(
                 pre@.aspace(p),
                 pre@.frames,
+                spec::run_pages(pre@),
                 gfn as nat,
                 frame as nat,
                 rights@,
-            ) == spec::large_frames_reason(pre@.frames, frame as nat, 0)) by {
+            ) == spec::large_frames_reason(pre@.frames, spec::run_pages(pre@), frame as nat, 0))
+                by {
                 reveal(spec::large_map_reason);
                 assert forall|x: Frame|
                     in_page(frame as nat, x) implies #[trigger] pre@.frames.contains_key(x) by {}
@@ -350,22 +388,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 table@ == pre@.frames,
                 forall|h: nat|
                     frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
-                        && pre@.frames[h] is Root,
+                        && pre@.frames[h] is Root && !pre@.in_run_page(h),
                 spec::map_reason(
                     pre@.is_child(i as nat),
                     pre@.aspace(i as nat),
                     pre@.frames,
+                    spec::run_pages(pre@),
                     gfn as nat,
                     frame as nat,
                     rights@,
                     true,
-                ) == spec::large_frames_reason(pre@.frames, frame as nat, 0),
+                ) == spec::large_frames_reason(pre@.frames, spec::run_pages(pre@), frame as nat, 0),
             decreases LARGE_PAGE - k,
         {
             let h = frame + k;
             proof {
                 assert(in_page(frame as nat, h as nat));
                 assert(pre@.frames.contains_key(h as nat));
+                super::proofs::lemma_run_pages(*self, pre@);
             }
             let owner = table.owner(h);
             match owner {
@@ -376,19 +416,36 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
                 Owner::Shared { .. } => {
                     proof {
-                        proofs::lemma_large_frames_reason(pre@.frames, frame as nat, k as nat);
+                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
                     }
                     return (Err(Error::Invalid(Reason::InUse)), pre);
                 },
                 _ => {
                     proof {
                         assert(!root_ram(pre@, h as nat));
-                        proofs::lemma_large_frames_reason(pre@.frames, frame as nat, k as nat);
+                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
                     }
                     return (Err(Error::Invalid(Reason::Access)), pre);
                 },
             }
+            if self.vps.in_run_page(h) {
+                proof {
+                    assert(pre@.in_run_page(h as nat));
+                    proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
+                }
+                return (Err(Error::Invalid(Reason::InUse)), pre);
+            }
+            proof {
+                assert(!pre@.in_run_page(h as nat));
+            }
             k += 1;
+        }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root && !pre@.in_run_page(h) by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
         }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
@@ -444,6 +501,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             k += 1;
         }
         proof {
+            assert forall|h: nat|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
             proofs::lemma_mapped_large(
                 before,
                 mid,
@@ -522,6 +584,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
+        let used = stats::used(&self.frames);
         let mut child = self.children[i].take().unwrap();
         let unmapped = child.space.unmap(&mut self.frames, i as u16, gfn);
         let frame = match unmapped {
@@ -538,6 +601,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
             },
         };
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
+        child.mapped = stats::adjust(child.mapped, 0, 1);
         self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
@@ -598,6 +663,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         // The frames' limit bounds the large mapping's frames, so the loop below can't overflow.
         let _limit = self.frames.table().frames();
+        let used = stats::used(&self.frames);
         let ghost before = *self;
         let ghost v0 = before.child(p).space.view();
         let ghost t0 = before.child(p).space.tables();
@@ -610,6 +676,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(large_base(g) == g);
             }
             let first = child.space.unmap_large(&mut self.frames, i as u16, gfn).unwrap();
+            child.mapped = stats::adjust(child.mapped, 0, LARGE_PAGE);
             let ghost f1 = self.frames@;
             proof {
                 proofs::lemma_large_frames(
@@ -730,6 +797,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let unmapped = child.space.unmap(&mut self.frames, i as u16, x);
                 let ghost frames_u = self.frames@;
                 if let Some(frame) = unmapped {
+                    child.mapped = stats::adjust(child.mapped, 0, 1);
                     proof {
                         assert(v0.contains_key(x as nat) && v0[x as nat].frame == frame as nat);
                         assert(!t0.contains(frame as nat));
@@ -806,6 +874,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(Set::range(g, (g + LARGE_PAGE_FRAMES) as nat) =~= large_range(g));
             }
         }
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
         self.children[i] = Some(child);
         let ghost mid = *self;
         proof {

@@ -89,9 +89,11 @@ pub open spec fn map_refused(
                 in_page(g, x) && #[trigger] s.aspace(p).contains_key(x)
             ||| exists|h: Frame|
                 in_page(f, h) && #[trigger] s.frames.contains_key(h) && s.frames[h] is Shared
+            ||| exists|h: Frame| in_page(f, h) && #[trigger] s.in_run_page(h)
         } else {
             ||| s.is_child(p) && s.aspace(p).contains_key(g)
             ||| s.frames.contains_key(f) && s.frames[f] is Shared
+            ||| s.in_run_page(f)
         },
         Reason::Access => if large {
             exists|h: Frame| in_page(f, h) && !#[trigger] root_ram(s, h)
@@ -102,15 +104,21 @@ pub open spec fn map_refused(
     }
 }
 
+/// Which frames are in VPs' run pages in `s`, any partition's: the root picks them in CreateVp.
+pub open spec fn run_pages(s: State) -> spec_fn(Frame) -> bool {
+    |f: Frame| s.in_run_page(f)
+}
+
 /// The reason that hv gives for a map rep of guest frame `g` to frame `f` with rights `perms`, a
 /// large page from there on if `large`, that isn't valid: the first of its checks that fails, in
 /// their order. hv-spec lets hv name any precondition that fails. hv's pick depends only on what
 /// this reads (T6): whether the partition is a child, its address space `aspace`, the frame
-/// table `frames`, and the rep's inputs.
+/// table `frames`, which frames are in VPs' run pages (`run_page`), and the rep's inputs.
 pub open spec fn map_reason(
     child: bool,
     aspace: Map<Gfn, Mapping>,
     frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
     g: Gfn,
     f: Frame,
     perms: Perms,
@@ -119,10 +127,11 @@ pub open spec fn map_reason(
     if !child {
         Reason::Partition
     } else if large {
-        large_map_reason(aspace, frames, g, f, perms)
+        large_map_reason(aspace, frames, run_page, g, f, perms)
     } else if !perms.wf() || g >= MAX_GFN as nat {
         Reason::Parameter
-    } else if aspace.contains_key(g) || (frames.contains_key(f) && frames[f] is Shared) {
+    } else if aspace.contains_key(g) || (frames.contains_key(f) && (frames[f] is Shared || (
+    frames[f] is Root && run_page(f)))) {
         Reason::InUse
     } else {
         Reason::Access
@@ -134,6 +143,7 @@ pub open spec fn map_reason(
 pub open spec fn large_map_reason(
     aspace: Map<Gfn, Mapping>,
     frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
     g: Gfn,
     f: Frame,
     perms: Perms,
@@ -146,21 +156,26 @@ pub open spec fn large_map_reason(
     } else if exists|h: Frame| in_page(f, h) && !#[trigger] frames.contains_key(h) {
         Reason::Access
     } else {
-        large_frames_reason(frames, f, 0)
+        large_frames_reason(frames, run_page, f, 0)
     }
 }
 
 /// The reason for the frames of a large map from frame `f` on, from the `k`-th one on, which
-/// `frames` holds: InUse at the first one that's shared, and Access at the first one that's
-/// neither shared nor the root's alone, whichever comes first.
+/// `frames` holds: at the first one that isn't the root's alone and in no VP's run page, InUse if
+/// it's shared or in a run page, and Access otherwise.
 #[verifier::opaque]
-pub open spec fn large_frames_reason(frames: Map<Frame, FrameState>, f: Frame, k: nat) -> Reason
+pub open spec fn large_frames_reason(
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    f: Frame,
+    k: nat,
+) -> Reason
     decreases LARGE_PAGE_FRAMES - k,
 {
     if k < LARGE_PAGE_FRAMES {
-        if frames[f + k] is Root {
-            large_frames_reason(frames, f, k + 1)
-        } else if frames[f + k] is Shared {
+        if frames[f + k] is Root && !run_page(f + k) {
+            large_frames_reason(frames, run_page, f, k + 1)
+        } else if frames[f + k] is Shared || frames[f + k] is Root {
             Reason::InUse
         } else {
             Reason::Access
@@ -178,7 +193,8 @@ pub open spec fn lowest_unused(ids: Set<PartitionId>, id: PartitionId) -> bool {
     &&& forall|q: PartitionId| 0 < q < id ==> #[trigger] ids.contains(q)
 }
 
-/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`.
+/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
+/// changed.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -188,6 +204,8 @@ pub open spec fn rephased<V: Vps>(
     &&& after.wf()
     &&& after.phase(p) == phase
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
+    &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
+    &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -225,21 +243,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children@[p as int]->0
     }
 
-    /// The pool frames that hold partition `p`'s metadata: its address space's tables.
+    /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'
+    /// records.
     pub open(super) spec fn metadata(&self, p: PartitionId) -> Set<Frame> {
         if self.live(p) {
-            self.child(p).space.tables()
+            self.child(p).space.tables() + self.vps.metadata(p)
         } else {
             Set::empty()
         }
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
-    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
-    /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
-    /// partitions with generations, and only the pending invalidation is pending in the protocol.
-    /// The VP directory holds the children's phases.
+    /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
+    /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
+    /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
+    /// children are the partitions with generations, and only the pending invalidation is pending
+    /// in the protocol. The VP directory holds the children's phases, and only children have VPs,
+    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
+    /// don't take the lock, are invisible from inside it.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -257,6 +278,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
         &&& self.vps.wf()
         &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            self.vps.vps(p).is_empty() ==> self.vps.metadata(p).is_empty()
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            !self.live(p) ==> self.vps.vps(p).is_empty()
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
+        &&& forall|p: PartitionId, i: nat|
+            #![trigger self.vps.vps(p)[i]]
+            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
     }
 
     /// The phase of the child in slot `p`, if there's one.
@@ -279,8 +311,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy, and it
-    /// has no VPs until hv implements CreateVp.
+    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
+    /// are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -289,7 +321,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
             large: c.space.large(),
-            vps: Map::empty(),
+            vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
         }
     }

@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::{large_frames_reason, pool_moves};
+use super::super::spec::{large_frames_reason, pool_moves, run_pages};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -122,59 +122,51 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     }
 }
 
-/// No frame is a VP's run page: the children have no VPs yet, and v0's root VPs have none.
-pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
-    t: Partitions<A, S, E, I, V>,
-    s: State,
-)
-    requires
-        t.refines_reps(s),
-    ensures
-        forall|h: Frame| !#[trigger] s.in_run_page(h),
-{
-    assert forall|h: Frame| !#[trigger] s.in_run_page(h) by {
-        if s.in_run_page(h) {
-            let v = choose|v: VpRef|
-                #![trigger s.vp(v).run_page.contains(h)]
-                s.has_vp(v) && s.vp(v).run_page.contains(h);
-            if v.partition != ROOT {
-                assert(s.partitions[v.partition] == t.child_view(v.partition));
-            }
-        }
-    }
-}
-
-/// The frames of a large map from frame `f` on give the reason of the first of them that isn't
-/// the root's alone, the `k`-th: InUse if it's shared, and Access otherwise.
-pub(super) proof fn lemma_large_frames_reason(frames: Map<Frame, FrameState>, f: Frame, k: nat)
+/// The frames of a large map from frame `f` on give the reason of the first of them that isn't the
+/// root's alone and in no VP's run page, the `k`-th: InUse if it's shared or in a run page, and
+/// Access otherwise.
+pub(super) proof fn lemma_large_frames_reason(s: State, f: Frame, k: nat)
     requires
         k < LARGE_PAGE_FRAMES,
-        forall|h: nat| f <= h < f + k ==> #[trigger] frames.contains_key(h) && frames[h] is Root,
-        !(frames[f + k] is Root),
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
+        !(s.frames[f + k] is Root && !s.in_run_page(f + k)),
     ensures
-        large_frames_reason(frames, f, 0) == if frames[f + k] is Shared {
+        large_frames_reason(s.frames, run_pages(s), f, 0) == if s.frames[f + k] is Shared
+            || s.frames[f + k] is Root {
             Reason::InUse
         } else {
             Reason::Access
         },
 {
-    lemma_large_frames_skip(frames, f, k);
+    lemma_large_frames_skip(s, f, k);
     reveal_with_fuel(large_frames_reason, 1);
+    assert(run_pages(s)(f + k) == s.in_run_page(f + k));
 }
 
-/// After `k` frames of a large map from frame `f` on that are the root's alone, the reason for
-/// the map's frames is the one from the `k`-th frame on.
-proof fn lemma_large_frames_skip(frames: Map<Frame, FrameState>, f: Frame, k: nat)
+/// After `k` frames of a large map from frame `f` on that are the root's alone and in no VP's run
+/// page, the reason for the map's frames is the one from the `k`-th frame on.
+proof fn lemma_large_frames_skip(s: State, f: Frame, k: nat)
     requires
         k <= LARGE_PAGE_FRAMES,
-        forall|h: nat| f <= h < f + k ==> #[trigger] frames.contains_key(h) && frames[h] is Root,
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
     ensures
-        large_frames_reason(frames, f, 0) == large_frames_reason(frames, f, k),
+        large_frames_reason(s.frames, run_pages(s), f, 0) == large_frames_reason(
+            s.frames,
+            run_pages(s),
+            f,
+            k,
+        ),
     decreases k,
 {
     if k > 0 {
-        lemma_large_frames_skip(frames, f, (k - 1) as nat);
-        assert(frames.contains_key((f + (k - 1)) as nat));
+        let h = (f + (k - 1)) as nat;
+        lemma_large_frames_skip(s, f, (k - 1) as nat);
+        assert(s.frames.contains_key(h));
+        assert(run_pages(s)(h) == s.in_run_page(h));
         reveal_with_fuel(large_frames_reason, 1);
     }
 }
@@ -459,7 +451,8 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 {
     let from = before.child(p).space.tables();
     let to = after.child(p).space.tables();
-    assert(pool_of(before.frames@, p) == from);
+    let records = before.vps.metadata(p);
+    assert(pool_of(before.frames@, p) == from + records);
     lemma_retabled_hides(before, after, p, from, to);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
@@ -472,19 +465,34 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         assert(pool_of(before.frames@, q) == before.metadata(q));
         assert forall|f: Frame| #[trigger]
             pool_of(after.frames@, q).contains(f) == (if q == p {
-                to.contains(f)
+                to.contains(f) || records.contains(f)
             } else {
                 pool_of(before.frames@, q).contains(f)
             }) by {
-            if from.contains(f) {
+            if from.contains(f) || records.contains(f) {
                 assert(pool_of(before.frames@, p).contains(f));
+            }
+            if pool_of(after.frames@, q).contains(f) && !(to.contains(f) && !from.contains(f)) && !(
+            from.contains(f) && !to.contains(f)) {
+                assert(after.frames@[f] == before.frames@[f]);
+                assert(pool_of(before.frames@, q).contains(f));
             }
         }
         if q == p {
-            assert(pool_of(after.frames@, q) =~= to);
+            assert(pool_of(after.frames@, q) =~= to + records);
         } else {
             assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
         }
+    }
+    assert forall|f: Frame| to.contains(f) implies !records.contains(f) by {
+        if records.contains(f) {
+            assert(pool_of(before.frames@, p).contains(f));
+        }
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
     }
     assert forall|f: Frame| #[trigger]
         after.frames@.contains_key(f) && after.frames@[f] != pre.frames[f] implies {
@@ -974,10 +982,11 @@ pub(super) proof fn lemma_unmapped_large<
 {
     let t0 = before.child(p).space.tables();
     let t1 = mid.child(p).space.tables();
+    let records = before.vps.metadata(p);
     let cleared = unmap_large(pre, p, g);
     let post = State { frames: after.frames@, ..cleared };
     assert(pre.partitions[p] == before.child_view(p));
-    assert(pool_of(before.frames@, p) == t0);
+    assert(pool_of(before.frames@, p) == t0 + records);
     assert(large_range(g) =~= large_page(g));
     assert(post.partitions[p] =~= after.child_view(p));
     // A freed frame was shared with `p`, so it held no metadata.
@@ -998,22 +1007,32 @@ pub(super) proof fn lemma_unmapped_large<
         assert(pool_of(before.frames@, q) == before.metadata(q));
         assert forall|h: Frame| #[trigger]
             pool_of(after.frames@, q).contains(h) == (if q == p {
-                t1.contains(h)
+                t1.contains(h) || records.contains(h)
             } else {
                 pool_of(before.frames@, q).contains(h)
             }) by {
-            if t0.contains(h) {
+            if t0.contains(h) || records.contains(h) {
                 assert(pool_of(before.frames@, p).contains(h));
             }
             if after.frames@.contains_key(h) {
                 assert(mid.frames@.contains_key(h));
             }
+            if pool_of(after.frames@, q).contains(h) && !freed.contains(h) && !(t0.contains(h)
+                && !t1.contains(h)) {
+                assert(mid.frames@[h] == before.frames@[h]);
+                assert(pool_of(before.frames@, q).contains(h));
+            }
         }
         if q == p {
-            assert(pool_of(after.frames@, q) =~= t1);
+            assert(pool_of(after.frames@, q) =~= t1 + records);
         } else {
             assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
         }
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
     }
     assert forall|h: Frame|
         #![trigger after.frames@[h]]

@@ -15,11 +15,11 @@
 //! What hv picks in a call on a child's behalf depends only on the child's own state, the call's
 //! inputs, and hv's allocation state (T6): CreatePartition gives the lowest free identifier
 //! (`spec::lowest_unused`), and a refused map names the first of its checks that fails
-//! (`spec::map_reason`). The pool, the identifier table, and the frame table, which also decide
-//! when a call fails with InsufficientMemory, are resource channels that the root's calls drive.
-//! Through them, the root's calls on one partition's behalf can change the outcomes of its calls
-//! on another's. They carry only the root's decisions, never register state, and they lie outside
-//! T6, like timing.
+//! (`spec::map_reason`). The pool, the identifier table, the frame table, and the frames of the
+//! VPs' run pages, which also decide when a call fails with InsufficientMemory or InUse, are
+//! resource channels that the root's calls drive. Through them, the root's calls on one
+//! partition's behalf can change the outcomes of its calls on another's. They carry only the
+//! root's decisions, never register state, and they lie outside T6, like timing.
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
@@ -53,8 +53,10 @@ pub mod proofs;
 pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod stats;
 #[cfg(test)]
 mod tests;
+pub mod vp;
 
 verus! {
 
@@ -74,14 +76,20 @@ pub enum Reason {
     /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
     /// address width, or an unmapped guest frame to protect.
     Parameter,
-    /// What the call would use is in use: the guest frame is mapped, the frame is shared, or the
-    /// child to delete still maps guest frames or has VPs.
+    /// What the call would use is in use: the guest frame is mapped, the frame is shared or a
+    /// VP's run page, the child to delete still maps guest frames or has VPs, or the VP to create
+    /// exists.
     InUse,
     /// The frame isn't the root's RAM.
     Access,
     /// The pool has no free frame to withdraw, or the table no free slot for a child: hv holds as
     /// many partitions as its cap, the root's included.
     NoResources,
+    /// The VP index is at or above the most VPs that a child can have, or the child has no such
+    /// VP.
+    VpIndex,
+    /// The VP that the call needs idle runs.
+    VpState,
 }
 
 /// Why a call failed.
@@ -109,6 +117,10 @@ pub struct Child<A> {
     space: A,
     /// The TSC offset that the VMM set, if any; it's 0 until then.
     tsc_offset: Option<u64>,
+    /// The guest pages that the space maps, and the pool frames that its tables hold: GetStats'
+    /// counts, which nothing else reads.
+    mapped: u64,
+    tables: u64,
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
@@ -160,6 +172,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| !#[trigger] cpus.pending(p),
             vps.wf(),
             forall|p: nat| #[trigger] vps.phase(p) is None,
+            forall|p: nat| #[trigger] vps.vps(p).is_empty(),
+            forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
@@ -335,7 +349,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         };
         self.cpus.create(id as u16);
         self.vps.open(id as u16);
-        self.children[id] = Some(Child { phase: Phase::Setup, space, tsc_offset: None });
+        self.children[id] = Some(
+            Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_create(before, *self, pre@, id as nat);
@@ -529,11 +545,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
-        if !self.child_at(i).space.is_empty() {
+        if !self.child_at(i).space.is_empty() || !self.vps.is_empty(i as u16) {
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
         proof {
             self.child(p as nat).space.lemma_empty();
+            assert(self.vps.metadata(p as nat) =~= Set::empty());
+            assert(self.metadata(p as nat) =~= self.child(p as nat).space.tables());
             assert(pool_of(pre@.frames, p as nat) == self.metadata(p as nat));
         }
         let ghost before = *self;
