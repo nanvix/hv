@@ -240,10 +240,12 @@ pub proof fn lemma_max_gfn()
 }
 
 /// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
-/// (`cpu_support`): the boot CPU's results, which hv's glue reads once at boot for leaves 1, 7
-/// (subleaves 0 to 2), 0Dh (subleaves 0 to 9), 8000_0001h, 8000_0007h, and 8000_0008h, and which
-/// every CPU of hv's shares, with 0Dh's EBX zero in subleaves 0 and 1, which follow XCR0 and
-/// IA32_XSS, and without the instructions that hv's CPUs can't let a child run natively (RDTSCP
+/// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
+/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 to 9), 8000_0001h, 8000_0007h, and
+/// 8000_0008h, and that every CPU reads. It holds the fields that hv's CPUs agree on, their
+/// features and XSAVE layout: the fields that identify a CPU or its topology (leaf 1's EAX and EBX,
+/// and 8000_0008h's ECX) are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
+/// IA32_XSS. It leaves out the instructions that hv's CPUs can't let a child run natively (RDTSCP
 /// and RDPID, INVPCID, and XSAVES and XRSTORS, as their VM-execution controls allow). Every other
 /// leaf is zeros.
 #[verifier::opaque]
@@ -258,18 +260,19 @@ pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// extensions, PCID, x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug
 /// store, MONITOR and MWAIT, VMX, SMX, the power and thermal controls, the performance
 /// capabilities, direct cache access, or the TSC deadline. Leaf 7 offers the instruction-set
-/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LA57, LASS, LAM, RDPID, and the speculation
+/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LASS, LAM, RDPID, and the speculation
 /// controls of IA32_SPEC_CTRL, but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker,
 /// PKS, user interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, FRED, HRESET, the immediate
 /// and list forms of RDMSR and WRMSR, the MSRs that only the VMM could answer
 /// (IA32_TSC_ADJUST, IA32_ARCH_CAPABILITIES, IA32_CORE_CAPABILITIES, IA32_FLUSH_CMD), or the
-/// hybrid flag. The extended leaves offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages,
-/// RDTSCP, long mode, the invariant TSC, and WBNOINVD.
+/// hybrid flag, nor yet LA57, whose addresses DispatchVp checks for 48 bits. The extended leaves
+/// offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages, RDTSCP, long mode, the invariant TSC,
+/// and WBNOINVD.
 pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
         [0u32, 0, 0x76fa_3203, 0x1f8b_fbff]
     } else if leaf == 7 && subleaf == 0 {
-        [0u32, 0xfdbf_2ff9, 0x1a41_5f4f, 0x8c81_4d1c]
+        [0u32, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
     } else if leaf == 7 && subleaf == 1 {
         [0x0480_1cf0u32, 0, 0, 0x4430]
     } else if leaf == 7 && subleaf == 2 {
@@ -403,6 +406,38 @@ pub proof fn lemma_supported_allowed(key: CpuidKey)
 {
     reveal(leaf_supported);
     assert(forall|x: u32, m: u32| #[trigger] (x & m & !x) == 0) by (bit_vector);
+}
+
+/// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists
+/// (`feature_bits`).
+pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
+    ensures
+        ({
+            let (offered, bits) = (child_features(leaf, subleaf), feature_bits(leaf, subleaf));
+            &&& offered[0] & !bits[0] == 0
+            &&& offered[1] & !bits[1] == 0
+            &&& offered[2] & !bits[2] == 0
+            &&& offered[3] & !bits[3] == 0
+        }),
+{
+    assert(0u32 & !0u32 == 0 && 0u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    if leaf == 1 {
+        assert(0x76fa_3203u32 & !0x77ff_ffffu32 == 0 && 0x1f8b_fbffu32 & !0xffff_ffffu32 == 0)
+            by (bit_vector);
+    } else if leaf == 7 && subleaf == 0 {
+        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a40_5f4fu32 & !0xffff_ffefu32 == 0
+            && 0x8c81_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 7 {
+        assert(0x0480_1cf0u32 & !0xffff_ffffu32 == 0 && 0x4430u32 & !0xffff_ffffu32 == 0 && 0x3fu32
+            & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 0x8000_0001 {
+        assert(0x121u32 & !0xffff_ffffu32 == 0 && 0x2c10_0800u32 & !0xffff_ffffu32 == 0)
+            by (bit_vector);
+    } else if leaf == 0x8000_0007 {
+        assert(0x100u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 0x8000_0008 {
+        assert(0x200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    }
 }
 
 /// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
