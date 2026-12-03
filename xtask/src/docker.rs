@@ -108,7 +108,7 @@ pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
 }
 
 /// [`run`], for a caller that already holds the checkout's lock.
-fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
     let script = workspace
         .root
         .join("docker")
@@ -183,8 +183,9 @@ pub fn images(workspace: &Workspace) -> Result<()> {
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
 /// exits): a command that runs several containers, such as `images`, must not interleave with
-/// another command on the checkout's cache volume.
-fn lock(root: &Path) -> Result<File> {
+/// another command on the checkout's cache volume, nor `image usb`, which reads what `images`
+/// writes, with another build of the checkout.
+pub fn lock(root: &Path) -> Result<File> {
     let dir = root.join("target");
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let path = dir.join("docker.lock");
