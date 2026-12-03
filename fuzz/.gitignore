@@ -1,0 +1,8 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# What cargo-fuzz writes when it runs here directly. `cargo xtask fuzz` keeps its build and the
+# corpus that it grows in the build container's cache, and its crashes in target/images/fuzz/.
+target/
+artifacts/
+coverage/

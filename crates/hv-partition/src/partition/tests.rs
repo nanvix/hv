@@ -7,8 +7,9 @@ use hv_mm::table::{FrameTable, Owner};
 use super::*;
 use crate::ports::Rights;
 use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::ports::vps::mock::Directory;
 
-pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain>;
+pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which
@@ -36,7 +37,14 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
         },
         ..Domain::default()
     };
-    Partitions::new(frames, capacity, Cpus::default(), ept, iommu)
+    Partitions::new(
+        frames,
+        capacity,
+        Cpus::default(),
+        ept,
+        iommu,
+        Directory::default(),
+    )
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
@@ -62,8 +70,11 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
-    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    // The table holds its cap of partitions, the root's included: a deposit wouldn't help.
+    assert_eq!(create(&mut t), Err(Error::Invalid(Reason::NoResources)));
     assert_eq!(t.cpus.last, 3);
+    assert_eq!(delete(&mut t, 2), Ok(()));
+    assert_eq!(create(&mut t), Ok(2));
 }
 
 #[test]
@@ -164,6 +175,31 @@ fn delete_retires_the_child_on_every_cpu_and_returns_its_tables_to_the_pool() {
     assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::Partition)));
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(t.cpus.generations[&1], 3);
+}
+
+#[test]
+fn the_vp_directory_follows_the_children_phases() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(create(&mut t), Ok(2));
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
+    assert_eq!(finalize(&mut t, 2), Ok(()));
+    assert_eq!(t.vps.phases[&2], Phase::Finalized);
+    assert_eq!(delete(&mut t, 1), Ok(()));
+    assert!(!t.vps.phases.contains_key(&1));
+    assert_eq!(t.vps.phases.len(), 1);
+}
+
+#[test]
+fn delete_refuses_a_child_that_still_has_vps() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    // A VP straight into the directory, as CreateVp makes one.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::InUse)));
+    assert!(t.cpus.flushes.is_empty());
+    assert!(t.ept(1).is_some());
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
 }
 
 #[test]
