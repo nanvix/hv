@@ -435,6 +435,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            self.child(id as nat).space.lemma_empty();
+            stats::proofs::lemma_counted_child(self.child(id as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                id as int,
+                self.children@[id as int],
+            );
             proofs::lemma_none_quarantined(before);
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
@@ -547,6 +554,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
@@ -594,6 +608,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
@@ -648,6 +669,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            stats::proofs::lemma_counted_update(before.children@, i as int, None);
+            assert(self.children@ == before.children@.update(i as int, None));
             proofs::lemma_none_quarantined(before);
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);

@@ -120,3 +120,21 @@ fn tables_are_set_while_a_child_is_in_setup() {
     );
     assert!(table_of(&t).is_empty());
 }
+
+/// XFEM's register name (hv-abi's `RegisterName::XFEM`).
+const XFEM: u32 = 0x0004_0005;
+
+#[test]
+fn a_change_in_the_xsave_components_resets_xfem() {
+    let mut t = vp(1);
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, None, 7)]), Ok(()));
+    t.vps.set(1, 0, XFEM, 7);
+    // The same components, now from the subleaf's own entry, keep XFEM.
+    let same = [entry(0xd, Some(0), 7)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &same), Ok(()));
+    assert_eq!(t.vps.get(1, 0, XFEM), 7);
+    // Fewer components reset it.
+    let fewer = [entry(0xd, Some(0), 3)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &fewer), Ok(()));
+    assert_eq!(t.vps.get(1, 0, XFEM), 1);
+}

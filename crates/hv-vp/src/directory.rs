@@ -25,6 +25,7 @@
 use vstd::prelude::*;
 
 pub mod protocol;
+pub mod slot;
 
 verus! {
 
