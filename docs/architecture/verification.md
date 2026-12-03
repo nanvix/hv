@@ -128,7 +128,7 @@ child's VP and resets the platform at the root. Wherever hv changes guest state,
 instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
 leaves every VMX control that the models don't cover turned off.
 
-hv-vmx states T8 for hv (`hv_vmx::run`'s `lemma_t8`). Its entries are the VMCS states that the VMX backend's run
+hv-vmx states T8 for hv itself. Its entries are the VMCS states that the VMX backend's run
 function executes VMLAUNCH or VMRESUME with: the fields that it writes to the current VMCS, decoded as VM entry
 reads them, over whatever the VMCS held in the fields that it doesn't write. Every VMCS, the root's, a child's, or an
 AP's after INIT and SIPI, reaches the processor through that function. That only it executes those instructions,
