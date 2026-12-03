@@ -16,6 +16,11 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# The libFuzzer flags that `cargo xtask fuzz` adds to a target's runs.
+[package.metadata.flags]
+# An input is 64 words of memory and about 50 values for the scenario: at most 1 KiB, from the start.
+walker = ["-max_len=1024", "-len_control=0"]
+
 [features]
 default = ["libfuzzer"]
 # Links libFuzzer, which a target needs to run. `cargo xtask lint` checks the targets without it,
@@ -23,7 +28,18 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
+hv-guest = { path = "../crates/hv-guest" }
+hv-mm = { path = "../crates/hv-mm" }
+hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
+
+[[bin]]
+name = "walker"
+path = "fuzz_targets/walker.rs"
+test = false
+doc = false
+bench = false
 
 [workspace]
 

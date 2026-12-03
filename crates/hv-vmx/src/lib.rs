@@ -21,6 +21,7 @@ mod bits;
 pub mod caps;
 pub mod checks;
 pub mod cpu;
+pub mod filter;
 #[cfg(test)]
 mod fixtures;
 pub mod offer;
