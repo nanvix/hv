@@ -130,7 +130,7 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     let start_with = |haw_field, rta| {
         let (pages, frame) = Pages::one();
         // SAFETY: the test builds no waits of its own, and every call is refused before the unit
-        // gets a queue, so no wait ever names `word`.
+        // gets a queue or a root table, so no wait ever names `word`, and no table needs to exist.
         unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
     };
     assert_eq!(
