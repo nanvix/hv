@@ -407,6 +407,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-partition",
+ "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",
