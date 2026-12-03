@@ -48,6 +48,8 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::VpIndex) => code::INVALID_VP_INDEX,
         Error::Invalid(Reason::VpState) => code::INVALID_VP_STATE,
         Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
+        Error::Invalid(Reason::Cpuid) => code::CPUID_FEATURE_VALIDATION_ERROR,
+        Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }

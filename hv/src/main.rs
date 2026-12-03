@@ -105,8 +105,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     let _boot = log::start_persistent(layout.persistent_log);
-    #[cfg(feature = "test-crash")]
-    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -168,6 +166,9 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    // With the APs online, the panic must stop them too.
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
     sipi::smoke();
@@ -229,8 +230,9 @@ fn start_aps(boot: &BootInfo) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
-    // and this processor runs on hv's page tables, whose root CR3 holds.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back
+    // and which `memory::virt` reaches through hv's direct map, and this processor runs on hv's
+    // page tables, whose root CR3 holds.
     let trampoline =
         match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
             Ok(trampoline) => trampoline,
