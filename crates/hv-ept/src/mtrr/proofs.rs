@@ -262,6 +262,136 @@ pub proof fn lemma_block(x: u64, pa: u64, mask: u64, field: u64)
     ;
 }
 
+/// What `range_end` needs of a contiguous mask: `mm`, the bits of `mask` that `field` selects, is
+/// every bit of `top`, `field` and bits 11:0, from its lowest bit up, and `below` is the bits under
+/// that. So the range's block, from `start` for `below + 1` bytes, ends within `top`, and the
+/// period of `pa`, its bits above `top`, ends at 2^52 at the latest; every edge is a frame
+/// boundary.
+pub proof fn lemma_contiguous(pa: u64, base: u64, mask: u64, field: u64, maxphyaddr: u64)
+    requires
+        13 <= maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((maxphyaddr - 1) as u64, 12),
+        mask & field != 0,
+        (mask & field) | ((((mask & field) - 1) as u64) & !(mask & field)) == field | 0xfff,
+        pa < 0x10_0000_0000_0000,
+    ensures
+        ({
+            let (mm, top) = (mask & field, field | 0xfff);
+            let below = ((mm - 1) as u64) & !mm;
+            let (start, off) = (base & mm, pa & top);
+            let period = pa - off;
+            &&& off <= pa
+            &&& off <= top
+            &&& top & ((top + 1) as u64) == 0
+            &&& start & mm == start
+            &&& start + below <= top
+            &&& period + top + 1 <= 0x10_0000_0000_0000
+            &&& (period + start) % 0x1000 == 0
+            &&& (period + start + below + 1) % 0x1000 == 0
+            &&& (period + top + 1) % 0x1000 == 0
+        }),
+{
+    let hi = (maxphyaddr - 1) as u64;
+    assert(field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64));
+    let mm = mask & field;
+    let below = ((mm - 1) as u64) & !mm;
+    let top = field | 0xfff;
+    let start = base & mm;
+    let off = pa & top;
+    assert(off <= pa && off <= top && start & mm == start && start + below <= top) by (bit_vector)
+        requires
+            mm == mask & field,
+            mm != 0,
+            below == ((mm - 1) as u64) & !mm,
+            mm | below == top,
+            start == base & mm,
+            off == pa & top,
+    ;
+    let period = (pa - off) as u64;
+    assert({
+        &&& top & ((top + 1) as u64) == 0
+        &&& period + top + 1 <= 0x10_0000_0000_0000u64
+        &&& (period + start) % 0x1000 == 0
+        &&& (period + start + below + 1) % 0x1000 == 0
+        &&& (period + top + 1) % 0x1000 == 0
+    }) by (bit_vector)
+        requires
+            field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64),
+            12 <= hi <= 51,
+            mm == mask & field,
+            mm != 0,
+            below == ((mm - 1) as u64) & !mm,
+            mm | below == top,
+            top == field | 0xfff,
+            start == base & mm,
+            off == pa & top,
+            off <= pa,
+            period == pa - off,
+            pa < 0x10_0000_0000_0000u64,
+    ;
+}
+
+/// An address `x` of the period of `pa`, from `pa`'s address with its bits in `top` cleared for
+/// `top + 1` bytes, holds its offset in the period in those bits, so a variable range compares
+/// that offset.
+pub proof fn lemma_fold(x: u64, pa: u64, base: u64, mask: u64, field: u64, maxphyaddr: u64)
+    requires
+        13 <= maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((maxphyaddr - 1) as u64, 12),
+        pa < 0x10_0000_0000_0000,
+        pa - (pa & (field | 0xfff)) <= x <= pa - (pa & (field | 0xfff)) + (field | 0xfff),
+    ensures
+        x & mask & field == ((x - (pa - (pa & (field | 0xfff)))) as u64) & (mask & field),
+        base & mask & field == base & (mask & field),
+{
+    let hi = (maxphyaddr - 1) as u64;
+    assert(field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64));
+    let top = field | 0xfff;
+    let off = pa & top;
+    assert(off <= pa) by (bit_vector)
+        requires
+            off == pa & top,
+    ;
+    let period = (pa - off) as u64;
+    assert(x & mask & field == ((x - period) as u64) & (mask & field)) by (bit_vector)
+        requires
+            field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64),
+            12 <= hi <= 51,
+            top == field | 0xfff,
+            off == pa & top,
+            off <= pa,
+            period == pa - off,
+            period <= x,
+            x <= period + top,
+    ;
+    assert(base & mask & field == base & (mask & field)) by (bit_vector);
+}
+
+/// With a contiguous `mm`, which is `top`, a power of two less one, without the bits under its
+/// lowest bit, an offset `y` within `top` has its bits in `mm` equal to `start`, which has no bit
+/// outside `mm`, exactly when it lies in the block from `start` that those bits span.
+pub proof fn lemma_in_block(y: u64, start: u64, mm: u64, top: u64)
+    requires
+        top & ((top + 1) as u64) == 0,
+        mm != 0,
+        mm | (((mm - 1) as u64) & !mm) == top,
+        start & mm == start,
+        y <= top,
+    ensures
+        (y & mm == start) == (start <= y && y <= start + (((mm - 1) as u64) & !mm)),
+{
+    let below = ((mm - 1) as u64) & !mm;
+    assert((y & mm == start) == (start <= y && y <= start + below)) by (bit_vector)
+        requires
+            top & ((top + 1) as u64) == 0,
+            mm != 0,
+            below == ((mm - 1) as u64) & !mm,
+            mm | below == top,
+            start & mm == start,
+            y <= top,
+    ;
+}
+
 /// A variable range that isn't valid, or whose mask selects no bit, maps every address or none.
 pub proof fn lemma_no_block(m: Mtrrs, n: int, pa: u64, field: u64)
     requires
