@@ -111,7 +111,8 @@ impl AddressSpace for Space {
 
     fn maps_any(&self, gfn: u64) -> bool {
         assert!(gfn.is_multiple_of(LARGE_PAGE));
-        Self::run(gfn).any(|g| self.translations.contains_key(&g))
+        // Nothing maps a guest frame from MAX_GFN on, and the run past it may not fit in a u64.
+        gfn < MAX_GFN && Self::run(gfn).any(|g| self.translations.contains_key(&g))
     }
 
     fn map_large(
@@ -215,7 +216,8 @@ impl RootEpt for RootMap {
     }
 }
 
-/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+/// The root's identity domain, which counts its drains and records no faults. While `stuck` is
+/// set, drains time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
@@ -224,6 +226,8 @@ pub struct Domain {
 }
 
 impl Iommu for Domain {
+    type Fault = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }
@@ -238,6 +242,10 @@ impl Iommu for Domain {
         }
         self.drains += 1;
         Ok(())
+    }
+
+    fn next_fault(&mut self) -> Option<u64> {
+        None
     }
 }
 
