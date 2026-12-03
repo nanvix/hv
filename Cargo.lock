@@ -339,6 +339,7 @@ name = "hv-partition"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
@@ -406,6 +407,7 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
