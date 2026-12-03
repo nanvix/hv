@@ -26,7 +26,9 @@ pub struct Counts {
 }
 
 /// What GetStats reports of a child: its VPs, the guest pages that its memory maps (a large
-/// mapping maps 512), and the pool frames that hold its address space's tables.
+/// mapping maps 512), and the pool frames that hold its address space's tables. Its VPs' records
+/// are pool frames that hold its metadata too; they join `pool_frames` once the VP port counts
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionCounts {
     pub vps: u32,
