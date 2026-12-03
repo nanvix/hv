@@ -243,7 +243,8 @@ fn runs_the_map_stress_until_the_payload_stops() {
     assert_eq!(vm.run_map_stress(64, &mut console).unwrap(), 0);
     let console = String::from_utf8(console).unwrap();
     let exits = u8::from(saw.load(Ordering::Relaxed));
-    let summary = format!("hv-testvmm: map stress: 64 rounds; exits for an unmapped page: {exits}");
+    let summary =
+        format!("hv-testvmm: map stress: 64 rounds; exits for an unmapped page: {exits}; CPUs: ");
     assert!(console.contains(&summary), "{console}");
     // The stress mapped every page back.
     assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
