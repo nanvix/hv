@@ -77,6 +77,7 @@ pub proof fn lemma_init_exists()
             smt: false,
             cores: map![cpu => core],
             tsc_frequency: 1_000_000_000,
+            partition_cap: 256,
         },
     };
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
@@ -95,12 +96,13 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         inv(post),
 {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::proofs::lemma_hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::proofs::lemma_hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
