@@ -15,8 +15,11 @@ hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
 hv-smp = { path = "../crates/hv-smp" }
+hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
+hv-vp = { path = "../crates/hv-vp" }
 
 [[bin]]
 name = "hv"
@@ -27,13 +30,15 @@ bench = false
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
 # test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-crash, the first
 # boot of a run that has a persistent log region panics, and its fatal path resets the platform
-# instead of ending the run, so that the next boot reads the report back.
+# instead of ending the run, so that the next boot reads the report back; with test-mce, hv runs its
+# #MC handler through `int 18` once it has logged its boot summary.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
 test-crash = []
+test-mce = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]

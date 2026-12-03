@@ -124,6 +124,44 @@ pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     vstd::set_lib::lemma_len_subset(s.partitions.dom(), ids);
 }
 
+/// While slot `i` is free and every slot below it is live, `i` is the lowest identifier that
+/// names no partition.
+pub(super) proof fn lemma_lowest<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    i: nat,
+)
+    requires
+        t.refines(s),
+        0 < i < t.children@.len(),
+        !t.live(i),
+        forall|p: nat| 0 < p < i ==> #[trigger] t.live(p),
+    ensures
+        lowest_unused(s.partitions.dom(), i),
+{
+    assert forall|q: PartitionId| 0 < q < i implies #[trigger] s.partitions.dom().contains(q) by {
+        assert(t.live(q));
+        assert(s.partitions.contains_key(q));
+    }
+    assert(!s.partitions.contains_key(i));
+}
+
+/// CreatePartition's identifier is a function of the identifiers in use alone, which only the
+/// root's calls change (T6): the lowest unused one is unique.
+pub proof fn lemma_lowest_unused(ids: Set<PartitionId>, a: PartitionId, b: PartitionId)
+    requires
+        lowest_unused(ids, a),
+        lowest_unused(ids, b),
+    ensures
+        a == b,
+{
+    if a < b {
+        assert(ids.contains(a));
+    } else if b < a {
+        assert(ids.contains(b));
+    }
+}
+
 /// A table whose frames changed only in ways that hv-spec doesn't see, such as when an address
 /// space that failed to be created took a frame and gave it back, refines the same state.
 pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
@@ -538,8 +576,8 @@ pub(super) proof fn lemma_quarantine_kept<
 }
 
 /// A table whose quarantine and pending invalidation are another's, with its quarantined frames
-/// as they were, and whose children keep their address spaces and generations, some of them
-/// going away, keeps what the CPUs may walk safe.
+/// as they were, whose root keeps its EPT and generation, and whose children keep their address
+/// spaces and generations, some of them going away, keeps what the CPUs may walk safe.
 pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -551,6 +589,9 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         forall|f: Frame| #[trigger]
             before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
                 == before.frames@[f],
+        after.root.ept == before.root.ept,
+        after.generation(ROOT) == before.generation(ROOT),
+        before.cpus.last() <= after.cpus.last(),
         forall|p: PartitionId| #[trigger]
             after.live(p) ==> before.live(p) && after.child(p).space == before.child(p).space
                 && after.generation(p) == before.generation(p),
