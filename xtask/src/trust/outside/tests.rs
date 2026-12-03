@@ -271,6 +271,7 @@ const _: () = {
     #[cfg(test)] if matches! { 0, 0 } { fn macro_condition_test() {} } fn after_macro_condition() {}
     #[cfg(test)] match x as Word<0> { _ => { fn cast_test() {} } } fn after_cast_scrutinee() {}
     #[cfg(test)] match f as fn() -> ! { _ => { fn never_test() {} } } fn after_never() {}
+    loop { #[cfg(test)] if false && continue {} fn after_continue() {} #[cfg(test)] if false && break {} fn after_break() {} }
     #[cfg(test)] if a {} else {}.max({ fn method_test() {} 0 }); fn after_method() {}
 };
 const COMPARED: [fn() -> bool; 2] = [#[cfg(test)] || None::<u8> < Some(0), || { fn compared() {} false }];
@@ -319,6 +320,8 @@ const CAST: S = S { #[cfg(test)] t: 0 as Word<0> | 1, live: { fn after_cast_fiel
         "hv_x::after_macro_condition",
         "hv_x::after_cast_scrutinee",
         "hv_x::after_never",
+        "hv_x::after_continue",
+        "hv_x::after_break",
         "hv_x::after_method",
         "hv_x::{closure}",
         "hv_x::compared",

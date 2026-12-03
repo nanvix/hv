@@ -90,10 +90,12 @@ const OPAQUE: [&str; 11] = [
 ];
 
 /// The keywords after which an expression starts: a `!` there negates rather than invokes, as in
-/// `if !(...)`, and a `|` opens a closure, as in `&mut || ()`. A postfix `.await` ends one instead.
-const KEYWORDS: [&str; 17] = [
-    "as", "async", "break", "continue", "dyn", "else", "for", "if", "in", "let", "loop", "match",
-    "move", "mut", "return", "unsafe", "while",
+/// `if !(...)`, and a `|` opens a closure, as in `&mut || ()`. A postfix `.await` ends one instead,
+/// and so does `continue`, which takes no expression. In a condition, braces after `break` are the
+/// body rather than its value ([`body_after`]).
+const KEYWORDS: [&str; 16] = [
+    "as", "async", "break", "dyn", "else", "for", "if", "in", "let", "loop", "match", "move",
+    "mut", "return", "unsafe", "while",
 ];
 
 /// The keywords that start an item, which ends as [`end`] says, rather than a statement, in a
@@ -747,9 +749,9 @@ fn block_end(tokens: &[TokenTree], k: usize) -> Option<usize> {
 /// `-`, are an operand, and so is an expression with a block, as in `match match x { ... } { ... }`.
 /// A `let`'s pattern goes up to its `=`, as in `if let S { x } = s { ... }`, and the type that an
 /// `as` casts to ends where [`cast_end`] says, as in `f as fn() -> ! { ... }`. After a range's `..`,
-/// the `>` that closes generic arguments, as in `S::<u8> { ... }`, or a cast's type, braces are the
-/// body. Generic arguments that never close were a comparison's `<`, which the scan reads again as
-/// one.
+/// the `>` that closes generic arguments, as in `S::<u8> { ... }`, a cast's type, or `break`, which
+/// takes no braces as its value there, braces are the body. Generic arguments that never close
+/// were a comparison's `<`, which the scan reads again as one.
 fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
     // The depth of generic arguments, where they or a cast's type last ended an operand, and where
     // the outermost opened.
@@ -757,7 +759,9 @@ fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
     let mut j = from;
     while j < tokens.len() {
         let range = j >= 2 && is_punct(tokens, j - 1, '.') && is_punct(tokens, j - 2, '.');
-        let operand = expression_start(tokens, j) && closed != Some(j - 1) && !range;
+        let broken = is_ident(tokens, j - 1, "break")
+            && matches!(&tokens[j], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace);
+        let operand = expression_start(tokens, j) && closed != Some(j - 1) && !range && !broken;
         if depth == 0 && is_ident(tokens, j, "let") {
             j = outside_generics(tokens, j + 1, |e| binding(tokens, e))? + 1;
             continue;
