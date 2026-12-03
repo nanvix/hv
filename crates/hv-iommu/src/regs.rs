@@ -124,8 +124,9 @@ pub struct Hw {
     pub iqa: u64,
     /// IQT_REG: the slot after the last descriptor submitted.
     pub tail: u64,
-    /// The descriptors that hv has submitted since it enabled queued invalidation, in order, and
-    /// how many of them the unit has completed, which it does in order (§6.5.2).
+    /// The descriptors that hv has submitted through these registers, in order, and how many of
+    /// them the unit has completed, which it does in order (§6.5.2). Turning queued invalidation
+    /// off keeps them, so that the status words that their waits wrote stay accounted for.
     pub submitted: Seq<Descriptor>,
     pub completed: nat,
 }
@@ -322,20 +323,17 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and
-    /// fetched every descriptor of firmware's (`queue_ends`). GSTS_REG.QIES follows, and a new
-    /// queue may then start.
+    /// fetched every descriptor of firmware's (`queue_ends`). GSTS_REG.QIES follows. The model
+    /// keeps the descriptors that hv submitted, so that a status word that one of their waits
+    /// wrote stays accounted for (`waited`); a new queue starts only on registers that have
+    /// submitted none (`set_qie`).
     #[verifier::external_body]
     pub fn clear_qie(&mut self)
         requires
             spec::idle(old(self).hw()),
             old(self).hw().completed == old(self).hw().submitted.len(),
         ensures
-            final(self).hw() == (Hw {
-                qie: false,
-                submitted: Seq::empty(),
-                completed: 0,
-                ..old(self).hw()
-            }),
+            final(self).hw() == (Hw { qie: false, ..old(self).hw() }),
     {
         self.enables &= !QIE;
         self.bus.write32(GCMD, self.enables)
