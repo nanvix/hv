@@ -65,14 +65,17 @@ impl Vp {
         let data = self.states.get(&arg.state).map_or(&[][..], Vec::as_slice);
         // hvdrv reports the state's size even when the buffer is too small for it.
         let size = mem::replace(&mut arg.size, data.len() as u64);
-        if data.len() as u64 > size {
+        // hvdrv lends hv the buffer's size in whole pages, and copies back what the buffer holds.
+        let page = uapi::PAGE_SIZE as u64;
+        if data.len() as u64 > size.div_ceil(page) * page {
             let full = io::ErrorKind::StorageFull;
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
-        if !data.is_empty() {
+        let copied = data.len().min(size as usize);
+        if copied != 0 {
             let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
             // SAFETY: libhv passes a buffer that's valid for writes of its size.
-            unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
+            unsafe { slice::from_raw_parts_mut(buffer, copied) }.copy_from_slice(&data[..copied]);
         }
         Ok(())
     }
