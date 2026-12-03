@@ -2,8 +2,10 @@
 // Licensed under the MIT License.
 
 //! What GetStats reports of the partitions and the pool (hv-abi's `HvStats` and
-//! `PartitionStats`). Nothing specifies the values. Only whether a partition is a child matters:
-//! a call on anything else fails. A child's counts come from counters that its memory calls keep.
+//! `PartitionStats`). hv-abi fixes none of the values, and a call on anything but a child fails.
+//! A child's counts are its address space's (`spec::counted_child`), which its memory calls keep:
+//! the guest frames that it maps, which its view holds, and the pool frames that hold its tables.
+//! So what Stats says of a child depends only on its view and on the pool (T6).
 
 use super::*;
 
@@ -24,7 +26,7 @@ pub struct Counts {
 }
 
 /// What GetStats reports of a child: its VPs, the guest pages that its memory maps (a large
-/// mapping maps 512), and the pool frames that hold its metadata.
+/// mapping maps 512), and the pool frames that hold its address space's tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionCounts {
     pub vps: u32,
@@ -40,6 +42,16 @@ pub(super) fn adjust(count: u64, up: u64, down: u64) -> (r: u64)
     count.saturating_add(up).saturating_sub(down)
 }
 
+/// A child's table count `count`, from before a change of its tables, once the pool frames that
+/// hold metadata went from `then` to `now`: the change moved only the child's own frames, so `now`
+/// still counts the `then - count` frames of the others.
+pub(super) fn retable(count: u64, now: u64, then: u64) -> (r: u64)
+    ensures
+        count <= then && then - count <= now ==> r == now - (then - count),
+{
+    now.saturating_sub(then.saturating_sub(count))
+}
+
 /// The pool frames that hold metadata, which a child's table count follows across a change.
 pub(super) fn used(frames: &Frames) -> (n: u64)
     requires
@@ -51,46 +63,6 @@ pub(super) fn used(frames: &Frames) -> (n: u64)
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Moves child `i`'s counts: `up` more mapped pages and `down` fewer, and its tables by the
-    /// pool frames that hold metadata now, against `then`, before its change. Nothing that the
-    /// refinement reads changes (`proofs::lemma_counted`).
-    pub(super) fn count(&mut self, i: usize, up: u64, down: u64, then: u64)
-        requires
-            old(self).frames.wf(),
-        ensures
-            final(self).frames == old(self).frames,
-            final(self).root == old(self).root,
-            final(self).cpus == old(self).cpus,
-            final(self).pending == old(self).pending,
-            final(self).vps == old(self).vps,
-            final(self).quarantine == old(self).quarantine,
-            final(self).history == old(self).history,
-            final(self).from == old(self).from,
-            final(self).children@.len() == old(self).children@.len(),
-            forall|q: int|
-                0 <= q < old(self).children@.len() ==> (#[trigger] final(self).children@[q] is Some
-                    <==> old(self).children@[q] is Some),
-            forall|q: int|
-                0 <= q < old(self).children@.len() && old(self).children@[q] is Some ==> {
-                    &&& (#[trigger] final(self).children@[q])->0.phase == old(
-                        self,
-                    ).children@[q]->0.phase
-                    &&& final(self).children@[q]->0.space == old(self).children@[q]->0.space
-                    &&& final(self).children@[q]->0.tsc_offset == old(
-                        self,
-                    ).children@[q]->0.tsc_offset
-                },
-    {
-        if i < self.children.len() {
-            let now = used(&self.frames);
-            if let Some(mut child) = self.children[i].take() {
-                child.tables = adjust(child.tables, now, then);
-                child.mapped = adjust(child.mapped, up, down);
-                self.children[i] = Some(child);
-            }
-        }
-    }
-
     /// hv's counts: the children, and the pool's frames, all of them and the free ones.
     pub fn counts(&self) -> (counts: Counts)
         requires
@@ -114,17 +86,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         Counts { partitions, pool_frames: adjust(free, used, 0), pool_free: free }
     }
 
-    /// Child `p`'s counts, or `None` if `p` isn't a child. Its VPs are other components'.
+    /// Child `p`'s counts, or `None` if `p` isn't a child: the guest frames that its address space
+    /// maps, which `p`'s view holds, and the pool frames that hold its tables. Its VPs are other
+    /// components'.
     pub fn partition_counts(&self, p: u64) -> (counts: Option<PartitionCounts>)
         requires
             self.wf(),
         ensures
             forall|s: State|
                 #![trigger self.refines(s)]
-                self.refines(s) ==> (counts is Some <==> s.is_child(p as nat)),
+                self.refines(s) ==> {
+                    &&& counts is Some <==> s.is_child(p as nat)
+                    &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
+                },
+            counts matches Some(c) ==> c.pool_frames == self.table_frames(p as nat).len(),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
+        proof {
+            proofs::lemma_counted_slot(*self, p as nat);
+            proofs::lemma_counts(self.child(p as nat));
+        }
         Some(PartitionCounts { vps: 0, mapped_pages: child.mapped, pool_frames: child.tables })
     }
 }
