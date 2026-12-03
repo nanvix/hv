@@ -1,20 +1,8 @@
 use super::*;
 use crate::madt::{Madt, MadtEntry};
 use crate::rsdt::Rsdt;
-use crate::testing::{fix_checksum, table as new_table};
+use crate::testing::{Memory, fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
-
-/// Tables at their physical addresses, each in an ACPI region of its own.
-struct Memory(Vec<(u64, Vec<u8>)>);
-
-impl AcpiMemory for Memory {
-    fn bytes_at(&self, address: u64) -> Option<&[u8]> {
-        self.0.iter().find_map(|(base, bytes)| {
-            let off = usize::try_from(address.checked_sub(*base)?).ok()?;
-            (off < bytes.len()).then(|| &bytes[off..])
-        })
-    }
-}
 
 #[test]
 fn finds_a_table_anywhere_in_a_region() {
@@ -50,15 +38,17 @@ fn rejects_tables_that_leave_their_region_or_dont_sum_to_zero() {
 
 const MADT_COPY: u64 = 0x9000;
 
-/// A FACP, a MADT, a DMAR, and an HPET table, and the addresses where they are.
+/// A FACP, a MADT, a DMAR, and an HPET table, and the addresses where they are. The FADT has the
+/// ACPI 1.0 size, and no DSDT or FACS.
 fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 4]) {
     let addresses = [0x1000, 0x2000, 0x3000, 0x4000];
-    let tables = [b"FACP", b"APIC", b"DMAR", b"HPET"]
-        .into_iter()
-        .zip(addresses)
-        .map(|(signature, address)| (address, new_table(signature, 1, &[0; 8])))
-        .collect();
-    (tables, addresses)
+    let tables = [
+        new_table(b"FACP", 1, &[0; crate::fadt::MIN_LEN - HEADER_LEN]),
+        new_table(b"APIC", 1, &[0; 8]),
+        new_table(b"DMAR", 1, &[0; 8]),
+        new_table(b"HPET", 1, &[0; 8]),
+    ];
+    (addresses.into_iter().zip(tables).collect(), addresses)
 }
 
 #[test]
@@ -218,4 +208,17 @@ fn the_view_needs_a_madt_and_room_below_4_gib() {
             Err(error)
         );
     }
+}
+
+#[test]
+fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
+    let memory = firmware(2);
+    let mut out = vec![0; 0x200];
+    for apic_ids in [&[0, 255][..], &[u32::MAX]] {
+        assert_eq!(
+            build(&memory, RSDP, apic_ids, &mut out, BASE),
+            Err(Error::ApicId)
+        );
+    }
+    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
 }

@@ -4,6 +4,8 @@
 //! Builds the root's ACPI view from the tables that QEMU q35 and OVMF build (`fixtures/README.md`),
 //! and checks it by parsing it again.
 
+use hv_acpi::Error;
+use hv_acpi::fadt::Fadt;
 use hv_acpi::madt::{Madt, MadtEntry};
 use hv_acpi::root_view::madt::copy_madt;
 use hv_acpi::root_view::reserved::{PAGE, Reserved, ReservedKind, reserved};
@@ -99,6 +101,29 @@ impl Firmware {
     fn table(&self, address: u64) -> Vec<u8> {
         self.bytes_at(address).unwrap().to_vec()
     }
+
+    /// Adds stand-ins for QEMU's DSDT and FACS, which the fixtures don't hold, at the addresses
+    /// that the FADT gives: a DSDT without AML, and a FACS with only its signature and length.
+    fn add_fadt_targets(&mut self, config: &str) {
+        let fadt = Fadt::parse(&fixture(config, "FACP")).unwrap();
+        let mut dsdt = [&b"DSDT"[..], &36u32.to_le_bytes(), &[2], &[0; 27]].concat();
+        dsdt[9] = dsdt
+            .iter()
+            .fold(0u8, |sum, b| sum.wrapping_add(*b))
+            .wrapping_neg();
+        let facs = [&b"FACS"[..], &64u32.to_le_bytes(), &[0; 56]].concat();
+        let targets = [
+            (u64::from(fadt.dsdt), &dsdt),
+            (fadt.x_dsdt.unwrap_or(0), &dsdt),
+            (u64::from(fadt.firmware_ctrl), &facs),
+            (fadt.x_firmware_ctrl.unwrap_or(0), &facs),
+        ];
+        for (address, table) in targets {
+            if address != 0 && self.bytes_at(address).is_none() {
+                self.0.push((address, table.clone()));
+            }
+        }
+    }
 }
 
 impl AcpiMemory for Firmware {
@@ -123,8 +148,9 @@ fn root<'a>(view: &'a [u8], firmware: &'a Firmware, address: u64) -> &'a [u8] {
 
 /// The root's view of every fixture fits in `max_len` and re-parses: its RSDP leads to an XSDT and
 /// an RSDT that list the firmware's tables in order, without the DMAR and with the MADT copy in
-/// place of the MADT; every table they list is valid; and the MADT copy lists exactly the root
-/// vCPUs. The e820 list holds the view's page, since QEMU reports no RMRRs.
+/// place of the MADT; every table they list is valid, and so are the DSDT and the FACS that the
+/// FADT points at, without which the build fails; and the MADT copy lists exactly the root vCPUs.
+/// The e820 list holds the view's page, since QEMU reports no RMRRs.
 #[test]
 fn the_root_view_hides_the_dmar_and_every_address_resolves() {
     let cases: [(&str, &[u32]); 6] = [
@@ -136,9 +162,15 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
         ("q35-smp2-max8", &[0, 1]),
     ];
     for (config, root_vcpus) in cases {
-        let (firmware, firmware_rsdp) = Firmware::load(config);
+        let (mut firmware, firmware_rsdp) = Firmware::load(config);
         let max = usize::try_from(max_len(&firmware, firmware_rsdp).unwrap()).unwrap();
         let mut out = vec![0; max];
+        assert_eq!(
+            build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE),
+            Err(Error::Address),
+            "{config}"
+        );
+        firmware.add_fadt_targets(config);
         let view = build(&firmware, firmware_rsdp, root_vcpus, &mut out, BASE).unwrap();
         assert!(view.len <= max, "{config}");
         let root = |address| root(&out, &firmware, address);
@@ -167,6 +199,19 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
                 "{config}"
             );
             assert_ne!(&signature, b"DMAR", "{config}");
+            if &signature == b"FACP" {
+                let fadt = Fadt::parse(table).unwrap();
+                let dsdt = root(fadt.x_dsdt.unwrap());
+                assert!(
+                    sdt::validate(dsdt, *b"DSDT", HEADER_LEN).is_ok(),
+                    "{config}"
+                );
+                assert_eq!(
+                    &root(u64::from(fadt.firmware_ctrl))[..4],
+                    b"FACS",
+                    "{config}"
+                );
+            }
         }
         let madt = Madt::parse(root(view.madt)).unwrap();
         let processors: Vec<_> = madt.entries().filter_map(|e| processor(&e)).collect();
