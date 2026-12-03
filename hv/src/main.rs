@@ -59,8 +59,8 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
 /// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
-/// table and the root's EPT, loads the root kernel into the root's RAM, brings VT-d up, starts the
-/// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
+/// table, brings VT-d up, builds the root's EPT, loads the root kernel into the root's RAM, starts
+/// the pool that the root deposits frames into, moves to its own page tables, logs a summary of the
 /// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
 /// VT-d recorded, and shares what the root's vCPUs need. Then it runs the root's bootstrap vCPU from
 /// the kernel's entry point, or stops if hv runs no root.
@@ -113,16 +113,16 @@ extern "C" fn main(boot_info: u64) -> ! {
         (vtd::parse(tables.dmar, boot.entry.identity_end), io)
     };
     let table = frames::table(&regions, &layout, &dmar);
+    // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
+    // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
+    // hv's page tables come after it.
+    let mut vtd = vtd::start(&dmar, &table, layout.pool);
     let ept = root::build(&table, &regions);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
     #[cfg(not(feature = "test-root"))]
     let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
-    // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
-    // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
-    // hv's page tables come after it.
-    let mut vtd = vtd::start(&dmar, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
     paging::enter(paging::build(
         &boot,

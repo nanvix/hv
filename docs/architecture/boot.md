@@ -38,10 +38,10 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
-    Note over B: frame table and the root's EPT<br/>the root kernel's boot setup, on the entry identity map
+    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>frame table, with the RMRR and ACPI regions reserved<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
+    Note over B: the root's EPT<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
@@ -363,9 +363,9 @@ flowchart LR
 
 ### Booting the root kernel
 
-hv sets the root kernel up at boot, and only if it runs a root: after it has built its frame table and the root's
-EPT, and before VT-d and its own page tables come up, because until then the entry identity map reaches the ACPI
-tables and the payloads that hvloader loaded.
+hv sets the root kernel up at boot, and only if it runs a root: after VT-d is up and hv has built the root's EPT, and
+before it moves to its own page tables, while the entry identity map still reaches the ACPI tables and the payloads
+that hvloader loaded.
 
 1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
    hv's memory and the RMRRs become reserved.
