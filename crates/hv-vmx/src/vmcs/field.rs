@@ -139,6 +139,8 @@ pub const CR4_READ_SHADOW: u32 = 0x6006;
 
 pub const EXIT_QUALIFICATION: u32 = 0x6400;
 
+pub const GUEST_LINEAR_ADDRESS: u32 = 0x640a;
+
 pub const GUEST_CR0: u32 = 0x6800;
 
 pub const GUEST_CR3: u32 = 0x6802;

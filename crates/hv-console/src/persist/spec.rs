@@ -40,4 +40,18 @@ impl Region {
     }
 }
 
+/// Whether hv shows `byte` of an untrusted log as it is: printable ASCII, or the line break.
+pub open spec fn shown(byte: u8) -> bool {
+    byte == 0x0a || (0x20 <= byte && byte <= 0x7e)
+}
+
+/// What hv shows for `byte` of an untrusted log: the byte if it's [`shown`], else `?`.
+pub open spec fn printable(byte: u8) -> u8 {
+    if shown(byte) {
+        byte
+    } else {
+        0x3f
+    }
+}
+
 } // verus!

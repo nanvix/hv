@@ -9,8 +9,9 @@
 //!   leaf's entry for every subleaf, else zeros. hv then sets the bits that follow the VP's
 //!   registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE,
 //!   CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
-//!   (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The hypervisor range, leaves
-//!   4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V leaves of OpenVMM's emulator.
+//!   follow XCR0 and `IA32_XSS`: EBX of subleaf 0, and EBX of subleaf 1 if its EAX reports XSAVEC
+//!   or XSAVES, as KVM does. The hypervisor range, leaves 4000_0000h to 4FFF_FFFFh, is the VMM's,
+//!   such as for the Hyper-V leaves of OpenVMM's emulator.
 //!   Elsewhere, an entry may set only the features that `GET_SUPPORTED_CPUID` reports: the bits
 //!   that [`feature_bits`] names, leaf 0Dh's XSAVE components, and leaf 8000_0008h's address
 //!   widths, which it may narrow but not widen. Its other bits are the VMM's: the vendor, the

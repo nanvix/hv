@@ -1,0 +1,107 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Sets of interrupt vectors, 0 to 255, as a local APIC's IRR, ISR, and TMR hold them: one bit
+//! per vector, vector `v` in bit `v % 64` of word `v / 64`.
+
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use hv_hwspec::lapic::highest;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+mod spec;
+#[cfg(test)]
+mod tests;
+
+#[cfg(verus_only)]
+use proofs::*;
+
+verus! {
+
+/// A set of interrupt vectors. Its view holds one flag per vector, as hv-hwspec's local-APIC
+/// model holds a vector register.
+pub struct VectorSet {
+    words: [u64; 4],
+}
+
+impl VectorSet {
+    /// The empty set.
+    pub fn empty() -> (r: Self)
+        ensures
+            r@ == Seq::new(256, |_v: int| false),
+    {
+        let r = VectorSet { words: [0, 0, 0, 0] };
+        proof {
+            lemma_empty(r);
+        }
+        r
+    }
+
+    /// Whether the set holds vector `v`.
+    pub fn contains(&self, v: u8) -> (r: bool)
+        ensures
+            r == self@[v as int],
+    {
+        self.words[(v / 64) as usize] & 1u64 << (v % 64) as u64 != 0
+    }
+
+    /// Adds vector `v` to the set.
+    pub fn insert(&mut self, v: u8)
+        ensures
+            final(self)@ == old(self)@.update(v as int, true),
+    {
+        let i = (v / 64) as usize;
+        self.words[i] |= 1u64 << (v % 64) as u64;
+        proof {
+            lemma_update(*old(self), *self, v, true);
+        }
+    }
+
+    /// Removes vector `v` from the set.
+    pub fn remove(&mut self, v: u8)
+        ensures
+            final(self)@ == old(self)@.update(v as int, false),
+    {
+        let i = (v / 64) as usize;
+        self.words[i] &= !(1u64 << (v % 64) as u64);
+        proof {
+            lemma_update(*old(self), *self, v, false);
+        }
+    }
+
+    /// The highest vector in the set: of a vector register's interrupts, the one with the
+    /// highest priority.
+    pub fn highest(&self) -> (r: Option<u8>)
+        ensures
+            r == highest(self@),
+    {
+        let mut i: usize = 4;
+        while i > 0
+            invariant
+                i <= 4,
+                forall|w: int| 64 * i <= w < 256 ==> !self@[w],
+            decreases i,
+        {
+            i -= 1;
+            let word = self.words[i];
+            if word != 0 {
+                proof {
+                    lemma_highest_in_word(*self, i as int);
+                }
+                return Some((i as u32 * 64 + 63 - word.leading_zeros()) as u8);
+            }
+            proof {
+                lemma_zero_word(*self, i as int);
+            }
+        }
+        proof {
+            lemma_empty_highest(*self);
+        }
+        None
+    }
+}
+
+} // verus!

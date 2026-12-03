@@ -281,7 +281,8 @@ fn boot_esp(
             .root
             .as_ref()
             .context("a [usb] scenario needs a [root] disk")?;
-        image::write_usb(&dir.join("usb.raw"), &esp, &root_disk(workspace, root)?)?;
+        let disk = root_disk(workspace, root)?;
+        image::write_usb(&dir.join("usb.raw"), &esp, &disk, |_| Ok(()))?;
         command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
         match usb.bus {
             Bus::Usb => command.args([

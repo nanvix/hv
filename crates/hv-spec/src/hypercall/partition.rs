@@ -5,6 +5,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::partition::property;
+use hv_abi_verus::policy::HANDLEABLE_MSRS;
 
 use crate::prim::*;
 use crate::state::*;
@@ -34,12 +35,12 @@ pub open spec fn default_msrs() -> Set<nat> {
     handleable_msrs()
 }
 
-/// The MSRs that hv can handle for a child: the ones whose state it switches. world-switch
-/// defines them.
+/// The MSRs that hv can handle for a child: the ones whose state it switches, and
+/// `IA32_PRED_CMD`, a command MSR that it emulates. They're hv-abi's `policy::HANDLEABLE_MSRS`
+/// (`proofs::lemma_handleable_msrs`).
 #[verifier::opaque]
 pub open spec fn handleable_msrs() -> Set<nat> {
-    // Tag 1, apart from `default_msrs`, which has the same type (crate docs).
-    arbitrary::<spec_fn(nat) -> Set<nat>>()(1)
+    HANDLEABLE_MSRS@.map_values(|m: u32| m as nat).to_set()
 }
 
 /// The TSC offset's property: what the partition's VPs read as their TSC, less the host's TSC.
