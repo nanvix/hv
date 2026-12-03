@@ -71,7 +71,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 24] = [
+const CASES: [Case; 25] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -96,6 +96,7 @@ const CASES: [Case; 24] = [
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
     ("hvcall-arguments", hvcall::arguments),
+    ("hvcall-vps", hvcall::vps),
 ];
 
 fn open() -> io::Result<File> {
