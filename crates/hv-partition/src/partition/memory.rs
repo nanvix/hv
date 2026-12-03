@@ -14,15 +14,17 @@
 use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::{MAX_GFN, Rights, Timeout};
+use crate::ports::{LARGE_PAGE, MAX_GFN, Rights, Timeout};
 #[cfg(verus_only)]
-use hv_spec::hypercall::memory::{in_large, map, max_gfn, protect, unmap};
+use hv_spec::hypercall::memory::{in_large, in_page, map, map_large, max_gfn, protect, unmap};
 #[cfg(verus_only)]
 use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_ok, rep_output, rep_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Output, Rep};
 #[cfg(verus_only)]
 use hv_spec::prim::Mapping;
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -106,16 +108,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
 
     /// One rep of MapGpaPages: guest frame `gfn` of child `p`, which isn't mapped and is below the
     /// child's address width, translates to frame `frame`, the root's RAM and not shared, with
-    /// rights `rights`, which are readable; the frame is shared with `p` from then on. The tables
-    /// that the translation needs come from the pool, so the rep may fail with
-    /// InsufficientMemory, and the root then deposits more and retries it. hv-abi fixes the
-    /// address width, which hv-spec's ABI module relates to `MAX_GFN`.
+    /// rights `rights`, which are readable; the frame is shared with `p` from then on. With
+    /// `large`, the rep maps the large page from guest frame `gfn` on, none of whose guest frames
+    /// is mapped, to the 512 frames from `frame` on, all of them the root's RAM and not shared,
+    /// as one whole (`LARGE_PAGE`); both are multiples of 512. The tables that the translation
+    /// needs come from the pool, so the rep may fail with InsufficientMemory, and the root then
+    /// deposits more and retries it. hv-abi fixes the address width, which hv-spec's ABI module
+    /// relates to `MAX_GFN`.
     pub fn map_gpa(
         &mut self,
         p: u64,
         gfn: u64,
         frame: u64,
         rights: Rights,
+        large: bool,
         pre: Ghost<State>,
     ) -> (r: (Result<(), Error>, Ghost<State>))
         requires
@@ -130,9 +136,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     gfn: gfn as nat,
                     frame: frame as nat,
                     perms: rights@,
-                    large: false,
+                    large,
                 };
-                let f = frame as nat;
                 match r.0 {
                     Ok(()) => rep_ok(pre@, rep, Output::None) && pool_moves(
                         rep_effect(pre@, rep, Output::None),
@@ -143,17 +148,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     Err(Error::Invalid(reason)) => {
                         &&& !rep_valid(pre@, rep)
                         &&& r.1@ == pre@
-                        &&& match reason {
-                            Reason::Partition => !pre@.is_child(p as nat),
-                            Reason::Parameter => !rights@.wf() || gfn >= MAX_GFN,
-                            Reason::InUse => (pre@.is_child(p as nat) && pre@.aspace(
-                                p as nat,
-                            ).contains_key(gfn as nat)) || (pre@.frames.contains_key(f)
-                                && pre@.frames[f] is Shared),
-                            Reason::Access => !(pre@.frames.contains_key(f) && (
-                            pre@.frames[f] is Root || pre@.frames[f] is Shared)),
-                            _ => false,
-                        }
+                        &&& map_refused(
+                            pre@,
+                            p as nat,
+                            gfn as nat,
+                            frame as nat,
+                            rights@,
+                            large,
+                            reason,
+                        )
                     },
                 }
             }),
@@ -162,6 +165,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
+        if large {
+            return self.map_large_rep(i, gfn, frame, rights, pre);
+        }
         if !rights.read || gfn >= MAX_GFN {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
@@ -213,6 +219,187 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 State {
                     frames: self.frames@,
                     ..map(pre@, p as nat, gfn as nat, frame as nat, rights@)
+                },
+            ),
+        )
+    }
+
+    /// A MapGpaPages rep with the large-page flag, for child `p` in slot `i`.
+    fn map_large_rep(
+        &mut self,
+        i: usize,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>))
+        requires
+            old(self).refines_reps(pre@),
+            inv(pre@),
+            max_gfn() == MAX_GFN as nat,
+            old(self).live(i as nat),
+        ensures
+            final(self).refines_reps(r.1@),
+            ({
+                let p = i as nat;
+                let g = gfn as nat;
+                let f = frame as nat;
+                let rep = Rep::MapGpa {
+                    partition: p,
+                    gfn: g,
+                    frame: f,
+                    perms: rights@,
+                    large: true,
+                };
+                match r.0 {
+                    Ok(()) => rep_ok(pre@, rep, Output::None) && pool_moves(
+                        rep_effect(pre@, rep, Output::None),
+                        r.1@,
+                    ),
+                    Err(Error::InsufficientMemory) => rep_valid(pre@, rep) && rep_needs_memory(rep)
+                        && pool_moves(pre@, r.1@),
+                    Err(Error::Invalid(reason)) => {
+                        &&& !rep_valid(pre@, rep)
+                        &&& r.1@ == pre@
+                        &&& map_refused(pre@, p, g, f, rights@, true, reason)
+                    },
+                }
+            }),
+    {
+        let ghost p = i as nat;
+        let ghost start = *self;
+        proof {
+            assert(pre@.partitions[p] == self.child_view(p));
+            proofs::lemma_no_run_pages(*self, pre@);
+        }
+        if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
+            || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
+        if self.child_at(i).space.maps_any(gfn) {
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        let table = self.frames.table();
+        let limit = table.frames();
+        if frame >= limit || limit - frame < LARGE_PAGE {
+            proof {
+                let h = if frame >= limit {
+                    frame as nat
+                } else {
+                    limit as nat
+                };
+                assert(in_page(frame as nat, h) && !root_ram(pre@, h));
+            }
+            return (Err(Error::Invalid(Reason::Access)), pre);
+        }
+        let mut k: u64 = 0;
+        while k < LARGE_PAGE
+            invariant
+                *self == start,
+                start.refines_reps(pre@),
+                k <= LARGE_PAGE,
+                limit == table.spec_frames(),
+                frame + LARGE_PAGE <= limit,
+                table.wf(),
+                table@ == pre@.frames,
+                forall|h: nat|
+                    frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
+                        && pre@.frames[h] is Root,
+            decreases LARGE_PAGE - k,
+        {
+            let h = frame + k;
+            proof {
+                assert(in_page(frame as nat, h as nat));
+                assert(pre@.frames.contains_key(h as nat));
+            }
+            let owner = table.owner(h);
+            match owner {
+                Owner::Root => {
+                    proof {
+                        assert(pre@.frames[h as nat] is Root);
+                    }
+                },
+                Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
+                _ => {
+                    proof {
+                        assert(!root_ram(pre@, h as nat));
+                    }
+                    return (Err(Error::Invalid(Reason::Access)), pre);
+                },
+            }
+            k += 1;
+        }
+        let ghost before = *self;
+        let mut child = self.children[i].take().unwrap();
+        let mapped = child.space.map_large(&mut self.frames, i as u16, gfn, frame, rights);
+        self.children[i] = Some(child);
+        let ghost mid = *self;
+        proof {
+            assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+        }
+        if mapped.is_err() {
+            proof {
+                proofs::lemma_pool_only(before, mid, pre@, p);
+            }
+            return (Err(Error::InsufficientMemory), Ghost(State { frames: self.frames@, ..pre@ }));
+        }
+        proof {
+            proofs::lemma_retabled(before, mid, pre@, p);
+            assert forall|h: nat|
+                frame <= h < frame + LARGE_PAGE implies #[trigger] mid.frames@.contains_key(h)
+                && mid.frames@[h] is Root by {
+                assert(pre@.frames.contains_key(h) && pre@.frames[h] is Root);
+            }
+        }
+        // The frames are the root's alone, so they're shared with the child from then on.
+        let mut k: u64 = 0;
+        while k < LARGE_PAGE
+            invariant
+                k <= LARGE_PAGE,
+                0 < i < PARTITIONS,
+                p == i as nat,
+                frame + LARGE_PAGE <= limit,
+                mid.live(p),
+                self.frames.wf(),
+                self.frames.capacity() == mid.frames.capacity(),
+                self.children == mid.children,
+                self.root == mid.root,
+                self.cpus == mid.cpus,
+                self.pending == mid.pending,
+                self.frames@.dom() == mid.frames@.dom(),
+                forall|h: nat|
+                    frame <= h < frame + LARGE_PAGE ==> #[trigger] mid.frames@.contains_key(h)
+                        && mid.frames@[h] is Root,
+                forall|h: nat|
+                    #![trigger self.frames@[h]]
+                    self.frames@.contains_key(h) ==> self.frames@[h] == if frame <= h < frame + k {
+                        FrameState::Shared { child: p }
+                    } else {
+                        mid.frames@[h]
+                    },
+            decreases LARGE_PAGE - k,
+        {
+            let _shared = self.frames.share(frame + k, i as u16);
+            k += 1;
+        }
+        proof {
+            proofs::lemma_mapped_large(
+                before,
+                mid,
+                *self,
+                pre@,
+                p,
+                gfn as nat,
+                frame as nat,
+                rights@,
+            );
+        }
+        (
+            Ok(()),
+            Ghost(
+                State {
+                    frames: self.frames@,
+                    ..map_large(pre@, p, gfn as nat, frame as nat, rights@)
                 },
             ),
         )
