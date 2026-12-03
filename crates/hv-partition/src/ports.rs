@@ -12,6 +12,10 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_paging::ept::Ept;
+#[cfg(verus_only)]
+use hv_paging::table::spec::disciplined;
+#[cfg(verus_only)]
 use hv_shootdown::refinement::old_or_new;
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
@@ -84,6 +88,13 @@ pub trait AddressSpace: Sized {
 
     /// The pool frame that holds its root table, one of its tables.
     spec fn root_table(&self) -> Frame;
+
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
 
     spec fn wf(&self) -> bool;
 
@@ -183,6 +194,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -222,6 +247,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -261,6 +300,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -325,6 +378,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -366,6 +433,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -410,6 +491,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -466,6 +561,19 @@ pub trait RootEpt: Sized {
     /// the view, so every memory that they write translates as it.
     spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
 
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The frame that holds the root table, which the EPT pointer names.
+    spec fn root_table(&self) -> Frame;
+
+    /// The largest page level that the EPT maps with one entry.
+    spec fn max_leaf(&self) -> nat;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
+
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
@@ -494,6 +602,22 @@ pub trait RootEpt: Sized {
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -519,6 +643,22 @@ pub trait RootEpt: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -549,6 +689,22 @@ pub trait RootEpt: Sized {
             old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
             old_or_new(
                 old(self).memories(),
@@ -571,6 +727,22 @@ pub trait RootEpt: Sized {
             old(self).fits(*new),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
             old_or_new(
                 old(self).memories(),
