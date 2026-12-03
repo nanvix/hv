@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::decode::vp::page_regs;
-use hv_spec::abi::decode::{le_u64, le_u128};
+use hv_abi_verus::run_page::register_page as page;
+use hv_spec::abi::decode::vp::{dirty, dirty_wf, page_regs};
+use hv_spec::abi::decode::{le_u32, le_u64, le_u128};
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
 use super::super::spec::regs_of;
+use super::{HEADER, shows, word};
 
 verus! {
 
@@ -54,6 +56,35 @@ pub(super) proof fn lemma_group_step(
     let group = page_regs(p, first, k as nat, off, width);
     assert(regs.union_prefer_right(group).insert((first + k) as nat, value as int)
         =~= regs.union_prefer_right(group.insert((first + k) as nat, value as int)));
+}
+
+/// A register page that hv rewrote marks no field dirty and sets no reserved dirty bit: the calls
+/// that take its dirty fields take none.
+pub proof fn lemma_shows(p: Seq<u8>, value: spec_fn(nat) -> int)
+    requires
+        shows(p, value),
+    ensures
+        dirty_wf(p),
+        dirty(p) == Map::<RegId, int>::empty(),
+{
+    assert(word(p, 0) == HEADER);
+    let (low, high) = (le_u32(p, 0), le_u32(p, 4));
+    assert(high == 0) by (bit_vector)
+        requires
+            (low as u64) | ((high as u64) << 32u64) == 0x1_0001u64,
+    ;
+    let bits = le_u32(p, 4);
+    assert(bits & page::DIRTY_RESERVED == 0) by (bit_vector)
+        requires
+            bits == 0,
+    ;
+    assert forall|bit: u32| #[trigger] (bits & bit) == 0 by {
+        assert(bits & bit == 0) by (bit_vector)
+            requires
+                bits == 0,
+        ;
+    }
+    assert(dirty(p) =~= Map::<RegId, int>::empty());
 }
 
 } // verus!
