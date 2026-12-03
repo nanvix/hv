@@ -475,6 +475,19 @@ impl<M: TableMem> ChildEpt<M> {
         assert(self.memories().last() == translations(self.history().last(), root));
     }
 
+    /// The history's last memory holds exactly the tables' frames. So a table that a change gives
+    /// back to its allocator is in no memory after it if the changes from there on only lose
+    /// frames (`shrinking`).
+    pub proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            self.history().last().dom() == self.tables(),
+    {
+        self.table.lemma_frames();
+    }
+
     /// The EPT maps nothing exactly when the address space translates no guest frame.
     pub(super) proof fn lemma_view_empty(&self)
         requires

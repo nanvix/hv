@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
@@ -104,8 +105,16 @@ pub open spec fn map_refused(
     }
 }
 
+/// The TSC offset of a child whose VMM set `tsc_offset`, if it did: 0 until then.
+pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
+    match tsc_offset {
+        Some(value) => value,
+        None => 0,
+    }
+}
+
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed.
+/// changed but `p`'s TSC offset.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -118,6 +127,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -180,6 +190,22 @@ pub open spec fn pended(quarantine: Map<Frame, PartitionId>, pending: Option<u16
     }
 }
 
+/// `from` once child `p`'s generations from `lo` to `hi` start at memory `k` of its EPT.
+pub open spec fn started(
+    from: spec_fn(PartitionId, nat) -> nat,
+    p: PartitionId,
+    lo: nat,
+    hi: nat,
+    k: nat,
+) -> spec_fn(PartitionId, nat) -> nat {
+    |q: PartitionId, t: nat|
+        if q == p && lo <= t <= hi {
+            k
+        } else {
+            from(q, t)
+        }
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
@@ -205,9 +231,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
     /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
     /// children are the partitions with generations, and only the pending invalidation is pending
-    /// in the protocol. The VP directory holds the children's phases, and only children have VPs,
-    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
-    /// don't take the lock, are invisible from inside it.
+    /// in the protocol. The VP directory holds the children's phases and TSC offsets, and only
+    /// children have VPs, whose records hold metadata. Every VP is idle in the lock holder's view:
+    /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the
+    /// lock holder holds no VP.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -237,6 +264,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             #![trigger self.vps.vps(p)[i]]
             self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
         &&& self.vps.held() is None
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.tsc_offset(p)]
+            self.live(p) ==> self.vps.tsc_offset(p) == tsc_offset_of(self.child(p).tsc_offset)
     }
 
     /// The phase of the child in slot `p`, if there's one.
@@ -264,11 +294,92 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
     }
 
-    /// What the CPUs may still walk of the children's EPTs is safe to walk (T4): a table that an
+    /// What the CPUs may still walk of the partitions' EPTs is safe to walk (T4): a table that an
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
-    /// done.
+    /// done, and what a CPU may read of a partition's EPT is within what the partition's address
+    /// space held from the generation at which the CPU flushed it on.
     pub open(super) spec fn caches_safe(&self) -> bool {
-        self.quarantines()
+        &&& self.quarantines()
+        &&& self.covers()
+    }
+
+    /// Partition `p`'s generation: the root's, or a live child's.
+    pub open(super) spec fn generation(&self, p: PartitionId) -> nat {
+        self.cpus.generation(p)->0
+    }
+
+    /// The memory of partition `p`'s EPT at which generation `t` began.
+    pub open(super) spec fn start(&self, p: PartitionId, t: nat) -> int {
+        (self.from@)(p, t) as int
+    }
+
+    /// What each partition's address space held at each of its generations (hv-shootdown's
+    /// `History`).
+    pub open(super) spec fn history(&self) -> Map<(PartitionId, nat), Map<Gfn, Mapping>> {
+        self.history@
+    }
+
+    /// The memories of partition `p`'s EPT, the root's or a child's, in the order of hv's writes
+    /// (hv-shootdown's `Memories`).
+    pub open(super) spec fn memories(&self, p: PartitionId) -> Seq<Map<Gfn, Mapping>> {
+        if p == ROOT {
+            self.root.ept.memories()
+        } else {
+            self.child(p).space.memories()
+        }
+    }
+
+    /// As for the children (`covers`), for the root: the history holds the root's address space
+    /// at its generation, and from the memory at which each generation up to the root's began,
+    /// one of the root EPT's memories, the memories hold only translations that the root's address
+    /// space held from that generation on. A deposit hides a frame, and the root takes a new
+    /// generation once the EPT's writes are done; a withdrawal reveals one within the generation;
+    /// a retype keeps the translations. The root's generation is one that the protocol issued.
+    pub open(super) spec fn root_covers(&self) -> bool {
+        let g = self.generation(ROOT);
+        &&& g <= self.cpus.last()
+        &&& self.history@.contains_key((ROOT, g))
+        &&& self.history@[(ROOT, g)] == self.root.ept.view()
+        &&& forall|t: nat|
+            #![trigger self.start(ROOT, t)]
+            t <= g ==> {
+                &&& self.start(ROOT, t) < self.root.ept.memories().len()
+                &&& covered(
+                    self.root.ept.memories(),
+                    self.start(ROOT, t),
+                    self.history@,
+                    ROOT,
+                    t,
+                    g,
+                )
+            }
+    }
+
+    /// The history holds each child's address space at its generation, and from the memory at
+    /// which each generation up to the child's began, one of its EPT's memories, the memories
+    /// hold only translations that the child's address space held from that generation on
+    /// (hv-shootdown's `covered`): what a CPU that flushed the child then may read. So do the
+    /// root's (`root_covers`).
+    pub open(super) spec fn covers(&self) -> bool {
+        &&& self.root_covers()
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.history@.contains_key((p, self.generation(p))) && self.history@[(
+                p,
+                self.generation(p),
+            )] == self.child(p).space.view()
+        &&& forall|p: PartitionId, t: nat|
+            #![trigger self.start(p, t)]
+            self.live(p) && t <= self.generation(p) ==> {
+                &&& self.start(p, t) < self.child(p).space.memories().len()
+                &&& covered(
+                    self.child(p).space.memories(),
+                    self.start(p, t),
+                    self.history@,
+                    p,
+                    t,
+                    self.generation(p),
+                )
+            }
     }
 
     /// The root's MTRR values, which the memory types of its EPT follow.
