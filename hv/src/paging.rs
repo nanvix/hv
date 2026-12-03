@@ -44,11 +44,13 @@ unsafe extern "C" {
 }
 
 /// Builds hv's page tables for `boot`, whose ranges validation located in `layout` and whose
-/// memory map's regions are `regions`, and returns the physical address of their root. Their
-/// frames come from the boot pool. Stops hv if the tables can't be built.
-pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region]) -> u64 {
+/// memory map's regions are `regions`, with the `extra` segments, such as the CPUs' stacks, and
+/// returns the physical address of their root. Their frames come from the boot pool. Stops hv if
+/// the tables can't be built.
+pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segment]) -> u64 {
     let caps = caps();
-    let segments = segments(boot, layout);
+    let mut segments = segments(boot, layout);
+    segments.extend_from_slice(extra);
     let direct = direct(regions, layout.image);
     let tables = hv::Layout {
         segments: &segments,
