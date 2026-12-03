@@ -54,12 +54,13 @@ struct State {
 }
 
 impl FakeHv {
-    /// A device that reports hv-abi v0, 256 VPs a partition, 48-bit guest addresses, and a TSC at
-    /// 1 GHz.
+    /// A device that reports hv-abi v0, 256 VPs a partition, 48-bit guest addresses, at most 256
+    /// partitions with the root, and a TSC at 1 GHz.
     pub fn new() -> Self {
         let info = uapi::Info {
             max_vps: 256,
             gpa_width: 48,
+            max_partitions: 256,
             tsc_frequency: 1_000_000_000,
             ..Default::default()
         };
@@ -342,6 +343,12 @@ unsafe impl Device for FakeHv {
         match ioctl {
             Ioctl::GetInfo(info) => *info = state.info,
             Ioctl::CreatePartition(arg) => {
+                // hv holds the root and its children, at most `max_partitions` in all.
+                let cap = state.info.max_partitions as usize;
+                if cap != 0 && state.partitions.len() + 1 >= cap {
+                    let full = io::ErrorKind::StorageFull;
+                    return fail(&mut arg.status, full, Status::NO_RESOURCES);
+                }
                 arg.partition = state.next_partition;
                 state.next_partition += 1;
                 (state.partitions).insert(arg.partition, partition::Partition::default());
