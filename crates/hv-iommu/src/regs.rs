@@ -218,7 +218,9 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
-    /// (§11.4.14).
+    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// filled the record, and leaves a record alone while F is set, so the low half that follows
+    /// a set F is the same fault's.
     #[verifier::external_body]
     pub fn fault_record(&self, offset: u64) -> (u64, u64)
         requires
@@ -226,7 +228,8 @@ impl<B: Bus> Regs<B> {
             offset + 16 <= WINDOW,
     {
         let offset = offset as usize;
-        (self.bus.read64(offset), self.bus.read64(offset + 8))
+        let hi = self.bus.read64(offset + 8);
+        (self.bus.read64(offset), hi)
     }
 
     /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
