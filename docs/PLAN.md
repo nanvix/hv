@@ -1163,7 +1163,7 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 - Convert the disk to raw or VHD1, and enable EMS/SAC on the serial port for headless checks.
 
 ### 8.4 Bare metal
-- `cargo xtask image` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
+- `cargo xtask image usb` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
 - Diagnostics come from the persistent crash log, the GOP console, and the log ring.
 
 ---

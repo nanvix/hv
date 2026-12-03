@@ -1,4 +1,20 @@
-use super::Scenario;
+use super::{Bus, Scenario};
+
+#[test]
+fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
+    let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
+        boot = \"target/images/root-boot\"\n";
+    let usb = |text: &str| Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.usb);
+    assert_eq!(usb("[usb]\n").unwrap().unwrap().bus, Bus::Usb);
+    assert_eq!(
+        usb("[usb]\nbus = \"nvme\"\n").unwrap().unwrap().bus,
+        Bus::Nvme
+    );
+    assert!(usb("[usb]\nbus = \"sata\"\n").is_err());
+    let error = Scenario::parse("timeout-secs = 1\ndebug-exit = 0x10\n[usb]\n").err();
+    let error = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("needs a [root] disk"), "{error:?}");
+}
 
 #[test]
 fn root_scenarios_boot_a_disk_through_the_esp() {
