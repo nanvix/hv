@@ -13,10 +13,10 @@ use std::{
 };
 
 use crate::{
-    EBUSY, EEXIST, EINVAL, ENOENT, EPERM, INVALID_PARTITION_STATE, Outcome, call, fails,
+    EBUSY, EEXIST, EFAULT, EINVAL, ENOENT, EPERM, INVALID_PARTITION_STATE, Outcome, call, fails,
     hv_abi::run_page::RegisterPage,
     hvcall::stats,
-    memory::{MAP_PRIVATE, PROT_READ, PROT_WRITE, mmap, munmap},
+    memory::{MAP_PRIVATE, PROT_READ, PROT_WRITE, call_read_only, mmap, munmap},
     open,
     partitions::{create, delete, finalize},
     uapi,
@@ -105,7 +105,8 @@ fn refused(failed: (io::Result<()>, u64, u16), errno: i32, status: u16, what: &s
     Ok(())
 }
 
-/// Creating and deleting VPs, their run pages, and the teardown of a partition with VPs.
+/// Creating and deleting VPs, their run pages, and a VP whose run page's offset can't reach its
+/// caller; and the teardown of a partition with VPs.
 pub(crate) fn lifecycle(file: &File) -> Outcome {
     let id = create(file)?;
     let (result, offset, _) = create_vp(file, id, 0);
@@ -127,6 +128,18 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
     if other == offset {
         return Err(format!("two VPs' run pages at {offset:#x}"));
     }
+    // A VP whose run page's offset can't reach the caller goes again: here the offset is in the
+    // argument's read-only first 16 bytes, so its write-back fails after `CreateVp`.
+    let arg = uapi::CreateVp {
+        partition: id,
+        vp: 3,
+        ..Default::default()
+    };
+    let read_only = offset_of!(uapi::CreateVp, vp);
+    let (result, _) = call_read_only(file, uapi::CREATE_VP, arg, read_only)?;
+    fails(result, EFAULT, "CREATE_VP with a read-only offset")?;
+    let (result, _, _) = create_vp(file, id, 3);
+    result.map_err(|e| format!("CREATE_VP after a rolled-back one: {e}"))?;
     delete_vp(file, id, 0).map_err(|e| format!("DELETE_VP: {e}"))?;
     // The mapping keeps the run page after the VP goes.
     if page.register::<u64>(offset_of!(RegisterPage, rip)) != 0xfff0 {
@@ -143,7 +156,7 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
         INVALID_PARTITION_STATE,
         "a VP after finalizing",
     )?;
-    // The teardown deletes VP 1, so hv deletes the partition.
+    // The teardown deletes VPs 1 and 3, so hv deletes the partition.
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
     let stats = stats(file)?;
     if (stats.partitions, stats.pool_frames) != (0, 0) {

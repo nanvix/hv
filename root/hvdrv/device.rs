@@ -294,12 +294,20 @@ impl HvFile {
         let pages = (uapi::RUN_PAGE_SIZE / PAGE_SIZE) as u64;
         let offset = self.next_offset.fetch_add(pages, Ordering::Relaxed);
         let result = partition.create_vp(VpIndex(arg.vp), offset);
+        let created = matches!(result, Ok(Status::SUCCESS));
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        arg.run_page_offset = match result {
-            Ok(Status::SUCCESS) => offset * PAGE_SIZE as u64,
-            _ => 0,
+        arg.run_page_offset = if created {
+            offset * PAGE_SIZE as u64
+        } else {
+            0
         };
-        reply(writer, &arg, result)
+        let replied = reply(writer, &arg, result);
+        // A caller that can't learn the run page's offset can't use the VP, so it goes again,
+        // unless a DELETE_VP got to it first.
+        if created && replied.is_err() {
+            let _ = partition.delete_vp_at(offset);
+        }
+        replied
     }
 
     fn delete_vp(&self, mut reader: UserSliceReader) -> Result<Status> {

@@ -124,7 +124,8 @@ show host frame numbers.
 
 **VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
 returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-run_page_offset)`. Each run page has its own offset in the file, and a mapping must be shared and cover the whole run
+run_page_offset)`. Each run page has its own offset in the file, and a `CREATE_VP` that can't write the offset back
+deletes its VP again. A mapping must be shared and cover the whole run
 page (`EINVAL`). The mapping can't be executable, it isn't inherited across `fork`, and it keeps the pages after the
 VP is deleted. `DELETE_VP` fails with `EBUSY` while a thread runs the VP. `RUN_VP` runs the
 VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks

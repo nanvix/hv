@@ -126,8 +126,18 @@ impl Partition {
     /// `DELETE_VP`: deletes VP `index`, unless a thread runs it (`EBUSY`). Returns the status of
     /// `DeleteVp`.
     pub(crate) fn delete_vp(&self, index: VpIndex) -> Result<Status> {
+        self.delete_vp_where(|vp| vp.index == index)
+    }
+
+    /// Deletes the VP whose run page is at `offset` pages, which `CREATE_VP` created, if it's still
+    /// there: no other VP ever gets that offset, so this never deletes one that replaced it.
+    pub(crate) fn delete_vp_at(&self, offset: u64) -> Result<Status> {
+        self.delete_vp_where(|vp| vp.offset == offset)
+    }
+
+    fn delete_vp_where(&self, which: impl Fn(&Vp) -> bool) -> Result<Status> {
         let mut vps = self.vps.lock();
-        let position = vps.iter().position(|vp| vp.index == index).ok_or(ENOENT)?;
+        let position = vps.iter().position(|vp| which(vp)).ok_or(ENOENT)?;
         let status = vps[position].delete(self.id)?;
         if status == Status::SUCCESS {
             vps.remove(position)?;
