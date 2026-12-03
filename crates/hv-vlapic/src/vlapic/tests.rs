@@ -114,3 +114,29 @@ fn ipi_errors_raise_the_error_interrupt() {
     assert_eq!(v.wrmsr(0x83f, 0x5), Some(Effect::None));
     assert_eq!(v.rdmsr(0x827), Some(0b11 << 29));
 }
+
+#[test]
+fn injection_cr8_and_vmm_interrupts() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // The VMM asserts a level-triggered and an edge-triggered interrupt; the higher one goes
+    // first, and holds the lower one back while it's in service.
+    v.assert_fixed(0x51, true);
+    v.assert_fixed(0x40, false);
+    assert_eq!(v.pending(), Some(0x51));
+    v.dispatch(0x51);
+    assert_eq!(v.pending(), None);
+    // The EOI of the level-triggered vector is broadcast, and the lower one is next.
+    assert_eq!(v.xapic_write(0xb, 0), Some(Effect::EoiBroadcast(0x51)));
+    assert_eq!(v.pending(), Some(0x40));
+    // CR8 is the TPR's class, which now masks 40H; CR8's reserved bits fault.
+    assert!(v.set_cr8(4));
+    assert_eq!((v.cr8(), v.xapic_read(0x8)), (4, Some(0x40)));
+    assert_eq!(v.pending(), None);
+    assert!(!v.set_cr8(0x10));
+    assert_eq!(v.cr8(), 4);
+    // An illegal vector raises the error interrupt, which is above the TPR's class.
+    assert_eq!(v.xapic_write(0x37, 0xfe), Some(Effect::None));
+    v.assert_fixed(0x5, false);
+    assert_eq!(v.pending(), Some(0xfe));
+}
