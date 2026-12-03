@@ -4,12 +4,15 @@
 //! Stopping hv: after a fatal error, or once there's nothing left to run.
 //!
 //! Under a hypervisor, hv runs in a test, so it ends the run through QEMU's isa-debug-exit device:
-//! QEMU exits with `(code << 1) | 1`. On bare metal, a fatal error resets the platform. A triple
-//! fault isn't a way out: under QEMU with WHPX, it hangs the VM instead of resetting it.
+//! QEMU exits with `(code << 1) | 1`. On bare metal, a fatal error resets the platform, after the
+//! panic screen has shown for BootInfo's `panic_seconds`. A triple fault isn't a way out: under
+//! QEMU with WHPX, it hangs the VM instead of resetting it.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::{cpu, port};
+
+use crate::{log, tsc};
 
 const DEBUG_EXIT_PORT: u16 = 0xf4;
 const DEBUG_EXIT_SUCCESS: u8 = 0x10;
@@ -26,13 +29,21 @@ const CPUID_HYPERVISOR: u32 = 1 << 31;
 /// Whether a fatal error is being reported.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
-/// Stops hv after a fatal error, which `report` logs. If another fatal error arrives while one is
-/// being reported, as when reporting faults, hv stops without reporting it.
+/// Stops hv after a fatal error, which `report` logs. The reporting CPU takes the consoles over, so
+/// that the report reaches the log ring, the GOP console, and the persistent log region, and then
+/// shows the panic screen. If another fatal error arrives while one is being reported, as when
+/// reporting faults, hv stops without reporting it.
 pub fn fatal(report: impl FnOnce()) -> ! {
+    let mut screen = None;
     if !STOPPING.swap(true, Ordering::Relaxed) {
+        log::take_over();
         report();
+        screen = log::panic_screen();
     }
     debug_exit(DEBUG_EXIT_FAILURE);
+    if let Some(seconds) = screen {
+        tsc::delay_seconds(u64::from(seconds));
+    }
     // SAFETY: setting the reset bits resets the platform, which ends hv on purpose.
     unsafe {
         port::write_u8(RESET_CONTROL_PORT, RESET_SYSTEM);
