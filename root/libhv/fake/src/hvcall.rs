@@ -134,8 +134,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     vec![partition.vps.len() as u64, mapped.sum(), 0]
                 }
                 StatsScope::VP => {
-                    let dispatches = state.partition(partition)?.vp(vp)?.dispatches;
-                    vec![dispatches, dispatches, 0, 0]
+                    let vp = state.partition(partition)?.vp(vp)?;
+                    vec![vp.dispatches, vp.vmm_exits, 0, 0]
                 }
                 _ => {
                     return fail(

@@ -206,7 +206,7 @@ fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
 }
 
 /// `RUN_VP`: does the VP's next run, without the state's lock, so that the run may use the fake.
-fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
+fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
     let partition = state.partition(arg.partition)?;
     if !partition.finalized {
         let busy = io::ErrorKind::ResourceBusy;
@@ -234,6 +234,12 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         }
     };
     run(view);
+    // The run ended with an exit for the VMM.
+    let mut state = fake.state();
+    let vps = state.partitions.get_mut(&arg.partition).map(|p| &mut p.vps);
+    if let Some(vp) = vps.and_then(|vps| vps.get_mut(&arg.vp)) {
+        vp.vmm_exits += 1;
+    }
     Ok(())
 }
 
@@ -275,7 +281,7 @@ unsafe impl Device for FakeHv {
                 drop(state);
                 drop(removed);
             }
-            Ioctl::RunVp(arg) => return run_vp(state, arg),
+            Ioctl::RunVp(arg) => return run_vp(self, state, arg),
             Ioctl::GetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?;
                 vp.idle()?.get_state(arg)?;
