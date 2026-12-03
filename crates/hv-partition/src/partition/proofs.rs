@@ -573,8 +573,8 @@ pub(super) proof fn lemma_quarantine_kept<
 }
 
 /// A table whose quarantine and pending invalidation are another's, with its quarantined frames
-/// as they were, and whose children keep their address spaces and generations, some of them
-/// going away, keeps what the CPUs may walk safe.
+/// as they were, whose root keeps its EPT and generation, and whose children keep their address
+/// spaces and generations, some of them going away, keeps what the CPUs may walk safe.
 pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -586,6 +586,9 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         forall|f: Frame| #[trigger]
             before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
                 == before.frames@[f],
+        after.root.ept == before.root.ept,
+        after.generation(ROOT) == before.generation(ROOT),
+        before.cpus.last() <= after.cpus.last(),
         forall|p: PartitionId| #[trigger]
             after.live(p) ==> before.live(p) && after.child(p).space == before.child(p).space
                 && after.generation(p) == before.generation(p),

@@ -552,7 +552,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert forall|h: nat|
                 frame <= h < frame + LARGE_PAGE implies #[trigger] mid.frames@.contains_key(h)
                 && mid.frames@[h] is Root by {
-                assert(pre@.frames.contains_key(h) && pre@.frames[h] is Root);
+                assert(in_page(frame as nat, h));
+                assert(pre@.frames.contains_key(h));
+                assert(pre@.frames[h] is Root);
             }
         }
         // The frames are the root's alone, so they're shared with the child from then on.
