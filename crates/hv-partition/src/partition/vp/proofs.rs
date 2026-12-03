@@ -472,6 +472,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 } // verus!

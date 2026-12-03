@@ -202,6 +202,9 @@ What the requirements mean here:
 | Exception-delivery loops (2026-12-02, owner) | After hv reflects an exception whose exit interrupted another event delivery (IDT-vectoring information valid), it returns the CPU to the root instead of re-entering the child. As defense in depth, it also returns to the root after 64 consecutive exits that it handled itself (§4.4) | Re-entering the child after every exit that hv handles | The forced #AC and #DB intercepts turn the CVE-2015-5307 and CVE-2015-8104 loops into exits, but without these rules hv would re-enter the child forever. With them, a child can never pin a physical CPU in hv, and the normal path costs nothing |
 | ABI v0 (2026-12-02, owner) | Tagged `abi-v0`, with the remaining ABI choices accepted as implemented. Later changes are additive (calls, fields, and message types that feature bits announce) or go into a later version, and `docs/abi.md` says which (§4.8) | | |
 | ABI additions after `abi-v0` (2026-12-02) | All additive: `DispatchVp` reports hv's bounded-time returns as `interrupted` (#555); discovery leaf `0x4000_0004` gives the most VPs that a partition can have, 256 in v0, and the width of a child's guest-physical addresses, 48 bits in v0 (#563); a new VP starts in the architectural power-up state (Intel SDM Vol. 3A, Table 10-1), and a register keeps its reset value until the VMM sets it or the VP runs (#576); a withdrawal never needs memory, so it never fails with `INSUFFICIENT_MEMORY` (#634); `GetVpState` with too small a buffer fails with `INSUFFICIENT_BUFFER` but still writes the state's size, and a call with no buffer pages is valid, so a VMM can ask for the size first, as with `WHvGetVirtualProcessorState` (§4.8) | | Orchestrator, minor; `docs/abi.md` has the details. A pool frame stays out of the root's mappings through the tables that its deposit split, so returning it allocates nothing. The state's size follows only from what the VMM configured, the VP's CPUID table |
+| `DispatchVp` acceptance (2026-12-03, provisional) | hv-spec stays VMX-free: `DispatchVp` enters a VP only if its registers and activity state are in `Platform::enterable`, the states that the platform's CPUs can enter under hv's controls, fixed at boot, and otherwise fails with `INVALID_REGISTER_VALUE`. hv-virt's `check` is exact (`ok == valid`). So that acceptance depends on the registers alone, the interrupt shadow is kept canonical, pending debug exceptions become a VP register (additive), and v0 refuses 32-bit PAE paging mode (§4.8) | Defining acceptance in hv-spec against hv-hwspec's VM-entry checks, which would tie the model to VMX's hidden VMCS fields and hv's controls; refusing PAE by a VP's history, which needs a per-VP model flag | The owner reviews it with T1–T10 |
+| ABI v0 clarifications (2026-12-03) | A doc-only clarification that adds no status code and changes no layout or defined behavior stays v0 (#809, #813, #825, #837), and its PR says "ABI: v0, clarification only". A change to a layout, a status code, or a defined result goes to the orchestrator first (§4.8) | | v0 hasn't been released to any outside consumer, and this matches the rule for additive changes |
+| T8 reset states (2026-12-03) | hv-virt has a view-level `real_mode(g)` predicate: hv-vp proves it of `CreateVp`'s state and of INIT followed by SIPI, and hv-vmx's `lemma_real_mode_passes` turns it into `guest_state_ok`. `set_activity(WaitForSipi)` clears what INIT discards outside the view: the pending-debug bits that the new register doesn't hold (enabled breakpoint and RTM), and interruptibility bits 2 and 4. INIT resets the pending-debug-exceptions register itself, with its other registers. Composing these facts stays in hv's glue, under approved rows, and `docs/composition.md` lists it (§6.2) | A trait-level ghost `hidden()` now, which would verify the composition too | A later strengthening, offered to the owner only if T8 is wanted end to end |
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
 | Real-hardware memory maps (2026-12-02) | `frame-ownership`'s host tests over a real machine's memory map wait for the bare-metal test machine (§8.1) | A stand-in from the development laptop | Under Hyper-V, Windows doesn't see the firmware's memory map, and the repository is public. As `frame-ownership` recommended |
@@ -677,7 +680,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   the TSC frequency. Only the root sees these leaves: for a child, the hypervisor leaves `0x4000_0000`–`0x4FFF_FFFF`
   belong to its VMM, which puts the HV#1 leaves there.
 - **Versioning:** ABI v0 is tagged `abi-v0` (owner, 2026-12-02). Later changes are additive (calls, fields, and
-  message types that feature bits announce) or go into a later version, and `docs/abi.md` says which.
+  message types that feature bits announce) or go into a later version, and `docs/abi.md` says which. A doc-only
+  clarification that adds no status code and changes no layout or defined behavior stays v0; a change to a
+  layout, a status code, or a defined result goes to the orchestrator first (2026-12-03).
 - **Calling convention** (TLFS style, decided 2026-12-01): VMCALL.
   - `RCX` is the control word: the call code in bits 0–15, the fast flag in bit 16, the rep count in bits 32–43,
     and the rep start index in bits 48–59.
@@ -708,6 +713,15 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `TranslateGva` (read only: v0 rejects the "set accessed/dirty bits" option with `INVALID_PARAMETER`), assert
     interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
   - `LogRead`, `Stats`.
+- **What `DispatchVp` enters** (provisional, 2026-12-03, for the owner's review of T1–T10): a VP whose registers
+  and activity state the platform can enter. hv-spec models that set as `Platform::enterable`, fixed at boot, so
+  the model stays VMX-free; for any other state, `DispatchVp` fails with `INVALID_REGISTER_VALUE` without entering
+  the VP. hv-virt's VM-entry `check` is exact, and acceptance depends on the registers alone: the interrupt shadow
+  is kept in a canonical form, and pending debug exceptions are a VP register (TLFS
+  `HvX64RegisterPendingDebugException`), an additive ABI change. In v0, `DispatchVp` also refuses 32-bit PAE paging
+  mode (CR0.PG and CR4.PAE set, EFER.LMA clear), whose VM entry needs the page-directory pointers. v0's children
+  are 64-bit and never stop in that mode, and a later change that loads the pointers through the verified walker
+  lifts the refusal.
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
@@ -893,7 +907,10 @@ docs/                              # PLAN (this file), architecture/ (pages), th
 
 T1, T3, and T4 were sharpened, and T10 added, on 2026-12-01 (§2.2). T8 rests on one trusted assumption, which the
 owner approved with the hardware models on 2026-12-02: the model of the VM-entry checks is sound in one direction,
-so a state that passes the modeled checks passes the processor's.
+so a state that passes the modeled checks passes the processor's. A VP's reset states reach T8 through hv-virt's
+`real_mode` predicate: hv-vp proves it of `CreateVp`'s state and of INIT followed by SIPI, and hv-vmx turns it
+into the modeled checks. Composing those facts with the state outside hv-virt's view stays in hv's trusted glue,
+which `docs/composition.md` lists (2026-12-03).
 
 ### 6.3 Verified vs. trusted
 
