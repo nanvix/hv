@@ -54,9 +54,10 @@ pub struct Rights {
 ///
 /// Its tables are pool frames that hold the child's metadata: they come from hv's pool as the
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
-/// keeps only its root table. A large mapping is whole: nothing maps or unmaps part of it, so
-/// unmapping never needs memory. It never invalidates what CPUs cache: its callers do that once a
-/// change removes or narrows a translation, or unlinks a table, which only an unmap does.
+/// keeps only its root table, which stays the same for as long as the address space lives, so an
+/// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
+/// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
+/// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -157,6 +158,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -188,6 +190,7 @@ pub trait AddressSpace: Sized {
             !old(self).large().contains(spec::large_base(gfn as nat)),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -219,6 +222,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().insert(
                 gfn as nat,
@@ -276,6 +280,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -309,6 +314,7 @@ pub trait AddressSpace: Sized {
             old(self).tables() <= spec::pool_of(old(frames)@, p as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -345,6 +351,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights@),
