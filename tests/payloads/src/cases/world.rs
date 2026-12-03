@@ -9,13 +9,15 @@
 //!   VMM, and reaches the root;
 //! - the VP runs with its own CR2, DR0 to DR3, and DR6, which VM transitions don't switch, never
 //!   with the root's, and the root gets its own back;
+//! - likewise for the MSRs that hv switches in software (STAR, LSTAR, CSTAR, FMASK,
+//!   KERNEL_GS_BASE, and TSC_AUX), XCR0, and an XSAVE component (XMM0);
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
-use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, CallResult, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::{AccessType, IoPortIntercept, MessageType};
 use hv_abi::register::RegisterName;
@@ -110,6 +112,89 @@ const RESET_SOFT: [u64; 6] = [0, 0, 0, 0, 0, 0xffff_0ff0];
 /// The DR0 that the child writes, and the IP of [`SOFT_CODE`].
 const CHILD_DR0: u64 = 0xbad0;
 const SOFT_IP: u64 = 0xf100;
+/// The MSRs that hv switches in software and a child reads natively (`switch::SWITCHED_MSRS` but
+/// IA32_XSS, whose accesses exit): their index, their name, the root's value while the case runs,
+/// and the VP's. The VP's TSC_AUX is 0, the only value that a VP whose CPUID table reports neither
+/// RDTSCP nor RDPID takes, and both STARs keep bits 31:0 clear, which Intel 64 processors reserve.
+const MSRS: [(u32, RegisterName, u64, u64); 6] = [
+    (
+        0xc000_0081,
+        RegisterName::STAR,
+        0x0023_0010_0000_0000,
+        0x0001_0002_0000_0000,
+    ),
+    (
+        0xc000_0082,
+        RegisterName::LSTAR,
+        0xffff_8000_0000_1000,
+        0x0000_7fff_0000_1000,
+    ),
+    (
+        0xc000_0083,
+        RegisterName::CSTAR,
+        0xffff_8000_0000_2000,
+        0x0000_7fff_0000_2000,
+    ),
+    (0xc000_0084, RegisterName::SFMASK, 0x0700, 0x0004_7700),
+    (
+        0xc000_0102,
+        RegisterName::KERNEL_GS_BASE,
+        0xffff_8000_0000_3000,
+        0x0000_7fff_0000_3000,
+    ),
+    (0xc000_0103, RegisterName::TSC_AUX, 0xcd, 0),
+];
+/// The root's XCR0 while the case runs, x87 and SSE, and the VP's, its reset value, x87 alone.
+const ROOT_XCR0: u64 = 3;
+const CHILD_XCR0: u64 = 1;
+/// The root's XMM0 low half around each dispatch, and the VP's XMM0.
+const ROOT_XMM0: u64 = 0x1111_2222_3333_4444;
+const CHILD_XMM0: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+/// CR4's OSFXSR and OSXSAVE, which SSE instructions and XGETBV need.
+const CR4_SSE_XSAVE: u64 = (1 << 9) | (1 << 18);
+/// The IP of [`XSTATE_CODE`], and how many port writes it makes.
+const XSTATE_IP: u64 = 0xf200;
+const XSTATE_REPORTS: usize = 2 * MSRS.len() + 2;
+/// The code at F000:F200: each of [`MSRS`] read and its two halves out to port E9h, then CR4's
+/// OSFXSR and OSXSAVE set, XCR0 and XMM0's low doubleword out to port E9h, and `jmp $`.
+const XSTATE_CODE: (usize, [u8; 132]) = (0x200, xstate_code());
+
+/// [`XSTATE_CODE`]'s bytes.
+const fn xstate_code() -> [u8; 132] {
+    let mut code = [0; 132];
+    let mut k = 0;
+    while k < MSRS.len() {
+        let i = MSRS[k].0.to_le_bytes();
+        // mov ecx, index; rdmsr; out e9h, eax; mov eax, edx; out e9h, eax
+        let report = [
+            0x66, 0xb9, i[0], i[1], i[2], i[3], 0x0f, 0x32, 0x66, 0xe7, 0xe9, 0x66, 0x89, 0xd0,
+            0x66, 0xe7, 0xe9,
+        ];
+        let mut j = 0;
+        while j < report.len() {
+            code[k * report.len() + j] = report[j];
+            j += 1;
+        }
+        k += 1;
+    }
+    let tail = [
+        0x0f, 0x20, 0xe0, // mov eax, cr4
+        0x66, 0x0d, 0x00, 0x02, 0x04, 0x00, // or eax, 40200h
+        0x0f, 0x22, 0xe0, // mov cr4, eax
+        0x66, 0x31, 0xc9, // xor ecx, ecx
+        0x0f, 0x01, 0xd0, // xgetbv
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0x0f, 0x7e, 0xc0, // movd eax, xmm0
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0xeb, 0xfe, // jmp $
+    ];
+    let mut j = 0;
+    while j < tail.len() {
+        code[102 + j] = tail[j];
+        j += 1;
+    }
+    code
+}
 /// The code at F000:F100: each of [`SOFT`] into EAX and out to port E9h, then `mov eax, BAD0h;
 /// mov dr0, eax; out E9h, eax; jmp $`.
 const SOFT_CODE: (usize, [u8; 50]) = (
@@ -136,6 +221,8 @@ pub fn run(h: &mut Harness) {
         exit_to_vmm(h, child);
         interrupt(h, child);
         soft_registers(h, child);
+        msrs_and_xstate(h, child);
+        reserved_star(h, child);
         db_loop(h, child);
     }
     if let Some(child) = child {
@@ -163,6 +250,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(LOW, LOOP);
     write(RESET, (0, CODE));
     write(RESET, SOFT_CODE);
+    write(RESET, XSTATE_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -351,6 +439,203 @@ fn read_soft() -> [u64; 6] {
         asm!("mov {}, dr6", out(reg) v[5], options(nomem, nostack, preserves_flags));
     }
     v
+}
+
+/// The VP runs with its own MSRs that hv switches in software, its own XCR0, and its own XMM0,
+/// never the root's, and the root gets its own back.
+fn msrs_and_xstate(h: &mut Harness, child: u64) {
+    let input = MSRS
+        .into_iter()
+        .flat_map(|(_, name, _, value)| [u64::from(name.0), 0, value, 0])
+        .chain([
+            u64::from(RegisterName::XMM0.0),
+            0,
+            CHILD_XMM0 as u64,
+            (CHILD_XMM0 >> 64) as u64,
+        ]);
+    let header = [child, (MSRS.len() as u64 + 1) << 32];
+    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
+    let set = status(unsafe {
+        hypercall::paged(
+            Control::simple(CallCode::SET_VP_REGISTERS),
+            header.into_iter().chain(input),
+        )
+    });
+    h.check(
+        "SetVpRegisters sets the VP's switched MSRs and XMM0",
+        set == Status::SUCCESS,
+    );
+    let saved: [u64; 6] = core::array::from_fn(|k| catch::rdmsr(MSRS[k].0).unwrap_or(0));
+    let cr4 = x86::cr4();
+    // SAFETY: the root's values of these MSRs only matter to SYSCALL, SWAPGS, and RDTSCP, which
+    // the payload doesn't use, and SSE and XSAVE state, which it doesn't use either.
+    let prepared = unsafe {
+        MSRS.into_iter()
+            .try_for_each(|(index, _, value, _)| catch::wrmsr(index, value))
+            .and_then(|()| catch::write_cr4(cr4 | CR4_SSE_XSAVE))
+    };
+    h.check(
+        "the root sets its own switched MSRs, and turns on SSE and XSAVE",
+        prepared.is_ok(),
+    );
+    if prepared.is_err() {
+        return;
+    }
+    let xcr0 = xgetbv();
+    // SAFETY: x87 and SSE are valid in XCR0 wherever XSAVE is.
+    unsafe { xsetbv(ROOT_XCR0) };
+    set_rip(XSTATE_IP);
+    let mut seen = [0; XSTATE_REPORTS];
+    let (mut exits, mut kept) = (true, true);
+    for value in &mut seen {
+        let (outcome, xmm0) = dispatch_keeping_xmm0(child);
+        let message = control().message;
+        // SAFETY: as in `exit_to_vmm`.
+        let io = unsafe {
+            message
+                .payload
+                .as_ptr()
+                .cast::<IoPortIntercept>()
+                .read_unaligned()
+        };
+        exits &= outcome == Ok(DispatchOutcome::EXIT)
+            && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+            && io.port == PORT;
+        kept &= xmm0 == ROOT_XMM0;
+        *value = io.rax & 0xffff_ffff;
+        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+    }
+    let root: [u64; 6] = core::array::from_fn(|k| catch::rdmsr(MSRS[k].0).unwrap_or(0));
+    let root_xcr0 = xgetbv();
+    // SAFETY: as above, putting back the root's own values.
+    unsafe {
+        xsetbv(xcr0);
+        let _ = catch::write_cr4(cr4);
+        for (k, (index, ..)) in MSRS.into_iter().enumerate() {
+            let _ = catch::wrmsr(index, saved[k]);
+        }
+    }
+    h.check("the VP exits at each of its port writes", exits);
+    let want: [u64; 2 * MSRS.len()] =
+        core::array::from_fn(|k| (MSRS[k / 2].3 >> (32 * (k % 2))) & 0xffff_ffff);
+    let what = "the VP reads its own STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE, and TSC_AUX";
+    if seen[..want.len()] == want {
+        h.check(what, true);
+    } else {
+        h.check(
+            format_args!("{what} (read {:x?})", &seen[..want.len()]),
+            false,
+        );
+    }
+    let what = "the VP runs with its own XCR0 and XMM0";
+    let own = [CHILD_XCR0, CHILD_XMM0 as u64 & 0xffff_ffff];
+    if seen[want.len()..] == own {
+        h.check(what, true);
+    } else {
+        h.check(
+            format_args!("{what} (read {:x?})", &seen[want.len()..]),
+            false,
+        );
+    }
+    let what = "the root gets its own switched MSRs back";
+    if root == MSRS.map(|m| m.2) {
+        h.check(what, true);
+    } else {
+        h.check(format_args!("{what} (has {root:x?})"), false);
+    }
+    h.check(
+        "the root gets its own XCR0 and XMM0 back",
+        root_xcr0 == ROOT_XCR0 && kept,
+    );
+}
+
+/// A VP whose STAR sets bits 31:0, which Intel 64 processors reserve and on which WRMSR faults,
+/// doesn't run: SetVpRegisters or DispatchVp refuses it with INVALID_REGISTER_VALUE, and hv never
+/// loads it.
+fn reserved_star(h: &mut Harness, child: u64) {
+    let set = set_register(child, RegisterName::STAR, 0x0001_0002_0003_0004);
+    let refused = if set == Status::SUCCESS {
+        dispatch(child) == Err(Status::INVALID_REGISTER_VALUE)
+    } else {
+        set == Status::INVALID_REGISTER_VALUE
+    };
+    h.check(
+        "a VP whose STAR sets reserved bits 31:0 doesn't run",
+        refused,
+    );
+    h.check(
+        "SetVpRegisters gives the VP back a STAR that it can run with",
+        set_register(child, RegisterName::STAR, 0) == Status::SUCCESS,
+    );
+}
+
+/// SetVpRegisters of one register of VP 0 of `child`.
+fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
+    let input = [child, 1 << 32, u64::from(name.0), 0, value, 0];
+    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
+    status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
+}
+
+/// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the VMCALL: the
+/// outcome, and the root's XMM0 low half after it.
+fn dispatch_keeping_xmm0(child: u64) -> (Result<DispatchOutcome, Status>, u64) {
+    let control = Control::fast(CallCode::DISPATCH_VP).0;
+    let (result, rdx, after): (u64, u64, u64);
+    // SAFETY: DispatchVp touches only the VP's run page, and hv preserves the registers that the
+    // call doesn't return. The payload's code never uses XMM registers (its target has no SSE), so
+    // writing XMM0 disturbs nothing; the bytes are MOVQ XMM0, RAX and MOVQ RAX, XMM0, which the
+    // root can run with CR4.OSFXSR set.
+    unsafe {
+        asm!(
+            "mov rax, {x}",
+            ".byte 0x66, 0x48, 0x0f, 0x6e, 0xc0",
+            "vmcall",
+            "mov {result}, rax",
+            ".byte 0x66, 0x48, 0x0f, 0x7e, 0xc0",
+            x = in(reg) ROOT_XMM0,
+            result = out(reg) result,
+            out("rax") after,
+            inout("rcx") control => _,
+            inout("rdx") child => rdx,
+            inout("r8") 0u64 => _,
+            options(nostack),
+        );
+    }
+    let status = CallResult(result).status();
+    let outcome = if status == Status::SUCCESS {
+        Ok(DispatchOutcome(rdx))
+    } else {
+        Err(status)
+    };
+    (outcome, after)
+}
+
+/// XCR0.
+fn xgetbv() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: XGETBV of XCR0 only reads it, and the caller set CR4.OSXSAVE.
+    unsafe {
+        asm!("xgetbv", in("ecx") 0u32, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// Sets XCR0 to `value`.
+///
+/// # Safety
+///
+/// CR4.OSXSAVE is set, and `value` is a valid XCR0 that leaves the payload's state alone.
+unsafe fn xsetbv(value: u64) {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        asm!(
+            "xsetbv",
+            in("ecx") 0u32,
+            in("eax") value as u32,
+            in("edx") (value >> 32) as u32,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
 }
 
 /// A VP that single-steps, each step a #DB that hv reflects, returns the CPU to the root.
