@@ -46,7 +46,7 @@ pub(super) fn used(frames: &Frames) -> u64
     frames.used_len() as u64
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Moves child `i`'s counts: `up` more mapped pages and `down` fewer, and its tables by the
     /// pool frames that hold metadata now, against `then`, before its change. Nothing that the
     /// refinement reads changes (`proofs::lemma_counted`).

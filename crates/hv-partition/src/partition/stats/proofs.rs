@@ -17,7 +17,8 @@ pub(in crate::partition) proof fn lemma_counted<
     S: Shootdown,
     E: RootEpt,
     I: Iommu,
->(before: Partitions<A, S, E, I>, after: Partitions<A, S, E, I>, s: State)
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, s: State)
     requires
         before.refines_reps(s),
         after.frames == before.frames,
