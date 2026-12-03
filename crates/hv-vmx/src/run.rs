@@ -7,6 +7,9 @@
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
+//! `write_fields` records its writes as it makes them (`put`), and `spec::entered` gives the
+//! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
+//! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again. The shadow's controls stay the
 //! caller's: they say how the next entry goes (`run`).
@@ -18,6 +21,11 @@ use vstd::prelude::*;
 
 use crate::caps::Caps;
 use crate::vmcs::{Vmcs, field};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 
@@ -70,44 +78,48 @@ pub fn instruction_error() -> Result<u64, VmFail> {
     vmx::vmread(field::INSTRUCTION_ERROR)
 }
 
-/// Writes `fields`, pairs of an encoding and a value, to the current VMCS.
+/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, and returns the
+/// writes `w` before it with this one: `run`'s record of what it wrote to the VMCS.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_all(fields: &[(u32, u64)]) -> Result<(), VmFail> {
-    let mut i = 0;
-    while i < fields.len()
-        invariant
-            i <= fields.len(),
-        decreases fields.len() - i,
-    {
-        // SAFETY: the caller guarantees that the values are sound.
-        unsafe { vmx::vmwrite(fields[i].0, fields[i].1)? };
-        i += 1;
-    }
-    Ok(())
+unsafe fn put(Ghost(w): Ghost<Map<u32, u64>>, encoding: u32, value: u64) -> (r: Result<
+    Ghost<Map<u32, u64>>,
+    VmFail,
+>)
+    ensures
+        r matches Ok(n) ==> n@ == w.insert(encoding, value),
+{
+    // SAFETY: the caller guarantees that the value is sound.
+    unsafe { vmx::vmwrite(encoding, value)? };
+    Ok(Ghost(w.insert(encoding, value)))
 }
 
-/// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS.
+/// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
+/// after the writes `w`.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_segment(index: u32, s: &Segment) -> Result<(), VmFail>
+unsafe fn write_segment(w: Ghost<Map<u32, u64>>, index: u32, s: &Segment) -> (r: Result<
+    Ghost<Map<u32, u64>>,
+    VmFail,
+>)
     requires
         index < 8,
+    ensures
+        r matches Ok(n) ==> n@ == spec::segment_writes(w@, index, *s),
 {
+    proof {
+        reveal(spec::segment_writes);
+    }
     // SAFETY: the caller guarantees that the values are sound.
     unsafe {
-        write_all(
-            &[
-                (field::GUEST_ES_SELECTOR + 2 * index, s.selector as u64),
-                (field::GUEST_ES_BASE + 2 * index, s.base),
-                (field::GUEST_ES_LIMIT + 2 * index, s.limit as u64),
-                (field::GUEST_ES_ACCESS_RIGHTS + 2 * index, s.access_rights as u64),
-            ],
-        )
+        let w = put(w, field::GUEST_ES_SELECTOR + 2 * index, s.selector as u64)?;
+        let w = put(w, field::GUEST_ES_BASE + 2 * index, s.base)?;
+        let w = put(w, field::GUEST_ES_LIMIT + 2 * index, s.limit as u64)?;
+        put(w, field::GUEST_ES_ACCESS_RIGHTS + 2 * index, s.access_rights as u64)
     }
 }
 
@@ -118,118 +130,119 @@ fn fields_written(c: &VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// Writes every field of `v` to the current VMCS.
+/// Writes every field of `v` to the current VMCS, and returns its record of the writes, which are
+/// `spec::writes(Map::empty(), *v)`.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
+unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
+    ensures
+        r matches Ok(w) ==> w@ == spec::writes(Map::empty(), *v),
+{
+    proof {
+        reveal(spec::control_writes);
+        reveal(spec::host_writes);
+        reveal(spec::guest_writes);
+    }
     let (c, h, g, u) = (&v.checked.controls, &v.checked.host, &v.checked.guest, &v.unchecked);
+    let w = Ghost(Map::empty());
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
-        write_all(
-            &[
-                (field::PIN_CONTROLS, c.pin as u64),
-                (field::PROC_CONTROLS, c.proc1 as u64),
-                (field::PROC_CONTROLS2, c.proc2 as u64),
-                (field::EXIT_CONTROLS, c.exit as u64),
-                (field::ENTRY_CONTROLS, c.entry as u64),
-                (field::CR3_TARGET_COUNT, c.cr3_target_count as u64),
-                (field::IO_BITMAP_A, c.io_bitmap_a),
-                (field::IO_BITMAP_B, c.io_bitmap_b),
-                (field::MSR_BITMAP, c.msr_bitmap),
-                (field::TSC_OFFSET, u.tsc_offset),
-                (field::VPID, c.vpid as u64),
-                (field::EPT_POINTER, c.eptp),
-                (field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64),
-                (field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64),
-                (field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64),
-                (field::ENTRY_INTERRUPTION_INFO, c.event as u64),
-                (field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64),
-                (field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64),
-                (field::EXCEPTION_BITMAP, u.exception_bitmap as u64),
-                (field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64),
-                (field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64),
-                (field::CR0_GUEST_HOST_MASK, u.cr0_mask),
-                (field::CR0_READ_SHADOW, u.cr0_read_shadow),
-                (field::CR4_GUEST_HOST_MASK, u.cr4_mask),
-                (field::CR4_READ_SHADOW, u.cr4_read_shadow),
-            ],
-        )?;
+        let w = put(w, field::PIN_CONTROLS, c.pin as u64)?;
+        let w = put(w, field::PROC_CONTROLS, c.proc1 as u64)?;
+        let w = put(w, field::PROC_CONTROLS2, c.proc2 as u64)?;
+        let w = put(w, field::EXIT_CONTROLS, c.exit as u64)?;
+        let w = put(w, field::ENTRY_CONTROLS, c.entry as u64)?;
+        let w = put(w, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
+        let w = put(w, field::IO_BITMAP_A, c.io_bitmap_a)?;
+        let w = put(w, field::IO_BITMAP_B, c.io_bitmap_b)?;
+        let w = put(w, field::MSR_BITMAP, c.msr_bitmap)?;
+        let w = put(w, field::TSC_OFFSET, u.tsc_offset)?;
+        let w = put(w, field::VPID, c.vpid as u64)?;
+        let w = put(w, field::EPT_POINTER, c.eptp)?;
+        let w = put(w, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
+        let w = put(w, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
+        let w = put(w, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
+        let w = put(w, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
+        let w = put(w, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
+        let w = put(w, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
+        let w = put(w, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
+        let w = put(w, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
+        let w = put(w, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
+        let w = put(w, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
+        let w = put(w, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
+        let w = put(w, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
+        let w = put(w, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
         // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
         // reads (§27.6.5). The field exists only where that control can be 1.
-        if c.proc2 & 0x200_0000 != 0 {
-            vmx::vmwrite(field::TSC_MULTIPLIER, c.tsc_multiplier)?;
-        }
-        write_all(
-            &[
-                (field::HOST_CR0, h.cr0),
-                (field::HOST_CR3, h.cr3),
-                (field::HOST_CR4, h.cr4),
-                (field::HOST_RIP, h.rip),
-                (field::HOST_CS_SELECTOR, h.cs as u64),
-                (field::HOST_SS_SELECTOR, h.ss as u64),
-                (field::HOST_DS_SELECTOR, h.ds as u64),
-                (field::HOST_ES_SELECTOR, h.es as u64),
-                (field::HOST_FS_SELECTOR, h.fs as u64),
-                (field::HOST_GS_SELECTOR, h.gs as u64),
-                (field::HOST_TR_SELECTOR, h.tr as u64),
-                (field::HOST_FS_BASE, h.fs_base),
-                (field::HOST_GS_BASE, h.gs_base),
-                (field::HOST_TR_BASE, h.tr_base),
-                (field::HOST_GDTR_BASE, h.gdtr_base),
-                (field::HOST_IDTR_BASE, h.idtr_base),
-                (field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64),
-                (field::HOST_SYSENTER_ESP, h.sysenter_esp),
-                (field::HOST_SYSENTER_EIP, h.sysenter_eip),
-                (field::HOST_PAT, h.pat),
-                (field::HOST_EFER, h.efer),
-            ],
-        )?;
-        write_all(
-            &[
-                (field::GUEST_CR0, g.cr0),
-                (field::GUEST_CR3, g.cr3),
-                (field::GUEST_CR4, g.cr4),
-                (field::GUEST_DR7, g.dr7),
-                (field::GUEST_RSP, u.rsp),
-                (field::GUEST_RIP, g.rip),
-                (field::GUEST_RFLAGS, g.rflags),
-                (field::GUEST_GDTR_BASE, g.gdtr_base),
-                (field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64),
-                (field::GUEST_IDTR_BASE, g.idtr_base),
-                (field::GUEST_IDTR_LIMIT, g.idtr_limit as u64),
-                (field::GUEST_DEBUGCTL, g.debugctl),
-                (field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64),
-                (field::GUEST_SYSENTER_ESP, g.sysenter_esp),
-                (field::GUEST_SYSENTER_EIP, g.sysenter_eip),
-                (field::GUEST_PAT, g.pat),
-                (field::GUEST_EFER, g.efer),
-                (field::GUEST_ACTIVITY, g.activity as u64),
-                (field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64),
-                (field::GUEST_PENDING_DEBUG, g.pending_debug),
-                (field::LINK_POINTER, g.link_pointer),
-                (field::GUEST_PDPTE0, g.pdpte0),
-                (field::GUEST_PDPTE1, g.pdpte1),
-                (field::GUEST_PDPTE2, g.pdpte2),
-                (field::GUEST_PDPTE3, g.pdpte3),
-            ],
-        )?;
-        write_segment(0, &g.es)?;
-        write_segment(1, &g.cs)?;
-        write_segment(2, &g.ss)?;
-        write_segment(3, &g.ds)?;
-        write_segment(4, &g.fs)?;
-        write_segment(5, &g.gs)?;
-        write_segment(6, &g.ldtr)?;
-        write_segment(7, &g.tr)?;
+        let w = if c.proc2 & 0x200_0000 != 0 {
+            put(w, field::TSC_MULTIPLIER, c.tsc_multiplier)?
+        } else {
+            w
+        };
+        let w = put(w, field::HOST_CR0, h.cr0)?;
+        let w = put(w, field::HOST_CR3, h.cr3)?;
+        let w = put(w, field::HOST_CR4, h.cr4)?;
+        let w = put(w, field::HOST_RIP, h.rip)?;
+        let w = put(w, field::HOST_CS_SELECTOR, h.cs as u64)?;
+        let w = put(w, field::HOST_SS_SELECTOR, h.ss as u64)?;
+        let w = put(w, field::HOST_DS_SELECTOR, h.ds as u64)?;
+        let w = put(w, field::HOST_ES_SELECTOR, h.es as u64)?;
+        let w = put(w, field::HOST_FS_SELECTOR, h.fs as u64)?;
+        let w = put(w, field::HOST_GS_SELECTOR, h.gs as u64)?;
+        let w = put(w, field::HOST_TR_SELECTOR, h.tr as u64)?;
+        let w = put(w, field::HOST_FS_BASE, h.fs_base)?;
+        let w = put(w, field::HOST_GS_BASE, h.gs_base)?;
+        let w = put(w, field::HOST_TR_BASE, h.tr_base)?;
+        let w = put(w, field::HOST_GDTR_BASE, h.gdtr_base)?;
+        let w = put(w, field::HOST_IDTR_BASE, h.idtr_base)?;
+        let w = put(w, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
+        let w = put(w, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
+        let w = put(w, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
+        let w = put(w, field::HOST_PAT, h.pat)?;
+        let w = put(w, field::HOST_EFER, h.efer)?;
+        let w = put(w, field::GUEST_CR0, g.cr0)?;
+        let w = put(w, field::GUEST_CR3, g.cr3)?;
+        let w = put(w, field::GUEST_CR4, g.cr4)?;
+        let w = put(w, field::GUEST_DR7, g.dr7)?;
+        let w = put(w, field::GUEST_RSP, u.rsp)?;
+        let w = put(w, field::GUEST_RIP, g.rip)?;
+        let w = put(w, field::GUEST_RFLAGS, g.rflags)?;
+        let w = put(w, field::GUEST_GDTR_BASE, g.gdtr_base)?;
+        let w = put(w, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
+        let w = put(w, field::GUEST_IDTR_BASE, g.idtr_base)?;
+        let w = put(w, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
+        let w = put(w, field::GUEST_DEBUGCTL, g.debugctl)?;
+        let w = put(w, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)?;
+        let w = put(w, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
+        let w = put(w, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
+        let w = put(w, field::GUEST_PAT, g.pat)?;
+        let w = put(w, field::GUEST_EFER, g.efer)?;
+        let w = put(w, field::GUEST_ACTIVITY, g.activity as u64)?;
+        let w = put(w, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)?;
+        let w = put(w, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
+        let w = put(w, field::LINK_POINTER, g.link_pointer)?;
+        let w = put(w, field::GUEST_PDPTE0, g.pdpte0)?;
+        let w = put(w, field::GUEST_PDPTE1, g.pdpte1)?;
+        let w = put(w, field::GUEST_PDPTE2, g.pdpte2)?;
+        let w = put(w, field::GUEST_PDPTE3, g.pdpte3)?;
+        let w = write_segment(w, 0, &g.es)?;
+        let w = write_segment(w, 1, &g.cs)?;
+        let w = write_segment(w, 2, &g.ss)?;
+        let w = write_segment(w, 3, &g.ds)?;
+        let w = write_segment(w, 4, &g.fs)?;
+        let w = write_segment(w, 5, &g.gs)?;
+        let w = write_segment(w, 6, &g.ldtr)?;
+        let w = write_segment(w, 7, &g.tr)?;
         // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
         // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
         // control can be 1.
         if c.proc2 & 0x10_0000 != 0 {
-            vmx::vmwrite(field::XSS_EXIT_BITMAP, u.xss_exiting)?;
+            put(w, field::XSS_EXIT_BITMAP, u.xss_exiting)
+        } else {
+            Ok(w)
         }
-        Ok(())
     }
 }
 
@@ -324,6 +337,41 @@ fn read_exit() -> Result<Exit, VmFail> {
     )
 }
 
+/// Puts back the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`) as they were before
+/// the entry, `cr0` and `cr4`, in the guest state that an exit saved. The guest can't change them:
+/// a MOV to CR0 or CR4, CLTS, or LMSW that would change what the guest reads for one exits, and one
+/// that doesn't leaves it. VM entry doesn't load CR0's ET, NW, CD, and reserved bits from the field,
+/// though (SDM Vol. 3C §28.3.2.1), so the CR0 that the exit saved can differ from the field in those.
+fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
+    ensures
+        *final(vmcs) == (Vmcs {
+            checked: crate::vmcs::Checked {
+                guest: hv_hwspec::vmx::guest::VmcsGuest {
+                    cr0: final(vmcs).checked.guest.cr0,
+                    cr4: final(vmcs).checked.guest.cr4,
+                    ..old(vmcs).checked.guest
+                },
+                ..old(vmcs).checked
+            },
+            ..*old(vmcs)
+        }),
+        final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == cr0 & old(
+            vmcs,
+        ).unchecked.cr0_mask,
+        final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == cr4 & old(
+            vmcs,
+        ).unchecked.cr4_mask,
+{
+    let (m0, m4) = (vmcs.unchecked.cr0_mask, vmcs.unchecked.cr4_mask);
+    let (saved0, saved4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
+    vmcs.checked.guest.cr0 = (saved0 & !m0) | (cr0 & m0);
+    vmcs.checked.guest.cr4 = (saved4 & !m4) | (cr4 & m4);
+    proof {
+        assert(((saved0 & !m0) | (cr0 & m0)) & m0 == cr0 & m0) by (bit_vector);
+        assert(((saved4 & !m4) | (cr4 & m4)) & m4 == cr4 & m4) by (bit_vector);
+    }
+}
+
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
 /// VMRESUME while it's launched, if it passes the VM-entry checks and its controls use only the
 /// fields that `run` writes; then returns the guest's next exit, with the guest's state read back
@@ -350,17 +398,35 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
+        // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
+        // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
+        spec::ran(caps@, *old(vmcs), r),
+        // The guest leaves the CR0 and CR4 bits that hv owns.
+        r is Ok ==> final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == old(
+            vmcs,
+        ).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask,
+        r is Ok ==> final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == old(
+            vmcs,
+        ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }
+    proof {
+        assert forall|prior: Map<u32, u64>| #[trigger]
+            spec::passes(spec::entry(caps@, *vmcs, prior)) by {
+            proofs::lemma_entered_passes(caps@, prior, *vmcs, vmcs.launched, vmcs.launched);
+        }
+    }
     let launched = vmcs.launched;
+    let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
     let mut gprs = Gprs { regs: vmcs.gprs };
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
     let entered = unsafe {
         match write_fields(vmcs) {
-            Ok(()) => {},
+            Ok(_) => {},
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
@@ -380,10 +446,11 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
     if exit.reason & 0x8000_0000 == 0 {
         vmcs.launched = true;
     }
-    match read_guest(vmcs) {
-        Ok(()) => Ok(exit),
-        Err(failed) => Err(NotRun::Failed(failed)),
+    if let Err(failed) = read_guest(vmcs) {
+        return Err(NotRun::Failed(failed));
     }
+    keep_owned(vmcs, cr0, cr4);
+    Ok(exit)
 }
 
 } // verus!

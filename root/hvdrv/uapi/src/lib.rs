@@ -98,7 +98,9 @@ pub struct Info {
     pub max_vps: u32,
     /// The width of a child's guest-physical addresses, in bits.
     pub gpa_width: u32,
-    pub reserved: u32,
+    /// The most partitions that hv holds at once, the root's included, so at most one fewer
+    /// children across all VMMs; or 0 from an hv that doesn't report it.
+    pub max_partitions: u32,
     /// The TSC's frequency, in Hz.
     pub tsc_frequency: u64,
 }
