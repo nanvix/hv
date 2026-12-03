@@ -9,6 +9,27 @@ use crate::state::proofs::*;
 
 verus! {
 
+/// MSR `m` is one that hv can handle for a child exactly when hv-abi's list holds it.
+pub proof fn lemma_handleable_msrs(m: nat)
+    ensures
+        handleable_msrs().contains(m) <==> exists|i: int|
+            0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m,
+{
+    reveal(handleable_msrs);
+    let msrs = HANDLEABLE_MSRS@.map_values(|m: u32| m as nat);
+    msrs.to_set_ensures();
+    if handleable_msrs().contains(m) {
+        let i = choose|i: int| 0 <= i < msrs.len() && msrs[i] == m;
+        assert(HANDLEABLE_MSRS@[i] as nat == m);
+    }
+    if exists|i: int|
+        0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m {
+        let i = choose|i: int|
+            0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m;
+        assert(msrs[i] == m);
+    }
+}
+
 pub proof fn lemma_create(s: State, id: PartitionId)
     requires
         inv(s),
