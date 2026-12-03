@@ -15,6 +15,8 @@ mod gdt;
 #[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
 mod hooks;
 mod idt;
+#[cfg(not(feature = "test-root"))]
+mod linux;
 mod log;
 mod memory;
 mod nmi;
@@ -58,11 +60,11 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
 /// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
-/// table, brings VT-d up, builds the root's EPT, starts the pool that takes the root's deposits,
-/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
-/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's
-/// vCPUs need. Then it runs the root's bootstrap vCPU, or stops while nothing loads the root
-/// kernel.
+/// table, brings VT-d up, builds the root's EPT, loads the root kernel into the root's RAM, starts
+/// the pool that takes the root's deposits, moves to its own page tables, logs a summary of the
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
+/// VT-d recorded, and shares what the root's vCPUs need. Then it runs the root's bootstrap vCPU from
+/// the kernel's entry point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -119,6 +121,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let ept = root::build(&table, &regions);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
+    #[cfg(not(feature = "test-root"))]
+    let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
     frames::start(table, boot.hv.deposit_limit);
     paging::enter(paging::build(
         &boot,
@@ -181,10 +186,17 @@ extern "C" fn main(boot_info: u64) -> ! {
             tsc_hz: tsc::hz(),
         },
     );
-    // The root kernel's loader gives the bootstrap processor's root vCPU its start state
-    // (linux-direct-boot); until then, only the test guest runs as the root.
+    // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
+    // guest's with test-root.
     #[cfg(feature = "test-root")]
     root::run(cpu, Some(&root::smoke::start));
+    #[cfg(not(feature = "test-root"))]
+    if let Some(entry) = kernel {
+        root::run(
+            cpu,
+            Some(&|block: &mut hv_vmx::block::Block| linux::start(block, &entry)),
+        );
+    }
     stop::done()
 }
 

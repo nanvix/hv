@@ -161,4 +161,7 @@ pub enum Fault {
     Unreadable(u64),
 }
 
+/// The outcome of a walk.
+pub type Walk = Result<Translation, Fault>;
+
 } // verus!
