@@ -208,6 +208,7 @@ impl<M: TableMem> ChildEpt<M> {
                 Page { frame: frame as nat, rights },
             ),
             r is Err ==> final(self).view() == old(self).view(),
+            final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
     {
         if frame >= self.table.max_phys() / 0x1000 {
@@ -255,6 +256,7 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).tables(),
             ),
             final(self).view() == old(self).view().remove(gfn as nat),
+            final(self).large() == old(self).large(),
             match r {
                 Some(frame) => {
                     &&& old(self).view().contains_key(gfn as nat)
@@ -307,6 +309,7 @@ impl<M: TableMem> ChildEpt<M> {
                 gfn as nat,
                 Page { frame: old(self).view()[gfn as nat].frame, rights },
             ),
+            final(self).large() == old(self).large(),
     {
         let gpa = gfn * 0x1000;
         let a = attrs(rights, self.guest_pat);
@@ -333,7 +336,9 @@ impl<M: TableMem> ChildEpt<M> {
     /// `frame`, with `rights`, which include read, as one large page: `gfn` and `frame` are
     /// multiples of 512. The tables that it adds come from `alloc`. It fails with `NoMemory`, and
     /// the translations are unchanged, if `alloc` runs out, which gives back the tables that it
-    /// added, or if the host frames reach 2^MAXPHYADDR, where the EPT can't reach them.
+    /// added, or if the host frames reach 2^MAXPHYADDR, where the EPT can't reach them. The large
+    /// page is one 2 MiB EPT leaf, so every processor that runs the child must support 2 MiB EPT
+    /// pages (bit 16 of IA32_VMX_EPT_VPID_CAP); otherwise it would find an EPT misconfiguration.
     pub fn map_large<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
