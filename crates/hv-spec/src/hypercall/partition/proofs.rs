@@ -18,6 +18,7 @@ pub proof fn lemma_create(s: State, id: PartitionId)
 {
     let t = create(s, id);
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId| #[trigger] s.cpus.contains_key(c) implies s.running(c).partition
         != id by {
         lemma_running(s, c);
@@ -110,6 +111,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     let t = s.with_partition(p, part);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
 }
 
 } // verus!
