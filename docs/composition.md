@@ -38,13 +38,16 @@ that stays unproven; see each path's "Nothing checks".
   - TLB fills and evictions, and IOTLB fills and evictions;
   - device interrupts and IPIs;
   - an NMI that no kick explains (`PlatformNmi`), which becomes pending at the CPU's root VP.
-- **A root exit that hv handles itself**, such as an ICR or MTRR write, INIT, or SIPI, is one transition: hv-spec's
-  exit step, from the exit to the next entry, with the injection at that entry.
+- **A root exit that hv handles itself** is one transition, from the exit to the next entry: a run of model steps,
+  followed by `caches_settle`. The run is the exit step (`RootIntercept` for an ICR or MTRR write), then the steps
+  for the exit's effects, such as the root's next EPT generation after an MTRR write (`Invalidate`) or an IPI that an
+  ICR write sends (`Ipi`), then the injection at the next entry (`Inject`). An INIT or SIPI that an ICR write sends
+  is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
 - **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
-- **A hypercall** is one transition, from its VMCALL exit to the return to the root: its hypercall step and its
-  pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by `caches_settle`. It's
-  coarse on purpose:
+- **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
+  hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
+  `caches_settle`. It's coarse on purpose:
   - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
     call until the call ends, and the call linearizes at its table update under the lock;
   - its shootdown then invalidates the other CPUs' caches, and the call returns only once the shootdown has
@@ -68,8 +71,9 @@ composition orders the transitions at their linearization points: the other CPUs
 own transitions, ordered before or after the call's. That reduction is what the lock, the call's CPU-local parts and
 T7's `runs_settle` justify. Like the rest of the composition, nothing proves it: this page names the boundaries,
 and doesn't prove that every interleaving reduces to them. Since the abstraction is never taken between a call's
-linearization point and the end of its shootdown, a CPU that made a hypercall reaches a boundary only once the call's
-shootdown has finished.
+linearization point and the end of its shootdown, a CPU that made a hypercall other than DispatchVp reaches a
+boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
+entries and at the child exits that hv handles, and those are boundaries of their own.
 
 ## Boot
 
