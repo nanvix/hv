@@ -27,8 +27,10 @@ flowchart LR
 2. **`kernel-hv`.** The pinned Azure Linux kernel source RPM, rebuilt with its own spec and a
    config overlay (`packaging/rpm/kernel-hv/kernel-hv.config`) that enables Rust-for-Linux, pins
    the QEMU devices on, and adds bare-metal client drivers. The packages are renamed `kernel-hv`,
-   and their release gains `.hv` (as in `6.18.64-1.1.hv.azl4`), so stock kernel updates never
-   replace them and `uname -r` stays distinct from the stock kernel's.
+   and their release gains `.hv<n>`, `kernel-hv`'s own release (as in `6.18.64-1.1.hv1.azl4`), so
+   stock kernel updates never replace them and `uname -r` stays distinct from the stock kernel's.
+   The kernel also gets the one source patch that the owner allowed, which keeps the root's locked
+   x2APIC usable without interrupt remapping ("kernel-hv's patches" below).
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
    `hvdrv` for that kernel ([hvdrv](hvdrv.md)).
@@ -124,7 +126,9 @@ console=ttyS0 -serial stdio`.
 `packaging/rpm/kernel-hv/patches/` holds `kernel-hv`'s source patches. The owner allowed one, the one below,
 as the only exception to a configuration-only `kernel-hv` (2026-12-02). Each patch is in `git format-patch`
 form, made against the pinned source RPM's kernel, and bound for upstream Linux; drop it once the pinned
-kernel carries it. The patches change Linux, so they're under its license, GPL-2.0-only.
+kernel carries it. The patches change Linux, so they're under its license, GPL-2.0-only. `build.sh` applies
+every `*.patch` there, in name order, through the spec's hook for local patches (`linux-kernel-test.patch`),
+and the build stops if one doesn't apply. A new or changed patch bumps `release` in `build.sh`.
 
 | Patch | Why | Upstream |
 |---|---|---|
@@ -139,4 +143,7 @@ Notes about the patches belong here rather than in `packaging/rpm/kernel-hv/`, e
 
 Azure Linux publishes a kernel about monthly. To move `kernel-hv` to it, update
 `azurelinux.kernel-srpm` (and usually `base-image` with its digest), then run `cargo xtask rpms`.
-The kernel's config check reports any newly visible option that the overlay must decide.
+The kernel's config check reports any newly visible option that the overlay must decide, and the
+build stops if a patch no longer applies ("kernel-hv's patches"). When a change to
+`packaging/rpm/kernel-hv/` changes the built kernel without a new source RPM, bump `release` in its
+`build.sh`.
