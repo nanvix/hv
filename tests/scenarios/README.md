@@ -38,8 +38,8 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 QEMU's DMAR lists its devices explicitly and has no catch-all VT-d unit (INCLUDE_PCI_ALL), so hv
 refuses to start under QEMU unless hv.toml sets the development-only `unsafe_vtd_without_catch_all =
 true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Every scenario's hv.toml must set it.
-The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so does the hv.toml that
-`[root] boot` generates. Only vtd-catch-all leaves it out, to check the refusal.
+The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's and the
+hv.toml that `[root] boot` generates. Only vtd-catch-all leaves it out, to check the refusal.
 
 A failed run prints the last lines of both serial logs.
 
