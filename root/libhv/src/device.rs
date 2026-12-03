@@ -18,7 +18,17 @@ use hvdrv_uapi as uapi;
 pub(crate) use linux::DevHv;
 
 /// hvdrv's interface: its ioctls, and the mappings of the VPs' run pages.
-pub trait Device: Send + Sync {
+///
+/// # Safety
+/// libhv dereferences the run pages that a device maps, and passes it buffers, so a device
+/// behaves as hvdrv does:
+/// - [`Device::map_run_page`] returns a mapping that's valid for reads and writes of an
+///   initialized [`RunPage`] until [`Device::unmap_run_page`] unmaps it, and that overlaps no other
+///   mapping of the device's.
+/// - The device writes a VP's run page only during an ioctl on that VP, and accesses its
+///   `immediate_exit` only atomically, since other threads may set it at any time.
+/// - An ioctl accesses only the memory that its argument names, as hvdrv's does.
+pub unsafe trait Device: Send + Sync {
     /// Issues an ioctl, which returns its errno, and writes the status of a failed hypercall to
     /// its argument's `status`.
     ///
