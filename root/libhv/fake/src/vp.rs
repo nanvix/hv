@@ -5,18 +5,35 @@
 
 use std::alloc::{self, Layout};
 use std::collections::VecDeque;
+use std::io;
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libhv::RunPage;
-use libhv::hv_abi::message::{Message, MessageHeader, MessageType, PAYLOAD_SIZE};
+use libhv::hv_abi::message::{
+    HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
+    IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType, MsrIntercept,
+    PAYLOAD_SIZE,
+};
+use libhv::hv_abi::run_page::RegisterPage;
 
 /// What a VP does in one run: it changes the run page, as hv does when the VP exits.
-pub(crate) type Run = Box<dyn FnOnce(&mut RunPage) + Send>;
+pub(crate) type Run = Box<dyn FnOnce(RunView<'_>) + Send>;
+
+/// What a run sees of its VP's run page: the exit's message, and the register page. It never sees
+/// `immediate_exit`, which other threads may set while the VP runs.
+pub struct RunView<'a> {
+    pub message: &'a mut Message,
+    pub registers: &'a mut RegisterPage,
+}
 
 pub(crate) struct Vp {
     pub(crate) run_page: RunPagePtr,
     /// What the VP's next runs do, first to last.
     pub(crate) runs: VecDeque<Run>,
+    /// Whether a thread runs the VP.
+    running: Arc<AtomicBool>,
 }
 
 impl Vp {
@@ -24,7 +41,30 @@ impl Vp {
         Self {
             run_page,
             runs: VecDeque::new(),
+            running: Arc::default(),
         }
+    }
+
+    /// Claims the VP for a run: as in hvdrv, a VP runs on one thread at a time, and another run
+    /// fails with `EBUSY`.
+    pub(crate) fn claim(&self) -> io::Result<Claim> {
+        if self.running.swap(true, Ordering::Acquire) {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        Ok(Claim(self.running.clone()))
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+}
+
+/// A run's claim on its VP, which ends with the run, even if the run panics.
+pub(crate) struct Claim(Arc<AtomicBool>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -46,10 +86,9 @@ impl RunPagePtr {
     }
 }
 
-/// A message of `kind` with `payload`, which must be a struct of integers without padding, such
-/// as hv-abi's message payloads.
-pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
-    assert!(size_of::<T>() <= PAYLOAD_SIZE);
+/// A message of `kind` with `payload`.
+pub fn message<T: Payload>(kind: MessageType, payload: T) -> Message {
+    const { assert!(size_of::<T>() <= PAYLOAD_SIZE) };
     let header = MessageHeader {
         kind,
         payload_size: size_of::<T>() as u8,
@@ -61,7 +100,8 @@ pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
         header,
         payload: [0; PAYLOAD_SIZE],
     };
-    // SAFETY: The payload has room for a `T`, which has no padding to leave bytes uninitialized.
+    // SAFETY: The payload has room for a `T`, which has no padding, so every byte that the write
+    // leaves is initialized.
     unsafe {
         message
             .payload
@@ -71,3 +111,31 @@ pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
     };
     message
 }
+
+/// A payload that [`message`] takes: one of hv-abi's message payloads, or a `u64`. None has
+/// padding, so a message holds initialized bytes only.
+pub trait Payload: Copy + sealed::Sealed {}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! payloads {
+    ($($payload:ty),*) => {
+        $(
+            impl sealed::Sealed for $payload {}
+            impl Payload for $payload {}
+        )*
+    };
+}
+
+payloads!(
+    InterceptHeader,
+    IoPortIntercept,
+    MemoryIntercept,
+    MsrIntercept,
+    HypercallIntercept,
+    InterruptionDeliverable,
+    InvalidVpRegister,
+    u64
+);

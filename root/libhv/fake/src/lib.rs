@@ -19,7 +19,7 @@ use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
 pub use partition::Mapping;
-pub use vp::message;
+pub use vp::{Payload, RunView, message};
 
 /// The fake device. Its clones share their state, so a test keeps one to look into what libhv
 /// did with another.
@@ -101,7 +101,7 @@ impl FakeHv {
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
     /// hv does when the VP exits. A run that nothing scripts is cancelled, as a signal would.
-    pub fn on_run(&self, partition: u64, vp: u32, run: impl FnOnce(&mut RunPage) + Send + 'static) {
+    pub fn on_run(&self, partition: u64, vp: u32, run: impl FnOnce(RunView<'_>) + Send + 'static) {
         let mut state = self.state();
         let vp = state
             .partitions
@@ -150,7 +150,10 @@ impl State {
 
     fn delete_vp(&mut self, arg: &uapi::Vp) -> io::Result<()> {
         let partition = self.partition(arg.partition)?;
-        partition.vp(arg.vp)?;
+        // hvdrv refuses to delete a VP that a thread runs.
+        if partition.vp(arg.vp)?.is_running() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
         partition.vps.remove(&arg.vp);
         Ok(())
     }
@@ -185,6 +188,7 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         return fail(&mut arg.status, busy, Status::INVALID_PARTITION_STATE);
     }
     let vp = partition.vp(arg.vp)?;
+    let _claim = vp.claim()?;
     let page = vp.run_page.0.as_ptr();
     // SAFETY: The run page stays allocated, and libhv accesses `immediate_exit` atomically.
     let immediate_exit = unsafe { AtomicU8::from_ptr(&raw mut (*page).control.immediate_exit) };
@@ -194,13 +198,23 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
     let run = vp.runs.pop_front();
     drop(state);
     let run = run.ok_or(io::ErrorKind::Interrupted)?;
-    // SAFETY: libhv references the run page only through `immediate_exit`'s atomic during the
-    // request, and the tests don't set it while a run runs.
-    run(unsafe { &mut *page });
+    // SAFETY: The run page stays allocated. The claim keeps other runs off it until this one
+    // ends, and during the request libhv references only `immediate_exit`, which the view leaves
+    // out.
+    let view = unsafe {
+        RunView {
+            message: &mut (*page).control.message,
+            registers: &mut (*page).registers,
+        }
+    };
+    run(view);
     Ok(())
 }
 
-impl Device for FakeHv {
+// SAFETY: The fake's run pages are allocated, zeroed, and never freed, and each VP has its own.
+// The fake writes one only during a `RUN_VP` of its VP, which reads `immediate_exit` atomically,
+// and its requests access only the memory that their arguments name.
+unsafe impl Device for FakeHv {
     unsafe fn ioctl(&self, mut ioctl: Ioctl<'_>) -> io::Result<()> {
         let mut state = self.state();
         let failure = state.failure.take();
