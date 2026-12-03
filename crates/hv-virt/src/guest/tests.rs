@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::{Activity, Reg, Segment};
-use crate::caps::{Caps, Intercepts, TimeBound};
+use crate::caps::{Caps, Intercepts, Native, TimeBound};
 
 /// SVM-like capabilities: no halted state, nothing forced.
 fn caps() -> Caps {
@@ -14,12 +14,19 @@ fn caps() -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        exceptions: 0,
     };
     Caps {
         forced: none,
         available: none,
         time_bound: TimeBound::ExternalInterrupt,
         halt_state: false,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: false,
+        },
         apic_virtualization: false,
         posted_interrupts: false,
         shadowing: false,
