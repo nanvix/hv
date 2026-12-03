@@ -280,9 +280,12 @@ pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
 {
     lemma_pow_positive(256, a);
     if a == 0 {
-        reveal(pow);
+        assert(pow(256, 0) == 1) by {
+            reveal(pow);
+        }
+        assert(x / pow(256, 0) as nat == x);
         assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
-        assert(le_bytes(x, b) =~= le_bytes(x, 0) + le_bytes(x / pow(256, 0) as nat, b));
+        assert(le_bytes(x, 0) + le_bytes(x, b) =~= le_bytes(x, b));
     } else {
         let m = (a - 1) as nat;
         lemma_le_bytes_split(x / 256, m, b);

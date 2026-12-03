@@ -65,13 +65,16 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 
 /// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
 /// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
-/// dispatches may do while the call runs on CPU `me`.
+/// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
+/// its call doesn't refresh it.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
         inv(lin),
         refreshed(pre, lin, v),
         v.partition != ROOT,
+        pre.vp(v).run is Idle,
+        pre.partitions[v.partition].phase is Setup ==> lin.vp(v) == pre.vp(v),
     ensures
         runs_settle(pre, lin, me),
 {
@@ -89,6 +92,13 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
             events: b.vps[i].events,
             ..a.vps[i]
         } by {}
+        if a.phase is Setup {
+            assert(b.vps =~= a.vps);
+        }
+    }
+    // The VP that `me` runs isn't `v`, which is idle.
+    if pre.cpus.contains_key(me) && pre.cpus[me].mode is Child {
+        assert(pre.vp(pre.running(me)).run == (RunState::Running { cpu: me }));
     }
 }
 
@@ -121,6 +131,7 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         assert(t.vps.vps(w.partition).contains_key(w.index));
     }
     assert(s.partitions[v.partition] == t.child_view(v.partition));
+    assert(t.vps.vps(v.partition).contains_key(v.index));
     lemma_dispatch(s, c, v);
     assert(lin.partitions.dom() =~= s.partitions.dom());
     assert(lin.cpus.dom() =~= s.cpus.dom());
@@ -137,6 +148,10 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
             events: b.vps[i].events,
             ..a.vps[i]
         } by {}
+    }
+    // The VP that `me` runs isn't `v`, which is idle.
+    if s.cpus.contains_key(me) && s.cpus[me].mode is Child {
+        assert(s.vp(s.running(me)).run == (RunState::Running { cpu: me }));
     }
 }
 
