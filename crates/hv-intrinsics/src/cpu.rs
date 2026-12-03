@@ -99,14 +99,15 @@ pub fn halt()
 ///
 /// # Safety
 ///
-/// `address` must be mapped, so that the access doesn't fault.
+/// `address` must be mapped, so that the access doesn't fault, and CPUID must report `clflush`
+/// (CPUID.01H:EDX\[19\]), without which the instruction raises #UD.
 #[verifier::external_body]
 pub unsafe fn clflush(address: u64)
     opens_invariants none
     no_unwind
 {
-    // SAFETY: the caller guarantees that `address` is mapped. `clflush` changes no data, only
-    // where it's cached.
+    // SAFETY: the caller guarantees that `address` is mapped and that the processor has
+    // `clflush`. `clflush` changes no data, only where it's cached.
     unsafe { asm!("clflush [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
