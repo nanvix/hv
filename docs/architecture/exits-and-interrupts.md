@@ -71,7 +71,9 @@ mode and protected mode without paging, 32-bit paging with 4-KByte and 4-MByte p
 paging. It checks the access rights of the access that it translates: U/S, R/W with CR0.WP, execute-disable, SMEP,
 SMAP, and, for data accesses in 4- and 5-level paging, protection keys. PAE walks start from the PDPTE registers that
 the VM exit saved, not from the PDPT in memory. Every read of a paging-structure entry or an instruction byte goes
-through the child's EPT, and the walker never writes the child's memory. The fetch applies the child's code segment,
+through the child's EPT, and the walker never writes the child's memory. hv reads each word of the child's memory at
+most once per call and answers later reads of it from that first read, so the walks of one call see one memory,
+however the child's other VPs change theirs meanwhile. The fetch applies the child's code segment,
 then translates each 4-KByte page once, as an instruction fetch at the child's CPL. It stops at the first byte that
 the child couldn't fetch. The VMM decodes and emulates the instruction.
 
