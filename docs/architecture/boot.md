@@ -68,11 +68,20 @@ flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or lat
 must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
 reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
 cache non-present entries, units without queued invalidation or 4-level second-stage tables, and units whose maximum
-guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It then
-enables VT-d on every DRHD with the root identity domain, which leaves out hv's frames. If firmware left VT-d enabled
-for pre-boot DMA protection, hv takes it over. ATS, PRI, and PASID stay disabled, and invalidations use the queued
-interface, with wait descriptors that drain reads and writes. Only then does hv treat its own memory as
-DMA-protected and build the structures it depends on: page tables, VMCSs.
+guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It
+also refuses to start unless one unit is the catch-all, whose DMAR entry covers every PCI device that no other unit
+lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
+explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
+start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
+which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
+and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
+writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
+identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
+the root's RAM, which the root's devices can still reach: only the root relies on them, and the identity domain lets
+its devices reach all of its RAM anyway. What VT-d's bring-up needs comes before it: the frame table, the copy of
+the DMAR and the list of memory regions that it starts from, and hv's heap, which holds them. No later boot step
+turns root RAM into hv's frames, because the identity domain leaves out only the frames that are hv's when VT-d
+starts; at run time, a deposit hides each page from the domain itself.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -80,6 +89,8 @@ Why this order:
 - An open lock bit would let the root reprogram the chipset around hv's protections, so hv doesn't start at all.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
+- Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
+  one outside development.
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
@@ -88,8 +99,9 @@ Why this order:
 Each unit goes through the same steps:
 
 1. Mask its fault events, and drop the faults it recorded before. hv polls the fault-recording registers instead of
-   taking the fault interrupt, which firmware may have aimed anywhere. QEMU's unit records no new fault while one
-   is pending.
+   taking the fault interrupt, which firmware may have aimed anywhere: at boot, once its units run, and at run time
+   whenever the root asks for hv's counters or reads its log (owner decision, 2026-12-02). QEMU's unit records no
+   new fault while one is pending.
 2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
 3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off.
 4. Start hv's own queue.
@@ -161,8 +173,41 @@ record is invalid, hv logs why and stops. Only then does it start the GOP consol
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
 hv draw over its own memory.
 
-Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
-the registers, then stops as after a panic. A fault while it reports one stops it at once.
+Until hv runs partitions, every exception is fatal, but a #GP at one of the few instructions whose fault hv expects:
+a WRMSR that hv issues for the root, which the processor may refuse. hv lists those instructions in a fixup table
+and resumes after them, reporting the refusal. Otherwise hv logs the exception, its error code, where it happened,
+and the registers, then stops as after a panic. A fault while it reports one stops it at once.
+
+## Starting hv's CPUs
+
+The bootstrap processor lists the CPUs from the MADT: itself first, then the other enabled processors that run root
+vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
+0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
+sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the bootstrap processor
+runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. For now, hv runs on at
+most 64 CPUs. The bootstrap processor lists the CPUs, and calibrates the TSC, before it moves onto its own page
+tables: until then, the entry page tables' identity map reaches the ACPI tables and the HPET's registers.
+
+hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
+10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that
+hvloader reserved for the trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR4, and
+EFER, and the AP's stack and entry point. In the second page, hv builds the PML4 that the APs start on. Through
+three tables from the boot pool, it maps the trampoline at its own address, executable and read-only. Its upper
+half is that of hv's page tables: hv's image and the direct map. The trampoline goes from real mode through
+protected mode into 64-bit mode on these startup tables, and loads their PML4 into CR3 in 32-bit mode, which the
+page's place below 1 MiB allows.
+
+The AP then:
+- moves onto hv's page tables, with the protections that their entries assume, before it touches anything
+  outside hv's image;
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- switches its local APIC to x2APIC mode;
+- marks itself online.
+
+An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
+which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets another
+second to come online; the startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't
+online by then, and goes on. Every AP, siblings included, then parks in hv, where NMI kicks reach it.
 
 ## Root construction
 
@@ -220,9 +265,10 @@ flowchart LR
   after its start-up timeout. Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
-  valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
-  into RAM. Other addresses, such as device registers and AML's operation regions, stay as the firmware wrote them,
-  and the root's EPT keeps hv's memory out of their reach.
+  valid checksum if it has one. Otherwise hv stops the boot: in v0 it refuses an invalid table rather than leave it
+  out of the root's view (owner decision, 2026-12-02), until real firmware shows that it must be more lenient. So the
+  root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
+  operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
   with the pages of the view and the firmware's ACPI regions.
 

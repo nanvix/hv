@@ -92,6 +92,95 @@ pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
     }
 }
 
+/// Adding a frame that `s` doesn't hold to `s`, which holds no frame twice, adds it to its set,
+/// and still holds each frame once.
+pub(super) proof fn lemma_push_set(s: Seq<u64>, f: u64)
+    requires
+        s.no_duplicates(),
+        !s.to_set().contains(f),
+    ensures
+        s.push(f).no_duplicates(),
+        s.push(f).to_set() == s.to_set().insert(f),
+{
+    s.to_set_ensures();
+    let t = s.push(f);
+    assert forall|i: int, j: int| 0 <= i < t.len() && 0 <= j < t.len() && i != j implies t[i]
+        != t[j] by {
+        if i < s.len() && j < s.len() {
+            assert(s[i] != s[j]);
+        } else if i < s.len() {
+            assert(s.to_set().contains(s[i]));
+        } else {
+            assert(s.to_set().contains(s[j]));
+        }
+    }
+    t.to_set_ensures();
+    assert forall|x: u64| #[trigger] t.to_set().contains(x) == s.to_set().insert(f).contains(x) by {
+        if s.contains(x) {
+            let i = choose|i: int| 0 <= i < s.len() && s[i] == x;
+            assert(t[i] == x);
+        }
+        if t.contains(x) && x != f {
+            let i = choose|i: int| 0 <= i < t.len() && t[i] == x;
+            assert(s[i] == x);
+        }
+        assert(t[s.len() as int] == f);
+    }
+    assert(t.to_set() =~= s.to_set().insert(f));
+}
+
+/// Dropping the last frame of `s`, which holds no frame twice, takes it out of its set.
+pub(super) proof fn lemma_drop_last_set(s: Seq<u64>)
+    requires
+        s.len() > 0,
+        s.no_duplicates(),
+    ensures
+        s.drop_last().no_duplicates(),
+        s.to_set().contains(s.last()),
+        s.drop_last().to_set() == s.to_set().remove(s.last()),
+{
+    let d = s.drop_last();
+    assert(s =~= d.push(s.last()));
+    assert forall|i: int, j: int| 0 <= i < d.len() && 0 <= j < d.len() && i != j implies d[i]
+        != d[j] by {
+        assert(s[i] != s[j]);
+    }
+    d.to_set_ensures();
+    assert(!d.to_set().contains(s.last())) by {
+        if d.contains(s.last()) {
+            let j = choose|j: int| 0 <= j < d.len() && d[j] == s.last();
+            assert(s[j] == s[s.len() - 1]);
+        }
+    }
+    lemma_push_set(d, s.last());
+    assert(d.to_set() =~= s.to_set().remove(s.last()));
+}
+
+/// No frame in the set of `s`, none of whose frames `u` holds, is in `u`.
+pub(super) proof fn lemma_fresh_set(s: Seq<u64>, u: Set<u64>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> !u.contains(#[trigger] s[j]),
+    ensures
+        forall|x: u64| #[trigger] s.to_set().contains(x) ==> !u.contains(x),
+{
+    s.to_set_ensures();
+    assert forall|x: u64| #[trigger] s.to_set().contains(x) implies !u.contains(x) by {
+        let j = choose|j: int| 0 <= j < s.len() && s[j] == x;
+    }
+}
+
+/// Adding the set of `s`, none of whose frames `u` holds, to `u`, and taking it out again, gives
+/// `u` back.
+pub(super) proof fn lemma_disjoint_set(s: Seq<u64>, u: Set<u64>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> !u.contains(#[trigger] s[j]),
+    ensures
+        u.union(s.to_set()).difference(s.to_set()) == u,
+{
+    lemma_fresh_set(s, u);
+    assert(u.union(s.to_set()).difference(s.to_set()) =~= u);
+}
+
 /// `with_index(va, level, i)` selects entry `i` at `level`, and the same entries as `va` at the
 /// other levels.
 proof fn lemma_with_index(va: u64, level: nat, i: u64, l: nat)
@@ -930,6 +1019,66 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         }
     }
 
+    /// Rewriting entry `i` of table `t`, which maps a page, keeps every empty table but the root on
+    /// the walk of `w`, if that walk reaches `t`: it can't use the entry, which would end it in
+    /// `t`, above the empty tables that it reaches.
+    pub(super) proof fn lemma_write_pruned_but(&self, post: Self, t: u64, i: int, w: u64)
+        requires
+            self.wf(),
+            self.pruned_but(w),
+            self.nodes@.contains_key(t),
+            visits::<F>(self.contents(), self.root, self.levels as nat, w, t),
+            0 <= i < 512,
+            F::interp(self.contents()[t][i], self.nodes@[t].level) is Page,
+            post.nodes@ == self.nodes@,
+            post.root == self.root,
+            post.levels == self.levels,
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != t ==> post.contents()[x] == self.contents()[x],
+            forall|j: int|
+                0 <= j < 512 && j != i ==> #[trigger] post.contents()[t][j]
+                    == self.contents()[t][j],
+        ensures
+            post.pruned_but(w),
+    {
+        let lt = self.nodes@[t].level;
+        assert forall|x: u64| #[trigger]
+            post.nodes@.contains_key(x) && x != post.root && post.empty(x) implies visits::<F>(
+            post.contents(),
+            post.root,
+            post.levels as nat,
+            w,
+            x,
+        ) by {
+            if x == t {
+                self.lemma_visits_frame(post.contents(), self.root, self.levels as nat, w, t);
+            } else {
+                assert(post.contents()[x] == self.contents()[x]);
+                assert(self.empty(x));
+                if self.uses(w, t, i) {
+                    let lx = self.nodes@[x].level;
+                    lemma_index(w, lx);
+                    if lx < lt {
+                        self.lemma_visits_below(w, t, x);
+                    } else if lx == lt {
+                        self.lemma_visits_unique(w, x, t);
+                    } else {
+                        self.lemma_visits_below(w, x, t);
+                    }
+                }
+                self.lemma_visits_update(
+                    post.contents(),
+                    t,
+                    i,
+                    self.root,
+                    self.levels as nat,
+                    w,
+                    x,
+                );
+            }
+        }
+    }
+
     /// A walk from table `s`, other than the empty table `t`, finds the same and reaches the same
     /// tables but `t` in `mem`, if `mem` holds the same entries in every other table of the tree
     /// but `t` and its parent, and in the parent but in the entry that referenced `t`, which is
@@ -1101,7 +1250,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
 
     /// In a pruned tree, some address maps a page through table `x`, which isn't empty: its
     /// entries lead to a page.
-    proof fn lemma_some_page(&self, x: u64) -> (va: u64)
+    pub(super) proof fn lemma_some_page(&self, x: u64) -> (va: u64)
         requires
             self.wf(),
             self.pruned(),
@@ -1109,6 +1258,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             !self.empty(x),
         ensures
             self@(va) is Some,
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, x),
         decreases self.nodes@[x].level,
     {
         let level = self.nodes@[x].level;
@@ -1118,7 +1268,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         assert(self.node_ok(x));
         if let Entry::Table { addr } = F::interp(self.contents()[x][j], level) {
             assert(self.node_ok(addr));
-            self.lemma_some_page(addr)
+            let va = self.lemma_some_page(addr);
+            self.lemma_visits_parent(self.root, self.levels as nat, va, addr);
+            va
         } else {
             let v = self.lemma_reach(x);
             let va = with_index(v, level, j as u64);

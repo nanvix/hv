@@ -166,3 +166,29 @@ fn reports_a_status_that_v0_does_not_define() {
         "CREATE_PARTITION failed: hv returned status 0x1234"
     );
 }
+
+#[test]
+#[should_panic(expected = "no mapping covers the range")]
+fn reads_guest_memory_only_through_a_mapping() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let mut memory = Box::new(Pages([0; 4 * 4096]));
+    let pointer = memory.0.as_mut_ptr();
+    // SAFETY: The fake reads the memory only while it's mapped, and it outlives the partition.
+    unsafe { partition.map_gpa_range(pointer, 0x1000, 0, MapFlags::default()) }.unwrap();
+    // The range's end wraps to 0, inside the mapping at GPA 0.
+    fake.read_guest(partition.id().0, u64::MAX, &mut [0]);
+}
+
+#[test]
+fn reports_the_partition_limit() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    fake.fail_next(io::ErrorKind::StorageFull, Status::NO_RESOURCES);
+    let error = hv.create_partition().err().unwrap();
+    assert_eq!(error.status(), Some(Status::NO_RESOURCES));
+    assert_eq!(
+        error.to_string(),
+        "CREATE_PARTITION failed: partition limit reached (hv returned NO_RESOURCES, 0x001d)"
+    );
+}

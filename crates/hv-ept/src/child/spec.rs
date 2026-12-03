@@ -14,14 +14,15 @@ use hv_paging::table::Leaf;
 verus! {
 
 /// The attributes of a child's page with `rights`: write-back, with IPAT set unless the child's
-/// PAT applies.
-pub open spec fn attrs(rights: Rights, guest_pat: bool) -> Attrs {
+/// PAT applies, and marked if the page belongs to a large page.
+pub open spec fn attrs(rights: Rights, guest_pat: bool, mark: bool) -> Attrs {
     Attrs {
         read: rights.read,
         write: rights.write,
         execute: rights.execute,
         memtype: 6,
         ipat: !guest_pat,
+        mark,
     }
 }
 
@@ -35,15 +36,57 @@ pub open spec fn gfn(gpa: u64) -> nat {
     (gpa / 0x1000) as nat
 }
 
-/// The page that maps `gpa` in the EPT of an address space that translates `pages`.
-pub open spec fn leaf(pages: Map<nat, Page>, guest_pat: bool, gpa: u64) -> Option<Leaf<Attrs>> {
+/// The first guest frame of the large page that would hold guest frame `g`.
+pub open spec fn large_base(g: nat) -> nat {
+    (g - g % 512) as nat
+}
+
+/// The 512 guest frames of the large page from guest frame `base`.
+pub open spec fn large_range(base: nat) -> Set<nat> {
+    Set::<nat>::range(base, base + 512)
+}
+
+/// The translations of the large page from guest frame `base` to the host frames from `frame`,
+/// with `rights`, frame by frame.
+pub open spec fn large_pages(base: nat, frame: nat, rights: Rights) -> Map<nat, Page> {
+    Map::new(large_range(base), |g: nat| Page { frame: (frame + g - base) as nat, rights })
+}
+
+/// The page that maps `gpa` in the EPT of an address space that translates `pages`, by large
+/// pages from the guest frames `large` and by 4 KiB pages elsewhere. A large page is one 2 MiB
+/// leaf if `large_leaves`, and otherwise 512 4 KiB leaves, which one table holds; either way, its
+/// leaves are marked, with its rights.
+pub open spec fn leaf(
+    pages: Map<nat, Page>,
+    large: Set<nat>,
+    large_leaves: bool,
+    guest_pat: bool,
+    gpa: u64,
+) -> Option<Leaf<Attrs>> {
     let g = gfn(gpa);
-    if pages.contains_key(g) {
+    let b = large_base(g);
+    if large.contains(b) && large_leaves {
+        Some(
+            Leaf {
+                addr: (pages[b].frame * 0x1000) as u64,
+                level: 2,
+                attrs: attrs(pages[b].rights, guest_pat, true),
+            },
+        )
+    } else if large.contains(b) {
         Some(
             Leaf {
                 addr: (pages[g].frame * 0x1000) as u64,
                 level: 1,
-                attrs: attrs(pages[g].rights, guest_pat),
+                attrs: attrs(pages[b].rights, guest_pat, true),
+            },
+        )
+    } else if pages.contains_key(g) {
+        Some(
+            Leaf {
+                addr: (pages[g].frame * 0x1000) as u64,
+                level: 1,
+                attrs: attrs(pages[g].rights, guest_pat, false),
             },
         )
     } else {
@@ -52,9 +95,14 @@ pub open spec fn leaf(pages: Map<nat, Page>, guest_pat: bool, gpa: u64) -> Optio
 }
 
 impl<M: TableMem> ChildEpt<M> {
-    /// The translations, by guest frame.
+    /// The translations, by guest frame, those of the large pages included.
     pub open(super) spec fn view(&self) -> Map<nat, Page> {
         self.pages@
+    }
+
+    /// The first guest frames of the large pages.
+    pub open(super) spec fn large(&self) -> Set<nat> {
+        self.large@
     }
 
     /// The frames that hold the tables.
@@ -72,14 +120,35 @@ impl<M: TableMem> ChildEpt<M> {
         self.table.spec_max_phys() as nat / 0x1000
     }
 
-    /// The invariant: the tables are a pruned 4-level EPT with 4 KiB pages only, below
-    /// 2^MAXPHYADDR, and every guest-physical address below `GPA_END` maps to its guest frame's
-    /// host frame, with its rights, or nowhere if the frame isn't mapped.
+    /// Whether the child's PAT applies to its pages.
+    pub open(super) spec fn spec_guest_pat(&self) -> bool {
+        self.guest_pat
+    }
+
+    /// Whether a large page is one 2 MiB leaf, rather than a table of 512 4 KiB leaves.
+    pub open(super) spec fn spec_large_leaves(&self) -> bool {
+        self.large_leaves
+    }
+
+    /// `self` has the same root table, bound on host frames, memory types, and large pages' form
+    /// as `other`.
+    pub open spec fn same(&self, other: &Self) -> bool {
+        &&& self.spec_root() == other.spec_root()
+        &&& self.max_frame() == other.max_frame()
+        &&& self.spec_guest_pat() == other.spec_guest_pat()
+        &&& self.spec_large_leaves() == other.spec_large_leaves()
+    }
+
+    /// The invariant: the tables are a pruned 4-level EPT with 4 KiB and 2 MiB pages, below
+    /// 2^MAXPHYADDR. A large page starts at a multiple of 512 guest frames, and maps them to as
+    /// many contiguous host frames from a multiple of 512, with its rights. Every guest-physical
+    /// address below `GPA_END` maps to the host frame of its large page or of its guest frame,
+    /// with its rights, or nowhere if the frame isn't mapped.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.pruned()
         &&& self.table.spec_levels() == 4
-        &&& self.table.spec_max_leaf() == 1
+        &&& self.table.spec_max_leaf() == 2
         &&& self.table.spec_max_phys() <= MAX_PHYS
         &&& forall|g: nat| #[trigger]
             self.pages@.contains_key(g) ==> {
@@ -87,8 +156,28 @@ impl<M: TableMem> ChildEpt<M> {
                 &&& self.pages@[g].frame < self.max_frame()
                 &&& self.pages@[g].rights.read
             }
+        &&& forall|b: nat| #[trigger]
+            self.large@.contains(b) ==> {
+                &&& b % 512 == 0
+                &&& self.pages@.contains_key(b)
+                &&& self.pages@[b].frame % 512 == 0
+            }
+        &&& forall|g: nat| #[trigger]
+            self.large@.contains(large_base(g)) ==> {
+                &&& self.pages@.contains_key(g)
+                &&& self.pages@[g] == Page {
+                    frame: self.pages@[large_base(g)].frame + g % 512,
+                    rights: self.pages@[large_base(g)].rights,
+                }
+            }
         &&& forall|gpa: u64|
-            gpa < GPA_END ==> #[trigger] self.table@(gpa) == leaf(self.pages@, self.guest_pat, gpa)
+            gpa < GPA_END ==> #[trigger] self.table@(gpa) == leaf(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                gpa,
+            )
     }
 }
 

@@ -56,6 +56,11 @@ pub unsafe fn load() {
     };
 }
 
+/// The IDT's linear address, which every CPU loads.
+pub fn base() -> u64 {
+    &raw const IDT as u64
+}
+
 /// The interrupt gate to `handler`, with the IST slot `ist` (0 for none).
 fn gate(handler: u64, ist: u8) -> [u64; 2] {
     let low = (handler & 0xffff)
