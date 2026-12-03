@@ -8,13 +8,13 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
-use hv_spec::abi::encode::{output_page, rep_element};
-use hv_spec::env::pool_moves;
+use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
+use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
 };
-use hv_spec::prim::Regs;
+use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::State;
 
 use super::{Return, VmcallRegs};
@@ -102,8 +102,9 @@ pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
 
 /// hv's output buffer `page` holds hv-spec's encoding of the outputs of hypercall `hc`, decoded
 /// from inputs `i` in state `s`, which ran with `outcome`, where hv copies the buffer to the root's
-/// output page (`abi::encode`): a successful simple call's output at the start, and each completed
-/// rep's withdrawn frame or translation at 8 times the rep's index.
+/// output page (`abi::encode`): a successful simple call's output at the start, each completed
+/// rep's withdrawn frame or translation at 8 times the rep's index, and what a malformed call's
+/// failure writes at the start (GetVpState's required size, when its pages are too few).
 pub open spec fn wrote(
     s: State,
     i: abi::decode::Inputs,
@@ -121,17 +122,20 @@ pub open spec fn wrote(
                 ==> page.subrange(8 * (start + k), 8 * (start + k) + 8) == rep_element(
                 #[trigger] outcome.out[k],
             ),
-        Hypercall::Malformed { .. } => true,
+        Hypercall::Malformed { start: _, code } => {
+            let bytes = failure_output_page(s, i, code);
+            page.take(bytes.len() as int) =~= bytes
+        },
     }
 }
 
-/// The root's VMCALL with registers `regs` ran from `pre`, leaving `post`, with `page` as hv's copy
-/// of its input page and `out_page` as its output buffer, and hv returns `ret`: with the run-page
-/// and state-page bytes that the call's own component copied, if any, the call ran as hv-spec
-/// decodes it, to a state `mid` that `post` is up to the pool moves of the components, `out_page`
-/// holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
-pub open spec fn handled(
-    pre: State,
+/// The root's VMCALL with registers `regs` ran in state `s`, leaving `post`, with `page` as hv's
+/// copy of its input page and `out_page` as its output buffer, and hv returns `ret`: with the
+/// run-page and state-page bytes that the call's own component copied, if any, the call ran as
+/// hv-spec decodes it in `s`, to a state `mid` that `post` is up to the pool moves of the
+/// components, `out_page` holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
+pub open spec fn handled_in(
+    s: State,
     post: State,
     regs: VmcallRegs,
     page: Seq<u8>,
@@ -141,10 +145,33 @@ pub open spec fn handled(
     exists|i: abi::decode::Inputs, outcome: Outcome, mid: State|
         {
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
-            &&& #[trigger] ran(pre, mid, abi::decode::decode(pre, i), outcome)
+            &&& #[trigger] ran(s, mid, abi::decode::decode(s, i), outcome)
             &&& pool_moves(mid, post)
-            &&& wrote(pre, i, abi::decode::decode(pre, i), outcome, out_page)
+            &&& wrote(s, i, abi::decode::decode(s, i), outcome, out_page)
             &&& encodes(ret, regs.rcx, outcome)
+        }
+}
+
+/// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
+/// lock, to `post`, the state as hv holds it after: as `handled_in` says, in the state that the
+/// call found, to the state `after` it, which is `post` or `post` with the VPs that other CPUs run
+/// (`hv_spec::env::runs_settle`). The state that the call found is `pre` with the VPs that other
+/// CPUs ran meanwhile as they were then. The calls that read no VP find `pre` itself, and leave
+/// `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`.
+pub open spec fn handled(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+) -> bool {
+    exists|lin: State, after: State|
+        {
+            &&& runs_settle(pre, lin, cpu)
+            &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
+            &&& after == post || runs_settle(post, after, cpu)
         }
 }
 
