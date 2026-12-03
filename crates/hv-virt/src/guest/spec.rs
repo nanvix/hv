@@ -40,6 +40,15 @@ pub struct Guest {
     pub vp_tag: u64,
 }
 
+/// A guest's state as a backend's entry checks read it, without hv's controls: its registers,
+/// activity, and blocking (`Guest::state`, `Processor::accepts`).
+pub struct GuestState {
+    pub reg: spec_fn(Reg) -> u64,
+    pub activity: Activity,
+    pub shadow: bool,
+    pub nmi_blocked: bool,
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {
@@ -51,6 +60,16 @@ impl Guest {
 
     pub open spec fn with_reg(self, r: Reg, v: u64) -> Guest {
         Guest { regs: self.regs.insert(r, v), ..self }
+    }
+
+    /// The guest's state as the entry checks read it, without hv's controls (`GuestState`).
+    pub open spec fn state(self) -> GuestState {
+        GuestState {
+            reg: |r: Reg| self.reg(r),
+            activity: self.activity,
+            shadow: self.shadow,
+            nmi_blocked: self.nmi_blocked,
+        }
     }
 
     /// What blocks events: RFLAGS.IF (bit 9), the shadow, and NMI blocking.

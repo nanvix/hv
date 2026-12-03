@@ -312,6 +312,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps

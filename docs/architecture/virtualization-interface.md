@@ -105,7 +105,11 @@ stateDiagram-v2
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
   exit, and the check is exact: it fails only for a block that the entry checks would refuse, so DispatchVp refuses
-  exactly the VP states that the hardware would. An exit leaves the block passing them without a trusted assumption:
+  exactly the VP states that the hardware would. On a canonical block, whose state beyond the view the backend
+  derives from the view, the checks split into the block's controls with the CPU's host state, and the guest's
+  state, which they read through its registers, activity, and blocking alone, with the CPU's entry capabilities.
+  hv checks at boot that every CPU's entry capabilities are the bootstrap processor's, so the VP states that hv
+  accepts are one set. An exit leaves the block passing the checks without a trusted assumption:
   the backend checks the state that the hardware saved, and should a check fail, it puts back the state from before
   the entry and reports an unsupported exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
