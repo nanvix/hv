@@ -21,6 +21,8 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::bits::*;
+#[cfg(verus_only)]
+use crate::vmx::exits::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -78,6 +80,13 @@ pub spec const CR0_DEFINED: u64 = 0xe005_003f;
 /// with ET (bit 4) fixed to 1 (§2.5).
 pub open spec fn cr0_after_mov(value: u64) -> u64 {
     (value & CR0_DEFINED) | 0x10
+}
+
+/// CR0 after a MOV to CR0 in VMX non-root operation with source `value` that neither causes a VM
+/// exit nor faults, for CR0 guest/host mask `mask` and CR0 value `cr0` (Vol. 3C §28.3): the bits
+/// that the mask sets keep their values, and the others take what MOV to CR0 writes.
+pub open spec fn guest_cr0_after_mov(mask: u64, cr0: u64, value: u64) -> u64 {
+    guest_cr_write(mask, cr0, cr0_after_mov(value))
 }
 
 /// IA32_EFER after a MOV to CR0 with source `value` that doesn't fault: the processor sets LMA
