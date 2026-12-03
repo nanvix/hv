@@ -17,6 +17,7 @@ pub proof fn lemma_deposit(s: State, f: Frame)
         inv(deposit(s, f)),
 {
     let t = deposit(s, f);
+    lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.cpus.dom() =~= s.cpus.dom());
@@ -55,6 +56,7 @@ pub proof fn lemma_map(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms)
 {
     let a = s.aspace(p);
     let t = map(s, p, g, f, perms);
+    lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert forall|q: PartitionId, x: Gfn|
@@ -107,6 +109,7 @@ pub proof fn lemma_unmap(s: State, p: PartitionId, g: Gfn)
 {
     let a = s.aspace(p);
     let t = unmap(s, p, g);
+    lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
@@ -178,6 +181,7 @@ pub proof fn lemma_protect(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect(s, p, g, perms);
+    lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert forall|q: PartitionId, x: Gfn|
         #![trigger t.aspace(q)[x]]
@@ -384,6 +388,7 @@ pub proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: 
 
     let a = s.aspace(p);
     let t = map_large(s, p, g, f, perms);
+    lemma_run_pages_outside(s, t);
     let b = t.aspace(p);
     // The page's guest frames translate to the frames from `f`; the other translations stay.
     assert forall|x: Gfn| #[trigger] b.contains_key(x) == (a.contains_key(x) || in_page(g, x)) by {
@@ -505,6 +510,7 @@ pub proof fn lemma_unmap_large(s: State, p: PartitionId, g: Gfn)
 
     let a = s.aspace(p);
     let t = unmap_large(s, p, g);
+    lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     // The page's guest frames lose their translations; the others keep theirs.
     assert forall|x: Gfn| #[trigger] b.contains_key(x) == (a.contains_key(x) && !in_page(g, x)) by {
@@ -600,6 +606,7 @@ pub proof fn lemma_protect_large(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect_large(s, p, g, perms);
+    lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     lemma_large(a, g);
     assert(b.dom() =~= a.dom());
