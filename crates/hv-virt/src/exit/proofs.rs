@@ -23,6 +23,7 @@ pub proof fn lemma_route(
     e: Exit,
     g: Guest,
     covered: bool,
+    vmm_window: bool,
     insn: Seq<u8>,
     info: ModelInfo,
 )
@@ -38,7 +39,13 @@ pub proof fn lemma_route(
     ensures
         ({
             let root = s.running(cpu).partition == ROOT;
-            agrees(s, cpu, route(e, root, covered), model_exit(e, g, root, covered, insn), info)
+            agrees(
+                s,
+                cpu,
+                route(e, root, covered, vmm_window),
+                model_exit(e, g, root, covered, vmm_window, insn),
+                info,
+            )
         }),
 {
 }
