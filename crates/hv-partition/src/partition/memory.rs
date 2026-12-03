@@ -520,6 +520,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         proof {
             super::proofs::lemma_caches_kept(mid, *self);
+            assert forall|h: nat|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
             proofs::lemma_mapped_large(
                 before,
                 mid,
