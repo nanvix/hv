@@ -4,7 +4,7 @@
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -145,6 +145,41 @@ pub open spec fn retyped(s: State) -> State {
     s.shrunk(ROOT, a).shrunk(ROOT, a)
 }
 
+/// `quarantine` once the frames that leave child `p`'s tables, as they change from `from` to `to`,
+/// join it with `p`.
+pub open spec fn unlink(
+    quarantine: Map<Frame, PartitionId>,
+    p: PartitionId,
+    from: Set<Frame>,
+    to: Set<Frame>,
+) -> Map<Frame, PartitionId> {
+    quarantine.union_prefer_right(Map::new(from.difference(to), |f: Frame| p))
+}
+
+/// `quarantine` once partition `p`'s invalidation is done: `p`'s frames leave it.
+pub open spec fn released(quarantine: Map<Frame, PartitionId>, p: PartitionId) -> Map<
+    Frame,
+    PartitionId,
+> {
+    Map::new(quarantine.dom().filter(|f: Frame| quarantine[f] != p), |f: Frame| quarantine[f])
+}
+
+/// `quarantine` once partition `p`'s invalidation is pending, with `pending` the one that was:
+/// another partition's is done first.
+pub open spec fn pended(quarantine: Map<Frame, PartitionId>, pending: Option<u16>, p: u16) -> Map<
+    Frame,
+    PartitionId,
+> {
+    match pending {
+        Some(q) => if q != p {
+            released(quarantine, q as nat)
+        } else {
+            quarantine
+        },
+        None => quarantine,
+    }
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
@@ -218,6 +253,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.ept.hidden().contains(f) && self.root.iommu.hidden().contains(f)
     }
 
+    /// The frames that left a child's tables since its pending invalidation began are free pool
+    /// frames, and that invalidation is the one pending: no call takes them before it's done.
+    pub open(super) spec fn quarantines(&self) -> bool {
+        forall|f: Frame| #[trigger]
+            self.quarantine@.contains_key(f) ==> {
+                &&& self.frames@.contains_key(f)
+                &&& self.frames@[f] == (FrameState::HvPool { user: None })
+                &&& pends(self.pending, self.quarantine@[f])
+            }
+    }
+
+    /// What the CPUs may still walk of the children's EPTs is safe to walk (T4): a table that an
+    /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
+    /// done.
+    pub open(super) spec fn caches_safe(&self) -> bool {
+        self.quarantines()
+    }
+
     /// The root's MTRR values, which the memory types of its EPT follow.
     pub open(super) spec fn mtrrs(&self) -> E::Mtrrs {
         self.root.ept.mtrrs()
@@ -239,14 +292,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
-    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame. What the CPUs and
-    /// the IOTLBs cache is the shootdown protocol's and the identity domain's: hv-spec asks of
-    /// them only its invariant when each call returns (`caches_settle`).
+    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, no
+    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame, and what the CPUs
+    /// may still walk of the children's EPTs is safe. What the CPUs and the IOTLBs cache is the
+    /// shootdown protocol's and the identity domain's: hv-spec asks of them only its invariant
+    /// when each call returns (`caches_settle`).
     pub open spec fn refines(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
         &&& self.quiet()
+        &&& self.caches_safe()
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
@@ -254,6 +309,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub open spec fn refines_reps(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
+        &&& self.caches_safe()
     }
 
     /// No invalidation or drain is pending.
