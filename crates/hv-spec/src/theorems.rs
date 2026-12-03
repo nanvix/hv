@@ -7,14 +7,18 @@
 //! relates the states before and after a step. T6 relates two runs of the step relation. T7 and
 //! T8 are obligations of the implementation crates, stated against this model and hv-hwspec. T9,
 //! panic and UB freedom, is a property of hv's code rather than of any state, so it has no
-//! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses, and
-//! failed assertions in every verified crate, and the absence of panics through `no_unwind`
-//! specs on all of hv's entry points; UB freedom follows from safe Rust everywhere except the
-//! trusted wrappers listed in docs/TRUSTED.md. `cargo verus verify` and the trust report check
-//! it in CI.
+//! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses,
+//! failed assertions, and reachable panics in every verified crate (a panic's specification
+//! requires that it be unreachable), and trusted functions state whether they may unwind
+//! (`no_unwind`). UB can come only from `unsafe` code: the trusted code listed in docs/TRUSTED.md,
+//! and calls to `unsafe` functions, whose callers must meet the safety obligations that their
+//! documentation states. Verus doesn't check those obligations, even for a function that it
+//! verifies, such as hv-vmx's `run`, so review does. `cargo xtask verify` and the trust report
+//! check the rest in CI.
+//! docs/theorem-coverage.md says how far each theorem's proof reaches hv's code.
 use vstd::prelude::*;
 
-use crate::env::{pool_moves, runs_settle};
+use crate::env::{caches_settle, pool_moves, runs_settle};
 use crate::hypercall::*;
 use crate::invariant::*;
 use crate::prim::*;
@@ -228,6 +232,54 @@ pub open spec fn t10_child_confinement(s: State) -> bool {
     forall|p: PartitionId, f: Frame| #[trigger]
         s.reaches(p, f) && s.is_child(p) ==> s.frames.contains_key(f) && s.frames[f] == (
         FrameState::Shared { child: p })
+}
+
+/// hv's end-to-end obligation: its execution is a run of the model's steps from an initial
+/// state. Each crate proves its own transitions against the model (T7 those of the hypercalls),
+/// and hv's wiring, which is trusted, composes them; this is what the composition must give. `C`
+/// is hv's concrete state, with every CPU's; `start` holds of the states in which hv's boot hands
+/// every CPU to its root VP, `step` is one transition of hv or the hardware, and `abs` maps a
+/// concrete state to the model's. Every start state abstracts to an initial state, and every
+/// transition, from a state whose abstraction satisfies the invariant, is a run of steps, possibly
+/// none, after which the caches may settle (`env::caches_settle`): hv's shootdown batches a
+/// call's invalidations, so the caches that it returns with needn't be the model's, as T7 allows.
+/// A transition may be coarse, such as a whole call under hv's lock, as the composition argues.
+/// Nothing proves this obligation yet. What it gives is proved: T1–T5 and T10 hold of every state
+/// that hv reaches (`proofs::lemma_end_to_end`), and every step of those runs follows T4's reuse
+/// rule (`proofs::lemma_next_t4_tag_reuse`). T6 compares two executions, so it also needs hv's
+/// choices to agree in both, as T6 says.
+pub open spec fn refines<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    abs: spec_fn(C) -> State,
+) -> bool {
+    &&& forall|c: C| #[trigger] start(c) ==> init(abs(c))
+    &&& forall|c1: C, c2: C| #[trigger]
+        step(c1, c2) && inv(abs(c1)) ==> exists|steps: Seq<Step>, t: State| #[trigger]
+            runs(abs(c1), steps, t) && caches_settle(t, abs(c2))
+}
+
+/// `c` is a state that a concrete system, with start states `start` and transitions `step`,
+/// reaches: the last of a sequence of states that begins in a start state, each one a transition
+/// from the one before.
+pub open spec fn reachable<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    c: C,
+) -> bool {
+    exists|trace: Seq<C>| #[trigger] trace_from(start, step, trace) && trace.last() == c
+}
+
+/// `trace` begins in a start state of the concrete system with start states `start` and
+/// transitions `step`, and goes by its transitions.
+pub open spec fn trace_from<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    trace: Seq<C>,
+) -> bool {
+    &&& trace.len() > 0
+    &&& start(trace[0])
+    &&& forall|i: int| #![trigger trace[i]] 0 < i < trace.len() ==> step(trace[i - 1], trace[i])
 }
 
 } // verus!
