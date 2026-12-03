@@ -1,0 +1,27 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-guest-fuzz"
+description = "cargo-fuzz target for hv-guest"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hv-guest = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+# A workspace of its own: cargo-fuzz needs a nightly toolchain, and the hv workspace pins a stable one.
+[workspace]
+
+[[bin]]
+name = "differential"
+path = "fuzz_targets/differential.rs"
+test = false
+doc = false
+bench = false
