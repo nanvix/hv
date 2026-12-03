@@ -33,6 +33,7 @@ pub(super) proof fn lemma_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         forall|q: nat|
             q != ROOT ==> #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
         forall|q: nat| !#[trigger] after.cpus.pending(q),
+        after.caches_safe(),
     ensures
         after.refines(retyped(pre)),
 {
