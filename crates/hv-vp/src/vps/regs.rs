@@ -7,14 +7,15 @@
 //! from the record as the view has it (`spec::agrees`).
 
 use vstd::prelude::*;
-use vstd::raw_ptr::ptr_ref;
+use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
-use hv_hypercall::page::read_u64;
+use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -22,11 +23,14 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::Blocks;
 use crate::directory::Records;
+use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{Record, XsaveArea};
+#[cfg(verus_only)]
+use proofs::*;
 #[cfg(verus_only)]
 use spec::*;
 
@@ -299,6 +303,221 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
         Loc::Pending => pending_value(rec.redo) as u128,
         Loc::Event => rec.event0,
         Loc::Zero => 0,
+    }
+}
+
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+fn pending_of(v: u64) -> (r: Option<Injection>)
+    ensures
+        r == delivery(v),
+{
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
+        None
+    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
+        Some(Injection::Interrupt { vector })
+    } else if kind == pending::NMI as u64 {
+        Some(Injection::Nmi)
+    } else if kind == pending::EXCEPTION as u64 {
+        let error_code = if v & 0x10 != 0 {
+            Some((v >> 32u64) as u32)
+        } else {
+            None
+        };
+        Some(Injection::Exception { vector, error_code })
+    } else {
+        Some(
+            Injection::Software {
+                vector,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
+            },
+        )
+    }
+}
+
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
+/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+fn hold_sse(area: &mut XsaveArea)
+    ensures
+        sse_held(old(area)@, final(area)@),
+{
+    let ghost before = area@;
+    if read_u64(area, 512) & 2 == 0 {
+        let mut j: usize = 160;
+        while j < 416
+            invariant
+                160 <= j <= 416,
+                area@.len() == 4096,
+                forall|i: int| 160 <= i < j ==> #[trigger] area@[i] == 0,
+                forall|i: int|
+                    0 <= i < 4096 && !(160 <= i < j) ==> #[trigger] area@[i] == before[i],
+            decreases 416 - j,
+        {
+            area[j] = 0;
+            j += 1;
+        }
+        let bv = area[512];
+        area[512] = bv | 2;
+        proof {
+            let b = before[512];
+            assert((b | 2) & 2 != 0 && (b | 2) & 0xfd == b & 0xfd) by (bit_vector);
+            lemma_sse_bit(area@, 512);
+        }
+    }
+}
+
+/// Sets XMM register `k` in the XSAVE area of the VP whose record is `rec` to `value`, with SSE's
+/// state in XSTATE_BV (`hold_sse`).
+fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usize, value: u128)
+    requires
+        old(rec).areas::<M>(),
+        k < 16,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
+{
+    let ghost before = area(*rec);
+    let area: &mut XsaveArea = ptr_mut_ref(
+        M::exec_page::<XsaveArea>(rec.xsave),
+        Tracked(rec.xsave_perm.borrow_mut()),
+    );
+    hold_sse(area);
+    let ghost cleared = area@;
+    let off = 160 + 16 * k;
+    write_u64(area, off, value as u64);
+    let ghost mid = area@;
+    write_u64(area, off + 8, (value >> 64u128) as u64);
+    proof {
+        lemma_xmm_written(before, cleared, mid, area@, k as int, value);
+    }
+}
+
+/// Sets CR0 of the VP whose record is `rec` to `v`: the bits that hv owns go to their shadow, as a
+/// child's own MOV to CR0 does (`exits::mov_to_cr0`), and the child runs with CD and NW clear and
+/// NE set.
+fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    ensures
+        moved(*old(rec), *final(rec), Loc::Cr0, v as int),
+{
+    let (_, cr4) = rec.block.cr_ownership();
+    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
+    rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
+    proof {
+        lemma_cr0_written(v);
+    }
+}
+
+/// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
+/// the child runs with VMXE, which VMX needs, and reads it clear.
+fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    requires
+        v & OWNED_CR4 == 0,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Cr4, v as int),
+{
+    let (cr0, _) = rec.block.cr_ownership();
+    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
+    rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
+    proof {
+        lemma_cr4_written(v);
+    }
+}
+
+/// Sets the control block's register `r`, one of `Loc::Block`'s, of the VP whose record is `rec`
+/// to `v`, which it fits.
+fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
+    requires
+        plain(r),
+        r.fits(v),
+    ensures
+        moved(*old(rec), *final(rec), Loc::Block(r), v as int),
+{
+    rec.block.set_reg(r, v);
+}
+
+/// Sets segment register `s` of the VP whose record is `rec` to `value`, in the TLFS format.
+fn write_segment<B: ControlBlock>(rec: &mut Record<B>, s: Segment, value: u128)
+    ensures
+        moved(*old(rec), *final(rec), Loc::Segment(s), value as int),
+{
+    proof {
+        lemma_segment_written(value);
+    }
+    rec.block.set_reg(Reg::Base(s), value as u64);
+    rec.block.set_reg(Reg::Limit(s), (value >> 64u128) as u32 as u64);
+    rec.block.set_reg(Reg::Selector(s), (value >> 96u128) as u16 as u64);
+    rec.block.set_reg(Reg::Attributes(s), (value >> 112u128) as u16 as u64);
+}
+
+/// Sets GDTR if `gdtr`, else IDTR, of the VP whose record is `rec` to `value`, in the TLFS format,
+/// whose padding is zero.
+fn write_table<B: ControlBlock>(rec: &mut Record<B>, gdtr: bool, value: u128)
+    requires
+        value % 0x1_0000_0000_0000 == 0,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Table(gdtr), value as int),
+{
+    let (base, limit) = if gdtr {
+        (Reg::GdtrBase, Reg::GdtrLimit)
+    } else {
+        (Reg::IdtrBase, Reg::IdtrLimit)
+    };
+    proof {
+        lemma_table_written(value);
+    }
+    rec.block.set_reg(limit, (value >> 48u128) as u16 as u64);
+    rec.block.set_reg(base, (value >> 64u128) as u64);
+}
+
+/// Sets the interrupt state of the VP whose record is `rec` to `v`, below 4: its interrupt shadow
+/// and NMI blocking.
+fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    requires
+        v < 4,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Interrupt, v as int),
+{
+    rec.block.set_blocking(
+        v & interrupt_state::INTERRUPT_SHADOW != 0,
+        v & interrupt_state::NMI_MASKED != 0,
+    );
+    proof {
+        lemma_interrupt_written(v);
+    }
+}
+
+/// Sets TLFS register `n` of the VP whose record is `rec` to `value`, in the TLFS format, which
+/// its place fits (`spec::fits`): nothing for a name that v0 doesn't know or holds at zero. The
+/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`).
+pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128)
+    requires
+        old(rec).areas::<M>(),
+        fits(loc(n as nat), value as int),
+    ensures
+        final(rec).areas::<M>(),
+        written(*old(rec), *final(rec), n as nat, value as int),
+{
+    match locate(n) {
+        Loc::Cr0 => write_cr0(rec, value as u64),
+        Loc::Cr4 => write_cr4(rec, value as u64),
+        Loc::Block(r) => write_block(rec, r, value as u64),
+        Loc::Segment(s) => write_segment(rec, s, value),
+        Loc::Table(gdtr) => write_table(rec, gdtr, value),
+        Loc::Interrupt => write_interrupt(rec, value as u64),
+        Loc::Msr(k) => rec.msrs[k] = value as u64,
+        Loc::Mtrr(k) => rec.mtrrs[k] = value as u64,
+        Loc::Xmm(k) => write_xmm::<B, M>(rec, k, value),
+        Loc::Cr8 => rec.cr8 = value as u8,
+        Loc::Xcr0 => rec.xcr0 = value as u64,
+        Loc::Pending => {
+            rec.redo = pending_of(value as u64);
+            proof {
+                lemma_pending_round_trip(value as u64);
+            }
+        },
+        Loc::Event => rec.event0 = value,
+        Loc::Zero => {},
     }
 }
 
