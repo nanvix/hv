@@ -26,6 +26,7 @@ fn decodes_qemu_registers() {
         drd: true,
         dwd: true,
         major_version: 1,
+        coherent: false,
         qi: true,
         device_tlb: false,
         pass_through: true,

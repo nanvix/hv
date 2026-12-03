@@ -24,6 +24,7 @@ use crate::{
         run_page::{ControlPage, RegisterPage},
     },
     hvcall::vp_stats,
+    memory::STALE,
     open,
     partitions::{create, delete, finalize},
     state::{XSAVE, state},
@@ -47,11 +48,12 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 extern "C" fn on_signal(_: c_int) {}
 
-/// Runs VP `vp`; returns the result and the failed call's status.
+/// Runs VP `vp`; returns the result and the status that hvdrv left, which starts `STALE`.
 fn run_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u16) {
     let mut arg = uapi::Vp {
         partition,
         vp,
+        status: STALE,
         ..Default::default()
     };
     (call(file, uapi::RUN_VP, &mut arg), arg.status)
@@ -89,8 +91,11 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
         .0
         .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;
     for run in 1..=2 {
-        let (result, _) = run_vp(file, id, 0);
+        let (result, status) = run_vp(file, id, 0);
         result.map_err(|e| format!("RUN_VP {run}: {e}"))?;
+        if status != 0 {
+            return Err(format!("run {run}: status {status:#x}"));
+        }
         let kind: MessageType = page.read(offset_of!(MessageHeader, kind));
         if kind != MessageType::X64_HALT {
             return Err(format!("run {run}: exit message {kind:?}"));
@@ -121,6 +126,9 @@ pub(crate) fn immediate_exit(file: &File) -> Outcome {
         ));
     }
     // hvdrv doesn't clear it: the VMM does.
+    if page.read::<u8>(IMMEDIATE_EXIT) != 1 {
+        return Err("RUN_VP cleared immediate_exit".into());
+    }
     page.write(IMMEDIATE_EXIT, 0u8);
     let (result, _) = run_vp(file, id, 0);
     result.map_err(|e| format!("RUN_VP after immediate_exit: {e}"))?;
