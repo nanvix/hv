@@ -95,6 +95,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
             final(self).root == old(self).root,
+            final(self).vps == old(self).vps,
             final(self).pending is None,
             final(self).cpus.last() == old(self).cpus.last(),
             forall|q: nat| #[trigger]
@@ -390,6 +391,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             }
             k += 1;
+        }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
         }
         // The rep may take pool frames, so the pending invalidation, if any, is done first.
         self.finish_pending();

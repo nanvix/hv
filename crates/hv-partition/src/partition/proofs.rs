@@ -527,6 +527,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.frames == before.frames,
         after.children == before.children,
         after.root == before.root,
+        after.vps == before.vps,
         after.pending is None,
         after.cpus.last() == before.cpus.last(),
         forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
