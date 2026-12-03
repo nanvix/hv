@@ -147,12 +147,24 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         }
     }
 
-    /// The root of the tables, for the context entries.
+    /// The root of the tables, for the context entries: a 4-KByte-aligned frame below
+    /// `max_phys`, if the domain is well formed.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.spec_root(),
+            self.wf() ==> root & 0xfff == 0 && root < self.spec_max_phys(),
     {
-        self.table.root()
+        let root = self.table.root();
+        proof {
+            if self.wf() {
+                self.table.lemma_walk_wf(0);
+                assert(root & 0xfff == 0) by (bit_vector)
+                    requires
+                        root % 0x1000 == 0,
+                ;
+            }
+        }
+        root
     }
 
     /// The levels of the domain's largest pages.
