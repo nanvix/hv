@@ -13,17 +13,19 @@ verus! {
 
 /// No command is in progress.
 pub open spec fn idle(hw: Hw) -> bool {
-    !hw.srtp && hw.te == hw.tes && hw.qie == hw.qies
+    !hw.srtp && hw.te == hw.tes && hw.qie == hw.qies && hw.ire == hw.ires
 }
 
 /// The changes that the unit makes on its own: a command in progress may complete, and so may
 /// submitted descriptors, in order. A completed "set root table pointer" latches RTADDR_REG and
-/// sets RTPS, and TES and QIES follow TE and QIE (§6.5.2, §11.4.4, §11.4.5).
+/// sets RTPS, and TES, QIES, and IRES follow TE, QIE, and IRE (§6.5.2, §11.4.4, §11.4.5).
 pub open spec fn progress(pre: Hw, post: Hw) -> bool {
     &&& post.ver == pre.ver && post.cap == pre.cap && post.ecap == pre.ecap
     &&& post.rtaddr == pre.rtaddr && post.te == pre.te && post.qie == pre.qie
+    &&& post.ire == pre.ire
     &&& post.tes == pre.tes || post.tes == pre.te
     &&& post.qies == pre.qies || post.qies == pre.qie
+    &&& post.ires == pre.ires || post.ires == pre.ire
     &&& (post.srtp == pre.srtp && post.rtps == pre.rtps && post.rta == pre.rta) || (pre.srtp
         && !post.srtp && post.rtps && post.rta == pre.rtaddr)
     &&& post.iqa == pre.iqa && post.tail == pre.tail && post.submitted == pre.submitted
@@ -60,6 +62,13 @@ pub open spec fn queued(frame: Seq<u64>, from: u64, to: u64) -> Seq<Descriptor> 
 /// completed, so that the unit doesn't overtake them.
 pub open spec fn fits(hw: Hw, tail: u64) -> bool {
     slots(hw.tail, tail) + (hw.submitted.len() - hw.completed) < SLOTS
+}
+
+/// The queue and interrupt remapping are as they were, but for descriptors that completed.
+pub open spec fn kept(pre: Hw, post: Hw) -> bool {
+    &&& post.qie == pre.qie && post.ire == pre.ire
+    &&& post.iqa == pre.iqa && post.tail == pre.tail && post.submitted == pre.submitted
+    &&& post.completed == pre.completed || pre.completed <= post.completed <= post.submitted.len()
 }
 
 /// A completed wait descriptor wrote `data` to the status word at `addr`.
