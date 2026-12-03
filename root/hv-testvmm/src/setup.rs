@@ -3,8 +3,11 @@
 
 //! The payload's machine: its memory, from GPA 0, with identity page tables and a GDT, and its
 //! VP, in 64-bit mode at the payload's first byte, with interrupts off and the stack at the top
-//! of memory.
+//! of memory. The VP's CPUID holds what hv supports at the leaves that 64-bit mode needs.
 
+use anyhow::{Result, ensure};
+use libhv::Hv;
+use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery};
 use libhv::hv_abi::register::{RegisterName, SegmentRegister, TableRegister};
 
 /// Where the payload is, and where it starts.
@@ -24,6 +27,30 @@ const PD: u64 = 0x3000;
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const LARGE: u64 = 1 << 7;
+/// The CPUID leaves of the VP's table: the basic and extended maximums, and the features.
+const CPUID_LEAVES: [u32; 4] = [0, 1, 0x8000_0000, 0x8000_0001];
+/// CPUID.01H:EDX.PAE and CPUID.80000001H:EDX.LM, which CR4.PAE and EFER.LME need.
+const PAE: u32 = 1 << 6;
+const LONG_MODE: u32 = 1 << 29;
+
+/// The VP's CPUID table: what hv supports at [`CPUID_LEAVES`], which must include PAE and long
+/// mode.
+pub fn cpuid(hv: &Hv) -> Result<Vec<CpuidEntry>> {
+    let queries = CPUID_LEAVES.map(|leaf| CpuidQuery { leaf, subleaf: 0 });
+    let results = hv.supported_cpuid(&queries)?;
+    ensure!(
+        results[1].edx & PAE != 0 && results[3].edx & LONG_MODE != 0,
+        "hv doesn't support PAE and long mode for children"
+    );
+    let entry = |(leaf, result)| CpuidEntry {
+        leaf,
+        subleaf: 0,
+        flags: 0,
+        result,
+        reserved: 0,
+    };
+    Ok(CPUID_LEAVES.into_iter().zip(results).map(entry).collect())
+}
 
 /// Writes the page tables and the GDT to `memory`.
 pub fn write_tables(memory: &mut [u8]) {

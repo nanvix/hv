@@ -50,6 +50,7 @@ impl TestVm {
         let bytes = memory.as_mut_slice();
         setup::write_tables(bytes);
         bytes[PAYLOAD as usize..][..payload.len()].copy_from_slice(payload);
+        let cpuid = setup::cpuid(hv)?;
         let partition = hv.create_partition()?;
         let flags = MapFlags {
             writable: true,
@@ -58,6 +59,8 @@ impl TestVm {
         // SAFETY: The memory outlives the partition, and nothing references it from now on.
         unsafe { partition.map_gpa_range(memory.ptr.as_ptr(), size as usize, 0, flags) }?;
         let vp = partition.create_vp(0)?;
+        // hv checks the registers against the VP's CPUID features.
+        vp.set_cpuid(&cpuid)?;
         let (names, values): (Vec<_>, Vec<_>) = setup::registers(size).into_iter().unzip();
         vp.set_registers(&names, &values)?;
         partition.finalize()?;
