@@ -345,7 +345,140 @@ pub proof fn lemma_disciplined_extend<F: Format>(
     }
 }
 
+/// A history that's disciplined from `s` up to its memory `h.len() - 1`, and from there on, is
+/// disciplined from `s`: changes that each keep it compose.
+pub proof fn lemma_disciplined_concat<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    g: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    levels: nat,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        disciplined::<F>(h, s, root, levels, max_leaf, max_phys),
+        disciplined::<F>(g, h.len() - 1, root, levels, max_leaf, max_phys),
+        h.len() <= g.len(),
+        forall|j: int| 0 <= j < h.len() ==> #[trigger] g[j] == h[j],
+    ensures
+        disciplined::<F>(g, s, root, levels, max_leaf, max_phys),
+{
+    reveal(disciplined);
+    lemma_disciplined_extend::<F>(h, s, g, root, levels, max_leaf, max_phys);
+}
+
+/// A table that a walk of `va` from `table` reaches in `old`, through a change to `new` that keeps
+/// or drops the tables that the walk reads, the walk reaches the same way in `new`, unless the
+/// change dropped it: then it's empty in `old`, at its level, and stays as it was in `new`.
+pub proof fn lemma_kept_or_dropped<F: Format>(
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    root: u64,
+    levels: nat,
+    table: u64,
+    level: nat,
+    va: u64,
+    t: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<F>(old, table, level, va, max_leaf, max_phys),
+        keeps_or_drops::<F>(old, new, root, levels, table, level, va),
+        visits::<F>(old, table, level, va, t),
+    ensures
+        visits::<F>(new, table, level, va, t) || {
+            &&& exists|l: nat| #[trigger] empty_table::<F>(old, t, l)
+            &&& new.contains_key(t)
+            &&& new[t] == old[t]
+            &&& t % 0x1000 == 0
+            &&& t < max_phys
+        },
+    decreases level,
+{
+    if table != t {
+        let i = table_index(va, level) as int;
+        if let Entry::Table { addr } = F::interp(old[table][i], level) {
+            if new.contains_key(table) && new[table][i] == old[table][i] && keeps_or_drops::<F>(
+                old,
+                new,
+                root,
+                levels,
+                addr,
+                (level - 1) as nat,
+                va,
+            ) {
+                lemma_kept_or_dropped::<F>(
+                    old,
+                    new,
+                    root,
+                    levels,
+                    addr,
+                    (level - 1) as nat,
+                    va,
+                    t,
+                    max_leaf,
+                    max_phys,
+                );
+            } else if addr == t {
+                assert(empty_table::<F>(old, t, (level - 1) as nat));
+            } else {
+                // A dropped table is empty, so no walk goes on below it.
+                lemma_index(va, (level - 1) as nat);
+                assert(F::interp(
+                    old[addr][table_index(va, (level - 1) as nat) as int],
+                    (level - 1) as nat,
+                ) is Absent);
+            }
+        }
+    }
+}
+
+/// In a history whose memories from `s` on only lose frames, a later memory holds only frames
+/// that an earlier one does.
+pub proof fn lemma_shrinking(h: Seq<Map<u64, Seq<u64>>>, s: int, j: int, k: int)
+    requires
+        shrinking(h, s),
+        s <= j <= k < h.len(),
+    ensures
+        h[k].dom() <= h[j].dom(),
+    decreases k - j,
+{
+    if j < k {
+        lemma_shrinking(h, s, j, k - 1);
+        assert(h[k].dom() <= h[k - 1].dom());
+    }
+}
+
+/// A history whose memories only lose frames from `s` up to its memory `h.len() - 1`, and from
+/// there on, only loses them from `s`: changes that each take no frame compose.
+pub proof fn lemma_shrinking_concat(h: Seq<Map<u64, Seq<u64>>>, s: int, g: Seq<Map<u64, Seq<u64>>>)
+    requires
+        shrinking(h, s),
+        shrinking(g, h.len() - 1),
+        h.len() <= g.len(),
+        forall|j: int| 0 <= j < h.len() ==> #[trigger] g[j] == h[j],
+    ensures
+        shrinking(g, s),
+{
+    assert forall|k: int| s <= k < g.len() - 1 implies g[k + 1].dom() <= #[trigger] g[k].dom() by {
+        if k < h.len() - 1 {
+            assert(g[k] == h[k]);
+            assert(g[k + 1] == h[k + 1]);
+            assert(h[k + 1].dom() <= h[k].dom());
+        }
+    }
+}
+
 impl<F: Format, M: TableMem> PageTable<F, M> {
+    /// The frames that hold the tables are the ones that the memory holds.
+    pub proof fn lemma_frames(&self)
+        ensures
+            self.frames() == self.contents().dom(),
+    {
+    }
+
     /// The invariant's facts about table `t` and its entry `i`.
     pub(super) proof fn lemma_entry(&self, t: u64, i: int)
         requires
@@ -1613,6 +1746,165 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     {
         assert(self.keeps_links(self.contents()));
         self.lemma_step_core(*self, h, k);
+    }
+
+    /// The walk of `va` from table `s` keeps in `n` the tables that it reads in the tree, or drops
+    /// table `t`, which is empty and which no walk reaches in `n`, if `n` holds the tree's frames
+    /// with their entries but the entry that referenced `t`.
+    proof fn lemma_unlink_keeps_from(&self, n: Map<u64, Seq<u64>>, t: u64, s: u64, ls: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            self.nodes@.contains_key(t),
+            t != self.root,
+            self.empty(t),
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != self.nodes@[t].parent ==> n.contains_key(x)
+                    && n[x] == self.contents()[x],
+            n.contains_key(self.nodes@[t].parent),
+            forall|j: int|
+                0 <= j < 512 && j != self.nodes@[t].index ==> #[trigger] n[self.nodes@[t].parent][j]
+                    == self.contents()[self.nodes@[t].parent][j],
+            unvisited::<F>(n, self.root, self.levels as nat, t),
+        ensures
+            keeps_or_drops::<F>(self.contents(), n, self.root, self.levels as nat, s, ls, va),
+        decreases ls,
+    {
+        let i = table_index(va, ls) as int;
+        lemma_index(va, ls);
+        assert(self.node_ok(s));
+        assert(self.node_ok(t));
+        self.lemma_entry(s, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+            if s == self.nodes@[t].parent && i == self.nodes@[t].index {
+                assert(addr == t);
+                assert(empty_table::<F>(self.contents(), t, (ls - 1) as nat));
+                assert(n.contains_key(t) && n[t] == self.contents()[t]);
+            } else {
+                assert(n[s][i] == self.contents()[s][i]);
+                self.lemma_unlink_keeps_from(n, t, addr, (ls - 1) as nat, va);
+            }
+        }
+    }
+
+    /// Setting the entry that references table `t`, which is empty, to `entry`, which is absent,
+    /// and then removing `t`, as `prune` does, keeps what hardware that walks the tables relies on
+    /// ([`step_ok`]): the first change drops `t`, and the second removes it.
+    pub(super) proof fn lemma_step_unlink(
+        &self,
+        post: Self,
+        h: Seq<Map<u64, Seq<u64>>>,
+        k: int,
+        t: u64,
+        entry: u64,
+    )
+        requires
+            self.wf(),
+            self.nodes@.contains_key(t),
+            t != self.root,
+            self.empty(t),
+            absent::<F>(entry, self.nodes@[t].level + 1),
+            post.mem.inv(),
+            post.nodes@ == self.nodes@.remove(t),
+            post.root == self.root,
+            post.levels == self.levels,
+            post.max_leaf == self.max_leaf,
+            post.max_phys == self.max_phys,
+            0 <= k,
+            k + 2 < h.len(),
+            h[k] == self.contents(),
+            h[k + 1] == self.contents().insert(
+                self.nodes@[t].parent,
+                self.contents()[self.nodes@[t].parent].update(self.nodes@[t].index as int, entry),
+            ),
+            h[k + 2] == h[k + 1].remove(t),
+            post.contents() == h[k + 2],
+        ensures
+            post.wf(),
+            step_ok::<F>(
+                h,
+                k,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+            step_ok::<F>(
+                h,
+                k + 1,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        let root = self.root;
+        let levels = self.levels as nat;
+        let p = self.nodes@[t].parent;
+        self.lemma_unlink(post, t, entry);
+        assert(post.contents().submap_of(h[k + 1]));
+        post.lemma_supermap(h[k + 1]);
+        assert(post.spec_root() == root && post.spec_levels() as nat == levels);
+        assert(self.spec_root() == root && self.spec_levels() as nat == levels);
+        assert forall|va: u64| !#[trigger] visits::<F>(h[k + 1], root, levels, va, t) by {
+            if visits::<F>(post.contents(), root, levels, va, t) {
+                post.lemma_visits_level(root, levels, va, t);
+            }
+        }
+        assert(self.node_ok(t));
+        assert(self.contents().contains_key(p));
+        reveal(step_ok);
+        assert forall|va: u64| #[trigger]
+            keeps_or_drops::<F>(h[k], h[k + 1], root, levels, root, levels, va) by {
+            self.lemma_unlink_keeps_from(h[k + 1], t, root, levels, va);
+        }
+        assert forall|va: u64, x: u64| #[trigger]
+            visits::<F>(h[k], root, levels, va, x) && unvisited::<F>(
+                h[k + 1],
+                root,
+                levels,
+                x,
+            ) implies k + 2 < h.len() && h[k + 2] == h[k + 1].remove(x) by {
+            if x != t {
+                assert(visits::<F>(post.contents(), root, levels, va, x));
+                assert(visits::<F>(h[k + 1], root, levels, va, x));
+            }
+        }
+        post.lemma_step_supermap(h, k + 1);
+    }
+
+    /// A synced table's change that writes one entry and keeps every entry that references a
+    /// table, into `post`, leaves the history disciplined from the table's current memory.
+    pub(super) proof fn lemma_disciplined_write(&self, post: Self)
+        requires
+            self.wf(),
+            self.synced(),
+            post.wf(),
+            post.same_shape(self),
+            post.history() == self.history().push(post.contents()),
+            self.keeps_links(post.contents()),
+        ensures
+            disciplined::<F>(
+                post.history(),
+                self.history().len() - 1,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+    {
+        let s = self.history().len() - 1;
+        self.lemma_disciplined_start();
+        self.lemma_step_core(post, post.history(), s);
+        lemma_disciplined_extend::<F>(
+            self.history(),
+            s,
+            post.history(),
+            self.spec_root(),
+            self.spec_levels() as nat,
+            self.spec_max_leaf() as nat,
+            self.spec_max_phys(),
+        );
     }
 
     /// A table whose last memory is the current one has a history that's disciplined from there.

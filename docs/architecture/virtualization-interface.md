@@ -104,9 +104,10 @@ stateDiagram-v2
 **What an entry requires:**
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
-  exit, and an exit leaves the block passing them without a trusted assumption: the backend checks the state that the
-  hardware saved, and should a check fail, it puts back the state from before the entry and reports an unsupported
-  exit;
+  exit, and the check is exact: it fails only for a block that the entry checks would refuse, so DispatchVp refuses
+  exactly the VP states that the hardware would. An exit leaves the block passing them without a trusted assumption:
+  the backend checks the state that the hardware saved, and should a check fail, it puts back the state from before
+  the entry and reports an unsupported exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;

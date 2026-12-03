@@ -17,7 +17,7 @@ use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{low, same_page, steps, translates, walk};
+use hv_paging::table::spec::{disciplined, low, same_page, steps, translates, walk};
 
 verus! {
 
@@ -1069,6 +1069,39 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
             assert(post.history()[k] == pre.history()[k]);
         }
     }
+}
+
+/// A change of the root's tables whose memories, from `pre`'s current one on, follow one another
+/// as hardware that walks the tables needs, after changes from `orig` that did too, leaves the
+/// history so from `orig`'s current memory on.
+pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, post: RootEpt<M>)
+    requires
+        pre.steps_from(&orig),
+        pre.history().len() <= post.history().len(),
+        forall|k: int|
+            0 <= k < pre.history().len() ==> #[trigger] post.history()[k] == pre.history()[k],
+        disciplined::<Ept>(
+            post.history(),
+            pre.history().len() - 1,
+            orig.table().spec_root(),
+            4,
+            orig.table().spec_max_leaf() as nat,
+            orig.table().spec_max_phys(),
+        ),
+        pre.table().same_shape(&orig.table()),
+        post.table().same_shape(&orig.table()),
+    ensures
+        post.steps_from(&orig),
+{
+    hv_paging::table::proofs::lemma_disciplined_concat::<Ept>(
+        pre.history(),
+        orig.history().len() - 1,
+        post.history(),
+        orig.table().spec_root(),
+        4,
+        orig.table().spec_max_leaf() as nat,
+        orig.table().spec_max_phys(),
+    );
 }
 
 } // verus!

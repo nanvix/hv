@@ -17,7 +17,8 @@ use crate::{
     partition::Partition,
 };
 
-/// How many pages hvdrv pins at a time, between checks for a fatal signal.
+/// How many pages hvdrv pins at a time, between checks for a fatal signal and chances to
+/// reschedule.
 const PIN_BATCH: usize = 4096;
 /// The guest pages in a large page.
 const LARGE: u64 = LARGE_PAGE_PAGES;
@@ -58,6 +59,7 @@ impl Pinned {
     fn pin(address: usize, count: usize) -> Result<Self> {
         let mut pinned = Self(KVVec::with_capacity(count, GFP_KERNEL_ACCOUNT)?);
         while pinned.0.len() < count {
+            resched();
             if fatal_signal_pending() {
                 pinned.unpin();
                 return Err(EINTR);
@@ -128,6 +130,7 @@ impl Region {
         let count = self.pages.0.len();
         let mut index = 0;
         while index < count {
+            resched();
             if fatal_signal_pending() {
                 return Err(EINTR);
             }
@@ -150,7 +153,7 @@ impl Region {
             let status = partition.deposits.call(&partition.deposited, || {
                 let result = call.rep(CallCode::MAP_GPA_PAGES, reps, start);
                 start = result.reps_completed();
-                result.status()
+                result
             });
             if status != Status::SUCCESS {
                 return Ok(status);
@@ -218,6 +221,7 @@ fn unmap(
     };
     let mut done = 0;
     while done < reps {
+        resched();
         let count = (reps - done).min(Control::MAX_REPS.into());
         let header = GpaPagesHeader {
             partition: partition.id,
@@ -239,6 +243,14 @@ fn unmap(
 fn fatal_signal_pending() -> bool {
     // SAFETY: `fatal_signal_pending` only reads the current task's state.
     unsafe { helpers::hvdrv_fatal_signal_pending() }
+}
+
+/// Lets other work run on the CPU between two batches of a long call. The kernel only preempts
+/// where it's told to, so a call that pins, maps, or unmaps many pages would hold its CPU
+/// otherwise: under nested virtualization, mapping 256 MiB in 4 KiB pages takes about a minute.
+fn resched() {
+    // SAFETY: The callers run in process context and hold only mutexes, so they may sleep.
+    unsafe { helpers::hvdrv_cond_resched() }
 }
 
 impl Partition {

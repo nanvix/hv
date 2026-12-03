@@ -14,10 +14,13 @@ pub const PARTITION: StatsScope = StatsScope(1);
 
 pub const VP: StatsScope = StatsScope(2);
 
+pub const EXITS: StatsScope = StatsScope(3);
+
 } // verus!
 
 const _: () = {
     assert!(HV.0 == StatsScope::HV.0);
     assert!(PARTITION.0 == StatsScope::PARTITION.0);
     assert!(VP.0 == StatsScope::VP.0);
+    assert!(EXITS.0 == StatsScope::EXITS.0);
 };

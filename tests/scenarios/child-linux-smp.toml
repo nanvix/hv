@@ -1,0 +1,43 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# An SMP minimal Linux child boots under hv (docs/PLAN.md section 9.4, `linux-child`), as in
+# child-linux, on two VPs: the child prints its shell marker only once both of its CPUs are online,
+# and then powers off. The root's command line starts child-linux/driver.sh from hv's ESP, which
+# creates and starts the child (child-linux/minimal-smp.toml) through hvctl, relays its console to
+# the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a
+# line that says what failed.
+#
+# Beyond child-linux's needs, OpenVMM's hv backend must start the child's second VP, through its
+# user-mode APIC's INIT and SIPI (`openvmm-virt-hv`).
+timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/minimal-smp.toml' = "tests/scenarios/child-linux/minimal-smp.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux-smp'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-linux-smp: the root booted",
+    "hv-test: child-linux-smp: /dev/hv is there",
+    "hv-test: child-linux-smp: started minimal-smp",
+    "minimal-smp: hv-minimal: kernel ",
+    ", cpus 0-1",
+    "minimal-smp: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux-smp: passed",
+]

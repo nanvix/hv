@@ -10,12 +10,14 @@ use super::*;
 use crate::root::GPA_END;
 use crate::root::proofs::lemma_same_frame;
 use hv_hwspec::bits::mask;
-use hv_hwspec::ept::ept_phys_addr;
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 use hv_hwspec::table::table_index;
+use hv_paging::ept::cache::translated;
 use hv_paging::ept::proofs::lemma_translation;
 use hv_paging::ept::spec::translation;
 use hv_paging::format::MAX_PHYS;
-use hv_paging::table::spec::{page_ok, same_page, walk, walk_steps};
+use hv_paging::table::proofs::lemma_walk_leaf;
+use hv_paging::table::spec::{page_ok, same_page, walk, walk_steps, walk_wf};
 
 verus! {
 
@@ -145,6 +147,94 @@ proof fn lemma_low_page(va: u64)
         l,
     ) by {
         assert(l == 1 || l == 2 || l == 3 || l == 4);
+    }
+}
+
+/// Walks of two addresses that select the same entries at every level find the same page.
+proof fn lemma_walk_same(m: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64, v: u64)
+    requires
+        level <= 4,
+        same_page(va, v, 1, 4),
+    ensures
+        walk::<Ept>(m, table, level, va) == walk::<Ept>(m, table, level, v),
+    decreases level,
+{
+    if level > 0 {
+        assert(table_index(va, level) == table_index(v, level));
+        if let Entry::Table { addr } = Ept::interp(m[table][table_index(va, level) as int], level) {
+            lemma_walk_same(m, addr, (level - 1) as nat, va, v);
+        }
+    }
+}
+
+/// What a processor caches of a memory of the EPT is what `translations` says that the memory
+/// translates. If a walk of memory `m` from the root that `eptp` locates translates `gpa` to `t`,
+/// reading only well-formed entries, then `m` translates `gpa`'s guest frame to
+/// `cached_page(t, gpa)`. hv-paging's `ept::cache` puts what processors may translate with what
+/// they cache of an EPT within such translations (`translated`) of its memories since their
+/// flush (T4's O1), and `memories()` holds each memory's `translations`. `gpa` is below 2^52, as
+/// guest-physical addresses architecturally are.
+pub proof fn lemma_translated(
+    m: Map<u64, Seq<u64>>,
+    eptp: u64,
+    gpa: u64,
+    t: EptTranslation,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        translated(m, eptp, gpa, t),
+        walk_wf::<Ept>(m, eptrta(eptp), 4, gpa, max_leaf, max_phys),
+        max_leaf <= 3,
+        max_phys <= MAX_PHYS,
+        gpa < 0x10_0000_0000_0000,
+    ensures
+        gpa < GPA_END,
+        translations(m, eptrta(eptp)).contains_key(spec::gfn(gpa)),
+        translations(m, eptrta(eptp))[spec::gfn(gpa)] == cached_page(t, gpa),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let root = eptrta(eptp);
+    assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
+    assert(gpa < 0x1_0000_0000_0000) by (bit_vector)
+        requires
+            gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
+            gpa < 0x10_0000_0000_0000,
+    ;
+    let g = spec::gfn(gpa);
+    let x = (g * 0x1000) as u64;
+    lemma_same_gfn(gpa, g as u64);
+    lemma_walk_same(m, root, 4, gpa, x);
+    let leaf = walk::<Ept>(m, root, 4, gpa)->0;
+    lemma_walk_leaf::<Ept>(m, root, 4, gpa, max_leaf, max_phys);
+    lemma_translation(leaf);
+    assert(translations(m, root).contains_key(g));
+    let (a, s) = (leaf.addr, t.size.offset(gpa));
+    assert(ept_phys_addr(t, gpa) == a | s);
+    if leaf.level == 1 {
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert((a | (gpa & ((u64::MAX >> 52u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000)
+            by (bit_vector)
+            requires
+                a % 0x1000 == 0,
+        ;
+    } else if leaf.level == 2 {
+        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+        assert((a | (gpa & ((u64::MAX >> 43u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
+        gpa / 0x1000) % 512) by (bit_vector)
+            requires
+                a % 0x20_0000 == 0,
+                a < 0x10_0000_0000_0000,
+        ;
+    } else {
+        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
+        assert((a | (gpa & ((u64::MAX >> 34u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
+        gpa / 0x1000) % 0x4_0000) by (bit_vector)
+            requires
+                a % 0x4000_0000 == 0,
+                a < 0x10_0000_0000_0000,
+        ;
     }
 }
 
@@ -383,6 +473,19 @@ impl<M: TableMem> ChildEpt<M> {
         }
         assert(m =~= self.view());
         assert(self.memories().last() == translations(self.history().last(), root));
+    }
+
+    /// The history's last memory holds exactly the tables' frames. So a table that a change gives
+    /// back to its allocator is in no memory after it if the changes from there on only lose
+    /// frames (`shrinking`).
+    pub proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            self.history().last().dom() == self.tables(),
+    {
+        self.table.lemma_frames();
     }
 
     /// The EPT maps nothing exactly when the address space translates no guest frame.

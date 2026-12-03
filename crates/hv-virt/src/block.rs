@@ -66,8 +66,10 @@ pub trait ControlBlock {
     ;
 
     /// Sets the activity. hv sets `WaitForSipi` only when it emulates an INIT, so that setting
-    /// also discards what INIT discards and the view doesn't hold (VMX: the pending debug
-    /// exceptions).
+    /// also discards what INIT discards and the view doesn't hold (VMX: blocking by SMI and by
+    /// enclave interruption, and the pending debug exceptions that `Reg::PendingDebug` leaves out,
+    /// an enabled breakpoint and RTM). INIT's registers, `Reg::PendingDebug` among them, hv sets
+    /// itself.
     fn set_activity(&mut self, a: Activity)
         ensures
             final(self).guest() == (Guest { activity: a, ..old(self).guest() }),

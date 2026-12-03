@@ -1,0 +1,39 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's crash diagnostics end to end (docs/architecture/crash-diagnostics.md). On the run's first
+# boot, the persistent log region's boot 0, hv panics on purpose (its test-crash hook): it reports
+# the panic, shows the panic screen for hv.toml's panic_seconds (3), and resets the platform through
+# 0xcf9. QEMU then reboots the machine with its RAM, OVMF and hvloader run again, hvloader claims
+# the same region, and hv logs the previous boot's report back from it, then ends the run through
+# isa-debug-exit.
+timeout-secs = 180
+debug-exit = 0x10
+hv-features = ["test-crash"]
+# xtask passes -no-reboot, which would end QEMU at the reset; this overrides it on purpose, so that
+# the reset reboots the machine instead.
+qemu-args = ["-action", "reboot=reset"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/crash-reboot/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: persistent log region at 0x",
+    "hv: persistent log: boot 0, with no log from a previous boot",
+    "hv: error: panic at ",
+    "hv: panic screen shown; the platform resets in 3 seconds",
+    "hvloader: persistent log region at 0x",
+    "hv: persistent log: boot 1; boot 0 ended with:",
+    "hv: error: previous boot: panic at ",
+    'hv: cmdline "console=ttyS1,115200 crash-reboot"',
+]
+
+# The panic screen, while hv waits to reset: its red background, behind the report's last lines,
+# covers most of the display.
+[screen]
+after = "hv: panic screen shown"
+color = 0xa00000
+at-least = 0.5

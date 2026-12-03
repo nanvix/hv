@@ -194,6 +194,16 @@ pub struct Platform {
     /// (an owner decision). hv.toml sets it, 256 by default and at most 16,384, hv-mm's limit; hv
     /// reports it in its discovery leaves.
     pub partition_cap: nat,
+    /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
+    /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
+    /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
+    /// and hv's controls, both fixed at boot. The model leaves it open: the refinement's
+    /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
+    /// any one virtualization architecture. Acceptance is a function of the registers and the
+    /// activity because the backend keeps every other input of the checks in a canonical form
+    /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
+    /// directory pointers no register holds.
+    pub enterable: Set<(Regs, Activity)>,
 }
 
 /// The abstract state of the system.
