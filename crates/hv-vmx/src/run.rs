@@ -7,11 +7,13 @@
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! After the exit it reads the guest state back, so the shadow stays the VMCS that the processor
-//! holds, and the next entry checks it again.
+//! After the exit it reads the guest state back, so the shadow's guest state stays the one that
+//! the processor holds, and the next entry checks it again. The shadow's controls stay the
+//! caller's: they say how the next entry goes (`run`).
 
 use core::sync::atomic::AtomicU32;
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, VmFail};
 use vstd::prelude::*;
@@ -24,7 +26,8 @@ verus! {
 /// Why `run` didn't run the guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotRun {
-    /// The shadow fails the VM-entry checks (T8).
+    /// The shadow fails the VM-entry checks (T8), or its controls use a VMCS field that `run`
+    /// doesn't write (`fields_written`).
     Invalid,
     /// A VMX instruction failed.
     Failed(VmFail),
@@ -44,6 +47,8 @@ pub struct Exit {
     pub idt_vectoring_info: u32,
     pub idt_vectoring_error_code: u32,
     pub guest_physical: u64,
+    /// The guest-linear address, where the exit qualification says that it's valid (§30.2.1).
+    pub guest_linear: u64,
 }
 
 /// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
@@ -112,6 +117,13 @@ unsafe fn write_segment(index: u32, s: &Segment) -> Result<(), VmFail>
     }
 }
 
+/// Whether controls `c` use only VMCS fields that `write_fields` writes. It doesn't write the
+/// VMX-preemption timer value (pin-based bit 6), the CR3-target values, or the PAUSE-loop exiting
+/// gap and window (secondary bit 10), which no VMCS of hv's uses.
+fn fields_written(c: &VmcsControls) -> bool {
+    c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
+}
+
 /// Writes every field of `v` to the current VMCS.
 ///
 /// # Safety
@@ -150,6 +162,11 @@ unsafe fn write_fields(v: &Vmcs) -> Result<(), VmFail> {
                 (field::CR4_READ_SHADOW, u.cr4_read_shadow),
             ],
         )?;
+        // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
+        // reads (§27.6.5). The field exists only where that control can be 1.
+        if c.proc2 & 0x200_0000 != 0 {
+            vmx::vmwrite(field::TSC_MULTIPLIER, c.tsc_multiplier)?;
+        }
         write_all(
             &[
                 (field::HOST_CR0, h.cr0),
@@ -309,15 +326,23 @@ fn read_exit() -> Result<Exit, VmFail> {
             idt_vectoring_info: vmx::vmread(field::IDT_VECTORING_INFO)? as u32,
             idt_vectoring_error_code: vmx::vmread(field::IDT_VECTORING_ERROR_CODE)? as u32,
             guest_physical: vmx::vmread(field::GUEST_PHYSICAL_ADDRESS)?,
+            guest_linear: vmx::vmread(field::GUEST_LINEAR_ADDRESS)?,
         },
     )
 }
 
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
-/// VMRESUME while it's launched, if it passes the VM-entry checks and `gate` holds 0 at the entry
-/// (`None` for no gate, `vmx::vmlaunch`); then returns the guest's next exit, with the guest's
-/// state read back into `vmcs`. A VM entry that fails after the checks leaves the launch state as
-/// it was (§29.8).
+/// VMRESUME while it's launched, if it passes the VM-entry checks, its controls use only the
+/// fields that `run` writes, and `gate` holds 0 at the entry (`None` for no gate,
+/// `vmx::vmlaunch`); then returns the guest's next exit, with the guest's state read back into
+/// `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
+///
+/// The shadow's controls stay as the caller set them, since `run` writes them all again before
+/// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
+/// valid bit of the VM-entry interruption information, and it stores IA32_EFER.LMA in "IA-32e
+/// mode guest" (IA32_VMX_MISC[5], which discovery requires). So before the next `run`, the caller
+/// clears an event that it injected, or the entry injects it again, and sets "IA-32e mode guest"
+/// from the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
 ///
 /// # Safety
 ///
@@ -337,7 +362,7 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, gate: Option<&AtomicU32>) -> (r:
             old(vmcs).launched,
         ),
 {
-    if !vmcs.check(caps) {
+    if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }
     let launched = vmcs.launched;

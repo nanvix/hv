@@ -288,6 +288,30 @@ fn retype_splits_only_the_pages_that_cross_the_runs_ends() {
 }
 
 #[test]
+fn split_at_keeps_the_types_and_retype_within_needs_no_memory() {
+    let arena = Arena::new(8);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    assert_eq!(ept.split_at(&mut bump, 0x4010_0000), Ok(true));
+    assert_eq!(ept.split_at(&mut bump, 0x4050_1000), Ok(true));
+    assert_eq!(ept.split_at(&mut bump, 0x4050_1000), Ok(false));
+    assert_eq!(bump.left(), 0);
+    assert_eq!(typed(&ept, 0x4010_0000), Some((WB, 1)));
+    assert_eq!(typed(&ept, 0x4020_0000), Some((WB, 2)));
+    ept.retype_within(run(0x4010_0000, 0x4050_1000, WC));
+    for (gpa, t) in [
+        (0x400f_f000, Some((WB, 1))),
+        (0x4010_0000, Some((WC, 1))),
+        (0x4020_0000, Some((WC, 2))),
+        (0x4050_0fff, Some((WC, 1))),
+        (0x4050_1000, Some((WB, 1))),
+        (0x4060_0000, Some((WB, 2))),
+    ] {
+        assert_eq!(typed(&ept, gpa), t, "{gpa:#x}");
+    }
+}
+
+#[test]
 fn retype_of_whole_pages_needs_no_memory() {
     let arena = Arena::new(5);
     let mut bump = arena.bump();
