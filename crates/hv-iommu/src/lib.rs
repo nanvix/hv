@@ -18,5 +18,6 @@ pub mod command;
 pub mod context;
 pub mod descriptor;
 pub mod fault;
+pub mod qi;
 pub mod regs;
 pub mod second_stage;
