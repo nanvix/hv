@@ -216,7 +216,8 @@ fn keeps_the_read_only_fields_of_the_page_with_hvs_copy() {
 
 #[test]
 fn shares_a_vps_tsc_write_with_the_partition() {
-    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
     let first = partition.create_vp(0).unwrap();
     let second = partition.create_vp(1).unwrap();
     let tsc = |vp: &Vp| {
@@ -227,6 +228,9 @@ fn shares_a_vps_tsc_write_with_the_partition() {
     let host = tsc(&first);
     first.set_registers(&[RegisterName::TSC], &[5]).unwrap();
     assert_eq!((tsc(&first), tsc(&second)), (5, 5));
+    let id = partition.id().0;
+    let fakes = [0, 1].map(|vp| fake.register(id, vp, RegisterName::TSC.0));
+    assert_eq!(fakes, [5, 5]);
     let offset = partition.property(Property::TSC_OFFSET).unwrap();
     assert_eq!(offset, 5u64.wrapping_sub(host));
 }

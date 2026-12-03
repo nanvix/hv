@@ -20,11 +20,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
+use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
 pub use partition::Mapping;
 pub use vp::{Payload, RunView, message};
+
+use crate::registers::HOST_TSC;
 
 /// The fake device. Its clones share their state, so a test keeps one to look into what libhv
 /// did with another.
@@ -160,10 +163,15 @@ impl FakeHv {
     }
 
     /// hv's copy of a register of the VP's: as libhv last set it, or as an exit left it, or zero.
+    /// The TSC reads as `GET_VP_REGISTERS` reads it: the host's, plus the partition's offset.
     pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
         let state = self.state();
-        let vp = &state.partitions[&partition].vps[&vp];
-        vp.register(name)
+        let partition = &state.partitions[&partition];
+        let vp = &partition.vps[&vp];
+        match name {
+            _ if name == RegisterName::TSC.0 => HOST_TSC.wrapping_add(partition.tsc_offset).into(),
+            _ => vp.register(name),
+        }
     }
 
     /// Reads the partition's memory at `gpa` into `buffer`, through the mapping that covers it.
