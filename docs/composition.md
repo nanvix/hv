@@ -85,7 +85,7 @@ memory as hypotheses:
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
 
-Guests' writes between calls keep both (in review: #1032, #1047). A guest's write reaches only a frame that its
+Guests' writes between calls keep both (#1032; in review: #1047). A guest's write reaches only a frame that its
 CPU's walks and cached translations allow (hv-hwspec's `may_access`). Between calls, that's a frame of the address
 space of the partition that the CPU runs: what the CPU uses is within hv-spec's TLB (T4's link), which holds only
 current translations of the partition that a CPU runs. No address space translates to one of hv's frames (T2), and
@@ -97,12 +97,14 @@ The rest is the composition's:
 | Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows; a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models |
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
-| The root's EPT tables are in frames of hv's own memory, as its root table is | Review: the root EPT's port doesn't name its tables yet (#1047's `root_tables_hv`) |
-| No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | The model's invariant at each boundary. hv-iommu's cache invariant takes the same kind of hypothesis for VT-d's tables, so the two sides are one induction |
+| The root's EPT tables are in frames of hv's own memory, as its root table is | Verified, in review: hv-ept keeps the root EPT's tables and their reserve in hv's memory (#1065), its port names them, and `Partitions::new` checks that the reserve is `Hv` (#1079); the adapter's sentence follows in #680 |
+| No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | Verified, in review: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds (`memory_ok`, #1089); the adapter's sentence follows in #678, and hv-iommu's lemmas that the port forwards in vtd-iommu's PR |
 | Guests' and devices' writes during a call, between its linearization point and the end of its invalidation | The ordering of transitions at their linearization points ("Transitions and the abstraction") |
 
-Nothing checks the induction that ties these together: what guests and devices reach depends on the caches that T4
-bounds, so the facts hold together, step by step, from the start state, in which nothing is cached.
+What stays unchecked is the run loop's part: carrying `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's
+caches from one call to the next, from the start state, in which nothing is cached. What guests and devices reach
+depends on the caches that T4 bounds, so the facts hold together, step by step; the IOMMUs' fill, evict, and drain
+steps reach the port later, as #986's did for the CPUs.
 
 ## Boot
 
