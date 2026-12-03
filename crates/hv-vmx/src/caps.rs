@@ -12,6 +12,11 @@
 //! shadowing, PML, or WBINVD exiting, and only write-back EPT paging structures. A processor
 //! without the TRUE capability MSRs (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on,
 //! which hv doesn't handle, so hv refuses it.
+//!
+//! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
+//! machine check when a guest executes from a page whose size the paging structures change. On a
+//! processor that isn't, hv backs a child's large pages with 4 KiB EPT entries instead of 2 MiB
+//! ones (owner decision, 2026-12-02).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use vstd::prelude::*;
@@ -36,6 +41,8 @@ pub struct Raw {
     pub cpuid_1_ecx: u32,
     /// CPUID.(EAX=07H,ECX=0):EBX, whose bit 2 enumerates SGX and bit 11 RTM.
     pub cpuid_7_ebx: u32,
+    /// CPUID.(EAX=07H,ECX=0):EDX, whose bit 29 enumerates IA32_ARCH_CAPABILITIES.
+    pub cpuid_7_edx: u32,
     /// CPUID.(EAX=07H,ECX=1):EAX, whose bit 26 enumerates linear-address masking.
     pub cpuid_7_1_eax: u32,
     /// CPUID.80000001H:EDX, whose bit 20 enumerates execute-disable (IA32_EFER.NXE).
@@ -44,6 +51,9 @@ pub struct Raw {
     pub cpuid_80000008_eax: u32,
     /// IA32_TME_ACTIVATE, where CPUID.(EAX=07H,ECX=0):ECX[13] enumerates TME.
     pub tme_activate: u64,
+    /// IA32_ARCH_CAPABILITIES (10AH), where CPUID.(EAX=07H,ECX=0):EDX[29] enumerates it. Its bit 6
+    /// is PSCHANGE_MC_NO.
+    pub arch_capabilities: u64,
     /// IA32_VMX_BASIC.
     pub basic: u64,
     /// IA32_VMX_PINBASED_CTLS, IA32_VMX_PROCBASED_CTLS, IA32_VMX_EXIT_CTLS, and
@@ -156,6 +166,7 @@ pub enum Missing {
 /// `discover` makes them.
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
+    pub(crate) pschange_mc_no: bool,
 }
 
 impl Caps {
@@ -165,6 +176,16 @@ impl Caps {
             *vmx == self@,
     {
         &self.vmx
+    }
+
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
+    /// cause a machine check by executing from a page whose size the paging structures change, so
+    /// 2 MiB EPT leaves are safe for children (iTLB multihit, CVE-2018-12207).
+    pub fn pschange_mc_no(&self) -> (r: bool)
+        ensures
+            r == self.spec_pschange_mc_no(),
+    {
+        self.pschange_mc_no
     }
 
     /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
@@ -177,6 +198,54 @@ impl Caps {
             proofs::lemma_revision(self.vmx.basic);
         }
         (self.vmx.basic & 0x7fff_ffff) as u32
+    }
+}
+
+/// Whether children's large pages may be single 2 MiB EPT leaves, given the CPUs that hv adds:
+/// only if every one of them enumerates PSCHANGE_MC_NO (`Caps::pschange_mc_no`, iTLB multihit).
+/// hv adds every CPU in VMX operation, as it meets their offers (`offer::meet`), and publishes
+/// `allowed`.
+pub struct LargeLeaves {
+    pub(crate) all: bool,
+    // Ghost state: plain builds erase every read of it.
+    #[allow(dead_code)]
+    pub(crate) seen: Ghost<Seq<bool>>,
+}
+
+impl LargeLeaves {
+    /// No CPU yet.
+    pub fn start() -> (r: LargeLeaves)
+        ensures
+            r.seen() == Seq::<bool>::empty(),
+    {
+        LargeLeaves { all: true, seen: Ghost(Seq::empty()) }
+    }
+
+    /// Adds `cpu`'s capabilities.
+    pub fn add(&mut self, cpu: &Caps)
+        ensures
+            final(self).seen() == old(self).seen().push(cpu.spec_pschange_mc_no()),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let b = cpu.pschange_mc_no();
+        let ghost s = self.seen@;
+        proof {
+            proofs::lemma_every_push(s, b);
+        }
+        *self = LargeLeaves { all: self.all && b, seen: Ghost(s.push(b)) };
+    }
+
+    /// Whether every CPU added enumerates PSCHANGE_MC_NO: none was added, or all were.
+    pub fn allowed(&self) -> (r: bool)
+        ensures
+            r == spec::every(self.seen()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.all
     }
 }
 
@@ -235,7 +304,8 @@ fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
 pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
-        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw),
+        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
+            == spec::pschange_mc_no(*raw),
 {
     let vmx = vmx_caps(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
@@ -269,7 +339,12 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         || vmx.linear_width == 57)) {
         return Err(Missing::AddressWidths);
     }
-    Ok(Caps { vmx })
+    Ok(
+        Caps {
+            vmx,
+            pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
+        },
+    )
 }
 
 } // verus!

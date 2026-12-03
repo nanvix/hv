@@ -20,6 +20,8 @@ verus! {
 /// The architectural MSRs that hv reads or writes here (SDM Vol. 4).
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+
 const IA32_SYSENTER_CS: u32 = 0x174;
 
 const IA32_SYSENTER_ESP: u32 = 0x175;
@@ -45,6 +47,8 @@ pub enum Unusable {
     Blocked(Blocked),
     /// VMXON failed.
     Vmxon(VmFail),
+    /// INVEPT failed right after VMXON, so the processor left VMX operation again.
+    Invept(VmFail),
 }
 
 /// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
@@ -82,11 +86,11 @@ pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let cpuid_1_ecx = cpuid(1, 0).ecx;
-    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx) = if max_leaf >= 7 {
+    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx, cpuid_7_edx) = if max_leaf >= 7 {
         let leaf = cpuid(7, 0);
-        (leaf.eax, leaf.ebx, leaf.ecx)
+        (leaf.eax, leaf.ebx, leaf.ecx, leaf.edx)
     } else {
-        (0, 0, 0)
+        (0, 0, 0, 0)
     };
     let cpuid_7_1_eax = if max_leaf >= 7 && leaf7_eax >= 1 {
         cpuid(7, 1).eax
@@ -105,10 +109,10 @@ pub fn read_raw() -> Raw {
     };
     let vmx = cpuid_1_ecx & 0x20 != 0;
     // SAFETY: capability MSRs read without side effects, and each one is read only where it's
-    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; MSRs 480H to 48AH by
-    // CPUID.01H:ECX[5] (A.1); the TRUE MSRs by IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2
-    // by bit 63 of IA32_VMX_PROCBASED_CTLS (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of
-    // that (A.10).
+    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; IA32_ARCH_CAPABILITIES by
+    // CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 48AH by CPUID.01H:ECX[5] (A.1); the TRUE MSRs by
+    // IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2 by bit 63 of IA32_VMX_PROCBASED_CTLS
+    // (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that (A.10).
     unsafe {
         let basic = read_msr_if(vmx, 0x480);
         let controls = Controls {
@@ -128,10 +132,12 @@ pub fn read_raw() -> Raw {
         Raw {
             cpuid_1_ecx,
             cpuid_7_ebx,
+            cpuid_7_edx,
             cpuid_7_1_eax,
             cpuid_80000001_edx,
             cpuid_80000008_eax,
             tme_activate: read_msr_if(leaf7_ecx & 0x2000 != 0, IA32_TME_ACTIVATE),
+            arch_capabilities: read_msr_if(cpuid_7_edx & 0x2000_0000 != 0, IA32_ARCH_CAPABILITIES),
             basic,
             controls,
             true_controls,
@@ -191,6 +197,116 @@ pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
         Ok(()) => Ok(()),
         Err(failed) => Err(Unusable::Vmxon(failed)),
     }
+}
+
+/// A 4-KByte region in hv's memory that starts with the VMCS revision identifier: a VMXON region
+/// or a VMCS region (§27.2, §27.11.5).
+#[repr(C, align(4096))]
+pub struct Region(pub [u32; 1024]);
+
+/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to.
+pub struct Cpu {
+    caps: Caps,
+    vmxon: u64,
+    index: u32,
+    host: VmcsHost,
+    host_sysenter_cs: u32,
+}
+
+impl Cpu {
+    /// The processor's VMX capabilities.
+    pub fn caps(&self) -> &Caps {
+        &self.caps
+    }
+
+    /// The physical address of the processor's VMXON region.
+    pub fn vmxon(&self) -> u64 {
+        self.vmxon
+    }
+
+    /// hv's index of the processor.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// The host state that the processor's VMCSs return to, and its IA32_SYSENTER_CS.
+    pub fn host(&self) -> (VmcsHost, u32) {
+        (copy_host(&self.host), self.host_sysenter_cs)
+    }
+
+    /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
+    /// it changes CR3 or its descriptor tables.
+    pub fn rehost(&mut self, tables: &HostTables) {
+        self.host = host_state(tables);
+        self.host_sysenter_cs = host_sysenter_cs();
+    }
+}
+
+/// A copy of host state `h`.
+pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
+    ensures
+        r == *h,
+{
+    VmcsHost {
+        cr0: h.cr0,
+        cr3: h.cr3,
+        cr4: h.cr4,
+        rip: h.rip,
+        cs: h.cs,
+        ss: h.ss,
+        ds: h.ds,
+        es: h.es,
+        fs: h.fs,
+        gs: h.gs,
+        tr: h.tr,
+        fs_base: h.fs_base,
+        gs_base: h.gs_base,
+        tr_base: h.tr_base,
+        gdtr_base: h.gdtr_base,
+        idtr_base: h.idtr_base,
+        sysenter_esp: h.sysenter_esp,
+        sysenter_eip: h.sysenter_eip,
+        pat: h.pat,
+        efer: h.efer,
+    }
+}
+
+/// Enters VMX root operation on this processor, hv's CPU `index`: readies it (`prepare`), stamps
+/// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
+/// with it, and then drops every translation that the processor caches from EPT. It takes the
+/// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
+/// VMX operation, and the error says why.
+///
+/// # Safety
+///
+/// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
+/// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
+/// of `region`, which nothing else uses while the processor is in VMX operation.
+pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> Result<
+    Cpu,
+    Unusable,
+> {
+    let caps = prepare()?;
+    region.0[0] = caps.revision();
+    // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
+    // guarantees that it's hv's.
+    unsafe { enable(pa)? };
+    // VMXON keeps what the processor cached from EPT paging structures in an earlier spell of VMX
+    // operation, which the SDM's guidelines for INVEPT say to drop right after VMXON.
+    if let Err(failed) = vmx::invept(vmx::InveptType::AllContext, 0) {
+        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+        let _ = unsafe { vmx::vmxoff() };
+        return Err(Unusable::Invept(failed));
+    }
+    Ok(
+        Cpu {
+            caps,
+            vmxon: pa,
+            index,
+            host: host_state(tables),
+            host_sysenter_cs: host_sysenter_cs(),
+        },
+    )
 }
 
 /// This processor's host state for a VMCS: its control registers, the tables in `tables`, the MSRs
