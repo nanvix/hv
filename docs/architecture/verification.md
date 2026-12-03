@@ -84,6 +84,15 @@ Operations that later todos design, such as the register effects of exits, VP-st
 validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
 whatever they turn out to be.
 
+**hv's execution and the model.** hv-spec also states the end-to-end obligation that ties hv itself to the model:
+every state that hv starts in abstracts to an initial state, and each of hv's transitions, from a state whose
+abstraction keeps the invariant, is a run of the model's steps, possibly none, after which the CPUs' caches catch
+up, since a shootdown batches its invalidations. It proves that every state that an execution meeting the obligation
+reaches keeps the invariant, so T1–T5 and T10 then hold of hv. A transition can be coarse: boot up to the first
+entry into the root, one root exit that hv handles, or a whole hypercall under hv's lock, abstracted only at its
+return, once its shootdown has finished. [Composition](../composition.md) says how hv's execution divides into such
+transitions.
+
 ## The theorems and where they're proven
 
 | # | Theorem | Main components |
@@ -205,6 +214,9 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
   [threat model](../threat-model.md) assumes they do.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
+- That hv meets the end-to-end obligation ([above](#the-abstract-model)). Each verified crate refines its own
+  transitions against its ports, and hv's wiring, which is trusted, composes them. [Composition](../composition.md)
+  argues it path by path, and says what review and the QEMU scenarios check and what nothing checks.
 
 ## Policies
 
