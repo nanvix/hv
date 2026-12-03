@@ -13,6 +13,30 @@ use super::*;
 
 verus! {
 
+/// Every element of `s` pushed with `b` holds exactly when every element of `s` does and `b`
+/// does (`LargeLeaves::add`).
+pub(crate) proof fn lemma_every_push(s: Seq<bool>, b: bool)
+    ensures
+        spec::every(s.push(b)) == (spec::every(s) && b),
+{
+    let t = s.push(b);
+    if spec::every(t) {
+        assert(t[s.len() as int] == b);
+        assert forall|i: int| 0 <= i < s.len() implies s[i] by {
+            assert(t[i] == s[i]);
+        }
+    }
+    if spec::every(s) && b {
+        assert forall|i: int| 0 <= i < t.len() implies t[i] by {
+            if i < s.len() {
+                assert(t[i] == s[i]);
+            } else {
+                assert(t[i] == b);
+            }
+        }
+    }
+}
+
 /// The revision identifier fits in 31 bits.
 pub(crate) proof fn lemma_revision(basic: u64)
     ensures
