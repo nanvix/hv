@@ -76,6 +76,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
             FrameState::Shared { child: p },
             shared,
         ),
+        after.caches_safe(),
     ensures
         pool_moves(
             map(pre, p, g, f, perms),
@@ -120,6 +121,24 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     } by {
         assert(mid.frames@[f2] != pre.frames[f2]);
     }
+}
+
+/// Child `p`'s generation is at most the last one issued (hv-spec's `inv_tlbs`), so the one that
+/// `pend` gives it is newer.
+pub(super) proof fn lemma_newer<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        t.refines_reps(pre),
+        inv(pre),
+        t.live(p),
+    ensures
+        t.generation(p) <= t.cpus.last(),
+{
+    assert(pre.partitions.contains_key(p));
+    assert(pre.partitions[p] == t.child_view(p));
 }
 
 /// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
@@ -175,6 +194,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
             } else {
                 mid.frames@[h]
             },
+        after.caches_safe(),
     ensures
         pool_moves(
             map_large(pre, p, g, f, perms),
@@ -254,6 +274,7 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale().is_empty(),
         !after.root.drain,
+        after.caches_safe(),
     ensures
         after.refines(s),
 {
@@ -306,6 +327,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             before.child(p).space.tables(),
             after.child(p).space.tables(),
         ),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
         pool_moves(
@@ -349,6 +371,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
             before.child(p).space.tables(),
             after.child(p).space.tables(),
         ),
+        after.caches_safe(),
     ensures
         pool_moves(pre, State { frames: after.frames@, ..pre }),
         after.refines_reps(State { frames: after.frames@, ..pre }),
@@ -515,6 +538,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             FrameState::Root,
             unshared,
         ),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
         pool_moves(unmap(pre, p, g), State { frames: after.frames@, ..unmap(pre, p, g) }),
@@ -606,6 +630,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: false }, Output::None),
         after.refines_reps(protect(pre, p, g, perms)),
@@ -681,6 +706,7 @@ pub(super) proof fn lemma_protected_large<
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: true }, Output::None),
         after.refines_reps(protect_large(pre, p, g, perms)),
@@ -924,6 +950,7 @@ pub(super) proof fn lemma_unmapped_large<
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: true }, Output::None),
         pool_moves(
