@@ -184,9 +184,11 @@ every one that hv writes after it, holds only translations of that generation or
 current memory translates as the address space does, each change goes through memories that translate every address
 as before or as after it, a map keeps its generation, and an unmap or a change of rights takes a new generation
 only once its writes are done.
-The partition table proves this of every call: it keeps each child's address space at each of its generations, and
-the memory at which each generation began, in ghost state, and its invariant says that the child's EPT memories are
-covered from there for every generation up to the child's current one.
+The partition table proves this of every call: it keeps each partition's address space at each of its generations,
+and the memory at which each generation began, in ghost state, and its invariant says that each partition's EPT
+memories are covered from there for every generation up to the partition's current one. For the root, a deposit
+hides a frame and takes a new generation once the EPT's writes are done, a withdrawal reveals one within the
+generation, and a retype keeps the translations through both of its generations.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
