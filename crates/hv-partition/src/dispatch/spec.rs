@@ -99,6 +99,8 @@ pub open spec fn stats_refused(s: State, scope: StatsScope, reason: Reason) -> b
             Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
             _ => false,
         },
+        StatsScope::Exits => false,
+        StatsScope::Frames => false,
     }
 }
 

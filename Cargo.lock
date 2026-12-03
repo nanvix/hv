@@ -307,6 +307,7 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-paging",
  "vstd",
 ]
@@ -389,6 +390,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
@@ -404,6 +413,7 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-partition",
  "hv-virt",
  "verus_state_machines_macros",
@@ -521,6 +531,10 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
 ]
+
+[[package]]
+name = "perf-payload"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

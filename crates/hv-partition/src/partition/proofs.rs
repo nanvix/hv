@@ -49,6 +49,9 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         t.refines(s),
 {
+    assert(counted(t.children@)) by {
+        reveal(counted);
+    }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
@@ -266,6 +269,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| q != id ==> #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
         forall|q: nat| q != id ==> #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.children@ == before.children@.update(id as int, after.children@[id as int]),
+        counted(after.children@),
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
@@ -339,6 +343,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
@@ -396,6 +401,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
@@ -468,6 +474,7 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, None),
+        counted(after.children@),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, None),
