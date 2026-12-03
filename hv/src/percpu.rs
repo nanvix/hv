@@ -58,12 +58,16 @@ pub struct PerCpu {
     pub in_nmi: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
+    /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
+    /// once, before it comes online, and so before another CPU reads it.
+    vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
-// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, and through
-// its tables, which only that CPU uses.
+// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -77,19 +81,41 @@ impl PerCpu {
             kick: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
             mailbox: Mailbox::new(),
+            vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
 
+    /// The CPU in VMX root operation, if it entered it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
+    /// online: every CPU sets its VMX state before it comes online.
+    pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, the CPU has set its VMX state, if ever, before this,
+        // and never sets it again.
+        unsafe { (*self.vmx.get()).as_ref() }
+    }
+
+    /// Records that the CPU is in VMX root operation as `vmx`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online, and so before
+    /// another CPU reads its VMX state.
+    pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state yet.
+        unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
     /// no reference to them is made.
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn gdt_base(&self) -> u64 {
         CpuTables::gdt_base(self.tables.get())
     }
 
     /// The linear address of the CPU's TSS, as [`Self::gdt_base`].
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn tss_base(&self) -> u64 {
         CpuTables::tss_base(self.tables.get())
     }
