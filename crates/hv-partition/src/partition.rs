@@ -6,18 +6,20 @@
 //!
 //! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
 //! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
-//! table refines hv-spec's state together with hv-mm's frame table, and each call refines its
-//! hv-spec transition.
+//! table refines hv-spec's state together with hv-mm's frame table and the CPUs, and each call
+//! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
+//! child's translations, so DeletePartition has every CPU drop what it caches of the child before
+//! either can be reused (T4).
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
 use vstd::prelude::*;
 
-use crate::ports::AddressSpace;
+use crate::ports::{AddressSpace, Shootdown};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{create, finalize};
+use hv_spec::hypercall::partition::{create, delete, finalize};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
@@ -44,6 +46,8 @@ pub enum Reason {
     Partition,
     /// The child's phase doesn't allow the call.
     State,
+    /// What the call would use is in use: the child to delete still maps guest frames or has VPs.
+    InUse,
 }
 
 /// Why a call failed.
@@ -73,13 +77,15 @@ pub struct Child<A> {
     generation: u64,
 }
 
-/// The partition table, with hv's frames, which the partition and memory calls change together.
-pub struct Partitions<A> {
+/// The partition table, with hv's frames and the CPUs' view of the address spaces, which the
+/// partition and memory calls change together.
+pub struct Partitions<A, S> {
     frames: Frames,
     /// The slot of each identifier; the root's, 0, stays empty.
     children: Vec<Option<Child<A>>>,
     /// The last generation that hv issued. Generations are never reused.
     generation: u64,
+    cpus: S,
 }
 
 /// The generation after `generation`. Generations never wrap: at one a nanosecond, 2^64 of them
@@ -96,17 +102,18 @@ fn next(generation: u64) -> (next: u64)
     }
 }
 
-impl<A: AddressSpace> Partitions<A> {
+impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
     /// The table at boot, with slots for `capacity` identifiers, the root's included. It refines
-    /// every initial state of hv-spec with hv's frames whose last generation is 0.
-    pub fn new(frames: Frames, capacity: usize) -> (table: Self)
+    /// every initial state of hv-spec with hv's frames and CPUs whose last generation is 0.
+    pub fn new(frames: Frames, capacity: usize, cpus: S) -> (table: Self)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.last_gen == 0 ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.last_gen == 0
+                    ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -117,13 +124,12 @@ impl<A: AddressSpace> Partitions<A> {
         {
             children.push(None);
         }
-        let table = Partitions { frames, children, generation: 0 };
+        let table = Partitions { frames, children, generation: 0, cpus };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.last_gen == 0 implies table.refines(
-                s,
-            ) by {
+                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.last_gen
+                    == 0 implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }
@@ -288,6 +294,51 @@ impl<A: AddressSpace> Partitions<A> {
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
+    }
+
+    /// DeletePartition: child `p`, which maps nothing and has no VPs, goes away. Every CPU drops
+    /// what it caches of `p`, so that `p`'s identifier and its EPT root can be reused (T4), and
+    /// `p`'s last tables return to the pool.
+    pub fn delete_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            match r.0 {
+                Ok(()) => {
+                    &&& valid(pre@, Call::DeletePartition { partition: p as nat })
+                    &&& r.1@ == delete(pre@, p as nat)
+                },
+                Err(e) => {
+                    &&& !valid(pre@, Call::DeletePartition { partition: p as nat })
+                    &&& r.1@ == pre@
+                    &&& match e {
+                        Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                        Error::Invalid(Reason::InUse) => pre@.is_child(p as nat),
+                        _ => false,
+                    }
+                },
+            },
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        if !self.child_at(i).space.is_empty() {
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        let ghost before = *self;
+        let child = self.children[i].take().unwrap();
+        self.cpus.retire(i as u16, self.generation);
+        child.space.destroy(&mut self.frames, i as u16);
+        proof {
+            proofs::lemma_delete(before, *self, child, pre@, p as nat);
+        }
+        (Ok(()), Ghost(delete(pre@, p as nat)))
     }
 }
 
