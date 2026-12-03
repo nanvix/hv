@@ -54,6 +54,13 @@ pub open spec fn unused(s: State, id: PartitionId) -> bool {
     id != ROOT && !s.partitions.contains_key(id)
 }
 
+/// hv holds fewer partitions than its cap, the root's included, so it can create a child. Once
+/// it holds that many, CreatePartition fails as invalid, with NO_RESOURCES, until a deletion
+/// frees a slot: a deposit can't help, so hv never asks for one (an owner decision).
+pub open spec fn has_room(s: State) -> bool {
+    s.partitions.len() < s.platform.partition_cap
+}
+
 /// Child `p` is being set up.
 pub open spec fn in_setup(s: State, p: PartitionId) -> bool {
     s.is_child(p) && s.partitions[p].phase is Setup

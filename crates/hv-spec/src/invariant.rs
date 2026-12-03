@@ -27,8 +27,8 @@ pub open spec fn inv(s: State) -> bool {
 
 /// The platform (§4.2, docs/threat-model.md): the chipset and firmware lock bits are closed, since
 /// hv refuses to start otherwise, and unless SMT was enabled explicitly, no two CPUs are threads
-/// of the same core. The TSC's frequency fits in 64 bits. No step changes the platform, so these
-/// hold from boot on.
+/// of the same core. The TSC's frequency fits in 64 bits, and the partition cap is between 1, for
+/// the root, and hv-mm's limit of 16,384. No step changes the platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -37,6 +37,7 @@ pub open spec fn inv_platform(s: State) -> bool {
         s.platform.cores.contains_key(c1) && s.platform.cores.contains_key(c2)
             && s.platform.cores[c1] == s.platform.cores[c2] ==> c1 == c2
     &&& s.platform.tsc_frequency < 0x1_0000_0000_0000_0000
+    &&& 1 <= s.platform.partition_cap <= 16384
 }
 
 /// The root exists and is finalized. Its address space is the identity map, with all rights,
