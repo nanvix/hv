@@ -453,15 +453,19 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
 /// the NMI handler or a fatal error's report.
 pub fn with_ring<R>(f: impl FnOnce(&LogRing) -> R) -> R {
     let record = RECORD.lock();
+    let me = percpu::current().index + 1;
     // A record that doesn't take turns may hold the ring, on another CPU: it lets go at the end of
-    // its line.
-    while BUSY.swap(true, Ordering::Acquire) {
+    // its line. After a fatal error, BUSY stays the reporting CPU's, which resets the platform.
+    while BUSY
+        .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
         hv_intrinsics::cpu::pause();
     }
     let ring = &raw const RING;
     // SAFETY: this holds `BUSY`, which makes this the only reference to the ring.
     let result = f(unsafe { &*ring });
-    BUSY.store(false, Ordering::Release);
+    release(me);
     record.unlock();
     result
 }
