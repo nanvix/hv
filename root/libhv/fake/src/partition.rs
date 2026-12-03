@@ -16,6 +16,7 @@ use crate::vp::{RunPagePtr, Vp};
 #[derive(Default)]
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
+    pub(crate) tsc_offset: u64,
     pub(crate) mappings: Vec<Mapping>,
     pub(crate) vps: BTreeMap<u32, Vp>,
 }

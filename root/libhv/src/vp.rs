@@ -4,15 +4,18 @@
 //! VPs: their run pages, and dispatching them.
 
 use std::io;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 
+use hv_abi::hypercall::{CallCode, Status};
 use hv_abi::partition::PartitionId;
-use hv_abi::vp::VpIndex;
+use hv_abi::register::{RegisterAssoc, RegisterName};
+use hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType, VpIndex, VpRegistersHeader};
 use hvdrv_uapi as uapi;
 
 use crate::exit::Exit;
+use crate::hvcall::{self, Plain, bytes, bytes_mut};
 use crate::{Device, Error, Ioctl, Result, RunPage};
 
 /// One of a partition's VPs, with its run page, which hv, hvdrv, and the VMM share (docs/abi.md,
@@ -117,6 +120,130 @@ impl Vp {
         uapi::Vp {
             partition: self.partition.0,
             vp: self.index.0,
+            ..Default::default()
+        }
+    }
+
+    /// Reads registers, which the TLFS names (docs/abi.md, "Registers"), into `values`, in
+    /// order: up to [`GET_REGISTERS_MAX`] at a time. A read sees the register page's dirty fields
+    /// in place of hv's copy.
+    pub fn get_registers(&self, names: &[RegisterName], values: &mut [u128]) -> Result<()> {
+        const NAME: &str = "GET_VP_REGISTERS";
+        #[repr(C)]
+        struct Input {
+            header: VpRegistersHeader,
+            names: [RegisterName; GET_REGISTERS_MAX as usize],
+        }
+        // SAFETY: A header and register names, which hv-abi lays out without padding.
+        unsafe impl Plain for Input {}
+
+        let count = names.len();
+        if count != values.len() || count > GET_REGISTERS_MAX as usize {
+            return Err(Error::io(NAME, io::ErrorKind::InvalidInput.into()));
+        }
+        let mut input = Input {
+            header: self.registers_header(count),
+            names: [RegisterName(0); GET_REGISTERS_MAX as usize],
+        };
+        input.names[..count].copy_from_slice(names);
+        let input = &bytes(&input)[..size_of::<VpRegistersHeader>() + size_of_val(names)];
+        let mut output = [0u128; GET_REGISTERS_MAX as usize];
+        let output_bytes = &mut bytes_mut(&mut output)[..size_of_val(values)];
+        let code = CallCode::GET_VP_REGISTERS;
+        // SAFETY: Reading registers changes no state.
+        unsafe { hvcall::hvcall(&*self.device, NAME, code, input, output_bytes) }?;
+        values.copy_from_slice(&output[..count]);
+        Ok(())
+    }
+
+    /// Writes registers, all or none: up to [`SET_REGISTERS_MAX`] at a time. hv checks each value
+    /// on its own, and `dispatch` checks them together.
+    pub fn set_registers(&self, names: &[RegisterName], values: &[u128]) -> Result<()> {
+        const NAME: &str = "SET_VP_REGISTERS";
+        #[repr(C)]
+        struct Input {
+            header: VpRegistersHeader,
+            entries: [RegisterAssoc; SET_REGISTERS_MAX as usize],
+        }
+        // SAFETY: A 16-byte header and 16-byte-aligned entries, which hv-abi lays out without
+        // padding.
+        unsafe impl Plain for Input {}
+
+        let count = names.len();
+        if count != values.len() || count > SET_REGISTERS_MAX as usize {
+            return Err(Error::io(NAME, io::ErrorKind::InvalidInput.into()));
+        }
+        let empty = RegisterAssoc {
+            name: RegisterName(0),
+            reserved: [0; 3],
+            value: 0,
+        };
+        let mut input = Input {
+            header: self.registers_header(count),
+            entries: [empty; SET_REGISTERS_MAX as usize],
+        };
+        for (entry, (&name, &value)) in input.entries.iter_mut().zip(names.iter().zip(values)) {
+            (entry.name, entry.value) = (name, value);
+        }
+        let size = size_of::<VpRegistersHeader>() + count * size_of::<RegisterAssoc>();
+        let code = CallCode::SET_VP_REGISTERS;
+        // SAFETY: `&self` keeps Rust's references off the run page, which hv rewrites.
+        unsafe { hvcall::hvcall(&*self.device, NAME, code, &bytes(&input)[..size], &mut []) }
+    }
+
+    fn registers_header(&self, count: usize) -> VpRegistersHeader {
+        VpRegistersHeader {
+            partition: self.partition,
+            vp: self.index,
+            count: count as u32,
+        }
+    }
+
+    /// Copies the VP's `state`, such as its XSAVE state, into `buffer`, and returns its size. A
+    /// buffer that's too small fails with `INSUFFICIENT_BUFFER`; [`Vp::state_size`] tells how large
+    /// it must be.
+    pub fn get_state(&self, state: StateType, buffer: &mut [u8]) -> Result<usize> {
+        let mut arg = self.state_arg(state, buffer.as_mut_ptr(), buffer.len());
+        // SAFETY: hvdrv writes up to the buffer's size, and reading state changes none.
+        let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
+        Error::check("GET_VP_STATE", result, arg.status)?;
+        // hvdrv refuses a buffer that the state doesn't fit; a size above the buffer's would mean
+        // that only part of the state was copied, which this mustn't return as the whole.
+        if arg.size > buffer.len() as u64 {
+            let short = Err(io::ErrorKind::StorageFull.into());
+            Error::check("GET_VP_STATE", short, Status::INSUFFICIENT_BUFFER.0)?;
+        }
+        Ok(arg.size as usize)
+    }
+
+    /// The size of the VP's `state`: the buffer that [`Vp::get_state`] needs for it.
+    pub fn state_size(&self, state: StateType) -> Result<usize> {
+        let mut arg = self.state_arg(state, ptr::null_mut(), 0);
+        // SAFETY: hvdrv writes nothing to an empty buffer.
+        let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
+        // hvdrv reports the state's size even when the buffer is too small for it.
+        match Error::check("GET_VP_STATE", result, arg.status) {
+            Err(error) if error.status() != Some(Status::INSUFFICIENT_BUFFER) => Err(error),
+            _ => Ok(arg.size as usize),
+        }
+    }
+
+    /// Sets the VP's `state` from `data`.
+    pub fn set_state(&self, state: StateType, data: &[u8]) -> Result<()> {
+        let mut arg = self.state_arg(state, data.as_ptr().cast_mut(), data.len());
+        // SAFETY: hvdrv only reads `data`, and `&self` keeps Rust's references off the run page,
+        // which hv rewrites.
+        let result = unsafe { self.device.ioctl(Ioctl::SetVpState(&mut arg)) };
+        Error::check("SET_VP_STATE", result, arg.status)
+    }
+
+    fn state_arg(&self, state: StateType, buffer: *mut u8, size: usize) -> uapi::VpState {
+        uapi::VpState {
+            partition: self.partition.0,
+            buffer: buffer as u64,
+            size: size as u64,
+            vp: self.index.0,
+            state: state.0,
             ..Default::default()
         }
     }

@@ -5,6 +5,7 @@
 //! implements libhv's [`Device`] in memory, as hvdrv and hv behave (docs/hvdrv.md, docs/abi.md),
 //! and the tests set what it reports, which request fails, and what the VPs' runs do.
 
+mod hvcall;
 mod partition;
 mod vp;
 
@@ -97,6 +98,13 @@ impl FakeHv {
     /// How many run pages are mapped.
     pub fn mapped_run_pages(&self) -> usize {
         self.state().mapped_run_pages
+    }
+
+    /// A register of the VP's, as libhv last set it, or zero.
+    pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
+        let state = self.state();
+        let vp = &state.partitions[&partition].vps[&vp];
+        vp.registers.get(&name).copied().unwrap_or(0)
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
@@ -249,7 +257,15 @@ unsafe impl Device for FakeHv {
                 drop(removed);
             }
             Ioctl::RunVp(arg) => return run_vp(state, arg),
-            _ => return Err(io::ErrorKind::Unsupported.into()),
+            Ioctl::GetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.get_state(arg)?;
+            }
+            Ioctl::SetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.set_state(arg)?;
+            }
+            Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
         Ok(())
     }
