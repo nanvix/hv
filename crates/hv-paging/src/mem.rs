@@ -11,7 +11,7 @@ mod direct;
 mod tests;
 
 pub use bump::Bump;
-pub use direct::DirectMem;
+pub use direct::{DirectLoad, DirectMem, DirectRam};
 
 verus! {
 
@@ -20,6 +20,11 @@ verus! {
 pub trait TableMem {
     /// The frames that the memory holds, with their entries.
     spec fn contents(&self) -> Map<u64, Seq<u64>>;
+
+    /// What the memory held after each change so far, in order. Hardware that walks the tables
+    /// while they change may read any of these memories, so proofs about it follow every write,
+    /// not only the states between calls.
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
 
     /// The memory's invariant.
     spec fn inv(&self) -> bool;
@@ -46,6 +51,7 @@ pub trait TableMem {
                 frame,
                 old(self).contents()[frame].update(index as int, entry),
             ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 
     /// Takes `frame`, which an allocator just handed out, to hold a table whose entries are
@@ -62,6 +68,7 @@ pub trait TableMem {
                 frame,
                 final(self).contents()[frame],
             ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 
     /// Gives up `frame`, which holds no table anymore.
@@ -72,6 +79,7 @@ pub trait TableMem {
         ensures
             final(self).inv(),
             final(self).contents() == old(self).contents().remove(frame),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 }
 
@@ -109,6 +117,16 @@ pub trait FrameAlloc {
         ensures
             final(self).inv(),
             final(self).used() == old(self).used().remove(frame),
+    ;
+}
+
+/// Memory whose tables other processors may be changing while it reads them, without a lock: each
+/// load reads an entry whole, but says nothing about what the entry holds.
+pub trait Load {
+    /// Entry `index` of the table at `frame`, in one 8-byte load.
+    fn load(&self, frame: u64, index: u64) -> (entry: u64)
+        requires
+            index < 512,
     ;
 }
 

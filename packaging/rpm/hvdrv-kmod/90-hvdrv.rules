@@ -1,0 +1,7 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# /dev/hv, which hvdrv creates under hv: root's only, as the kernel creates it, and
+# with a systemd device unit, dev-hv.device, that the partitions' services can wait
+# for.
+SUBSYSTEM=="misc", KERNEL=="hv", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd"

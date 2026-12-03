@@ -30,9 +30,9 @@ use decode::decode;
 
 verus! {
 
-/// What the dispatcher did is hv-spec's hypercall step once hv returns to the root, from a CPU
-/// that runs its root VP at CPL 0, followed by the pool moves of the components: T7's shape
-/// (`hv_spec::theorems::t7_hypercall_correctness`).
+/// What the dispatcher did is hv-spec's hypercall step once hv returns to the root past the VMCALL
+/// of `len` bytes, from a CPU that runs its root VP at CPL 0, followed by the pool moves of the
+/// components: T7's shape (`hv_spec::theorems::t7_hypercall_correctness`).
 pub proof fn lemma_hypercall(
     pre: State,
     mid: State,
@@ -40,6 +40,7 @@ pub proof fn lemma_hypercall(
     cpu: CpuId,
     hc: Hypercall,
     outcome: Outcome,
+    len: nat,
 )
     requires
         ran(pre, mid, hc, outcome),
@@ -48,15 +49,21 @@ pub proof fn lemma_hypercall(
         pre.cpus[cpu].mode is Root,
         cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
     ensures
-        hypercall(pre, returned(mid, cpu, outcome), cpu, hc, outcome),
-        pool_moves(returned(mid, cpu, outcome), returned(post, cpu, outcome)),
+        hypercall(pre, returned(mid, cpu, outcome, len), cpu, hc, outcome, len),
+        pool_moves(returned(mid, cpu, outcome, len), returned(post, cpu, outcome, len)),
 {
     if let Hypercall::Simple { call } = hc {
         if outcome.status == Some(Status::Success) {
-            assert(effect(pre, 0, call, outcome.out[0]) == effect(pre, cpu, call, outcome.out[0]));
+            assert(effect(pre, 0, call, outcome.out[0], 0) == effect(
+                pre,
+                cpu,
+                call,
+                outcome.out[0],
+                len,
+            ));
         }
     }
-    lemma_returned_pool_moves(mid, post, cpu, outcome);
+    lemma_returned_pool_moves(mid, post, cpu, outcome, len);
 }
 
 /// The root's CPL, which hv-spec reads from SS's attributes in the TLFS segment format at bit 112
@@ -85,14 +92,15 @@ pub proof fn lemma_cpl(regs: Regs, ss_attributes: u16)
     }
 }
 
-/// Applying `ret` to the root's registers, whose RCX is the VMCALL's control word, is hv-spec's
-/// return from the VMCALL.
-pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome)
+/// Applying `ret` to the root's registers, whose RCX is the VMCALL's control word, past the VMCALL
+/// of `len` bytes, is hv-spec's return from the VMCALL.
+pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome, len: nat)
     requires
+        regs.contains_key(reg(register_name::RCX)),
         regs[reg(register_name::RCX)] == rcx,
         encodes(ret, rcx, outcome),
     ensures
-        applied(regs, ret) == abi::vmcall_return(regs, outcome),
+        applied(regs, ret, len) == abi::vmcall_return(regs, outcome, len),
 {
 }
 
