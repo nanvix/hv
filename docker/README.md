@@ -85,8 +85,8 @@ docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
 publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\images\rpms`).
 `kernel-hv` is rebuilt only when its directory, its pinned source, or any package installed in the
 image changes; delete `/cache/rpms/kernel-hv` to force a rebuild. So is `openvmm-hv`, whose pins are
-OpenVMM's commit and toolchain and mu_msvm's release: `cargo xtask rpms` first checks that the
-`third_party/openvmm` submodule is at the pinned commit. Its Cargo downloads and build directory
+OpenVMM's commit and toolchain, mu_msvm's release, and `rpm-release`: `cargo xtask rpms` first checks
+that the `third_party/openvmm` submodule is at the pinned commit, without local changes. Its Cargo downloads and build directory
 stay in `/cache/openvmm`, which `cargo xtask openvmm` shares, and mu_msvm's release asset in
 `/cache/openvmm/mu_msvm`. `hvdrv-kmod` takes seconds, so
 it's rebuilt every time, for that `kernel-hv`. So is `hv-tools`, because that check doesn't cover
@@ -145,5 +145,5 @@ for `x86_64-unknown-linux-gnu`, in OpenVMM's release profile, with the `virt_hv`
 `packaging/rpm/openvmm-hv/build-openvmm.sh`, as the `openvmm-hv` RPM does. It copies the stripped
 binary to `/out/openvmm` and, as upstream's build does, its debug info to `/out/openvmm.dbg`.
 Cargo's home and target directory live in `/cache/openvmm`. Until the pinned `hv/main` commit has
-`virt_hv`, the script builds OpenVMM without it and says so. `cargo xtask openvmm` first checks
-that the submodule is at `openvmm.commit`.
+`virt_hv`, the script builds OpenVMM without it and says so. `cargo xtask openvmm` builds whatever the
+submodule holds, and says so when that isn't `openvmm.commit` without local changes.

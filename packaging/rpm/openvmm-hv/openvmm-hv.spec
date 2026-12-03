@@ -8,9 +8,10 @@
 %global source_date_epoch_from_changelog 0
 
 Name:           openvmm-hv
-# OpenVMM's canonical version, with the pinned commit of hv's fork in the release.
+# OpenVMM's canonical version. The release is [openvmm] rpm-release, which every pin bump
+# increases, then the pinned commit of hv's fork, for provenance.
 Version:        %{openvmm_version}
-Release:        1.git%{openvmm_commit}
+Release:        %{openvmm_release}.git%{openvmm_commit}
 Summary:        OpenVMM with hv's virt_hv backend, and mu_msvm's UEFI firmware
 # OpenVMM is MIT-licensed; mu_msvm's firmware, BSD-2-Clause-Patent.
 License:        MIT AND BSD-2-Clause-Patent

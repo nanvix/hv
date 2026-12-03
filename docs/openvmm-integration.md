@@ -49,9 +49,11 @@ commits", which is what a future upstreaming proposal needs.
   fixes `virt_hv` for any `virt` trait changes, and builds OpenVMM in hv's build image. The
   matching hv pull request bumps the submodule and the `[openvmm]` pins: the commit, the upstream
   base, and, if upstream moved them, the toolchain and mu_msvm (flowey's `MU_MSVM`, with its asset's
-  SHA-256).
+  SHA-256). It also increments `rpm-release`, as any change to `openvmm-hv` does, so that the RPM's
+  version increases.
 - A `virt_hv` pull request that lands on `hv/main` gets an hv pull request that bumps the
-  submodule and `[openvmm] commit`, so that `openvmm-hv` builds it.
+  submodule, `[openvmm] commit`, and `rpm-release`, so that `openvmm-hv` builds it. `cargo xtask rpms`
+  builds only a clean submodule at the pinned commit; `cargo xtask openvmm` builds any checkout.
 - Sync monthly, and also when hv needs an upstream fix. Each sync also adopts upstream's Rust
   toolchain (§3).
 

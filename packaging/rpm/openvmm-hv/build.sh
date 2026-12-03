@@ -7,7 +7,7 @@
 # (docs/openvmm-integration.md). rpmbuild packages them.
 #
 # Usage: build.sh <openvmm-commit> <rust-toolchain> <mu-msvm-version> <mu-msvm-asset> \
-#            <mu-msvm-sha256> <rpm-output-dir>    (runs in the build container)
+#            <mu-msvm-sha256> <rpm-release> <rpm-output-dir>    (runs in the build container)
 set -euo pipefail
 
 commit=$1
@@ -15,7 +15,8 @@ toolchain=$2
 msvm=$3
 asset=$4
 digest=$5
-out=$6
+release=$6
+out=$7
 here=$(dirname "$(readlink -f "$0")")
 top=/cache/rpmbuild/openvmm-hv
 
@@ -41,7 +42,8 @@ version=$(python3 -c 'import sys, tomllib
 with open(sys.argv[1], "rb") as f:
     print(tomllib.load(f)["workspace"]["package"]["version"])' /src/third_party/openvmm/Cargo.toml)
 rpmbuild -bb --define "_topdir $top" --define "openvmm_version $version" \
-    --define "openvmm_commit ${commit:0:12}" --define "mu_msvm_version $msvm" "$here/openvmm-hv.spec"
+    --define "openvmm_release $release" --define "openvmm_commit ${commit:0:12}" \
+    --define "mu_msvm_version $msvm" "$here/openvmm-hv.spec"
 
 mkdir -p "$out"
 find "$top/RPMS" -name 'openvmm-hv-*.rpm' -exec cp -t "$out" {} +

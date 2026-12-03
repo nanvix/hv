@@ -106,12 +106,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
         Command::Rpms => {
-            docker::check_openvmm(&workspace)?;
+            docker::check_openvmm(&workspace, true)?;
             docker::run(&workspace, "rpms", &[])
         }
         Command::Images => docker::images(&workspace),
         Command::Openvmm => {
-            docker::check_openvmm(&workspace)?;
+            docker::check_openvmm(&workspace, false)?;
             docker::run(&workspace, "openvmm", &[])
         }
     }

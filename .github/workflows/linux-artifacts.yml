@@ -119,9 +119,10 @@ jobs:
       - name: Key the RPM caches
         id: key
         run: |
-          pins() { python3 -c 'import sys, tomllib; t = tomllib.load(open("tools/versions.toml", "rb")); print("-".join(t[sys.argv[1]][key] for key in sys.argv[2:]))' "$@"; }
+          pins() { python3 -c 'import sys, tomllib; t = tomllib.load(open("tools/versions.toml", "rb")); print("-".join(str(t[sys.argv[1]][key]) for key in sys.argv[2:]))' "$@"; }
           srpm=$(pins azurelinux kernel-srpm)
-          openvmm=$(pins openvmm commit)-$(pins openvmm rust-toolchain mu-msvm mu-msvm-asset mu-msvm-sha256 | sha256sum | cut -c1-16)
+          openvmm=$(pins openvmm commit)-$(pins openvmm rust-toolchain mu-msvm mu-msvm-asset mu-msvm-sha256 rpm-release |
+            sha256sum | cut -c1-16)
           # Listed and sorted in the image, as rpms.sh does, and in the C locale, so the runner's locale
           # can't change the key.
           packages=$(docker run --rm "$TAG" bash -c 'rpm -qa | LC_ALL=C sort' | sha256sum | cut -d' ' -f1)
