@@ -46,6 +46,9 @@ const MADV_NOHUGEPAGE: c_int = 15;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
+/// A status that no call returns, which the helpers' arguments start with, as if an earlier call
+/// had left it: a status that a check reads is then hvdrv's, its zeroing included.
+const STALE: u16 = 0xffff;
 /// The pages that hvdrv deposits at a time, the pool frames that a partition's metadata takes in
 /// the fake hv, and those of the table of each 2 MiB guest chunk that holds 4 KiB mappings.
 const DEPOSIT_PAGES: u64 = 64;
@@ -107,6 +110,7 @@ fn map(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> (io:
         user_address: address,
         size,
         access: (Access::READ.0 | Access::WRITE.0) as u32,
+        status: STALE,
         ..Default::default()
     };
     (call(file, uapi::MAP_GPA, &mut arg), arg.status)
@@ -170,6 +174,7 @@ fn unmap(file: &File, partition: u64, guest: u64, size: u64) -> (io::Result<()>,
         partition,
         guest_address: guest,
         size,
+        status: STALE,
         ..Default::default()
     };
     (call(file, uapi::UNMAP_GPA, &mut arg), arg.status)
