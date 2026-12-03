@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use hv_abi::boot::PAGE_SIZE;
+use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
 use hv_acpi::dmar::{self, RemappingStructure};
 use hv_iommu::boot::{self, Frames, Resources};
 use hv_iommu::domain::Domain;
@@ -19,7 +19,7 @@ use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
 
-use crate::log::{error, info};
+use crate::log::{error, info, warning};
 use crate::{memory, stop};
 
 /// The most units that hv drives: their status words share a frame.
@@ -49,8 +49,16 @@ pub struct Dmar {
 
 /// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' register
 /// windows must lie below `identity_end`, on the entry identity map, where hv brings them up.
-/// Without a valid DMAR, hv refuses to start: VT-d is what keeps devices out of its memory.
-pub fn parse(table: Option<&[u8]>, identity_end: u64) -> Dmar {
+/// Without a valid DMAR, hv refuses to start: VT-d is what keeps devices out of its memory. So it
+/// does without a unit that catches every device, unless `unsafe_settings` lets it.
+pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSettings) -> Dmar {
+    let without_catch_all = unsafe_settings.flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
+    if without_catch_all {
+        warning!(
+            "hv.toml's unsafe_vtd_without_catch_all is set: a device that no VT-d unit lists \
+             can reach any memory, hv's included (development only)"
+        );
+    }
     let Some(bytes) = table else {
         stop::fatal(|| error!("hv refuses to start: the firmware lists no DMAR"))
     };
@@ -90,7 +98,7 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64) -> Dmar {
             _ => {}
         }
     }
-    if let Err(invalid) = drhd::check(&dmar.units) {
+    if let Err(invalid) = drhd::check(&dmar.units, without_catch_all) {
         stop::fatal(|| error!("hv refuses to start: the DMAR's units: {invalid:?}"));
     }
     if dmar.units.len() > MAX_UNITS {

@@ -31,7 +31,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 3;
+pub const BOOT_INFO_VERSION: u32 = 4;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -73,6 +73,8 @@ pub struct BootInfo {
     pub entry: EntryState,
     /// The root partition's payloads.
     pub root: RootPayloads,
+    /// Development-only settings that weaken hv's protections.
+    pub unsafe_settings: UnsafeSettings,
 }
 
 /// A physical memory range, `[base, base + size)`.
@@ -280,6 +282,26 @@ pub struct RootPayloads {
     pub cmdline: PhysRange,
 }
 
+/// Settings from `hv.toml` that weaken hv's protections, so that hv starts on development
+/// platforms that lack what it requires, such as QEMU. Every flag is clear by default. Never set
+/// one on a machine whose devices or firmware aren't trusted.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnsafeSettings {
+    /// The flags that `hv.toml` set, from the constants below; the other bits are zero.
+    pub flags: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+impl UnsafeSettings {
+    /// `unsafe_vtd_without_catch_all` in `hv.toml`: hv starts even if no VT-d unit has
+    /// INCLUDE_PCI_ALL set. Then a device that no unit's device scope lists, such as one added
+    /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
+    /// intel-iommu lists its devices explicitly.
+    pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
+}
+
 const _: () = {
     assert!(size_of::<PhysRange>() == 16);
     assert!(size_of::<Console>() == 8);
@@ -290,6 +312,7 @@ const _: () = {
     assert!(size_of::<HvMemory>() == 64);
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
-    assert!(size_of::<BootInfo>() == 280);
+    assert!(size_of::<UnsafeSettings>() == 8);
+    assert!(size_of::<BootInfo>() == 288);
     assert!(align_of::<BootInfo>() == 8);
 };

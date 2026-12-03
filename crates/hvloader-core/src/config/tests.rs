@@ -27,6 +27,7 @@ serial = "com2"          # "none" without a serial port
 reserve_mib = 1_024
 deposit_mib = 2048
 partitions = 1024
+unsafe_vtd_without_catch_all = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -41,6 +42,7 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             reserve_mib: 1024,
             deposit_mib: Some(2048),
             partitions: 1024,
+            unsafe_vtd_without_catch_all: true,
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -61,6 +63,7 @@ fn applies_defaults() {
     assert_eq!(config.hv.reserve_mib, 256);
     assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.hv.partitions, 256);
+    assert!(!config.hv.unsafe_vtd_without_catch_all);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
 }
@@ -110,6 +113,14 @@ fn rejects_invalid_values() {
     );
     rejects("[hv]\nreserve_mib = '256'", 2, "`hv.reserve_mib` must be");
     rejects("[hv]\ndeposit_mib = 0", 2, "`hv.deposit_mib` must be");
+    for value in ["1", "'true'", "True"] {
+        rejects(
+            &format!("[hv]\nunsafe_vtd_without_catch_all = {value}"),
+            2,
+            "",
+        );
+    }
+    assert!(!with_hv("unsafe_vtd_without_catch_all = false").unsafe_vtd_without_catch_all);
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
 }
 

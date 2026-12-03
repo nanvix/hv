@@ -3,17 +3,23 @@
 
 //! The remapping units that the DMAR's DRHD structures describe (§8.3), which hv drives. The
 //! boot path parses the DMAR (hv-acpi) and hands the DRHDs here, so that hv takes over every
-//! unit with valid, distinct register pages on the PCI segment that it supports.
+//! unit with valid, distinct register pages on the PCI segment that it supports, one of which
+//! catches every device that the others' device scopes don't list.
 
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-/// What hv uses of a DRHD structure: the unit's register base, its PCI segment, and its flags,
-/// of which bit 0 is INCLUDE_PCI_ALL.
+/// DRHD flags bit 0, INCLUDE_PCI_ALL: the unit translates every PCI device on its segment that no
+/// other unit's device scope lists.
+pub const INCLUDE_PCI_ALL: u8 = 1 << 0;
+
+/// What hv uses of a DRHD structure: the unit's register base, its PCI segment, and its flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drhd {
     pub base: u64,
@@ -32,26 +38,17 @@ pub enum Invalid {
     Base,
     /// Two units share a register base.
     Duplicate,
+    /// No unit has INCLUDE_PCI_ALL set, so a device that no unit's device scope lists would do
+    /// DMA without translation.
+    NoCatchAll,
 }
 
-/// The units are valid: at least one, each on segment 0 with a nonzero, 4-KByte-aligned register
-/// base, and no two with the same base.
-pub open spec fn valid(units: Seq<Drhd>) -> bool {
-    &&& units.len() > 0
-    &&& forall|i: int|
-        0 <= i < units.len() ==> {
-            &&& #[trigger] units[i].segment == 0
-            &&& units[i].base != 0
-            &&& units[i].base & 0xfff == 0
-        }
-    &&& forall|i: int, j: int|
-        0 <= i < j < units.len() ==> #[trigger] units[i].base != #[trigger] units[j].base
-}
-
-/// Checks the units that the DMAR describes.
-pub fn check(units: &[Drhd]) -> (r: Result<(), Invalid>)
+/// Checks the units that the DMAR describes. They must include one with INCLUDE_PCI_ALL set,
+/// unless `without_catch_all`, an unsafe setting for development platforms such as QEMU, whose
+/// DMAR lists every device explicitly.
+pub fn check(units: &[Drhd], without_catch_all: bool) -> (r: Result<(), Invalid>)
     ensures
-        r is Ok <==> valid(units@),
+        r is Ok <==> spec::valid(units@) && (without_catch_all || spec::catch_all(units@)),
 {
     let mut i: usize = 0;
     while i < units.len()
@@ -112,7 +109,33 @@ pub fn check(units: &[Drhd]) -> (r: Result<(), Invalid>)
     if i == 0 {
         return Err(Invalid::NoUnit);
     }
+    if !without_catch_all && !has_catch_all(units) {
+        return Err(Invalid::NoCatchAll);
+    }
     Ok(())
+}
+
+/// Whether one of `units` has INCLUDE_PCI_ALL set.
+fn has_catch_all(units: &[Drhd]) -> (r: bool)
+    ensures
+        r == spec::catch_all(units@),
+{
+    let mut i: usize = 0;
+    while i < units.len()
+        invariant
+            i <= units.len(),
+            forall|k: int| 0 <= k < i ==> #[trigger] units@[k].flags & INCLUDE_PCI_ALL == 0,
+        decreases units.len() - i,
+    {
+        if units[i].flags & INCLUDE_PCI_ALL != 0 {
+            proof {
+                assert(units@[i as int].flags & INCLUDE_PCI_ALL != 0);
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 } // verus!

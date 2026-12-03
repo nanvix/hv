@@ -92,7 +92,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
         survey(&tables, boot.entry.identity_end);
-        vtd::parse(tables.dmar, boot.entry.identity_end)
+        vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings)
     };
     let table = frames::table(&regions, &layout, &dmar);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches

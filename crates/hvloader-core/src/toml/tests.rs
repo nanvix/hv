@@ -23,6 +23,8 @@ fn parses_lines() {
             pair("n", Value::Integer(u64::MAX)),
         ),
         ("n = 0", pair("n", Value::Integer(0))),
+        ("b = true", pair("b", Value::Boolean(true))),
+        ("b = false  # comment", pair("b", Value::Boolean(false))),
     ];
     for (line, expected) in cases {
         assert_eq!(parse_line(line), expected, "{line}");
@@ -46,9 +48,10 @@ fn rejects_malformed_lines() {
         ("a.b = 1", "expected `=`"),
         ("[hv] x", "unexpected text at the end of the line"),
         ("a = 1 2", "unexpected text at the end of the line"),
-        ("a = true", "expected a string or an integer"),
-        ("a = -1", "expected a string or an integer"),
-        ("a = [1]", "expected a string or an integer"),
+        ("a = True", "expected a string, an integer, or a boolean"),
+        ("a = truex", "expected a string, an integer, or a boolean"),
+        ("a = -1", "expected a string, an integer, or a boolean"),
+        ("a = [1]", "expected a string, an integer, or a boolean"),
         ("a = \"\"\"x\"\"\"", "multi-line strings aren't supported"),
         ("a = '''x'''", "multi-line strings aren't supported"),
         ("a = \"open", "unterminated string"),

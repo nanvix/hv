@@ -17,7 +17,7 @@ use core::str;
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
-    PhysRange, RootPayloads,
+    PhysRange, RootPayloads, UnsafeSettings,
 };
 use hvloader_core::config::{self, Config};
 use hvloader_core::elf::Image;
@@ -123,6 +123,14 @@ fn run() -> Result<Infallible> {
         hv,
         entry,
         root,
+        unsafe_settings: UnsafeSettings {
+            flags: if config.hv.unsafe_vtd_without_catch_all {
+                UnsafeSettings::VTD_WITHOUT_CATCH_ALL
+            } else {
+                0
+            },
+            reserved: 0,
+        },
     };
     println!("hvloader: starting hv");
     handoff::enter(info, entry_point, handover)

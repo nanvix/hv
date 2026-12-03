@@ -12,14 +12,19 @@ const QEMU: Drhd = Drhd {
 };
 
 #[test]
-fn accepts_qemus_unit_and_several_others() {
-    assert_eq!(check(&[QEMU]), Ok(()));
+fn accepts_a_catch_all_unit_and_qemus_unit_only_when_told_to() {
     let gfx = Drhd {
         base: 0xfed9_1000,
         ..QEMU
     };
-    let rest = Drhd { flags: 1, ..QEMU };
-    assert_eq!(check(&[gfx, rest]), Ok(()));
+    let rest = Drhd {
+        flags: INCLUDE_PCI_ALL,
+        ..QEMU
+    };
+    assert_eq!(check(&[gfx, rest], false), Ok(()));
+    assert_eq!(check(&[QEMU], false), Err(Invalid::NoCatchAll));
+    assert_eq!(check(&[gfx, QEMU], false), Err(Invalid::NoCatchAll));
+    assert_eq!(check(&[QEMU], true), Ok(()));
 }
 
 #[test]
@@ -38,6 +43,6 @@ fn refuses_units_that_hv_cannot_drive() {
         (&[QEMU, QEMU][..], Invalid::Duplicate),
     ];
     for (units, invalid) in cases {
-        assert_eq!(check(units), Err(invalid), "{units:x?}");
+        assert_eq!(check(units, true), Err(invalid), "{units:x?}");
     }
 }

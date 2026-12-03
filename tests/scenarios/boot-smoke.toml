@@ -13,8 +13,9 @@ debug-exit = 0x10
 [serial]
 com1 = [
     "hvloader: starting hv",
+    "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
     "hv: VT-d: identity domain on every unit",
-    "hv: BootInfo v3",
+    "hv: BootInfo v4",
     "hv: partitions: at most 256",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
 ]

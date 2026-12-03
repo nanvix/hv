@@ -177,4 +177,11 @@ macro_rules! info {
     };
 }
 
-pub(crate) use {error, info};
+/// Writes a `warning` record: `warning!("format", args...)`.
+macro_rules! warning {
+    ($($arg:tt)*) => {
+        $crate::log::write(::hv_abi::boot::LogLevel::WARN, format_args!($($arg)*))
+    };
+}
+
+pub(crate) use {error, info, warning};

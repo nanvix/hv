@@ -311,6 +311,8 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
 
 /// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
 /// keeps to the TOML subset that hvloader reads (hvloader-core's `toml`): single-line strings only.
+/// QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL, so hv starts only with the unsafe,
+/// development-only override.
 fn hv_toml(cmdline: &str) -> Result<String> {
     ensure!(
         !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
@@ -320,6 +322,7 @@ fn hv_toml(cmdline: &str) -> Result<String> {
     Ok(format!(
         r#"[hv]
 image = '\EFI\hv\hv.elf'
+unsafe_vtd_without_catch_all = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
