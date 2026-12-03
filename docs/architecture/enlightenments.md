@@ -9,9 +9,9 @@ A child that believes it runs on Hyper-V uses the hypervisor's synthetic interfa
 - pages that the hypervisor fills at addresses the guest chooses: the hypercall page, the reference TSC page, the
   SynIC's message and event-flag pages, and the VP assist page.
 
-hv implements none of it at first. It forwards all of it to the child's VMM, where OpenVMM's Hyper-V emulator
-(`hv1`) provides it, as OpenVMM does on hosts whose hypervisor offers no Hyper-V interface. Later, hv takes over the
-hot paths in verified code, and keeps forwarding the rest.
+At first hv implements none of the interface's semantics: it only forwards the exits to the child's VMM, where
+OpenVMM's Hyper-V emulator (`hv1`) provides the interface, as OpenVMM does on hosts whose hypervisor offers none.
+Later, hv takes over the hot paths in verified code, and keeps forwarding the rest.
 
 ## Where things stand
 
@@ -78,8 +78,9 @@ instruction. For an MSR that isn't implemented, or an access that the MSR refuse
 
 **Interrupts** flow the other way. When a synthetic timer fires or a VMBus message arrives, `hv1` writes the message
 into the guest's message page and requests the SINT's vector from the VMM's APIC. If the VP is running, the VMM
-kicks it out first (run cancellation). The vector is injected at the next dispatch: through the run page in stage A,
-or with `AssertInterrupt` once hv's vLAPIC takes the APIC (stage B).
+kicks it out first (run cancellation). The vector is injected at the next dispatch. In stage A, where the VMM
+emulates the APIC, it goes through the run page's injection field. In stage B, where hv's vLAPIC takes the APIC, it
+goes through `AssertInterrupt` ([exits and interrupts](exits-and-interrupts.md)).
 
 ## Overlay pages
 
@@ -104,11 +105,12 @@ unmaps the whole 2 MiB and maps it again in 4 KiB pages.
 
 ## Hypercall namespaces
 
-The caller decides what a VMCALL is. The root kernel's VMCALL is always an hv call. A child's is always a TLFS
-hypercall for its VMM. So hv's call codes may share numbers with TLFS hypercalls without confusion, and the
-[ABI](../abi.md#calling-convention) says so. The root's hypervisor leaves name "Nanvix hv", not Hyper-V, so the root
-kernel never turns on its Hyper-V support and never issues a TLFS hypercall. When hv takes over some of a child's
-hypercalls, it decodes them by TLFS code, apart from the root's calls.
+hv's dispatch rule decides what a VMCALL is, by its caller. hv treats the root kernel's VMCALL as an hv call, and
+always forwards a child's VMCALL exit to the child's VMM, which treats it as a TLFS hypercall. So hv's call codes
+may share numbers with TLFS hypercalls without confusion, and the [ABI](../abi.md#calling-convention) says so. The
+root's hypervisor leaves name "Nanvix hv", not Hyper-V, so the root kernel never turns on its Hyper-V support and
+never issues a TLFS hypercall. When hv takes over some of a child's hypercalls, it decodes them by TLFS code, apart
+from the root's calls.
 
 ## What stays in hv
 
