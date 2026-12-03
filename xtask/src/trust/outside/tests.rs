@@ -240,13 +240,28 @@ const _: () = {
     #[cfg(test)] x = { 1 } | 2;
     #[cfg(test)] {} { fn after_test_block() {} }
     #[cfg(test)] if a {} - { fn after_test_if() {} 1 };
+    #[cfg(test)] if { true } { fn block_condition_test() {} }
+    #[cfg(test)] match { x } { _ => { fn block_scrutinee_test() {} } }
+    #[cfg(test)] while a > { b } { fn compared_test() {} }
+    #[cfg(test)] for S { x } in { v } { fn iterated_test() {} }
+    #[cfg(test)] for i in 0.. { fn range_test() {} } { fn after_range() {} }
+    #[cfg(test)] if x == S::<u8> { fn generic_test() {} } { fn after_generic() {} }
+    #[cfg(test)] 'a: { fn label_test() {} } { fn after_label() {} }
+    #[cfg(test)] m! { fn macro_test() {} } { fn after_macro() {} }
 };
+const LIST: [fn(u8, u8); 2] = [#[cfg(test)] |_, _| { fn list_test() {} }, |_, _| { fn listed() {} }];
+const FIELDS: H = H { #[cfg(test)] t: |_, _| { fn field_closure_test() {} }, f: || () };
+const ARMS: () = match () { #[cfg(test)] () if { fn guard_test() {} true } => { fn arm_test() {} }, _ => { fn arm() {} } };
 "#;
     // A field's or a parameter's type is a type, where every `<` opens generic arguments, so their
     // commas don't end a test-only one. An `if` ends at its last braces, past a struct pattern's,
     // a block's in its condition, and an `else`, so a test-only item after it exempts itself alone.
     // A test-only statement takes in only what can't start the next one, such as an `else` or the
-    // `=` after a struct pattern: a block or a `-` after its braces starts another statement.
+    // `=` after a struct pattern: a block or a `-` after its braces starts another statement. Its
+    // body is the first braces after an operand's end, a range's `..`, a label, a macro's `!`, or
+    // closed generic arguments, not the braces of an operand or a pattern before it. A closure's
+    // parameters don't end a test-only element or field, and a test-only arm takes its guard and
+    // its body with it.
     let expected = [
         "hv_x::named",
         "hv_x::tuple",
@@ -258,6 +273,14 @@ const _: () = {
         "hv_x::after_else",
         "hv_x::after_test_block",
         "hv_x::after_test_if",
+        "hv_x::after_range",
+        "hv_x::after_generic",
+        "hv_x::after_label",
+        "hv_x::after_macro",
+        "hv_x::{closure}",
+        "hv_x::listed",
+        "hv_x::{closure}",
+        "hv_x::arm",
     ];
     assert_eq!(unverified(source), expected);
 }
@@ -342,6 +365,7 @@ mod r#async { mod child; }
 mod raw_path;
 mod inner { #![path = "inner_actual"] use core::mem; mod child; }
 mod inner_switched { #![cfg_attr(all(), path = "elsewhere")] mod child; }
+verus! { verus! { mod nested_verus; } }
 "#;
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
     let module = |inline: &[&str], dirs: &[&str], name: &str, path: Option<&str>| Module {
@@ -384,6 +408,8 @@ mod inner_switched { #![cfg_attr(all(), path = "elsewhere")] mod child; }
             "child",
             None,
         )),
+        // A `verus!` in `verus!` puts its declarations where it stands.
+        module(&[], &[], "nested_verus", None),
     ];
     assert_eq!(found(source).modules, expected);
 
