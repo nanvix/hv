@@ -1,0 +1,91 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::{CrOp, Disposition, Exit, route};
+use crate::nested::Rights;
+
+const READ: Rights = Rights {
+    read: true,
+    write: false,
+    execute: false,
+};
+
+const PORT: Exit = Exit::PortIo {
+    port: 0x3f8,
+    size: 1,
+    write: true,
+    string: false,
+    rep: false,
+};
+
+const MMIO: Exit = Exit::NestedFault {
+    gpa: 0xfee0_0000,
+    access: READ,
+};
+
+fn child(exit: Exit) -> Disposition {
+    route(exit, false, false)
+}
+
+fn root(exit: Exit) -> Disposition {
+    route(exit, true, false)
+}
+
+#[test]
+fn a_child_forwards_device_exits_that_the_root_takes_itself() {
+    for exit in [Exit::Hlt, PORT, MMIO] {
+        assert_eq!(child(exit), Disposition::ToRoot);
+        assert_eq!(root(exit), Disposition::Handle);
+    }
+    assert_eq!(child(Exit::Hypercall), Disposition::ToRoot);
+    assert_eq!(root(Exit::Hypercall), Disposition::Hypercall);
+}
+
+#[test]
+fn msr_exits_follow_the_policy() {
+    let msr = Exit::Msr {
+        msr: 0x4000_0000,
+        write: true,
+    };
+    assert_eq!(child(msr), Disposition::ToRoot);
+    assert_eq!(route(msr, false, true), Disposition::Handle);
+    assert_eq!(root(msr), Disposition::Handle);
+}
+
+#[test]
+fn interrupts_end_a_child_run() {
+    assert_eq!(child(Exit::ExternalInterrupt), Disposition::ToRoot);
+    assert_eq!(child(Exit::Nmi), Disposition::ToRoot);
+    assert_eq!(root(Exit::Nmi), Disposition::Nmi);
+}
+
+#[test]
+fn failures_stop_a_child_and_reset_the_platform_otherwise() {
+    for exit in [Exit::TripleFault, Exit::Unsupported { reason: 37 }] {
+        assert_eq!(child(exit), Disposition::ToRoot);
+        assert_eq!(root(exit), Disposition::Reset);
+    }
+    assert_eq!(child(Exit::NestedMisconfig { gpa: 0 }), Disposition::Reset);
+}
+
+#[test]
+fn hv_handles_the_rest_itself() {
+    let cr4 = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 0 },
+    };
+    for exit in [
+        Exit::Cpuid,
+        Exit::Xsetbv,
+        cr4,
+        Exit::Mwait,
+        Exit::VirtInstruction,
+    ] {
+        assert_eq!(child(exit), Disposition::Handle);
+        assert_eq!(root(exit), Disposition::Handle);
+    }
+    for exit in [Exit::InterruptWindow, Exit::NmiWindow, Exit::TimerExpired] {
+        assert_eq!(child(exit), Disposition::Deliver);
+    }
+    assert_eq!(root(Exit::Init), Disposition::Drop);
+}
