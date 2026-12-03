@@ -5,7 +5,8 @@
 //! VP's results for a leaf (docs/abi.md, Policy; `exit::cpuid_dynamic`): CPUID.01H:ECX.OSXSAVE
 //! follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's EBX is the size
 //! of the XSAVE area for the components that XCR0 enables (subleaf 0, the standard format) and
-//! that XCR0 and IA32_XSS enable (subleaf 1, the compacted format), in the CPU's XSAVE layout.
+//! that XCR0 and IA32_XSS enable (subleaf 1, the compacted format, if the VP's results report
+//! XSAVEC or XSAVES), in the CPU's XSAVE layout.
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
@@ -27,6 +28,20 @@ pub spec const CR4_OSXSAVE: nat = 18;
 
 /// CR4.PKE's bit.
 pub spec const CR4_PKE: nat = 22;
+
+/// CPUID.(0Dh,1):EAX.XSAVEC's bit: XSAVEC, which writes the compacted format.
+pub spec const XSAVEC: nat = 1;
+
+/// CPUID.(0Dh,1):EAX.XSAVES' bit: XSAVES, which writes the compacted format with the supervisor
+/// components.
+pub spec const XSAVES: nat = 3;
+
+/// CPUID.(0Dh,1):EAX, `eax`, reports an instruction that writes the compacted format, so that
+/// EBX reports its area's size. A CPU with neither reports no such size, and hv leaves EBX as it
+/// is: the CPU's own for the root, and the VMM's for a child, as KVM does.
+pub open spec fn compacts(eax: nat) -> bool {
+    field(eax, XSAVEC, 2) == 1 || field(eax, XSAVES, 2) == 1
+}
 
 /// `value`, a CPUID register's, with the bits of `mask` set if `on`, and clear otherwise.
 pub open spec fn with_bits(value: nat, mask: u64, on: bool) -> nat {
@@ -64,7 +79,7 @@ pub open spec fn dynamic(base: (nat, nat, nat, nat), regs: Regs, leaf: nat, subl
         (base.0, base.1, with_bits(base.2, OSPKE, reg_bit(regs, cr4, CR4_PKE)), base.3)
     } else if leaf == 0xd && subleaf == 0 {
         (base.0, standard_size(xcr0), base.2, base.3)
-    } else if leaf == 0xd && subleaf == 1 {
+    } else if leaf == 0xd && subleaf == 1 && compacts(base.0) {
         (base.0, area_size(xcr0 | xss), base.2, base.3)
     } else {
         base
