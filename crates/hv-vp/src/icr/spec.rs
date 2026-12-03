@@ -96,4 +96,72 @@ pub open spec fn effects(cpus: Seq<Option<u32>>, sender: nat, icr: u64) -> Seq<E
     }
 }
 
+/// Whether a root vCPU in `cpus` has x2APIC ID `id`.
+pub open spec fn root_id(cpus: Seq<Option<u32>>, id: u32) -> bool {
+    exists|i: int| 0 <= i < cpus.len() && cpus[i] == Some(id)
+}
+
+/// The delivery modes that hv sends to the physical ICR: fixed IPIs, SMIs, and NMIs. INIT and
+/// SIPI are hv-level signals instead.
+pub open spec fn forwarded(mode: DeliveryMode) -> bool {
+    mode is Fixed || mode is Smi || mode is Nmi
+}
+
+/// Whether hv may do `e` for the IPI of ICR value `icr`: signal INIT for an INIT, signal a SIPI
+/// with its vector for a SIPI, or send a physical IPI with its delivery mode and vector and no
+/// reserved bit set for a fixed IPI, an SMI, or an NMI.
+pub open spec fn of_kind(icr: u64, e: Effect) -> bool {
+    match e {
+        Effect::Init { .. } => icr_delivery_mode(icr) == Some(DeliveryMode::Init),
+        Effect::Sipi { vector, .. } => {
+            &&& icr_delivery_mode(icr) == Some(DeliveryMode::StartUp)
+            &&& vector == icr_vector(icr) as u8
+        },
+        Effect::Send(x) => {
+            &&& icr_delivery_mode(icr) matches Some(m) && forwarded(m)
+            &&& icr_reserved_clear(x)
+            &&& icr_delivery_mode(x) == icr_delivery_mode(icr)
+            &&& icr_vector(x) == icr_vector(icr)
+        },
+    }
+}
+
+/// How many of the physical IPIs in `es`, sent from x2APIC ID `sender`, address x2APIC ID `t`.
+pub open spec fn reached(es: Seq<Effect>, sender: u32, t: u32) -> nat
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        0
+    } else {
+        let n = reached(es.drop_last(), sender, t);
+        match es.last() {
+            Effect::Send(icr) => if ipi_addresses(sender, icr, t) {
+                n + 1
+            } else {
+                n
+            },
+            _ => n,
+        }
+    }
+}
+
+/// How many of the signals in `es` go to the root vCPU of CPU `cpu`.
+pub open spec fn signalled(es: Seq<Effect>, cpu: nat) -> nat
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        0
+    } else {
+        let n = signalled(es.drop_last(), cpu);
+        match es.last() {
+            Effect::Init { cpu: c } | Effect::Sipi { cpu: c, .. } => if c == cpu {
+                n + 1
+            } else {
+                n
+            },
+            Effect::Send(_) => n,
+        }
+    }
+}
+
 } // verus!
