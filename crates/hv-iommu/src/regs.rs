@@ -239,7 +239,9 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
-    /// (§11.4.14).
+    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// filled the record, and leaves a record alone while F is set, so the low half that follows
+    /// a set F is the same fault's.
     #[verifier::external_body]
     pub fn fault_record(&self, offset: u64) -> (u64, u64)
         requires
@@ -247,7 +249,8 @@ impl<B: Bus> Regs<B> {
             offset + 16 <= WINDOW,
     {
         let offset = offset as usize;
-        (self.bus.read64(offset), self.bus.read64(offset + 8))
+        let hi = self.bus.read64(offset + 8);
+        (self.bus.read64(offset), hi)
     }
 
     /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
@@ -370,9 +373,16 @@ impl<B: Bus> Regs<B> {
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
     /// tail up to `tail`. They must fit in the queue beside those it hasn't completed. A fence
-    /// first makes hv's earlier writes to memory, queue and tables alike, visible to the unit.
+    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
+    /// before the write to IQT_REG.
+    ///
+    /// # Safety
+    ///
+    /// The unit reads what `queue` holds: it snoops, or `queue` flushed its writes from the CPU
+    /// caches, as `VtdMem` does with `flush`. Until the unit has completed the descriptors,
+    /// nothing changes their slots, and the frame stays the queue's.
     #[verifier::external_body]
-    pub fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
+    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
             old(self).hw().qie,
             old(self).hw().qies,
@@ -401,7 +411,8 @@ impl<B: Bus> Regs<B> {
     ///
     /// # Safety
     ///
-    /// No wait names the word but those that hv submitted to this unit.
+    /// No wait names the word but those that hv submitted to this unit, and nothing else writes
+    /// it (`Status::new`).
     #[verifier::external_body]
     pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
         ensures
@@ -428,7 +439,9 @@ impl Status {
     ///
     /// # Safety
     ///
-    /// The word lies in an hv frame, which no device and no partition can write.
+    /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
+    /// no device and no partition can write, and from now on only the completions of the waits
+    /// that hv submits to one unit write it.
     #[verifier::external_body]
     pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
         requires
