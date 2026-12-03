@@ -207,6 +207,146 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
     }
 }
 
+/// Frames for the tables that a map adds, which it takes from its allocator before it changes any
+/// table, so that it can't run out midway: a map that fails changes nothing.
+struct Reserve {
+    frames: [u64; 4],
+    len: usize,
+}
+
+impl Reserve {
+    /// Hands out the last frame that the reserve holds.
+    fn pop(&mut self) -> (f: u64)
+        requires
+            0 < old(self).len <= 4,
+        ensures
+            final(self).len == old(self).len - 1,
+            final(self).held() == old(self).held().drop_last(),
+            f == old(self).held().last(),
+    {
+        self.len -= 1;
+        proof {
+            assert(self.held() =~= old(self).held().drop_last());
+        }
+        self.frames[self.len]
+    }
+
+    /// Gives every frame that the reserve holds back to `alloc`.
+    fn release<A: FrameAlloc>(&mut self, alloc: &mut A)
+        requires
+            old(alloc).inv(),
+            old(self).len <= 4,
+            old(self).held().no_duplicates(),
+            old(self).held().to_set() <= old(alloc).used(),
+        ensures
+            final(alloc).inv(),
+            final(alloc).used() == old(alloc).used().difference(old(self).held().to_set()),
+    {
+        while self.len > 0
+            invariant
+                alloc.inv(),
+                self.len <= 4,
+                self.held().no_duplicates(),
+                self.held().to_set() <= alloc.used(),
+                self.held().to_set() <= old(self).held().to_set(),
+                alloc.used() == old(alloc).used().difference(old(self).held().to_set()).union(
+                    self.held().to_set(),
+                ),
+            decreases self.len,
+        {
+            let ghost before = self.held();
+            let f = self.pop();
+            proof {
+                proofs::lemma_drop_last_set(before);
+            }
+            alloc.release(f);
+            proof {
+                assert(alloc.used() =~= old(alloc).used().difference(
+                    old(self).held().to_set(),
+                ).union(self.held().to_set()));
+            }
+        }
+        proof {
+            self.held().to_set_ensures();
+            assert(self.held().to_set() =~= Set::<u64>::empty());
+            assert(alloc.used() =~= old(alloc).used().difference(old(self).held().to_set()));
+        }
+    }
+}
+
+/// `n` frames for tables from `alloc`, each below `max_phys`, or none if it runs out.
+fn take<A: FrameAlloc>(alloc: &mut A, n: usize, max_phys: u64) -> (r: Result<Reserve, Error>)
+    requires
+        old(alloc).inv(),
+        n <= 4,
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(reserve) => {
+                &&& reserve.len == n
+                &&& reserve.held().no_duplicates()
+                &&& forall|j: int|
+                    0 <= j < n ==> {
+                        &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                        &&& reserve.held()[j] < max_phys
+                        &&& !old(alloc).used().contains(reserve.held()[j])
+                    }
+                &&& final(alloc).used() == old(alloc).used().union(reserve.held().to_set())
+            },
+            Err(e) => e == Error::OutOfMemory && final(alloc).used() == old(alloc).used(),
+        },
+{
+    let mut reserve = Reserve { frames: [0;4], len: 0 };
+    proof {
+        reserve.held().to_set_ensures();
+        assert(reserve.held().to_set() =~= Set::<u64>::empty());
+    }
+    while reserve.len < n
+        invariant
+            alloc.inv(),
+            n <= 4,
+            reserve.len <= n,
+            reserve.held().no_duplicates(),
+            forall|j: int|
+                0 <= j < reserve.len ==> {
+                    &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                    &&& reserve.held()[j] < max_phys
+                    &&& !old(alloc).used().contains(reserve.held()[j])
+                },
+            alloc.used() == old(alloc).used().union(reserve.held().to_set()),
+        decreases n - reserve.len,
+    {
+        let ghost before = reserve.held();
+        match alloc.alloc() {
+            Some(f) => {
+                if f >= max_phys {
+                    alloc.release(f);
+                    proof {
+                        assert(alloc.used() =~= old(alloc).used().union(before.to_set()));
+                        proofs::lemma_disjoint_set(before, old(alloc).used());
+                    }
+                    reserve.release(alloc);
+                    return Err(Error::OutOfMemory);
+                }
+                reserve.frames[reserve.len] = f;
+                reserve.len += 1;
+                proof {
+                    assert(reserve.held() =~= before.push(f));
+                    proofs::lemma_push_set(before, f);
+                }
+            },
+            None => {
+                proof {
+                    proofs::lemma_disjoint_set(before, old(alloc).used());
+                }
+                reserve.release(alloc);
+                return Err(Error::OutOfMemory);
+            },
+        }
+    }
+    Ok(reserve)
+}
+
 impl<F: Format, M: TableMem> PageTable<F, M> {
     /// An empty page table in `mem`, which holds no frame yet, with its root from `alloc`.
     pub fn new<A: FrameAlloc>(
@@ -403,8 +543,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     }
 
     /// The table at `level` that the walk of `va` reaches, once the tables that it needs on the
-    /// way are added, with frames from `alloc`. If a page is in the way, it fails with
-    /// `Occupied`, and if it can't allocate a table, with `OutOfMemory`. Either way, the view is
+    /// way are added, with frames from `alloc`. It takes every frame that it needs before it
+    /// adds any table, so if a page is in the way, it fails with `Occupied`, and if it can't
+    /// allocate the tables, with `OutOfMemory`, and either way it changes nothing. It also changes
+    /// nothing unless the entry for `va` in the table that it returns is absent. The view is
     /// unchanged, and so is every slot but those that the new tables take.
     fn reach<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64, level: u64) -> (r: Result<
         u64,
@@ -440,38 +582,39 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 t,
             ),
             r == Err::<u64, Error>(Error::Occupied) ==> old(self)@(va) is Some,
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
+            r matches Ok(t) && !(F::interp(
+                final(self).contents()[t][table_index(va, level as nat) as int],
+                level as nat,
+            ) is Absent) ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             old(self).keeps_links(final(self).contents()),
             forall|x: u64| #[trigger]
                 old(self).nodes@.contains_key(x) ==> final(self).nodes@.contains_key(x)
                     && final(self).nodes@[x] == old(self).nodes@[x],
-            forall|v: u64| #[trigger]
-                spec::keeps_tables::<F>(
-                    old(self).contents(),
-                    final(self).contents(),
-                    old(self).spec_root(),
-                    old(self).spec_levels() as nat,
-                    v,
-                ),
     {
-        proof {
-            self.lemma_keeps(self.contents());
-        }
         let mut table = self.root;
         let mut l = self.levels;
+        let mut reserve = Reserve { frames: [0;4], len: 0 };
+        let ghost mut taken = false;
+        proof {
+            reserve.held().to_set_ensures();
+            assert(reserve.held().to_set() =~= Set::<u64>::empty());
+        }
         while l > level
             invariant
                 self.wf(),
                 self.same_shape(old(self)),
                 alloc.inv(),
                 self.frames() <= alloc.used(),
-                alloc.used().difference(self.frames()) == old(alloc).used().difference(
-                    old(self).frames(),
-                ),
                 1 <= level <= l <= self.levels,
                 self.has_node(table, l as nat),
                 spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
                 old(self).pruned() ==> self.pruned_but(va),
+                old(self).keeps_links(self.contents()),
+                forall|x: u64| #[trigger]
+                    old(self).nodes@.contains_key(x) ==> self.nodes@.contains_key(x)
+                        && self.nodes@[x] == old(self).nodes@[x],
                 forall|v: u64, k: nat| #[trigger]
                     old(self).slot(v, k) && !(level < k && spec::same_page(
                         v,
@@ -479,18 +622,25 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         k,
                         self.levels as nat,
                     )) ==> self.slot(v, k),
-                forall|x: u64| #[trigger]
-                    old(self).nodes@.contains_key(x) ==> self.nodes@.contains_key(x)
-                        && self.nodes@[x] == old(self).nodes@[x],
-                old(self).wf(),
-                old(self).keeps_links(self.contents()),
-                forall|v: u64| #[trigger]
-                    spec::keeps_tables::<F>(
-                        old(self).contents(),
-                        self.contents(),
-                        old(self).root,
-                        old(self).levels as nat,
-                        v,
+                reserve.len <= 4,
+                reserve.held().no_duplicates(),
+                forall|j: int|
+                    0 <= j < reserve.len ==> {
+                        &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                        &&& reserve.held()[j] < self.max_phys
+                        &&& !self.nodes@.contains_key(reserve.held()[j])
+                        &&& !old(alloc).used().contains(reserve.held()[j])
+                    },
+                alloc.used().difference(self.frames()) == old(alloc).used().difference(
+                    old(self).frames(),
+                ).union(reserve.held().to_set()),
+                !taken ==> reserve.len == 0 && *self == *old(self) && alloc.used() == old(
+                    alloc,
+                ).used(),
+                taken ==> reserve.len == l - level && forall|j: int|
+                    0 <= j < 512 ==> #[trigger] spec::absent::<F>(
+                        self.contents()[table][j],
+                        l as nat,
                     ),
             decreases l,
         {
@@ -498,6 +648,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             let entry = self.mem.read(table, i);
             proof {
                 self.lemma_entry(table, i as int);
+                if taken {
+                    assert(spec::absent::<F>(self.contents()[table][i as int], l as nat));
+                }
             }
             match F::decode(entry, l) {
                 Entry::Page { .. } => {
@@ -514,18 +667,27 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     table = next;
                 },
                 Entry::Absent => {
-                    let ghost pre = *self;
-                    let ghost pre_used = alloc.used();
-                    let child = match alloc.alloc() {
-                        Some(f) => f,
-                        None => return Err(Error::OutOfMemory),
-                    };
-                    if child >= self.max_phys {
-                        alloc.release(child);
+                    if reserve.len == 0 {
+                        reserve = take(alloc, (l - level) as usize, self.max_phys)?;
                         proof {
-                            assert(alloc.used() =~= pre_used);
+                            taken = true;
+                            proofs::lemma_fresh_set(reserve.held(), old(alloc).used());
+                            assert forall|j: int|
+                                0 <= j < reserve.len implies !self.nodes@.contains_key(
+                                #[trigger] reserve.held()[j],
+                            ) by {
+                                assert(!old(alloc).used().contains(reserve.held()[j]));
+                            }
+                            assert(alloc.used().difference(self.frames()) =~= old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(reserve.held().to_set()));
                         }
-                        return Err(Error::OutOfMemory);
+                    }
+                    let ghost pre = *self;
+                    let ghost held = reserve.held();
+                    let child = reserve.pop();
+                    proof {
+                        proofs::lemma_drop_last_set(held);
                     }
                     self.mem.adopt(child);
                     let ghost allocated = self.mem.contents();
@@ -560,9 +722,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             pre.lemma_uses(va, table, v);
                         }
                         assert(self.frames() =~= pre.frames().insert(child));
-                        assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
-                            pre.frames(),
-                        ));
+                        assert(held.to_set().contains(child));
+                        assert(!old(alloc).used().contains(child)) by {
+                            assert(child == held[held.len() - 1]);
+                        }
+                        assert(alloc.used().difference(pre.frames()).contains(child));
+                        assert forall|x: u64| #[trigger]
+                            alloc.used().difference(self.frames()).contains(x) == old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(
+                                reserve.held().to_set(),
+                            ).contains(x) by {
+                            assert(alloc.used().difference(pre.frames()).contains(x) == old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(held.to_set()).contains(
+                                x,
+                            ));
+                        }
+                        assert(alloc.used().difference(self.frames()) =~= old(
+                            alloc,
+                        ).used().difference(old(self).frames()).union(reserve.held().to_set()));
+                        assert forall|j: int|
+                            0 <= j < reserve.len implies !self.nodes@.contains_key(
+                            #[trigger] reserve.held()[j],
+                        ) by {
+                            assert(held[j] != held[held.len() - 1]);
+                        }
                         assert forall|v: u64| #[trigger] self@(v) == old(self)@(v) by {
                             if pre.uses(v, table, i as int) {
                                 proofs::lemma_index(v, (l - 1) as nat);
@@ -581,6 +766,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             table,
                         );
                         self.lemma_visits_next(self.root, self.levels as nat, va, table, child);
+                        assert(!old(self).nodes@.contains_key(child));
+                        assert forall|x: u64, j: int|
+                            old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                #[trigger] old(self).contents()[x][j],
+                                old(self).nodes@[x].level,
+                            ) is Table implies self.contents().contains_key(x)
+                            && self.contents()[x][j] == old(self).contents()[x][j] by {
+                            assert(pre.contents()[x][j] == old(self).contents()[x][j]);
+                            assert(pre.nodes@[x] == old(self).nodes@[x]);
+                        }
                         if old(self).pruned() {
                             pre.lemma_pruned_last(va, table);
                             assert forall|x: u64| #[trigger]
@@ -603,28 +798,35 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                                 }
                             }
                         }
-                        assert forall|x: u64, j: int|
-                            old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
-                                #[trigger] old(self).contents()[x][j],
-                                old(self).nodes@[x].level,
-                            ) is Table implies self.contents().contains_key(x)
-                            && self.contents()[x][j] == old(self).contents()[x][j] by {
-                            assert(pre.contents()[x][j] == old(self).contents()[x][j]);
-                        }
-                        old(self).lemma_keeps(self.contents());
                     }
                     table = child;
                 },
             }
             l -= 1;
         }
+        proof {
+            reserve.held().to_set_ensures();
+            assert(reserve.held().to_set() =~= Set::<u64>::empty());
+            assert(alloc.used().difference(self.frames()) =~= old(alloc).used().difference(
+                old(self).frames(),
+            ));
+            if taken {
+                proofs::lemma_index(va, level as nat);
+                assert(spec::absent::<F>(
+                    self.contents()[table][table_index(va, level as nat) as int],
+                    level as nat,
+                ));
+            }
+        }
         Ok(table)
     }
 
     /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
     /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
-    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a
-    /// table, with `OutOfMemory`; the view is unchanged then.
+    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate the
+    /// tables, with `OutOfMemory`. It takes every frame that it needs before it changes any
+    /// table, so a map that fails changes nothing: no processor can have walked a table that it
+    /// would give back.
     pub fn map<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
@@ -663,6 +865,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
             old(self).pruned() ==> final(self).pruned_but(va),
             old(self).pruned() && r is Ok ==> final(self).pruned(),
@@ -682,6 +885,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
     {
+        proof {
+            self.lemma_keeps(self.contents());
+        }
         let table = self.reach(alloc, va, level)?;
         let i = index(va, level);
         let entry = self.mem.read(table, i);
@@ -770,7 +976,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// tables that it needs on the way, that one included, with frames from `alloc`. The table is
     /// full before one write links it, so a walk finds either none of its pages or all of them.
     /// If a page or a table is already there, it fails with `Occupied`, and if it can't allocate
-    /// a table, with `OutOfMemory`; the view is unchanged then.
+    /// the tables, with `OutOfMemory`; like `map`, it then changes nothing.
     pub fn map_table<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
@@ -820,6 +1026,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             old(self).pruned() ==> final(self).pruned_but(va),
             old(self).pruned() && r is Ok ==> final(self).pruned(),
             forall|v: u64| #[trigger]
@@ -831,27 +1038,40 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
     {
-        let table = self.reach(alloc, va, level)?;
+        proof {
+            self.lemma_keeps(self.contents());
+        }
+        let child = match alloc.alloc() {
+            Some(f) => f,
+            None => return Err(Error::OutOfMemory),
+        };
+        if child >= self.max_phys {
+            alloc.release(child);
+            proof {
+                assert(alloc.used() =~= old(alloc).used());
+            }
+            return Err(Error::OutOfMemory);
+        }
+        let ghost taken = alloc.used();
+        let table = match self.reach(alloc, va, level) {
+            Ok(t) => t,
+            Err(e) => {
+                alloc.release(child);
+                proof {
+                    assert(alloc.used() =~= old(alloc).used());
+                }
+                return Err(e);
+            },
+        };
         let i = index(va, level);
         let entry = self.mem.read(table, i);
         proof {
             self.lemma_entry(table, i as int);
+            assert(taken.difference(old(self).frames()).contains(child));
         }
         match F::decode(entry, level) {
             Entry::Absent => {
                 let ghost pre = *self;
-                let ghost pre_used = alloc.used();
-                let child = match alloc.alloc() {
-                    Some(f) => f,
-                    None => return Err(Error::OutOfMemory),
-                };
-                if child >= self.max_phys {
-                    alloc.release(child);
-                    proof {
-                        assert(alloc.used() =~= pre_used);
-                    }
-                    return Err(Error::OutOfMemory);
-                }
                 self.mem.adopt(child);
                 let ghost allocated = self.mem.contents();
                 fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
@@ -881,8 +1101,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     }
                     pre.lemma_write_link(*self, table, i as int, link, child);
                     assert(self.frames() =~= pre.frames().insert(child));
-                    assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
-                        pre.frames(),
+                    assert forall|x: u64| #[trigger]
+                        alloc.used().difference(self.frames()).contains(x) == old(
+                            alloc,
+                        ).used().difference(old(self).frames()).contains(x) by {
+                        assert(alloc.used().difference(pre.frames()).contains(x)
+                            == taken.difference(old(self).frames()).contains(x));
+                    }
+                    assert(alloc.used().difference(self.frames()) =~= old(alloc).used().difference(
+                        old(self).frames(),
                     ));
                     assert forall|v: u64| #[trigger]
                         self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
@@ -946,7 +1173,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 Ok(())
             },
-            _ => Err(Error::Occupied),
+            _ => {
+                alloc.release(child);
+                proof {
+                    assert(alloc.used() =~= old(alloc).used());
+                }
+                Err(Error::Occupied)
+            },
         }
     }
 
