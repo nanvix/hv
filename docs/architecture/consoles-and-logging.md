@@ -26,8 +26,8 @@ stateDiagram-v2
     HvConsole --> PanicScreen: hv hits a fatal error
     RootOwned --> PanicScreen: hv hits a fatal error
     PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
-    HvConsole --> [*]: writing the report hits another fatal error: no screen, no delay
-    RootOwned --> [*]: writing the report hits another fatal error: no screen, no delay
+    HvConsole --> [*]: writing the report hits another fatal error, so no screen and no delay
+    RootOwned --> [*]: writing the report hits another fatal error, so no screen and no delay
 ```
 
 After the hand-over, hv draws only after a fatal error. Once the report of one is complete, hv draws the panic screen
