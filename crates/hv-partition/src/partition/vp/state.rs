@@ -458,7 +458,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_state_size(vp);
         }
         let size = self.vps.state_size(slot, index);
-        if (count as u64) * (PAGE_SIZE as u64) < size {
+        // A literal page size keeps the product linear for the overflow check.
+        if (count as u64) * 4096 < size {
             if held {
                 self.vps.release();
                 proof {
