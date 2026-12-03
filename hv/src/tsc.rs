@@ -25,6 +25,9 @@ const MEASUREMENT_LIMIT_TICKS: u64 = 1 << 34;
 /// frequency, which is higher.
 const MIN_TSC_HZ: u64 = 500_000_000;
 
+/// The fastest TSC that hv assumes, in Hz, which [`delay_seconds`] uses before calibration.
+const MAX_TSC_HZ: u64 = 10_000_000_000;
+
 /// How many times a measurement starts over after a gap between two reads of its timer.
 const ATTEMPTS: usize = 8;
 
@@ -96,6 +99,20 @@ pub fn wait(microseconds: u64, mut done: impl FnMut() -> bool) -> bool {
 /// Waits for `microseconds`.
 pub fn delay(microseconds: u64) {
     wait(microseconds, || false);
+}
+
+/// Waits for at least `seconds`, even before calibration, when it assumes the fastest TSC, so that
+/// it may wait longer.
+pub fn delay_seconds(seconds: u64) {
+    let hz = match HZ.load(Ordering::Relaxed) {
+        0 => MAX_TSC_HZ,
+        hz => hz,
+    };
+    let limit = hz.saturating_mul(seconds);
+    let start = cpu::read_tsc();
+    while cpu::read_tsc().wrapping_sub(start) < limit {
+        cpu::pause();
+    }
 }
 
 /// The frequency that CPUID leaves 0x15 and 0x16 give, if they exist and give one.
