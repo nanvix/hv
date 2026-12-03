@@ -111,7 +111,9 @@ stateDiagram-v2
   into the block's controls with the CPU's host state, and the guest's state, which they read through its
   registers, activity, and blocking alone, with the CPU's entry capabilities.
   hv checks at boot that every CPU's entry capabilities are the bootstrap processor's, so the VP states that hv
-  accepts are one set. An exit leaves the block passing the checks without a trusted assumption:
+  accepts are one set. hv keeps each block's controls well formed for the CPUs' shared capabilities (the nested
+  tables' root aligned and addressable, a VP tag that the CPUs have, allowed intercepts with NMI exits, the guest
+  timer only where there is one, and a usable filter), so they pass on whichever CPU runs the block. An exit leaves the block passing the checks without a trusted assumption:
   the backend checks the state that the hardware saved, and should a check fail, it puts back the state from before
   the entry and reports an unsupported exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
