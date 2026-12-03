@@ -233,9 +233,10 @@ pub open spec fn injected(regs: Regs, e: Event) -> Regs {
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its
-/// outcome (`abi::dispatch_return`). The exit message of child VP `vp`, from `exit` and what the
-/// VMCS reports about it, `info`, names the VP and may carry its state `child`, since the root is
-/// the VMM (§4.3, §4.6); it goes to the run page, root memory, which the model leaves out.
+/// outcome, and RIP past its VMCALL, `len` bytes long (`abi::dispatch_return`). The exit message of
+/// child VP `vp`, from `exit` and what the VMCS reports about it, `info`, names the VP and may carry
+/// its state `child`, since the root is the VMM (§4.3, §4.6); it goes to the run page, root memory,
+/// which the model leaves out.
 #[verifier::opaque]
 pub open spec fn dispatch_return(
     root: Regs,
@@ -245,7 +246,7 @@ pub open spec fn dispatch_return(
     child: Regs,
     len: nat,
 ) -> Regs {
-    crate::abi::dispatch_return(root, exit)
+    crate::abi::dispatch_return(root, exit, len)
 }
 
 /// The VP that CPU `cpu` runs takes `exit`, which the VMCS reports with `info`.
