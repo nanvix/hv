@@ -7,6 +7,8 @@ use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::xsave::{area_size, features, xcomp_bv};
 use hv_spec::state::CpuidKey;
 
+use super::super::policy::Limits;
+use super::super::policy::spec::{lemma_limits_ok, limits_ok};
 use super::RESET_FEATURES;
 
 verus! {
@@ -32,6 +34,16 @@ pub proof fn lemma_reset_features()
 {
     assert((3u64 | 0u64) & 0x2e7u64 == 3u64) by (bit_vector);
     assert(area_size(RESET_FEATURES) == 576) by (compute_only);
+}
+
+/// A CPUID table's limits hold the XSAVE components that it enables.
+pub proof fn lemma_limits_features(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, limits: Limits)
+    requires
+        limits_ok(cpuid, limits),
+    ensures
+        features_ok(cpuid, limits.features),
+{
+    lemma_limits_ok(cpuid, limits);
 }
 
 /// `area` is the XSAVE area of components `e` in its reset state (`xsave::reset_area`): MXCSR's

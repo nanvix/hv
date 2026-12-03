@@ -28,6 +28,9 @@ use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
 use super::blocks::Blocks;
+use super::policy::Limits;
+#[cfg(verus_only)]
+use super::policy::spec::limits_ok;
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
@@ -259,14 +262,14 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 /// Merges `entries`, whose keys are distinct, into the CPUID table of VP `vp`, whose record is
 /// `rec` and whose components are `features`, and resets the registers whose layout the change
 /// sets (hv-spec's `cpuid_reset_regs`): the XSAVE area, if the components change. It returns the
-/// new components, or nothing, changing nothing, if the table can't hold the new keys.
+/// new table's limits, or nothing, changing nothing, if the table can't hold the new keys.
 #[verifier::external_body]
 pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
     entries: &[CpuidEntry],
     Ghost(vp): Ghost<Vp>,
-) -> (r: Option<u64>)
+) -> (r: Option<Limits>)
     requires
         agrees(vp, features, *old(rec)),
         features_ok(vp.cpuid, features),
@@ -276,11 +279,11 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         match r {
-            Some(f) => {
+            Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
                 let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
-                &&& features_ok(cpuid, f)
-                &&& agrees(Vp { cpuid, regs, ..vp }, f, *final(rec))
+                &&& limits_ok(cpuid, l)
+                &&& agrees(Vp { cpuid, regs, ..vp }, l.features, *final(rec))
             },
             None => *final(rec) == *old(rec),
         },
@@ -333,6 +336,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         k += 1;
     }
     let after = table_features(table, n);
+    let limits = table_limits(table, n);
     rec.cpuid_len = n as u32;
     if after != before {
         let area: &mut XsaveArea = ptr_mut_ref(
@@ -343,7 +347,69 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         // XCR0 may enable only the table's components: x87 alone is valid under every table.
         rec.xcr0 = 1;
     }
-    Some(after)
+    Some(limits)
+}
+
+/// What the CPUID table `table`'s first `len` entries let a VP's registers hold
+/// (`policy::spec::limits_ok`): its XSAVE components (`table_features`), and the features,
+/// address widths, and bits that `registers::valid` reads.
+#[verifier::external_body]
+fn table_limits(table: &CpuidTable, len: usize) -> Limits {
+    let result = |leaf: u32, subleaf: u32| -> [u32; 4]
+        {
+            let mut any = [0u32;4];
+            let mut k: usize = 0;
+            while k < len {
+                let e = table[k];
+                if e.leaf == leaf && e.significant && e.subleaf == subleaf {
+                    return e.result;
+                } else if e.leaf == leaf && !e.significant {
+                    any = e.result;
+                }
+                k += 1;
+            }
+            any
+        };
+    let gate = |on: bool, bits: u64|
+        if on {
+            bits
+        } else {
+            0
+        };
+    let (basic, seven, seven_one) = (result(1, 0), result(7, 0), result(7, 1));
+    let (extended, widths) = (result(0x8000_0001, 0), result(0x8000_0008, 0)[0]);
+    let cr4 = 0x7ff | gate(seven[2] & 0x4 != 0, 0x800) | gate(seven[2] & 0x1_0000 != 0, 0x1000)
+        | gate(seven[1] & 0x1 != 0, 0x1_0000) | gate(basic[2] & 0x2_0000 != 0, 0x2_0000) | gate(
+        basic[2] & 0x400_0000 != 0,
+        0x4_0000,
+    ) | gate(seven[1] & 0x80 != 0, 0x10_0000) | gate(seven[1] & 0x10_0000 != 0, 0x20_0000) | gate(
+        seven[2] & 0x8 != 0,
+        0x40_0000,
+    ) | gate(seven_one[0] & 0x40 != 0, 0x800_0000) | gate(
+        seven_one[0] & 0x400_0000 != 0,
+        0x1000_0000,
+    );
+    let efer = gate(extended[3] & 0x800 != 0, 0x1) | gate(extended[3] & 0x2000_0000 != 0, 0x500)
+        | gate(extended[3] & 0x10_0000 != 0, 0x800);
+    let (linear, physical) = ((widths >> 8) as u8, widths as u8);
+    Limits {
+        features: table_features(table, len),
+        cr4,
+        efer,
+        linear: if linear == 0 {
+            48
+        } else {
+            linear
+        },
+        physical: if physical == 0 {
+            36
+        } else {
+            physical
+        },
+        lam: seven_one[0] & 0x400_0000 != 0,
+        mtrr: basic[3] & 0x1000 != 0,
+        tsc_aux: extended[3] & 0x800_0000 != 0 || seven[2] & 0x40_0000 != 0,
+    }
 }
 
 } // verus!
