@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::{Activity, Reg, Segment};
-use crate::caps::{Caps, Intercepts, TimeBound};
+use crate::caps::{Caps, Intercepts, Native, TimeBound};
 
 /// SVM-like capabilities: no halted state, nothing forced.
 fn caps() -> Caps {
@@ -14,16 +14,27 @@ fn caps() -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
     };
     Caps {
         forced: none,
         available: none,
         time_bound: TimeBound::ExternalInterrupt,
         halt_state: false,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: false,
+        },
         apic_virtualization: false,
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
@@ -57,4 +68,5 @@ fn values_fit_the_register_width() {
     assert!(Reg::Limit(Segment::Ds).fits(0xffff_ffff));
     assert!(!Reg::SysenterCs.fits(0x1_0000_0000));
     assert!(Reg::Base(Segment::Gs).fits(u64::MAX));
+    assert!(Reg::PendingDebug.fits(0x1f) && !Reg::PendingDebug.fits(0x20));
 }
