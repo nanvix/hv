@@ -7,9 +7,16 @@
 //! Children's metadata comes only from the pool; hv's own memory, the boot pool, backs hv's heap.
 //! The pool's free frames are a stack with a fixed capacity, which hv allocates at boot, and a
 //! count of the frames in use: returning a frame to the stack can't overflow it.
+//!
+//! The pool zeroes every frame that returns to it, and every frame that the root withdraws, so no
+//! metadata outlives its use and every withdrawn page is zero, a deposited page that hv never used
+//! included. A withdrawal comes after the deposit's invalidation and drain, so no write through a
+//! stale translation can land after the zeroing. A frame that hv takes for metadata isn't zeroed
+//! here: whoever takes it clears what it uses.
 
 use alloc::vec;
 use alloc::vec::Vec;
+use hv_paging::mem::{DirectMem, TableMem};
 use vstd::prelude::*;
 
 use crate::table::{Error, FrameTable, Owner};
@@ -20,6 +27,8 @@ use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod refinement;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -35,21 +44,28 @@ pub struct Frames {
     top: usize,
     /// The number of pool frames that hold metadata.
     used: usize,
+    /// hv's direct map, through which the pool zeroes its frames.
+    memory: DirectMem,
 }
 
 impl Frames {
     /// Starts run time with the table that hv's boot steps built, where every frame is still
-    /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames.
-    pub fn new(table: FrameTable, capacity: usize) -> (frames: Frames)
+    /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames and zeroes
+    /// them through `memory`. The memory holds no frame yet, and needn't reach one before the pool
+    /// first zeroes a frame, when a frame is released or withdrawn: hv passes its direct map, which
+    /// reaches every RAM frame once its processors run on hv's page tables.
+    pub fn new(table: FrameTable, capacity: usize, memory: DirectMem) -> (frames: Frames)
         requires
             table.wf(),
             booting(table@),
+            memory.inv(),
+            memory.contents() == Map::<u64, Seq<u64>>::empty(),
         ensures
             frames.wf(),
             frames@ == table@,
             frames.capacity() == capacity,
     {
-        let frames = Frames { table, free: vec![0; capacity], top: 0, used: 0 };
+        let frames = Frames { table, free: vec![0; capacity], top: 0, used: 0, memory };
         proof {
             proofs::lemma_no_pool(frames@);
         }
@@ -65,6 +81,26 @@ impl Frames {
             table@ == self@,
     {
         &self.table
+    }
+
+    /// The number of free pool frames.
+    pub fn free_len(&self) -> (n: usize)
+        requires
+            self.wf(),
+        ensures
+            n == spec::free(self@).len(),
+    {
+        self.top
+    }
+
+    /// The number of pool frames that hold metadata.
+    pub fn used_len(&self) -> (n: usize)
+        requires
+            self.wf(),
+        ensures
+            n == spec::used(self@).len(),
+    {
+        self.used
     }
 
     /// Shares root frame `frame` with child `child`, as a map hypercall does (§4.5). Fails,
@@ -143,8 +179,8 @@ impl Frames {
         Ok(())
     }
 
-    /// Withdraws a free pool frame, which hv chooses, and returns it to the root (§4.5). Fails,
-    /// changing nothing, with `Invalid` if the pool has no free frame.
+    /// Withdraws a free pool frame, which hv chooses, zeroes it, and returns it to the root (§4.5).
+    /// Fails, changing nothing, with `Invalid` if the pool has no free frame.
     pub fn withdraw(&mut self) -> (result: Result<u64, Error>)
         requires
             old(self).wf(),
@@ -160,6 +196,7 @@ impl Frames {
         let ghost before = *self;
         self.top -= 1;
         let frame = self.free[self.top];
+        zero(&mut self.memory, frame);
         self.table.set(frame, Owner::Root);
         proof {
             proofs::lemma_popped(before, *self, frame, FrameState::Root);
@@ -205,9 +242,16 @@ impl Frames {
         Ok(frame)
     }
 
-    /// Returns pool frame `frame`, which holds metadata of partition `user`, to the free pool: the
-    /// metadata is gone, or `user` is being deleted. Fails, changing nothing, unless the frame
-    /// holds metadata of `user`.
+    /// Returns pool frame `frame`, which holds metadata of partition `user`, to the free pool, and
+    /// zeroes it: the metadata is gone, or `user` is being deleted. Fails, changing nothing, unless
+    /// the frame holds metadata of `user`.
+    ///
+    /// Nothing can still write the frame: the caller has ended every hardware write to it, for
+    /// example with a VMCLEAR of a VMCS on the CPU that last loaded it, so that no write-back
+    /// lands after the zeroing. A processor may still read a table in it through stale
+    /// translations until the caller invalidates them: it reads each entry as it was or as zero,
+    /// which is not present, so such a walk at worst faults on a translation that the caller
+    /// already removed. hv doesn't enable EPT accessed and dirty flags, so the walk only reads.
     pub fn release(&mut self, frame: u64, user: u16) -> (result: Result<(), Error>)
         requires
             old(self).wf(),
@@ -233,6 +277,7 @@ impl Frames {
             proofs::lemma_in_use(before, frame as nat);
         }
         self.table.set(frame, Owner::Pool { user: None });
+        zero(&mut self.memory, frame);
         self.free[self.top] = frame;
         self.top += 1;
         self.used -= 1;
@@ -267,6 +312,35 @@ impl Frames {
         }
         Ok(())
     }
+}
+
+/// Writes zeros over frame `frame` through `memory`, which takes the frame as a table, clears its
+/// 512 entries with one 8-byte store each, and gives it up again.
+fn zero(memory: &mut DirectMem, frame: u64)
+    requires
+        old(memory).inv(),
+        old(memory).contents() == Map::<u64, Seq<u64>>::empty(),
+    ensures
+        final(memory).inv(),
+        final(memory).contents() == Map::<u64, Seq<u64>>::empty(),
+{
+    let address = frame << 12u64;
+    proof {
+        proofs::lemma_page(frame);
+    }
+    memory.adopt(address);
+    let mut index = 0;
+    while index < 512
+        invariant
+            memory.inv(),
+            memory.contents().contains_key(address),
+            memory.contents().remove(address) =~= Map::<u64, Seq<u64>>::empty(),
+        decreases 512 - index,
+    {
+        memory.write(address, index, 0);
+        index += 1;
+    }
+    memory.forget(address);
 }
 
 } // verus!
