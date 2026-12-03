@@ -41,8 +41,8 @@ flowchart TB
 ## Discovery
 
 The CPUID leaves from `0x4000_0000` up return hv's vendor signature, the ABI version, features, the call classes the
-partition may use, its limits (VPs, and the width of a child's guest-physical addresses), and the TSC frequency
-([ABI](../abi.md#discovery)). They're
+partition may use, its limits (VPs, the width of a child's guest-physical addresses, and the partition cap), and the
+TSC frequency ([ABI](../abi.md#discovery)). They're
 root-only: the root always sees them, even though its hypervisor bit is hidden, and `hvdrv` uses them to find hv.
 For a child, that range belongs to its VMM: hv returns what the VMM put there in the child's CPUID policy, such as
 the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leaves.
@@ -140,6 +140,15 @@ sequenceDiagram
   call that they allow can still fail, but only for lack of hv memory (`INSUFFICIENT_MEMORY`), and the root then
   deposits pages and retries. For a rep call, both apply to each rep: the reps before a failed one keep their
   effects, and the root retries from the rep that failed.
+- hv holds at most as many partitions as the cap that `hv.toml` sets ([boot](boot.md)), the root's included, so at
+  most one fewer children, and discovery reports the cap, so tools can refuse a child early and show the limit. A
+  full partition table is a state that doesn't allow `CreatePartition`: it fails with `NO_RESOURCES`, never with
+  `INSUFFICIENT_MEMORY`, since no deposit can free a slot, so hv's answer never asks for one (owner decision,
+  2026-12-02).
+- Every frame that returns to hv's pool, from a deleted VP or partition, a pruned table, or any other metadata, is
+  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
+  page that hv never used included. So the root never gets back a child's state or hv's metadata (owner decision,
+  2026-12-02; [memory](memory.md#deposits-and-withdrawals)).
 - Every call preserves the global invariant (T1–T5, T10), behaves as the ABI specification says (T7), and can't
   make hv panic (T9).
 
@@ -159,7 +168,7 @@ sequenceDiagram
     Note over H: the acknowledged shootdown,<br/>and the frames return to Root
     D->>H: DeleteVp, for each of the child's VPs (each idle)
     D->>H: DeletePartition, now that the child is empty
-    Note over H: the child's remaining metadata frees into the pool
+    Note over H: the child's remaining metadata frees into the pool,<br/>zeroed before hv reuses it or the root withdraws it
     D->>H: WithdrawMemory for the pages it deposited for the child
     Note over D: unpin the child's RAM
 ```
