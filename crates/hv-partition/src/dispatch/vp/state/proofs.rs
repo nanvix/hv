@@ -12,7 +12,8 @@ use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
 use hv_hypercall::page::spec::le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::vp::{
-    dirty_wf, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs, xsave_size,
+    dirty_wf, has_run_page, merged, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs,
+    xsave_size,
 };
 use hv_spec::abi::decode::{
     self, Inputs, header_vp, invalid, le_u16, le_u32, le_u64, malformed, root_ram, simple, value,
@@ -33,16 +34,18 @@ pub open spec fn state_call(s: State, i: Inputs) -> Hypercall {
     let pages = le_u32(i.page, 16) as nat;
     if idle_child_vp(s, v) && pages * 4096 < xsave_size(s.vp(v)) {
         malformed(i.rcx, status::INSUFFICIENT_BUFFER)
-    } else if s.has_vp(v) && !dirty_wf(i.registers) {
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
         invalid(i)
     } else if code(i.rcx) == value(GET_VP_STATE) {
         simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
     } else {
         match xsave_regs(s.vp(v), i.state) {
             Some(regs) => simple(
                 Call::SetVpState {
                     vp: v,
-                    regs: vp_taken(s, i, v).union_prefer_right(regs),
+                    regs: merged(s.vp(v), vp_taken(s, i, v), regs),
                     activity: s.vp(v).activity,
                 },
             ),
