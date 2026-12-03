@@ -207,6 +207,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
             _ => return (Err(Error::Invalid(Reason::Access)), pre),
         }
+        proof {
+            super::proofs::lemma_run_pages(*self, pre@);
+        }
+        if self.vps.in_run_page(frame) {
+            proof {
+                assert(pre@.in_run_page(frame as nat));
+            }
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        proof {
+            assert(!pre@.in_run_page(frame as nat));
+        }
         let ghost before = *self;
         let used = stats::used(&self.frames);
         let mut child = self.children[i].take().unwrap();
@@ -299,7 +311,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost start = *self;
         proof {
             assert(pre@.partitions[p] == self.child_view(p));
-            proofs::lemma_no_run_pages(*self, pre@);
+            super::proofs::lemma_run_pages(*self, pre@);
         }
         if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
             || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
@@ -333,13 +345,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 table@ == pre@.frames,
                 forall|h: nat|
                     frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
-                        && pre@.frames[h] is Root,
+                        && pre@.frames[h] is Root && !pre@.in_run_page(h),
             decreases LARGE_PAGE - k,
         {
             let h = frame + k;
             proof {
                 assert(in_page(frame as nat, h as nat));
                 assert(pre@.frames.contains_key(h as nat));
+                super::proofs::lemma_run_pages(*self, pre@);
             }
             let owner = table.owner(h);
             match owner {
@@ -356,7 +369,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     return (Err(Error::Invalid(Reason::Access)), pre);
                 },
             }
+            if self.vps.in_run_page(h) {
+                proof {
+                    assert(pre@.in_run_page(h as nat));
+                }
+                return (Err(Error::Invalid(Reason::InUse)), pre);
+            }
+            proof {
+                assert(!pre@.in_run_page(h as nat));
+            }
             k += 1;
+        }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root && !pre@.in_run_page(h) by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
         }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
@@ -412,6 +441,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             k += 1;
         }
         proof {
+            assert forall|h: nat|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
             proofs::lemma_mapped_large(
                 before,
                 mid,
