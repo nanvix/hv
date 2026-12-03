@@ -43,6 +43,21 @@ pub trait ControlBlock {
     /// C000_1FFFh; SVM adds C001_0000h to C001_1FFFh). Accesses to other MSRs always exit.
     spec fn msr_covered(msr: u32) -> bool;
 
+    /// The block's state beyond the view is the backend's canonical form of it, which follows from
+    /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
+    /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, and the
+    /// reserved bits of the access rights and the descriptor-table limits). Every operation keeps
+    /// it, so the entry checks on a canonical block's guest read only its view
+    /// (`Processor::lemma_valid_splits`).
+    spec fn canonical(&self) -> bool;
+
+    /// Every register of the view fits its width (`Reg::fits`), as the setters and the backend's
+    /// fields keep them.
+    proof fn lemma_regs_fit(&self)
+        ensures
+            forall|r: Reg| r.wf() ==> #[trigger] r.fits(self.guest().reg(r)),
+    ;
+
     fn reg(&self, r: Reg) -> (v: u64)
         requires
             r.wf(),
@@ -58,6 +73,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == old(self).guest().with_reg(r, v),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     fn activity(&self) -> (a: Activity)
@@ -74,6 +90,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { activity: a, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     fn interruptibility(&self) -> (i: Interruptibility)
@@ -87,6 +104,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { shadow, nmi_blocked, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     /// Sets the injection and the windows of the next entry (`event::plan`).
@@ -94,12 +112,14 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == old(self).guest().with_plan(p),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     fn set_intercepts(&mut self, x: Intercepts)
         ensures
             final(self).guest() == (Guest { intercepts: x, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     fn set_filter(&mut self, filter: &Self::Filter)
@@ -109,6 +129,7 @@ pub trait ControlBlock {
                 ..old(self).guest()
             }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
@@ -116,6 +137,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { cr0_owned: cr0, cr4_owned: cr4, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     /// Arms the guest timer for `deadline`, in TSC ticks, or disarms it.
@@ -123,6 +145,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { timer: deadline, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 
     /// Sets the root of the partition's nested tables and the VP's tag.
@@ -130,6 +153,7 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { nested_root, vp_tag, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
     ;
 }
 
