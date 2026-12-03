@@ -33,6 +33,7 @@ use super::*;
 
 pub mod caches;
 pub mod cpu;
+pub mod drops;
 pub mod release;
 pub mod table;
 
