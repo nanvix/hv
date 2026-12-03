@@ -41,6 +41,8 @@ pub const EPT_POINTER: u32 = 0x201a;
 
 pub const XSS_EXIT_BITMAP: u32 = 0x202c;
 
+pub const TSC_MULTIPLIER: u32 = 0x2032;
+
 pub const GUEST_PHYSICAL_ADDRESS: u32 = 0x2400;
 
 pub const LINK_POINTER: u32 = 0x2800;
@@ -136,6 +138,8 @@ pub const CR0_READ_SHADOW: u32 = 0x6004;
 pub const CR4_READ_SHADOW: u32 = 0x6006;
 
 pub const EXIT_QUALIFICATION: u32 = 0x6400;
+
+pub const GUEST_LINEAR_ADDRESS: u32 = 0x640a;
 
 pub const GUEST_CR0: u32 = 0x6800;
 

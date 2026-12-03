@@ -35,19 +35,22 @@ flowchart LR
 
 ## hv's page tables
 
-hv builds its own 4-level tables at boot with `hv_paging::hv::build`, from a layout that it derives from the
+hv builds its own 4-level tables at boot, from a layout that it derives from the
 validated BootInfo and the linker's symbols:
 
 | Part | Where | Mapping |
 |---|---|---|
 | Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
-| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB for the pool, UC for MMIO |
+| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB (PAT entry 0, as on the entry tables, so the framebuffer keeps the type that the MTRRs give it), UC for the IOMMU's registers |
 | Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
 Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
 direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
-go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
-and entry 3 UC. The AP start-up pages aren't executable in hv's tables: only the APs' start-up tables run them.
+go through IA32_PAT, which hv sets to its power-up default before it loads the tables: entry 0 is WB
+and entry 3 UC. The entry tables map everything through entry 0 too, so the MTRRs keep deciding the types of
+the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
+type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
+start-up tables run them.
 
 hv builds the tables from the boot pool once it has validated BootInfo, and moves each processor onto them, the
 bootstrap processor first and every AP on its way in. A processor sets IA32_PAT and EFER.NXE, which the entries
@@ -56,49 +59,52 @@ global pages last, so that no translation of the entry tables survives the switc
 physical memory through the entry tables' identity map; after it, through the direct map.
 
 What's verified:
-- `check` accepts exactly the layouts that `build` can map, and that keep W^X across aliases:
+- The builder's layout check accepts exactly the layouts that the builder can map, and that keep W^X across
+  aliases:
   - aligned segments in one half of the canonical addresses, outside the direct map, that don't overlap, with
     frames below MAXPHYADDR;
   - sorted, disjoint ranges below MAXPHYADDR and the direct map's end;
   - no frame of an executable segment that another segment or the direct map maps writable.
 
-  hv isn't verified, so `build` checks its layout itself.
-- `build` returns tables whose view maps exactly the layout (`hv::spec::maps`), in frames that a verified
-  allocator hands out from an arena that hv sets aside at boot (`hv::frames_needed` sizes it; tested).
+  hv's wiring, which derives the layout, isn't verified, so the builder checks the layout itself.
+- The builder returns tables whose view maps exactly the layout, in frames that a verified allocator hands out
+  from an arena that hv sets aside at boot, sized for the layout (tested).
 - For any physical memory that holds the tables, hv-hwspec's walk of them, in 4-level paging with NXE, finds
-  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So:
+  the layout's translation at every canonical address, or none. So:
   - every translation is supervisor-only, none is both writable and executable, and only hv's code is
-    executable (`lemma_protections`);
-  - no frame is executable at one address and writable at another (`lemma_no_writable_alias`).
-- The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
-  pointers ([trusted base](../TRUSTED.md)).
+    executable;
+  - no frame is executable at one address and writable at another.
+- The trusted part is the access to the tables' frames, which reads and writes them through raw pointers
+  ([trusted base](../TRUSTED.md)).
 
 ## The root's EPT
 
-The root's EPT is an identity map, built at boot with `hv_ept::root::build` from runs of frames: every frame
+The root's EPT is an identity map, built at boot from runs of frames: every frame
 that the root may reach, each run with the EPT memory type that the host's physical-type map gives it. Each
 frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
 root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
 use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
 
-What's verified: `check` accepts exactly the runs that `build` can map (aligned, sorted, disjoint, below
-MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and `build` returns tables whose view maps
-exactly the runs' frames onto themselves (`hv_ept::root::spec::identity`). Through hv-hwspec's EPT walk,
-hardware translates as the view says (`hv_paging::ept::proofs::lemma_walk`).
+What's verified: the builder's check accepts exactly the runs that it can map (aligned, sorted, disjoint, below
+MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and the builder returns tables whose view maps
+exactly the runs' frames onto themselves. Through hv-hwspec's EPT walk, hardware translates as the view says.
 
-`hv_ept::root::RootEpt` keeps the tables as deposits and withdrawals change them. A deposit hides a frame:
-`hide` splits the large page around it down to 4 KiB, with tables from hv's own memory, never the pool, and
-unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: `reveal`
-maps the page back into its slot, so it needs no memory and can't fail. Both keep `RootEpt`'s invariant: a
+hv keeps the root's EPT as deposits and withdrawals change the root's memory. A deposit hides a frame: hv
+splits the large page around it down to 4 KiB, with tables from hv's own memory, never the pool, and
+unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: hv
+maps the page back into its slot, so it needs no memory and can't fail. Both keep the root EPT's invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
 keeps its slot. Neither invalidates what processors cache; their callers do.
 
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
 undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
-allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped: only the large pages
-that cross a run's ends are split, with tables from hv's own memory, and the leaves in between are rewritten. If
-hv runs out of memory, no type changes. Hidden frames keep their slots and take the new type when they come back.
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped in two steps, each
+followed by an invalidation of the root's translations on every processor. First, only the large pages that cross a
+run's ends are split, with tables from hv's own memory, and every frame keeps its type. Then the leaves in between
+are rewritten. No processor may hold a split page's translation together with translations of its parts of another
+type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
+type when they come back.
 
 ## The frame ownership table
 
