@@ -22,10 +22,14 @@
 //! shared `arbitrary::<T>()` would make them equal once revealed.
 #![no_std]
 
+#[cfg(verus_keep_ghost)]
+pub mod env;
+pub mod exit;
 pub mod hypercall;
 #[cfg(verus_keep_ghost)]
 pub mod invariant;
 pub mod prim;
 pub mod state;
+pub mod system;
 #[cfg(verus_keep_ghost)]
 pub mod theorems;

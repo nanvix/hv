@@ -136,6 +136,26 @@ fn check_wants_disjoint_segments() {
 }
 
 #[test]
+fn check_wants_no_writable_alias_of_code() {
+    let alias = Segment {
+        virt: 0xffff_ffff_9000_0000,
+        phys: TEXT.phys + 0x1000,
+        ..DATA
+    }
+    .with_pages(1);
+    assert!(!segments_ok(&[TEXT, alias]));
+    assert!(!segments_ok(&[alias, TEXT]));
+    let constants = Segment {
+        access: Access::Read,
+        ..alias
+    };
+    assert!(segments_ok(&[TEXT, constants]));
+    assert!(!ranges_ok(&[range(0x9000, TEXT.phys + 0x1000)]));
+    assert!(!ranges_ok(&[range(0, 0x9000)]));
+    assert!(ranges_ok(&[range(RODATA.phys, DATA.phys + 0x1000)]));
+}
+
+#[test]
 fn check_wants_sorted_disjoint_ranges_in_the_direct_map() {
     let [a, b, c] = ram();
     assert!(!ranges_ok(&[a, c, b]));
@@ -343,6 +363,10 @@ fn frames_needed_covers_hvs_layout() {
 /// xorshift64*: pseudo-random numbers, the same in every run.
 struct Random(u64);
 
+/// Where random layouts put the frames of executable segments: above the other segments' frames
+/// and the direct map's ranges.
+const CODE: u64 = 0x40_0000_0000;
+
 impl Random {
     fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 >> 12;
@@ -358,14 +382,20 @@ impl Random {
 }
 
 /// Segments in 8 GiB slots above the direct map, and sorted ranges, at random alignments; some
-/// of the time, a segment's addresses share an offset into larger pages.
+/// of the time, a segment's addresses share an offset into larger pages. The frames of executable
+/// segments lie above everything writable, in 8 GiB slots from [`CODE`].
 fn random_layout(random: &mut Random) -> (std::vec::Vec<Segment>, std::vec::Vec<Range>) {
     let segments = (0..random.below(6))
         .map(|slot| {
             let (align, shared) = (random.alignment(), random.below(512) * 0x1000);
             let virt = DIRECT_END + slot * 0x2_0000_0000 + random.below(4) * align + shared;
-            let phys = random.below(0x40_0000_0000 / align) * align + shared;
             let access = [Access::ReadExecute, Access::Read, Access::ReadWrite][slot as usize % 3];
+            let phys = match access {
+                Access::ReadExecute => {
+                    CODE + slot * 0x2_0000_0000 + random.below(4) * align + shared
+                }
+                _ => random.below(0x40_0000_0000 / align) * align + shared,
+            };
             segment(virt, phys, 1 + random.below(0x8000), access)
         })
         .collect();
