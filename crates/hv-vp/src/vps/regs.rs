@@ -344,8 +344,8 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
     }
 }
 
-/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
-/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers and MXCSR
+/// are in their initial configuration, zeros and 1F80h, and this writes them so (`spec::sse_held`).
 fn hold_sse(area: &mut XsaveArea)
     ensures
         sse_held(old(area)@, final(area)@),
@@ -365,6 +365,10 @@ fn hold_sse(area: &mut XsaveArea)
             area[j] = 0;
             j += 1;
         }
+        area[24] = 0x80;
+        area[25] = 0x1f;
+        area[26] = 0;
+        area[27] = 0;
         let bv = area[512];
         area[512] = bv | 2;
         proof {

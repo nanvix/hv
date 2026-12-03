@@ -16,7 +16,7 @@ use hv_spec::abi::decode::vp::xmm;
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::xsave::{
     CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area, area_end, area_size, features, has,
-    le_value, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
+    le_value, mxcsr_byte, mxcsr_init, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
 };
 use hv_spec::abi::{cpu_support, field, host_cpuid, reg_value, reset_value};
 use hv_spec::prim::Regs;
@@ -404,17 +404,30 @@ pub proof fn lemma_area_written(e: u64, regs: Regs, src: Seq<u8>, out: Seq<u8>)
 }
 
 /// The rest of an XSAVE area's state (`xsave::XSAVE_REST`) depends on none of its XMM registers'
-/// bytes, nor on SSE's bit of XSTATE_BV.
+/// bytes, nor on SSE's bit of XSTATE_BV but through MXCSR's bytes, which it takes from the area
+/// only while that bit is set, and as MXCSR's initial value otherwise.
 pub proof fn lemma_rest_kept(e: u64, s1: Seq<u8>, s2: Seq<u8>)
     requires
         area_size(e) <= s1.len(),
         s1.len() == s2.len(),
         forall|k: int|
-            0 <= k < s1.len() && !(160 <= k < 416) && k != 512 ==> #[trigger] s1[k] == s2[k],
+            0 <= k < s1.len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(k)
+                ==> #[trigger] s1[k] == s2[k],
         s1[512] & 0xfd == s2[512] & 0xfd,
+        forall|k: int| #[trigger]
+            mxcsr_byte(k) ==> (if le_u64(s1, 512) & 2 != 0 {
+                s1[k]
+            } else {
+                mxcsr_init(k)
+            }) == (if le_u64(s2, 512) & 2 != 0 {
+                s2[k]
+            } else {
+                mxcsr_init(k)
+            }),
     ensures
         rest(e, s1) == rest(e, s2),
 {
+    let (sse1, sse2) = (le_u64(s1, 512) & 2 != 0, le_u64(s2, 512) & 2 != 0);
     assert(Seq::new(
         area_size(e),
         |k: int|
@@ -422,6 +435,8 @@ pub proof fn lemma_rest_kept(e: u64, s1: Seq<u8>, s2: Seq<u8>)
                 0
             } else if k == 512 {
                 s1[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse1 {
+                mxcsr_init(k)
             } else {
                 s1[k]
             },
@@ -432,6 +447,8 @@ pub proof fn lemma_rest_kept(e: u64, s1: Seq<u8>, s2: Seq<u8>)
                 0
             } else if k == 512 {
                 s2[k] & 0xfd
+            } else if mxcsr_byte(k) && !sse2 {
+                mxcsr_init(k)
             } else {
                 s2[k]
             },

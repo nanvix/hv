@@ -806,6 +806,7 @@ fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
                 },
         );
         lemma_le_u64_frame(r, after, 520);
+        lemma_le_u64_frame(r, after, 512);
         assert(reset_bytes(e, r));
         if 26 <= layout::area_size(e) <= 4096 {
             proofs::lemma_reset_rest_any(e, r);

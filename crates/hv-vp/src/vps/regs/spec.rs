@@ -9,7 +9,7 @@ use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::reg_value;
-use hv_spec::abi::xsave::{XSAVE_REST, rest};
+use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
@@ -453,14 +453,29 @@ pub open spec fn pending_wf(v: u64) -> bool {
 }
 
 /// XSAVE area `after` is `before` with SSE's state in XSTATE_BV: unchanged if it was there, else
-/// with the XMM registers' bytes zeroed, their initial configuration, and SSE's bit set.
+/// with the XMM registers' bytes zeroed and MXCSR's set to its initial value, 1F80h, their initial
+/// configuration, and SSE's bit set.
 pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
     &&& before.len() == 4096 ==> after.len() == 4096
     &&& le_u64(after, 512) & 2 != 0
     &&& le_u64(before, 512) & 2 != 0 ==> after == before
     &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int| 160 <= i < 416 ==> after[i] == 0
-    &&& forall|i: int| 0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> after[i] == before[i]
+    &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int|
+        #![trigger after[i]]
+        mxcsr_byte(i) ==> after[i] == mxcsr_init(i)
+    &&& forall|i: int|
+        0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> after[i] == before[i]
     &&& after[512] & 0xfd == before[512] & 0xfd
+}
+
+/// MXCSR's byte `k` of XSAVE area `s` as XSAVE_REST reads it (`xsave::rest`): the area's while
+/// XSTATE_BV holds SSE's state, and MXCSR's initial value's otherwise.
+pub open spec fn mxcsr_seen(s: Seq<u8>, k: int) -> u8 {
+    if le_u64(s, 512) & 2 != 0 {
+        s[k]
+    } else {
+        mxcsr_init(k)
+    }
 }
 
 /// The value that place `l` of record `rec` holds, in the TLFS format. CR0 and CR4 read as the
@@ -522,7 +537,7 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// The record's parts that a register write keeps: where its control block stands, its
 /// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
 /// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
-/// XSTATE_BV, which only turns on.
+/// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads.
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.block.placement() == old.block.placement()
@@ -536,9 +551,11 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& new.cpuid_perm == old.cpuid_perm
     &&& area(new).len() == area(old).len()
     &&& forall|k: int|
-        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 ==> #[trigger] area(new)[k]
-            == area(old)[k]
+        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(k)
+            ==> #[trigger] area(new)[k] == area(old)[k]
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
+    &&& forall|k: int| #[trigger]
+        mxcsr_byte(k) ==> mxcsr_seen(area(new), k) == mxcsr_seen(area(old), k)
 }
 
 /// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
