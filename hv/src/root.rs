@@ -65,6 +65,9 @@ const GP: Injection = Injection::Exception {
     error_code: Some(0),
 };
 
+/// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
+const HYPERVISOR: u32 = 1 << 31;
+
 /// The root's identity EPT and its MTRRs, from boot on (`build`). Deposits and the root's MTRR
 /// writes change the EPT once the partition manager holds it.
 static EPT: TicketLock<Option<RootEpt<DirectMem>>, Unconstrained> = TicketLock::new(None);
@@ -92,13 +95,15 @@ struct Shared {
 }
 
 /// The root's identity EPT's root table, the capabilities that the CPUs share, the root's
-/// intercept filter, and the platform's part of its policies.
+/// intercept filter, the platform's part of its policies, and whether another hypervisor runs hv
+/// (CPUID.01H:ECX[31]), for the root's PAUSE exits (`block`).
 #[derive(Clone, Copy)]
 struct Record {
     ept: u64,
     caps: Caps,
     filter: Filter,
     facts: Facts,
+    nested: bool,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
@@ -141,8 +146,8 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
 /// whose root is `ept`, the capabilities that the CPUs share, the intercept filter of the root's
-/// policies, and the platform's `facts`. Without the EPT or the capabilities, it publishes that hv
-/// runs no root. Only the first call publishes.
+/// policies, the platform's `facts`, and whether another hypervisor runs hv. Without the EPT or
+/// the capabilities, it publishes that hv runs no root. Only the first call publishes.
 pub fn share(ept: Option<u64>, facts: Facts) {
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
@@ -161,6 +166,7 @@ pub fn share(ept: Option<u64>, facts: Facts) {
                 caps,
                 filter,
                 facts,
+                nested: hv_intrinsics::cpu::cpuid(1, 0).ecx & HYPERVISOR != 0,
             })
         }
         _ => {
@@ -345,8 +351,8 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
 }
 
 /// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
-/// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks, and those
-/// that the CPU forces), hv's CR4 bits, and the root's EPT.
+/// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks; PAUSE under
+/// another hypervisor; and those that the CPU forces), hv's CR4 bits, and the root's EPT.
 fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
@@ -357,9 +363,13 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier,
     // and no other block uses it.
     let mut block = unsafe { Block::new(vmx.caps(), host, pa, &record.filter, false) };
+    let caps = vmx.capabilities();
     block.set_intercepts(Intercepts {
         nmi: true,
-        ..vmx.capabilities().forced
+        // Nested VMX may hold an interrupt for a vCPU that runs the root until the vCPU's next
+        // exit, which a spin on PAUSE then is (docs/nested-probe.md, fallback 9).
+        pause: caps.forced.pause || (record.nested && caps.available.pause),
+        ..caps.forced
     });
     let cr0 = Owned { mask: 0, shadow: 0 };
     let cr4 = Owned {
