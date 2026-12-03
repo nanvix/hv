@@ -5,7 +5,8 @@ Sets up or checks the hv development environment on Windows (docs/dev-setup.md).
 
 .DESCRIPTION
 Without -Check, installs whatever is missing (the Rust toolchain and targets, Verus and verusfmt,
-QEMU, the pinned Docker images, and the clone's git line-ending config) and then runs the checks.
+actionlint, QEMU, the pinned Docker images, and the clone's git line-ending config) and then runs the
+checks.
 With -Check, only runs the checks. Either way it prints a table of the checks and exits non-zero if
 any of them fails. Nothing here needs admin rights; a failing check names the action to take.
 
@@ -157,6 +158,17 @@ function Test-Verusfmt {
     "$version; accepts the hello-world proof"
 }
 
+function Test-Actionlint {
+    $exe = Get-ToolExe actionlint 'actionlint.exe'
+    $version = Get-HvPin actionlint version -Versions $versions
+    # --version's first line is the bare version.
+    $output = Get-ProbeOutput $exe '--version'
+    if (($output -split '\r?\n')[0] -ne $version) {
+        throw "actionlint --version doesn't report $($version): $output"
+    }
+    $version
+}
+
 function Test-Qemu {
     $exe = Get-ToolExe qemu 'qemu-system-x86_64.exe'
     $expected = "version $(Get-HvPin qemu version -Versions $versions) ($(Get-HvPin qemu build -Versions $versions))"
@@ -287,6 +299,7 @@ function Install-Missing {
         }
     }
     & (Join-Path $PSScriptRoot 'install-verus.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
+    & (Join-Path $PSScriptRoot 'install-actionlint.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     & (Join-Path $PSScriptRoot 'install-qemu.ps1') -ToolsRoot $ToolsRoot -DownloadDir $DownloadDir
     # Pulls stream their progress to the console, so they don't go through Invoke-HvProbe, which
     # captures output; without a redirection, stderr doesn't become an error in Windows PowerShell.
@@ -341,6 +354,7 @@ $checks = [ordered]@{
     'Rust toolchain' = ${function:Test-Rust}
     'Verus' = ${function:Test-Verus}
     'verusfmt' = ${function:Test-Verusfmt}
+    'actionlint' = ${function:Test-Actionlint}
     'QEMU' = ${function:Test-Qemu}
     'OVMF boot (WHPX)' = ${function:Test-Ovmf}
     'Docker engine' = ${function:Test-Docker}
