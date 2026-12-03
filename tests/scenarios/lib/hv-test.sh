@@ -18,8 +18,9 @@ kmsg() {
     printf '%s\n' "${line:0:1000}" >/dev/kmsg
 }
 
-# say <words>: logs a line of the scenario's.
+# say <words>: logs a line of the scenario's, which the driver names in `scenario`.
 say() {
+    # shellcheck disable=SC2154 # The driver sets scenario.
     kmsg "hv-test: $scenario: $*"
 }
 
@@ -67,8 +68,8 @@ need_hv() {
 # status <name>: the partition's state as `hvctl list` shows it, such as "running (pid 42)" or
 # "failed (status 3)".
 status() {
-    local partition vmm state
-    hvctl list | while read -r partition vmm state; do
+    local partition state
+    hvctl list | while read -r partition _ state; do
         if [[ $partition == "$1" ]]; then
             echo "$state"
         fi
@@ -83,10 +84,10 @@ output() {
         tr -d '\r'
 }
 
-# last <name>: the VMM's last three lines in the driver's `out`, without systemd's about the
-# partition's service, on one line.
+# last <name>: the VMM's last three lines in the partition's output, without systemd's about its
+# service, on one line.
 last() {
-    grep -v -F "hv-partition@$1.service" <<<"$out" | tail -n 3 | paste -s -d '|'
+    output "$1" | grep -v -F "hv-partition@$1.service" | tail -n 3 | paste -s -d '|'
 }
 
 # relay <name>: relays the partition's console, as `hvctl console` follows it, to the root's
