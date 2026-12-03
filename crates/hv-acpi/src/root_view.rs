@@ -5,12 +5,14 @@
 //! the root reads them, in memory that hv reserves for the root.
 //!
 //! hv reads the firmware's tables through [`AcpiMemory`], and validates every table that an
-//! address in a table leads to before the root's view lists it. The root doesn't see the DMAR,
-//! because hv owns the IOMMU: its RSDT and XSDT list every other table that the firmware's list,
-//! with the root's MADT in place of the firmware's.
+//! address in a table leads to before the root's view lists it, down to the DSDT and the FACS that
+//! the FADT points at. The root doesn't see the DMAR, because hv owns the IOMMU: its RSDT and XSDT
+//! list every other table that the firmware's list, with the root's MADT in place of the firmware's.
+pub mod fadt;
 pub mod madt;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod reserved;
 pub mod rsdp;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -82,10 +84,24 @@ pub fn table<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
     Ok(t)
 }
 
+/// The table at `address`, if it's valid, and so are the tables that it points at.
+fn checked<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
+    ensures
+        r is Ok <==> spec::valid(mem, address),
+        r matches Ok(t) ==> spec::table(mem, address) == Some(t@),
+{
+    let t = table(mem, address)?;
+    if starts_with(t, 0, &crate::fadt::SIGNATURE) {
+        fadt::check(mem, t)?;
+    }
+    Ok(t)
+}
+
 /// Copies the root table at `root`, the XSDT if `wide` and the RSDT otherwise, to `out[off..]`, and
 /// returns the copy's length. The copy lists the tables that the firmware's lists, apart from the
-/// ones that the root doesn't see, with `madt` in place of the MADT. Fails if the root table or a
-/// table that it lists isn't valid, or if `out[off..]` is shorter than the root table.
+/// ones that the root doesn't see, with `madt` in place of the MADT. Fails if the root table, a
+/// table that it lists, or the DSDT or FACS of an FADT that it lists isn't valid, or if
+/// `out[off..]` is shorter than the root table.
 pub fn copy_root<M: AcpiMemory>(
     mem: &M,
     root: u64,
@@ -163,7 +179,7 @@ pub fn copy_root<M: AcpiMemory>(
             read_u32(t, pos) as u64
         };
         proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
-        let listed = table(mem, address)?;
+        let listed = checked(mem, address)?;
         if !starts_with(listed, 0, &crate::dmar::SIGNATURE) {
             let ghost before = out@;
             let ghost entry;
@@ -299,7 +315,33 @@ fn next_copy(at: usize, len: usize) -> (r: Result<usize, Error>)
 }
 
 /// Where the root's copies start in their memory: after the RSDP, aligned to 8.
-const COPIES: usize = 40;
+pub const COPIES: usize = 40;
+
+/// How much memory `build` needs at most for the root's view of the tables that the firmware's
+/// RSDP at `rsdp` leads to: the RSDP's slot, then room for the firmware's MADT, XSDT, and RSDT,
+/// each copy aligned to 8, since no copy is longer than its source. Fails as `build` does on an
+/// invalid RSDP, MADT, or root table.
+pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<u64, Error>)
+    ensures
+        r matches Ok(n) ==> mem.spec_bytes_at(rsdp) matches Some(bytes) && n == spec::max_len(
+            mem,
+            crate::rsdp::spec::spec_rsdp(bytes),
+        ),
+{
+    let firmware = match mem.bytes_at(rsdp) {
+        Some(bytes) => Rsdp::parse(bytes)?,
+        None => return Err(Error::Address),
+    };
+    let mut len = COPIES as u64 + find(mem, &firmware, &crate::madt::SIGNATURE)?.len() as u64;
+    let xsdt = firmware.xsdt_address.unwrap_or(0);
+    if xsdt != 0 {
+        len += 7 + table(mem, xsdt)?.len() as u64;
+    }
+    if firmware.rsdt_address != 0 {
+        len += 7 + table(mem, firmware.rsdt_address as u64)?.len() as u64;
+    }
+    Ok(len)
+}
 
 /// Copies the root table at `root`, the XSDT if `wide`, to the first multiple of 8 at or after
 /// `at` in `out`, which lies at `base`, with `madt` as the MADT copy's address. Returns the copy's
@@ -333,13 +375,16 @@ fn copy_next<M: AcpiMemory>(
 
 /// Builds the root's ACPI view in `out`, the memory that hv reserves for it at the physical address
 /// `base`, below 4 GiB, from the firmware's RSDP at `rsdp`. `apic_ids` lists the x2APIC IDs of
-/// the root vCPUs. The view starts with the root's RSDP, followed by the root's copies of the MADT,
-/// the XSDT, and the RSDT.
+/// the root vCPUs, which must all be below [`APIC_ID_LIMIT`]. The view starts with the root's RSDP,
+/// followed by the root's copies of the MADT, the XSDT, and the RSDT.
 pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8], base: u64) -> (r:
     Result<RootView, Error>)
     ensures
         r matches Ok(view) ==> spec::is_view(mem, rsdp, apic_ids@, base, final(out)@, view),
 {
+    if !reachable(apic_ids) {
+        return Err(Error::ApicId);
+    }
     if out.len() < COPIES || base > LIMIT || out.len() as u64 > LIMIT - base {
         return Err(Error::Space);
     }
@@ -387,6 +432,30 @@ pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8]
         }
     }
     Ok(RootView { rsdp: base, madt: madt_at, xsdt: xsdt_at, rsdt: rsdt_at, len: end })
+}
+
+/// Device interrupts reach only the x2APIC IDs below this without interrupt remapping: MSIs and
+/// I/O APIC entries carry 8 destination bits, and 0xff is the broadcast.
+pub const APIC_ID_LIMIT: u32 = 255;
+
+/// Whether device interrupts can reach every root vCPU in `apic_ids`.
+fn reachable(apic_ids: &[u32]) -> (r: bool)
+    ensures
+        r == spec::reachable(apic_ids@),
+{
+    let mut i = 0;
+    while i < apic_ids.len()
+        invariant
+            i <= apic_ids.len(),
+            forall|j: int| 0 <= j < i ==> apic_ids@[j] < APIC_ID_LIMIT,
+        decreases apic_ids.len() - i,
+    {
+        if apic_ids[i] >= APIC_ID_LIMIT {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// The end of the physical memory that the RSDT's 32-bit addresses reach.
