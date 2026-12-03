@@ -1,0 +1,58 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# An Azure Linux 4 child boots under hv (docs/PLAN.md section 9.4, `linux-child`), through UEFI,
+# from a disk on VMBus, to multi-user.target. The root's command line starts child-linux/driver.sh
+# from hv's ESP, which creates and starts the child (child-linux/azurelinux.toml) through hvctl.
+# The partition's service runs OpenVMM with hv's backend, which boots the child through mu_msvm's
+# firmware (openvmm-hv) from the root's second NVMe disk, a copy of `cargo xtask images`'
+# child.raw whose writes QEMU discards, with storvsc, and gives it a NIC through netvsc. The driver
+# relays the child's console to the root's (COM2), waits for "HV_CHILD_READY: running", stops the
+# child with `hvctl stop`, and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f")
+# after a line that says what failed.
+#
+# Beyond child-linux's needs, OpenVMM's hv backend must run the firmware and VMBus: the HV#1
+# interface, the synthetic interrupt controller, and the APIC (`openvmm-virt-hv`).
+timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out, and
+# the child's disk. QEMU runs in target/qemu/child-azurelinux.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/azurelinux.toml' = "tests/scenarios/child-linux/azurelinux.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# The child's lines come through its kernel log, whose timestamps follow "azurelinux: ".
+com2 = [
+    "hv-test: child-azurelinux: the root booted",
+    "hv-test: child-azurelinux: /dev/hv is there",
+    "hv-test: child-azurelinux: started azurelinux",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux: stopped azurelinux",
+    "hv-test: child-azurelinux: passed",
+]
