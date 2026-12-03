@@ -304,3 +304,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   may DMA anywhere, so the DMA sides of T2 and T3 don't hold for it; QEMU's IOMMU lists its devices explicitly, so
   the QEMU scenarios set it. A catch-all covers only its own PCI segment, so that every device sits behind some
   unit remains an assumption about the platform.
+- **Before VT-d is on.** The theorems hold from the moment hv enables VT-d, which it does first at boot. The
+  threat model assumes that no malicious DMA happens between the loader's start and that moment, unless the
+  firmware's pre-boot DMA protection covers the window and hv takes it over
+  ([threat model](threat-model.md)).
