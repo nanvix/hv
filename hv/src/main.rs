@@ -11,7 +11,12 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
-#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-crash"
+))]
 mod hooks;
 mod idt;
 mod log;
@@ -79,7 +84,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
-    log::start_persistent(layout.persistent_log);
+    let _boot = log::start_persistent(layout.persistent_log);
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page

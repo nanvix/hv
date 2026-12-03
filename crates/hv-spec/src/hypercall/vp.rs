@@ -12,11 +12,11 @@ pub mod proofs;
 
 verus! {
 
-/// Whether hv can enter a VP with `regs` and `activity`: the VM-entry checks pass (T8). DispatchVp
-/// requires it. world-switch defines it, against hv-hwspec's VM-entry checks.
-#[verifier::opaque]
-pub open spec fn state_valid(regs: Regs, activity: Activity) -> bool {
-    arbitrary::<spec_fn(Regs, Activity) -> bool>()(regs, activity)
+/// Whether hv can enter a VP with `regs` and `activity` on `platform`: the VM-entry checks pass
+/// (T8), as the platform's CPUs and hv's controls decide (`Platform::enterable`). DispatchVp
+/// requires it.
+pub open spec fn state_valid(platform: Platform, regs: Regs, activity: Activity) -> bool {
+    platform.enterable.contains((regs, activity))
 }
 
 /// Whether hv accepts each value in `regs` for VP `v` on its own: no reserved bits set, and only

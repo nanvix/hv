@@ -85,6 +85,8 @@ impl Guest {
             Exit::Monitor => self.intercepts.monitor,
             Exit::Pause => self.intercepts.pause,
             Exit::Wbinvd => self.intercepts.wbinvd,
+            Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
+                << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,
