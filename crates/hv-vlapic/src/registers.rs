@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The vLAPIC's registers, but the timer's, and what reading them returns, verified against
-//! hv-hwspec's model of the local APIC's register reads (`hv_hwspec::lapic::access`).
+//! The vLAPIC's registers, but the timer's: what reading them returns and what writing them does,
+//! in either mode, verified against hv-hwspec's model of the local APIC's register reads and
+//! writes (`hv_hwspec::lapic::access`).
 
 use vstd::prelude::*;
 
@@ -14,7 +15,9 @@ use crate::fixed::spec::power_up_state;
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index, read_allows};
+use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, write_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::regs::{lvt_status_bits, lvt_writable_bits, writable};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -39,6 +42,18 @@ pub struct Registers {
     icr: u64,
     /// The LVT entries, in `Lvt`'s order.
     lvt: [u32; 6],
+}
+
+/// What a register write does besides changing the registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// An EOI message for this vector, for the I/O APICs.
+    EoiBroadcast(u8),
+    /// The IPI that this ICR value describes, to send.
+    Ipi(u64),
+    /// A write of this value to a timer register, for the timer.
+    Timer(Reg, u32),
 }
 
 /// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`: the cluster ID, the ID's
@@ -67,6 +82,22 @@ fn lvt_slot(e: Lvt) -> (r: usize)
         Lvt::Lint0 => 3,
         Lvt::Lint1 => 4,
         Lvt::Error => 5,
+    }
+}
+
+/// The bits of LVT entry `e` that software can write, and its read-only status bits.
+fn lvt_bits(e: Lvt) -> (r: (u64, u64))
+    ensures
+        r == (lvt_writable_bits(e@), lvt_status_bits(e@)),
+{
+    proof {
+        lemma_lvt_bits();
+    }
+    match e {
+        Lvt::Timer => (0x7_00ff, 0x1000),
+        Lvt::Error => (0x1_00ff, 0x1000),
+        Lvt::Lint0 | Lvt::Lint1 => (0x1_a7ff, 0x5000),
+        Lvt::Thermal | Lvt::Perf => (0x1_07ff, 0x1000),
     }
 }
 
@@ -150,6 +181,110 @@ impl Registers {
             },
             Reg::IcrHigh => self.icr >> 32u64,
             Reg::Eoi | Reg::SelfIpi | Reg::InitialCount | Reg::CurrentCount | Reg::Dcr => 0,
+        }
+    }
+
+    /// Writes `value` to `r`, in x2APIC mode (if `x2apic`) or in xAPIC mode, for a write that
+    /// reaches `r` without a fault, and returns the write's effect. Writes to the xAPIC ID are
+    /// ignored.
+    pub fn write(&mut self, r: Reg, x2apic: bool, value: u64) -> (e: Effect)
+        requires
+            x2apic ==> writable(r@, true) && !(r is Dfr) && !(r is IcrHigh),
+            !x2apic ==> !(r is SelfIpi),
+        ensures
+            write_allows(old(self)@, final(self)@, r@, x2apic, value, e@),
+    {
+        let reserved = r.reserved_bits();
+        let kept = value & 0xffff_ffff & !reserved;
+        proof {
+            lemma_writes(value, reserved);
+        }
+        match r {
+            Reg::Tpr => {
+                self.fixed.set_tpr(value as u8);
+                Effect::None
+            },
+            Reg::Eoi => match self.fixed.eoi() {
+                Some(vector) => Effect::EoiBroadcast(vector),
+                None => Effect::None,
+            },
+            Reg::Esr => {
+                self.esr = self.fixed.take_errors();
+                Effect::None
+            },
+            Reg::Svr => {
+                self.fixed.set_svr(kept as u32);
+                if kept & 1u64 << 8u64 == 0 {
+                    let l = self.lvt;
+                    self.lvt = [
+                        l[0] | 0x1_0000,
+                        l[1] | 0x1_0000,
+                        l[2] | 0x1_0000,
+                        l[3] | 0x1_0000,
+                        l[4] | 0x1_0000,
+                        l[5] | 0x1_0000,
+                    ];
+                    assert(self@.lvt =~= masked_lvt(old(self)@.lvt));
+                }
+                Effect::None
+            },
+            Reg::Lvt(entry) => {
+                let slot = lvt_slot(entry);
+                let (writable_bits, status_bits) = lvt_bits(entry);
+                proof {
+                    lemma_lvt_bits();
+                    lemma_low_bits(value, writable_bits);
+                }
+                let status = self.lvt[slot] as u64 & status_bits;
+                let written = ((value & writable_bits) | status) as u32;
+                self.lvt[slot] = if self.fixed.software_enabled() {
+                    written
+                } else {
+                    written | 0x1_0000
+                };
+                assert(self@.lvt =~= old(self)@.lvt.update(
+                    lvt_index(entry@),
+                    self.lvt@[slot as int],
+                ));
+                Effect::None
+            },
+            Reg::Ldr => {
+                self.ldr = (value & 0xff00_0000) as u32;
+                Effect::None
+            },
+            Reg::Dfr => {
+                self.dfr = (value & 0xf000_0000) as u32;
+                Effect::None
+            },
+            Reg::Icr => {
+                let icr = if x2apic {
+                    value
+                } else {
+                    (self.icr & 0xffff_ffff_0000_0000) | (kept & !0x1000)
+                };
+                self.icr = icr;
+                Effect::Ipi(icr)
+            },
+            Reg::IcrHigh => {
+                self.icr = (self.icr & 0xffff_ffff) | ((value & 0xff00_0000) << 32u64);
+                Effect::None
+            },
+            Reg::SelfIpi => {
+                let vector = value as u8;
+                if vector < 16 {
+                    self.fixed.record_error(0x20);
+                }
+                self.fixed.receive(vector, false);
+                Effect::None
+            },
+            Reg::InitialCount | Reg::Dcr => Effect::Timer(r, kept as u32),
+            Reg::Id
+            | Reg::Version
+            | Reg::Ppr
+            | Reg::Isr(_)
+            | Reg::Tmr(_)
+            | Reg::Irr(_)
+            | Reg::CurrentCount => Effect::None,
         }
     }
 }

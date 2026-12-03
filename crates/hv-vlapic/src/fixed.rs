@@ -200,6 +200,26 @@ impl Fixed {
         self.errors
     }
 
+    /// Records the errors in `bits`, in the ESR's format.
+    pub fn record_error(&mut self, bits: u32)
+        ensures
+            final(self)@ == (Lapic { errors: old(self)@.errors | bits, ..old(self)@ }),
+    {
+        self.errors |= bits;
+    }
+
+    /// Takes the errors detected since the ESR was last written, which an ESR write latches, and
+    /// starts collecting them afresh.
+    pub fn take_errors(&mut self) -> (r: u32)
+        ensures
+            r == old(self)@.errors,
+            final(self)@ == (Lapic { errors: 0, ..old(self)@ }),
+    {
+        let r = self.errors;
+        self.errors = 0;
+        r
+    }
+
     /// The IRR.
     pub fn irr(&self) -> (r: &VectorSet)
         ensures
