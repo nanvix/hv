@@ -180,23 +180,25 @@ fn canonical(v: u64) -> (c: bool)
 
 /// Whether hv may load into the CPU the registers of a child's VP, from its record, that hv
 /// switches in software or that VM entry would check too late: an XCR0 that the VP's own XSETBV
-/// could load (`xsetbv`); values of `switch::SWITCHED_MSRS` that WRMSR takes, with canonical
-/// addresses in IA32_LSTAR, IA32_CSTAR, and IA32_KERNEL_GS_BASE, bits 63:32 of IA32_FMASK and
-/// IA32_TSC_AUX clear, and no supervisor state in IA32_XSS, which the children's CPUID hides; and
-/// a CR0 and CR4 that the child runs with that set none of the bits that hv keeps clear for it
-/// (`CHILD_CR0`, `CHILD_CR4`, and SMXE). The VMM sets these registers; hv's own updates keep
-/// them so.
+/// could load (`xsetbv`); values of `switch::SWITCHED_MSRS` that WRMSR takes, with bits 31:0 of
+/// IA32_STAR clear, which Intel 64 processors reserve (WRMSR raises #GP on them, as under WHPX),
+/// canonical addresses in IA32_LSTAR, IA32_CSTAR, and IA32_KERNEL_GS_BASE, bits 63:32 of
+/// IA32_FMASK and IA32_TSC_AUX clear, and no supervisor state in IA32_XSS, which the children's
+/// CPUID hides; and a CR0 and CR4 that the child runs with that set none of the bits that hv keeps
+/// clear for it (`CHILD_CR0`, `CHILD_CR4`, and SMXE). The VMM sets these registers; hv's own
+/// updates keep them so.
 pub fn loadable(xcr0: u64, msrs: &[u64; 7], cr0: u64, cr4: u64, enabled: u64, host: u64) -> (ok:
     bool)
     ensures
         ok ==> !xsetbv_faults(0, xcr0, enabled & host & CHILD_XSTATE),
         ok ==> xcr0 & !(enabled & host & CHILD_XSTATE) == 0,
+        ok ==> msrs[0] & 0xffff_ffff == 0,
         ok ==> msrs[6] == 0,
         ok ==> cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0,
 {
-    xsetbv(0, xcr0, enabled, host).is_some() && canonical(msrs[1]) && canonical(msrs[2]) && msrs[3]
-        >> 32 == 0 && canonical(msrs[4]) && msrs[5] >> 32 == 0 && msrs[6] == 0 && cr0 & CHILD_CR0
-        == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0
+    xsetbv(0, xcr0, enabled, host).is_some() && msrs[0] & 0xffff_ffff == 0 && canonical(msrs[1])
+        && canonical(msrs[2]) && msrs[3] >> 32 == 0 && canonical(msrs[4]) && msrs[5] >> 32 == 0
+        && msrs[6] == 0 && cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0
 }
 
 /// Whether XRSTOR takes a child's XSAVE area in the compacted format, with header fields
