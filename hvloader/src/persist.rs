@@ -5,8 +5,10 @@
 
 use core::arch::x86_64::__cpuid;
 
-use hv_abi::boot::PERSISTENT_LOG_PAGES;
+use hv_abi::boot::{PAGE_SIZE, PERSISTENT_LOG_PAGES};
 use hvloader_core::persist;
+use uefi::boot::{self, MemoryType};
+use uefi::mem::memory_map::MemoryMap as _;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
 use uefi::{CStr16, cstr16, guid, println};
 
@@ -23,8 +25,8 @@ const ATTRIBUTES: VariableAttributes =
     VariableAttributes::NON_VOLATILE.union(VariableAttributes::BOOTSERVICE_ACCESS);
 
 /// Claims the region: at the address that the variable keeps, if it's valid and its pages are free,
-/// and otherwise anywhere, saving the new address for the next boot. `None` if the firmware has no
-/// pages for it; hv then keeps its log in memory only.
+/// and otherwise as low as it fits above [`persist::FLOOR`], or anywhere, saving the new address for
+/// the next boot. `None` if the firmware has no pages for it; hv then keeps its log in memory only.
 pub fn claim() -> Option<Allocation> {
     let count = PERSISTENT_LOG_PAGES as usize;
     if let Some(base) = saved() {
@@ -38,15 +40,33 @@ pub fn claim() -> Option<Allocation> {
             ),
         }
     }
-    let region = Allocation::keep(None, count)
-        .inspect_err(|error| println!("hvloader: no persistent log region ({error})"))
-        .ok()?;
+    let low = lowest_free().and_then(|base| Allocation::keep(Some(base), count).ok());
+    let region = match low {
+        Some(region) => region,
+        None => Allocation::keep(None, count)
+            .inspect_err(|error| println!("hvloader: no persistent log region ({error})"))
+            .ok()?,
+    };
     println!(
         "hvloader: persistent log region at {:#x}, new",
         region.base()
     );
     save(region.base());
     Some(region)
+}
+
+/// Where a new region goes: as low as it fits above [`persist::FLOOR`] in the memory that the
+/// firmware has free.
+fn lowest_free() -> Option<u64> {
+    let map = boot::memory_map(MemoryType::LOADER_DATA).ok()?;
+    let free = map
+        .entries()
+        .filter(|range| range.ty == MemoryType::CONVENTIONAL)
+        .map(|range| {
+            let size = range.page_count.saturating_mul(PAGE_SIZE);
+            (range.phys_start, size)
+        });
+    persist::lowest(free)
 }
 
 /// The address that the variable keeps, if it holds a valid one with the expected attributes.
