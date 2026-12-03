@@ -388,6 +388,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     ensures
         moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
 {
+    let ghost old_rec = *rec;
     let ghost before = area(*rec);
     let area: &mut XsaveArea = ptr_mut_ref(
         M::exec_page::<XsaveArea>(rec.xsave),
@@ -401,6 +402,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     write_u64(area, off + 8, (value >> 64u128) as u64);
     proof {
         lemma_xmm_written(before, cleared, mid, area@, k as int, value);
+        lemma_xmm_moved(old_rec, *rec, k, value);
     }
 }
 

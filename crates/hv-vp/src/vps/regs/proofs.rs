@@ -25,7 +25,7 @@ use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
 use super::super::xsave::RESET_FEATURES;
 use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
-use super::super::xsave::spec::reset_bytes;
+use super::super::xsave::spec::{mxcsr_loaded, reset_bytes};
 use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -125,7 +125,8 @@ pub proof fn lemma_xmm_written(
         forall|i: int|
             0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
                 == before[i],
-        forall|i: int| #[trigger] mxcsr_byte(i) ==> mxcsr_seen(after, i) == mxcsr_seen(before, i),
+        forall|i: int|
+            24 <= i < 28 ==> #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(before, i),
         after[512] & 0xfd == before[512] & 0xfd,
         le_u64(after, 512) & 2 != 0,
 {
@@ -163,13 +164,44 @@ pub proof fn lemma_xmm_written(
             lemma_le_u64_frame(after, before, 512);
         }
     }
-    assert forall|i: int| #[trigger] mxcsr_byte(i) implies mxcsr_seen(after, i) == mxcsr_seen(
+    assert forall|i: int| 24 <= i < 28 implies #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(
         before,
         i,
     ) by {
         assert(after[i] == cleared[i]);
         if le_u64(before, 512) & 2 != 0 {
             assert(cleared == before);
+        }
+    }
+}
+
+/// A record whose XSAVE area alone changed, as `regs::write_xmm` changes it, with XMM register `k`
+/// at `value`, every other XMM register and byte as before, and MXCSR's bytes and SSE's bit as
+/// XSAVE_REST reads them, moved XMM register `k` to `value`.
+pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k: usize, value: u128)
+    requires
+        k < 16,
+        new == (Record { xsave_perm: new.xsave_perm, ..old }),
+        new.keeps_areas(old),
+        area(old).len() == 4096,
+        area(new).len() == 4096,
+        xmm_bits(area(new), k as int) == value,
+        forall|j: int|
+            0 <= j < 16 && j != k ==> #[trigger] xmm_bits(area(new), j) == xmm_bits(area(old), j),
+        forall|i: int|
+            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] area(
+                new,
+            )[i] == area(old)[i],
+        forall|i: int|
+            24 <= i < 28 ==> #[trigger] mxcsr_loaded(area(new), i) == mxcsr_loaded(area(old), i),
+        area(new)[512] & 0xfd == area(old)[512] & 0xfd,
+    ensures
+        moved(old, new, Loc::Xmm(k), value as int),
+{
+    assert forall|m: Loc| #![trigger at(new, m)] placed(m) && m != Loc::Xmm(k) implies at(new, m)
+        == at(old, m) by {
+        if let Loc::Xmm(j) = m {
+            assert(xmm_bits(area(new), j as int) == xmm_bits(area(old), j as int));
         }
     }
 }

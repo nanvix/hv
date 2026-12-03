@@ -17,6 +17,7 @@ use hv_virt::event::Injection;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
+use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
@@ -464,18 +465,9 @@ pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
         #![trigger after[i]]
         mxcsr_byte(i) ==> after[i] == mxcsr_init(i)
     &&& forall|i: int|
-        0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> after[i] == before[i]
+        0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
+            == before[i]
     &&& after[512] & 0xfd == before[512] & 0xfd
-}
-
-/// MXCSR's byte `k` of XSAVE area `s` as XSAVE_REST reads it (`xsave::rest`): the area's while
-/// XSTATE_BV holds SSE's state, and MXCSR's initial value's otherwise.
-pub open spec fn mxcsr_seen(s: Seq<u8>, k: int) -> u8 {
-    if le_u64(s, 512) & 2 != 0 {
-        s[k]
-    } else {
-        mxcsr_init(k)
-    }
 }
 
 /// The value that place `l` of record `rec` holds, in the TLFS format. CR0 and CR4 read as the
@@ -547,6 +539,7 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& old.cr8 < 16 ==> new.cr8 < 16
     &&& new.run_page == old.run_page
     &&& new.last_cpu == old.last_cpu
+    &&& new.limits == old.limits
     &&& new.keeps_areas(old)
     &&& new.cpuid_perm == old.cpuid_perm
     &&& area(new).len() == area(old).len()
@@ -554,8 +547,8 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
         0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(k)
             ==> #[trigger] area(new)[k] == area(old)[k]
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
-    &&& forall|k: int| #[trigger]
-        mxcsr_byte(k) ==> mxcsr_seen(area(new), k) == mxcsr_seen(area(old), k)
+    &&& forall|k: int|
+        24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
 }
 
 /// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
