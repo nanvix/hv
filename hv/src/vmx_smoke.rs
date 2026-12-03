@@ -10,11 +10,14 @@
 //! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
 //! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
 //! APs, which run the guest as they start, one at a time.
+//!
+//! Each CPU also checks that hv switches the soft registers between the root and a child: a
+//! child's guest gets the DR0 that hv set for it, and the root keeps its own (`run_soft`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
-use hv_intrinsics::{dr, msr};
+use hv_intrinsics::msr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
@@ -66,6 +69,13 @@ const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
 /// The code that reads DR0, at `SOFT_RIP` in the same page: MOV EAX, DR0, VMCALL, then a loop.
 const SOFT_CODE: [u8; 8] = [0x0f, 0x21, 0xc0, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
 const SOFT_RIP: u64 = 0x10;
+
+/// The code that reads DR0 and then sets it, at `SET_RIP` in the same page: MOV EAX, DR0, MOV DR0,
+/// EBX, VMCALL, then a loop.
+const SET_CODE: [u8; 11] = [
+    0x0f, 0x21, 0xc0, 0x0f, 0x23, 0xc3, 0x0f, 0x01, 0xc1, 0xeb, 0xfe,
+];
+const SET_RIP: u64 = 0x20;
 
 /// The guest-physical address of the guest's code page, which is its real-mode CS base: VM entry
 /// requires that base to fit in 32 bits, and hv's image may be anywhere.
@@ -124,6 +134,8 @@ pub fn build() {
     bytes[..GUEST_CODE.len()].copy_from_slice(&GUEST_CODE);
     let soft = SOFT_RIP as usize;
     bytes[soft..soft + SOFT_CODE.len()].copy_from_slice(&SOFT_CODE);
+    let set = SET_RIP as usize;
+    bytes[set..set + SET_CODE.len()].copy_from_slice(&SET_CODE);
     let filters = &raw mut BITMAPS;
     // SAFETY: as above, for the filter's bitmaps.
     unsafe { (*filters).fill(&Native) };
@@ -344,38 +356,46 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
 }
 
 /// Checks that hv switches the soft registers (CR2, DR0 to DR3, and DR6) between the root and a
-/// child on the CPU with index `index`, `vmx`: a child's guest reads the DR0 that hv set for it,
-/// which comes back from the child's exit, and a root's guest then reads the root's own DR0 again.
+/// child on the CPU with index `index`, `vmx`: a root's guest reads the root's DR0; a child's
+/// guest reads the DR0 that hv set for it, then sets another, which the child's block holds after
+/// the exit; and a root's guest then reads the root's DR0 again, unchanged.
 fn run_soft(index: u32, vmx: &mut Cpu) {
-    let root = dr::read_dr(0) & 0xffff_ffff;
-    let child = 0x5a5a_0000 | u64::from(index);
+    let regions = &raw const VMCSS;
+    // SAFETY: only the address is taken.
+    let root = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
+    let (before, _) = read_dr0(index, vmx, root, None);
+    // Two values that differ from each other and from the root's DR0.
+    let given = before ^ (0x5a5a_0100 | u64::from(index));
+    let set = before ^ (0xa5a5_0100 | u64::from(index));
     let regions = &raw mut CHILD_VMCSS;
     // SAFETY: only this CPU uses its child VMCS region.
     let region = unsafe { &mut (*regions)[index as usize] };
     region.0[0] = vmx.caps().revision();
-    let pa = physical(region as *const Region as u64);
-    let (eax, saved) = read_dr0(index, vmx, pa, Some(child));
-    if eax != child || saved != child {
+    let child = physical(region as *const Region as u64);
+    let (read, saved) = read_dr0(index, vmx, child, Some((given, set)));
+    if read != given || saved != set {
         stop::fatal(|| {
             error!(
-                "vmx: CPU {index}: a child reads DR0 {eax:#x} and keeps {saved:#x}, not {child:#x}"
+                "vmx: CPU {index}: a child reads DR0 {read:#x} and sets {saved:#x}, not \
+                 {given:#x} and {set:#x}"
             )
         });
     }
-    let regions = &raw const VMCSS;
-    // SAFETY: only the address is taken.
-    let pa = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
-    let (eax, _) = read_dr0(index, vmx, pa, None);
-    if eax != root {
-        stop::fatal(|| error!("vmx: CPU {index}: the root reads DR0 {eax:#x}, not {root:#x}"));
+    let (after, _) = read_dr0(index, vmx, root, None);
+    if after != before {
+        stop::fatal(|| {
+            error!("vmx: CPU {index}: the root reads DR0 {after:#x} after a child, not {before:#x}")
+        });
     }
-    info!("vmx: CPU {index}: a child reads its own DR0, then the root its own");
+    info!("vmx: CPU {index}: a child reads and sets its own DR0, and the root keeps its own");
 }
 
-/// Runs the code at `SOFT_RIP` through hv-virt in a block on the VMCS region at `pa`: a child's,
-/// with DR0 set to the value in `child`, or else the root's. Returns what the guest read in DR0,
-/// and the block's DR0 after the exit.
-fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<u64>) -> (u64, u64) {
+/// Runs a guest through hv-virt in a block on the VMCS region at `pa`, and returns the DR0 that the
+/// guest read and the block's DR0 after the exit. With `Some((given, set))` in `child`, it's a
+/// child's block, with DR0 = `given` and EBX = `set`, whose guest runs `SET_CODE`, which reads DR0
+/// and then sets it to `set`; otherwise it's the root's, whose guest runs `SOFT_CODE`, which only
+/// reads DR0.
+fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u64, u64) {
     let filters = &raw const BITMAPS;
     // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
     // hv's image, at `bitmaps()`.
@@ -388,8 +408,8 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<u64>) -> (u64, u64
         nmi: true,
         ..vmx.capabilities().forced
     };
-    match child {
-        Some(dr0) => {
+    let rip = match child {
+        Some((given, set)) => {
             block.set_translation(page(EPT_PML4), 0x100 + u64::from(index));
             block.set_intercepts(intercepts.for_child());
             block.set_cr_ownership(
@@ -402,15 +422,18 @@ fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<u64>) -> (u64, u64
                     shadow: 0,
                 },
             );
-            block.set_reg(Reg::Dr(0), dr0);
+            block.set_reg(Reg::Dr(0), given);
+            block.set_reg(Reg::Gpr(3), set);
+            SET_RIP
         }
         None => {
             block.set_translation(page(EPT_PML4), 1 + u64::from(index));
             block.set_intercepts(intercepts);
+            SOFT_RIP
         }
-    }
+    };
     block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
-    block.set_reg(Reg::Rip, SOFT_RIP);
+    block.set_reg(Reg::Rip, rip);
     vmx.load(&mut block);
     if !vmx.check(&block) {
         stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
