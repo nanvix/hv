@@ -10,8 +10,11 @@
 //! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses,
 //! failed assertions, and reachable panics in every verified crate (a panic's specification
 //! requires that it be unreachable), and trusted functions state whether they may unwind
-//! (`no_unwind`). UB freedom follows from safe Rust everywhere except the trusted code listed in
-//! docs/TRUSTED.md. `cargo xtask verify` and the trust report check it in CI.
+//! (`no_unwind`). UB can come only from `unsafe` code: the trusted code listed in docs/TRUSTED.md,
+//! and calls to `unsafe` functions, whose callers must meet the safety obligations that their
+//! documentation states. Verus doesn't check those obligations, even for a function that it
+//! verifies, such as hv-vmx's `run`, so review does. `cargo xtask verify` and the trust report
+//! check the rest in CI.
 //! docs/theorem-coverage.md says how far each theorem's proof reaches hv's code.
 use vstd::prelude::*;
 

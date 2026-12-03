@@ -262,8 +262,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   Verus's, which keeps external macros out of its scan's reach. The nightly job re-verifies four times to catch
   unstable proofs.
 - **Open.** The trusted code (assembly entry and exit, instruction wrappers, hv's wiring, hvloader, and the console
-  drivers) rests on review and the QEMU scenarios. Verus doesn't check allocation failure; hv allocates its
-  long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound.
+  drivers) rests on review and the QEMU scenarios. So do the safety obligations that `unsafe` functions document for
+  their callers, which Verus doesn't check even where it verifies the function, as for hv-vmx's `run` (its current
+  VMCS, its host state, and what its EPT and bitmaps give the guest). Verus doesn't check allocation failure; hv
+  allocates its long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound.
 
 ## Across the theorems
 
