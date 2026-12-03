@@ -27,15 +27,18 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+use hv_spec::prim::{Frame, PartitionId};
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, Perms, ROOT};
+use hv_spec::prim::{Perms, ROOT};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
+use spec::{
+    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, unlink,
+};
 
 pub mod memory;
 pub mod policy;
@@ -144,6 +147,10 @@ pub struct Partitions<A, S, E, I, V> {
     /// The partition whose invalidation the reps of the current VMCALL execution leave for its
     /// end.
     pending: Option<u16>,
+    /// The pool frames that left a child's tables since its pending invalidation began, each
+    /// with that child. CPUs may still walk them through what they cache, so they stay free
+    /// until that invalidation is done (T4).
+    quarantine: Ghost<Map<Frame, PartitionId>>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
 }
@@ -153,7 +160,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// platform's partition cap; the root's EPT and identity domain: identity maps over the frames
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
-    /// It refines every initial state of hv-spec with hv's frames, that cap, and those generations.
+    /// It refines every initial state of hv-spec with hv's frames, that cap, and those
+    /// generations.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
         requires
             frames.wf(),
@@ -191,7 +199,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             children.push(None);
         }
         let root = Root { ept, iommu, drain: false };
-        let table = Partitions { frames, children, root, cpus, pending: None, vps };
+        let table = Partitions {
+            frames,
+            children,
+            root,
+            cpus,
+            pending: None,
+            quarantine: Ghost(Map::empty()),
+            vps,
+        };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
@@ -339,6 +355,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Ok(space) => space,
             Err(_) => {
                 proof {
+                    proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_frames_kept(before, *self, pre@);
                 }
                 return (Err(Error::InsufficientMemory), pre);
@@ -351,6 +368,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -459,6 +478,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
@@ -505,6 +525,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
@@ -558,6 +579,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
         }
         (Ok(()), Ghost(delete(pre@, p as nat)))
