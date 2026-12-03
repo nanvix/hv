@@ -80,15 +80,14 @@ say "the steady child ticks"
 hvctl create "$esp/faulty.toml" >/dev/null || fail "hvctl create faulty failed"
 hvctl start faulty || fail "hvctl start faulty failed"
 retry "the faulty child's end" ended faulty
-printed faulty "fault-payload: triple-faulting on purpose" ||
-    fail "the faulty child didn't greet: $(last faulty)"
-printed faulty "the payload's VP triple-faulted" ||
-    fail "the faulty child's VMM saw no triple fault: $(last faulty)"
+# The fault must come while the steady child runs, which ticks for about 5 s. systemd's states
+# come first: the journal may take in the children's last lines after systemd sees the faulty
+# child's VMM end.
+is steady running ||
+    fail "the steady child is $(status steady) after the fault, not running: start the fault sooner"
 is faulty failed || fail "the faulty child's VMM ended $(status faulty), not failed"
-# The fault must come while the steady child runs, which ticks for about 5 s.
-printed steady "child-payload: done" &&
-    fail "the steady child ended before the fault, so the run shows nothing: start the fault sooner"
-is steady running || fail "the steady child is $(status steady) after the fault, not running"
+retry "the faulty child's greeting" printed faulty "fault-payload: triple-faulting on purpose"
+retry "its VMM's report of the triple fault" printed faulty "the payload's VP triple-faulted"
 say "the faulty child triple-faulted, and its VMM ended: $(last faulty)"
 
 retry "the steady child's exit" ended steady
