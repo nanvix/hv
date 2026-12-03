@@ -60,6 +60,9 @@ pub struct Sim {
     /// PMEN_REG, and capabilities that the unit has beyond QEMU's.
     pub pmen: Cell<u32>,
     pub extra_cap: Cell<u64>,
+    /// How many reads of PMEN_REG still see PRS set once EPM clears, before the unit stops
+    /// enforcing the protected memory regions: `u32::MAX` keeps PRS set for good.
+    pub prs_reads: Cell<u32>,
 }
 
 impl Sim {
@@ -90,7 +93,21 @@ impl Bus for &Sim {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
             FSTS => self.fsts.get(),
-            PMEN => self.pmen.get(),
+            PMEN => {
+                let value = self.pmen.get();
+                // EPM is clear and PRS still set: this read counts towards `prs_reads`.
+                if value == PRS {
+                    match self.prs_reads.get() {
+                        u32::MAX => {}
+                        0 | 1 => {
+                            self.prs_reads.set(0);
+                            self.pmen.set(0);
+                        }
+                        left => self.prs_reads.set(left - 1),
+                    }
+                }
+                value
+            }
             _ => panic!("32-bit read of {offset:#x}"),
         }
     }
@@ -119,9 +136,11 @@ impl Bus for &Sim {
                     value & EPM != 0 || self.gsts.get() & TE != 0,
                     "PMEN cleared before translation is on"
                 );
-                // PRS follows EPM, unless the unit is stuck.
+                // PRS follows EPM, unless the unit is stuck. Once EPM clears, PRS stays set for
+                // `prs_reads` reads.
                 if !self.stuck.get() {
-                    self.pmen.set(value | (value >> 31));
+                    let prs = (value >> 31) | u32::from(self.prs_reads.get() != 0);
+                    self.pmen.set(value | prs);
                 }
             }
             o if o == QEMU_FRCD + 12 => {
