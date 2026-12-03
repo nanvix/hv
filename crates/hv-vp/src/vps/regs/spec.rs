@@ -97,6 +97,8 @@ pub open spec fn loc(n: nat) -> Loc {
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if name::ES.0 <= n <= name::TR.0 {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -143,8 +145,8 @@ pub open spec fn loc(n: nat) -> Loc {
 }
 
 /// The control block's registers that `Loc::Block` names: the general registers, RIP, RFLAGS,
-/// CR2, CR3, the debug registers, EFER, PAT, and the SYSENTER MSRs, but none that another kind of
-/// place reaches.
+/// CR2, CR3, the debug registers, the pending debug exceptions, EFER, PAT, and the SYSENTER MSRs,
+/// but none that another kind of place reaches.
 pub open spec fn plain(r: Reg) -> bool {
     match r {
         Reg::Gpr(k) => k < 16,
@@ -155,6 +157,7 @@ pub open spec fn plain(r: Reg) -> bool {
         | Reg::Cr3
         | Reg::Dr6
         | Reg::Dr7
+        | Reg::PendingDebug
         | Reg::Efer
         | Reg::Pat
         | Reg::SysenterCs
@@ -237,6 +240,7 @@ pub open spec fn misc(r: Reg) -> bool {
         | Reg::Cr3
         | Reg::Dr6
         | Reg::Dr7
+        | Reg::PendingDebug
         | Reg::Efer
         | Reg::Pat
         | Reg::SysenterCs
@@ -278,6 +282,7 @@ pub open spec fn name_of(l: Loc) -> nat {
             Reg::Dr(k) => (name::DR0.0 + k) as nat,
             Reg::Dr6 => name::DR6.0 as nat,
             Reg::Dr7 => name::DR7.0 as nat,
+            Reg::PendingDebug => name::PENDING_DEBUG_EXCEPTION.0 as nat,
             Reg::Efer => name::EFER.0 as nat,
             Reg::Pat => name::PAT.0 as nat,
             Reg::SysenterCs => name::SYSENTER_CS.0 as nat,

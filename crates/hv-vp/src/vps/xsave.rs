@@ -289,6 +289,9 @@ fn area_size<B: ControlBlock, M: Blocks<B>>(e: u64) -> (n: u64)
         }
         c += 1;
     }
+    proof {
+        proofs::lemma_area_end_past(e, 10, end as nat);
+    }
     end
 }
 

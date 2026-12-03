@@ -84,7 +84,8 @@ pub trait Blocks<B: ControlBlock> {
 
     /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
     /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same
-    /// features and XSAVE layout.
+    /// features and XSAVE layout, so the subleaf of an XSAVE component in leaf 0Dh is its layout
+    /// (hv-spec's `xsave::layout`).
     fn cpuid(leaf: u32, subleaf: u32) -> (r: [u32; 4])
         ensures
             abi::host_cpuid((leaf as nat, subleaf as nat)) == (
@@ -93,6 +94,9 @@ pub trait Blocks<B: ControlBlock> {
                 r[2] as nat,
                 r[3] as nat,
             ),
+            leaf == 0xd && 2 <= subleaf <= abi::xsave::MAX_COMPONENT ==> abi::xsave::layout(
+                subleaf as nat,
+            ) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
     ;
 
     /// The host's TSC, now.
