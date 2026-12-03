@@ -47,6 +47,8 @@ SECTIONS
     . = ALIGN(4K);
     .data : {
         *(.data .data.*)
+        /* The file holds every 16-byte unit that LINUX_SYSSIZE counts, as a bzImage's does. */
+        . = ALIGN(16);
         __data_end = .;
     } :data
     .bss : {
