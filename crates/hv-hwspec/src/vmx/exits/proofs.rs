@@ -40,4 +40,65 @@ pub proof fn lemma_io_bit_in_bitmap(port: u16)
 {
 }
 
+/// A guest that writes CR4 without a VM exit reads back what it wrote: the masks and shadows
+/// hide the bits that the host owns. The same holds for CR0 with a source that MOV to CR0 writes
+/// unchanged; `cr::proofs::lemma_guest_cr0_reads_back` covers the other CR0 sources.
+pub proof fn lemma_write_reads_back(mask: u64, shadow: u64, cr: u64, value: u64)
+    requires
+        !mov_to_cr_exits(mask, shadow, value),
+    ensures
+        guest_cr_read(mask, shadow, guest_cr_write(mask, cr, value)) == value,
+{
+    assert((value ^ shadow) & mask == 0 ==> (shadow & mask) | (((cr & mask) | (value & !mask))
+        & !mask) == value) by (bit_vector);
+}
+
+/// A handler that completes an exiting write of `value` by setting the read shadow to `value`
+/// and the register's bits outside the mask to `value`'s, while the bits under the mask keep
+/// the host's values `owned`, makes the guest read back `value`. A handler that emulates MOV to
+/// CR0 passes what that instruction writes, `cr::cr0_after_mov` of the source.
+pub proof fn lemma_emulated_write_reads_back(mask: u64, owned: u64, value: u64)
+    ensures
+        guest_cr_read(mask, value, (owned & mask) | (value & !mask)) == value,
+        !mov_to_cr_exits(mask, value, value),
+{
+    assert((value & mask) | (((owned & mask) | (value & !mask)) & !mask) == value) by (bit_vector);
+    assert((value ^ value) & mask == 0) by (bit_vector);
+}
+
+/// Within `controls_modeled`, "VMCS shadowing", "enable PCONFIG", "enable VM functions", and
+/// "activate tertiary controls" are 0. So VMREAD and VMWRITE always exit, and PCONFIG, VMFUNC,
+/// RDMSRLIST, and WRMSRLIST raise #UD.
+pub proof fn lemma_modeled_controls_off(c: VmcsControls)
+    requires
+        controls_modeled(c),
+    ensures
+        !c.vmcs_shadowing(),
+        !c.enable_pconfig(),
+        !c.enable_vmfunc(),
+        !bit(c.proc1 as u64, 17),
+{
+    let p1 = c.proc1 as u64;
+    let p2 = c.proc2_in_effect();
+    assert(p2 & !0x4619_9ceeu64 == 0 ==> p2 & (1u64 << 13u64) == 0 && p2 & (1u64 << 14u64) == 0
+        && p2 & (1u64 << 27u64) == 0) by (bit_vector);
+    assert(p1 & !0xffd9_fffeu64 == 0 ==> p1 & (1u64 << 17u64) == 0) by (bit_vector);
+}
+
+/// With "enable ENCLS exiting" and an all-ones ENCLS-exiting bitmap, every leaf of ENCLS causes
+/// a VM exit, so software in VMX non-root operation can't run any of them.
+pub proof fn lemma_encls_all_exit(c: VmcsControls, xss_exiting: u64, eax: u32)
+    requires
+        c.encls_exiting(),
+    ensures
+        instruction_exits(c, xss_exiting, u64::MAX, Instruction::Encls { eax }),
+{
+    let i: u64 = if eax < 63 {
+        eax as u64
+    } else {
+        63
+    };
+    assert(i < 64 ==> u64::MAX & (1u64 << i) != 0) by (bit_vector);
+}
+
 } // verus!

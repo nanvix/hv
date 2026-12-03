@@ -8,32 +8,79 @@ use std::sync::Arc;
 
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery, CpuidResult, MsrRange};
+use libhv::hv_abi::policy::{
+    CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange, child_features,
+};
 use libhv::{Hv, Interrupt, Translation};
 use libhv_fake::FakeHv;
 
 #[test]
 fn queries_the_supported_cpuid_in_pages() {
     let fake = FakeHv::new();
-    fake.set_supported_cpuid(7, 0, [1, 2, 3, 4]);
+    fake.set_supported_cpuid(1, 0, [u32::MAX; 4]);
     let queries: Vec<_> = (0..300)
         .map(|leaf| CpuidQuery { leaf, subleaf: 0 })
         .collect();
     let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
     assert_eq!(results.len(), 300);
+    let [_, _, ecx, edx] = child_features(1, 0);
     let expected = CpuidResult {
-        eax: 1,
-        ebx: 2,
-        ecx: 3,
-        edx: 4,
+        ecx,
+        edx,
+        ..Default::default()
     };
-    assert_eq!(results[7], expected);
+    assert_eq!(results[1], expected);
     assert!(
         results
             .iter()
             .enumerate()
-            .all(|(i, r)| i == 7 || *r == CpuidResult::default())
+            .all(|(i, r)| i == 1 || *r == CpuidResult::default())
     );
+}
+
+#[test]
+fn answers_the_supported_cpuid_as_hv_does() {
+    let fake = FakeHv::new();
+    let ones = [u32::MAX; 4];
+    let offered = |leaf| child_features(leaf, 0);
+    // The leaf and subleaf, what the CPU reports there, and what hv answers.
+    let cases = [
+        // The vendor and the highest basic leaf.
+        (0, 0, [0xd, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], [0; 4]),
+        // The offered features, without the signature and the topology.
+        (1, 0, ones, [0, 0, offered(1)[2], offered(1)[3]]),
+        // Without the highest subleaf.
+        (7, 0, ones, child_features(7, 0)),
+        // The components that a child may enable, and the CPU's largest XSAVE area.
+        (0xd, 0, [0x2ff, 0x340, 0x2988, 1], [0x2e7, 0, 0x2988, 0]),
+        // The XSAVE instructions, without XFD and the supervisor components.
+        (0xd, 1, [0x1f, 0x100, 0x1900, 0], [0xf, 0, 0, 0]),
+        // AVX's layout, and none for MPX, which a child can't enable.
+        (0xd, 2, [256, 576, 0, 0], [256, 576, 0, 0]),
+        (0xd, 3, [64, 960, 0, 0], [0; 4]),
+        // The highest extended leaf.
+        (0x8000_0000, 0, [0x8000_0008, 0, 0, 0], [0; 4]),
+        // The address widths and the offered features, without the topology.
+        (
+            0x8000_0008,
+            0,
+            [0x3027, u32::MAX, 0x1007, 0],
+            [0x3027, offered(0x8000_0008)[1], 0, 0],
+        ),
+        // The hypervisor range.
+        (0x4000_0000, 0, ones, [0; 4]),
+    ];
+    for &(leaf, subleaf, cpu, _) in &cases {
+        fake.set_supported_cpuid(leaf, subleaf, cpu);
+    }
+    let queries: Vec<_> = (cases.iter())
+        .map(|&(leaf, subleaf, ..)| CpuidQuery { leaf, subleaf })
+        .collect();
+    let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
+    for (result, (leaf, subleaf, _, [eax, ebx, ecx, edx])) in results.into_iter().zip(cases) {
+        let expected = CpuidResult { eax, ebx, ecx, edx };
+        assert_eq!(result, expected, "leaf {leaf:#x}, subleaf {subleaf}");
+    }
 }
 
 #[test]
@@ -51,7 +98,9 @@ fn sets_a_vps_cpuid_in_setup() {
         },
         reserved: 0,
     };
-    let entries: Vec<_> = (0..130).map(entry).collect();
+    // Over a call's worth of entries. Leaves 7 and 0Dh would need their subleaf named.
+    let leaves = (0..130).filter(|&leaf| leaf != 7 && leaf != 0xd);
+    let entries: Vec<_> = leaves.map(entry).collect();
     vp.set_cpuid(&entries).unwrap();
     assert_eq!(fake.cpuid(partition.id().0, 0), entries);
     partition.finalize().unwrap();
@@ -99,13 +148,87 @@ fn refuses_a_cpuid_batch_with_a_malformed_entry() {
 }
 
 #[test]
+fn refuses_cpuid_features_that_hv_does_not_support() {
+    let fake = FakeHv::new();
+    // The CPU: VMX, which hv doesn't offer a child, and PAE; 39-bit physical and 48-bit linear
+    // addresses; x87, SSE, and AVX, with the XSAVE instructions and XFD, and AVX's size and
+    // offset.
+    fake.set_supported_cpuid(1, 0, [0, 0, 1 << 5, 1 << 6]);
+    fake.set_supported_cpuid(0x8000_0008, 0, [0x3027, 0, 0, 0]);
+    fake.set_supported_cpuid(0xd, 0, [0b111, 0, 0, 0]);
+    fake.set_supported_cpuid(0xd, 1, [0b1_1111, 0, 0, 0]);
+    fake.set_supported_cpuid(0xd, 2, [256, 576, 0, 0]);
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    let entry = |leaf, subleaf, [eax, ebx, ecx, edx]: [u32; 4]| CpuidEntry {
+        leaf,
+        subleaf,
+        flags: if leaf == 7 || leaf == 0xd {
+            CpuidEntry::SUBLEAF_SIGNIFICANT
+        } else {
+            0
+        },
+        result: CpuidResult { eax, ebx, ecx, edx },
+        reserved: 0,
+    };
+    // The VMM's own bits (leaf 1's signature and hypervisor bit, and the hypervisor range),
+    // supported features, narrower address widths, the XSAVE instructions but XFD, and AVX's
+    // subleaf as hv reports it.
+    let mut accepted = vec![
+        entry(1, 0, [0x806f8, 0, 1 << 31, 1 << 6]),
+        entry(0x8000_0008, 0, [0x3024, 0, 0, 0]),
+        entry(0xd, 0, [0b11, 0, 0, 0]),
+        entry(0xd, 1, [0b1111, 0, 0, 0]),
+        entry(0xd, 2, [256, 576, 0, 0]),
+        entry(0x4000_0000, 0, [u32::MAX; 4]),
+    ];
+    vp.set_cpuid(&accepted).unwrap();
+    let (feature, xsave) = (
+        Status::CPUID_FEATURE_VALIDATION_ERROR,
+        Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+    );
+    let refused = [
+        (entry(1, 0, [0, 0, 0, 1 << 5]), feature),
+        // A feature that the CPU has, but that hv doesn't offer a child.
+        (entry(1, 0, [0, 0, 1 << 5, 0]), feature),
+        (
+            CpuidEntry {
+                flags: 0,
+                ..entry(7, 0, [0; 4])
+            },
+            feature,
+        ),
+        (entry(0x8000_0008, 0, [0x3028, 0, 0, 0]), feature),
+        (entry(0xd, 0, [1 << 9, 0, 0, 0]), xsave),
+        (entry(0xd, 0, [0, 0, 0, 1]), xsave),
+        // XFD, a supervisor component (IA32_XSS), and a component's offset other than hv's.
+        (entry(0xd, 1, [1 << 4, 0, 0, 0]), xsave),
+        (entry(0xd, 1, [0, 0, 1 << 8, 0]), xsave),
+        (entry(0xd, 1, [0, 0, 0, 1]), xsave),
+        (entry(0xd, 2, [256, 512, 0, 0]), xsave),
+        (entry(0xd, 3, [1, 0, 0, 0]), xsave),
+    ];
+    for (bad, status) in refused {
+        let error = vp.set_cpuid(&[bad]).unwrap_err();
+        let expected = (io::ErrorKind::InvalidInput, Some(status));
+        assert_eq!((error.kind(), error.status()), expected, "{bad:?}");
+    }
+    accepted.sort_by_key(|entry| (entry.leaf, entry.subleaf, entry.flags));
+    assert_eq!(fake.cpuid(partition.id().0, 0), accepted);
+}
+
+#[test]
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    // A new child's policy holds every MSR that hv can handle.
+    let policy = fake.msr_policy(id).into_iter().map(|range| range.first);
+    assert!(policy.eq(HANDLEABLE_MSRS));
     let ranges = [
         MsrRange {
-            first: 0x10,
-            last: 0x10,
+            first: 0x174,
+            last: 0x176,
         },
         MsrRange {
             first: 0xc000_0080,
@@ -113,11 +236,16 @@ fn replaces_the_msr_policy() {
         },
     ];
     partition.set_msr_policy(&ranges).unwrap();
-    assert_eq!(fake.msr_policy(partition.id().0), ranges);
-    let reversed = MsrRange { first: 2, last: 1 };
-    let error = partition.set_msr_policy(&[reversed]).unwrap_err();
-    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
-    assert_eq!(fake.msr_policy(partition.id().0), ranges);
+    assert_eq!(fake.msr_policy(id), ranges);
+    // A reversed range, the TSC, and a range one MSR past the SYSENTER MSRs.
+    let refused = [(2, 1), (0x10, 0x10), (0x174, 0x177)];
+    for (first, last) in refused {
+        let error = partition
+            .set_msr_policy(&[MsrRange { first, last }])
+            .unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    assert_eq!(fake.msr_policy(id), ranges);
     let error = partition.set_msr_policy(&[ranges[0]; 511]).unwrap_err();
     assert_eq!(
         (error.kind(), error.status()),

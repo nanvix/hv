@@ -24,8 +24,9 @@ use super::register::RegisterAssoc;
 impl CallCode {
     /// [`CreateVpInput`]. Creates a VP of a child in setup: idle, in its reset state (the
     /// architectural state after power-up, which docs/abi.md lists), with an empty CPUID table,
-    /// and with its run page. Fails with `INVALID_PARAMETER` (reserved bits,
-    /// or the two run-page frames are the same), `INVALID_PARTITION_ID` (not a child),
+    /// which reports no features, so a VMM sets it before the VP's registers, and with its run
+    /// page. Fails with `INVALID_PARAMETER` (reserved bits, or the two run-page frames are the
+    /// same), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_PARTITION_STATE` (finalized), `INVALID_VP_INDEX` (at or above the partition's VP
     /// limit), `OBJECT_IN_USE` (the VP exists, or a frame is shared or a run page),
     /// `ACCESS_DENIED` (a frame isn't root RAM), or `INSUFFICIENT_MEMORY`.
@@ -40,8 +41,9 @@ impl CallCode {
     /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `INVALID_PARAMETER` (an
-    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, or
-    /// registers that fail VM entry's checks together), without entering the VP.
+    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, registers
+    /// that fail VM entry's checks together, or both the `PENDING_INTERRUPTION` and
+    /// `PENDING_EVENT0` registers pending), without entering the VP.
     pub const DISPATCH_VP: Self = Self(0x0203);
     /// [`VpRegistersHeader`], then `count` register names (4 bytes each); the output holds their
     /// values (16 bytes each), in order. Fails with `INVALID_PARAMETER` (reserved bits, or
@@ -50,7 +52,8 @@ impl CallCode {
     pub const GET_VP_REGISTERS: Self = Self(0x0204);
     /// [`VpRegistersHeader`], then `count` [`RegisterAssoc`]s. Sets all of them, in order, or
     /// none. Fails as `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
-    /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own).
+    /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own: with a
+    /// reserved bit set, or a feature that the VP's CPUID table doesn't report).
     pub const SET_VP_REGISTERS: Self = Self(0x0205);
     /// [`VpStateHeader`], then `count` root page numbers, which get the state; the output is a
     /// [`VpStateOutput`]. Fails with `INVALID_PARAMETER` (reserved bits, an unknown state, or

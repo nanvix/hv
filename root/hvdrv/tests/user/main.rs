@@ -16,15 +16,38 @@ use std::{
 };
 
 #[allow(dead_code, unused_attributes)]
-#[path = "../uapi/src/lib.rs"]
+#[path = "../../../../crates/hv-abi/src/lib.rs"]
+mod hv_abi;
+#[allow(dead_code, unused_attributes)]
+#[path = "../../uapi/src/lib.rs"]
 mod uapi;
+
+mod hvcall;
+mod memory;
+mod partitions;
+mod run;
+mod state;
+mod vps;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
 }
 
 const EPERM: i32 = 1;
+const ENOENT: i32 = 2;
+const EINTR: i32 = 4;
+const ENOMEM: i32 = 12;
+const EFAULT: i32 = 14;
+const EBUSY: i32 = 16;
+const EEXIST: i32 = 17;
+const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
+const ENOSPC: i32 = 28;
+
+/// hv's `INVALID_PARTITION_STATE`, `INSUFFICIENT_MEMORY`, and `NO_RESOURCES` statuses.
+const INVALID_PARTITION_STATE: u16 = 0x0007;
+const INSUFFICIENT_MEMORY: u16 = 0x000b;
+const NO_RESOURCES: u16 = 0x001d;
 
 /// What `GET_INFO` reports for the fake hv.
 const FAKE_INFO: uapi::Info = uapi::Info {
@@ -33,7 +56,7 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     features: 0,
     max_vps: 8,
     gpa_width: 40,
-    reserved: 0,
+    max_partitions: 9,
     tsc_frequency: 1_000_000_000,
 };
 
@@ -43,8 +66,33 @@ type Outcome = Result<(), String>;
 /// A case's name, and its test.
 type Case = (&'static str, fn(&File) -> Outcome);
 
-/// The cases, in the order they run.
-const CASES: [Case; 2] = [("info", info), ("unknown-ioctls", unknown_ioctls)];
+/// The cases, in the order they run. Each leaves no partition behind.
+const CASES: [Case; 24] = [
+    ("info", info),
+    ("unknown-ioctls", unknown_ioctls),
+    ("partitions", partitions::lifecycle),
+    ("partition-arguments", partitions::arguments),
+    ("partition-ownership", partitions::ownership),
+    ("deposits", partitions::deposits),
+    ("partition-teardown", partitions::teardown),
+    ("memory", memory::lifecycle),
+    ("memory-large-pages", memory::large_pages),
+    ("memory-unmapping", memory::unmapping),
+    ("memory-arguments", memory::arguments),
+    ("memory-rollback", memory::rollback),
+    ("vps", vps::lifecycle),
+    ("vp-mappings", vps::mappings),
+    ("vp-file-lifetime", vps::file_lifetime),
+    ("vp-state", state::lifecycle),
+    ("vp-state-arguments", state::arguments),
+    ("run", run::lifecycle),
+    ("run-immediate-exit", run::immediate_exit),
+    ("run-interruptions", run::interruptions),
+    ("hvcall-counters", hvcall::counters),
+    ("hvcall-properties", hvcall::properties),
+    ("hvcall-log", hvcall::log),
+    ("hvcall-arguments", hvcall::arguments),
+];
 
 fn open() -> io::Result<File> {
     OpenOptions::new().read(true).write(true).open(uapi::DEVICE)
@@ -82,11 +130,8 @@ fn unknown_ioctls(file: &File) -> Outcome {
     let unused = (uapi::GET_INFO & !0xff) | 0x7f;
     fails(call(file, unused, &mut arg), ENOTTY, "an unused number")?;
     let resized = (uapi::GET_INFO & !(0x3fff << 16)) | (8 << 16);
-    fails(
-        call(file, resized, &mut arg),
-        ENOTTY,
-        "GET_INFO with 8 bytes",
-    )
+    let result = call(file, resized, &mut arg);
+    fails(result, ENOTTY, "GET_INFO with 8 bytes")
 }
 
 fn main() -> ExitCode {
