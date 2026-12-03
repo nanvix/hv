@@ -48,8 +48,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
 }
 
-/// Writes target/images/usb.raw.
+/// Writes target/images/usb.raw, holding the checkout's lock, so that no `cargo xtask images`
+/// rewrites what the image is made from meanwhile, and no other `image usb` shares its files.
 fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
+    let _lock = docker::lock(&workspace.root)?;
     let dir = workspace.root.join("target").join("images");
     let root = dir.join("root.raw");
     ensure!(
@@ -82,7 +84,7 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
 }
 
 /// Applies the test-lab options to the root partition of `image`, which is in target/images:
-/// docker/scripts/usb.sh edits it in the build container.
+/// docker/scripts/usb.sh edits it in the build container. The caller holds the checkout's lock.
 fn test_lab(
     workspace: &Workspace,
     image: &Path,
@@ -106,14 +108,29 @@ fn test_lab(
             .with_context(|| format!("failed to write {}", staged.display()))?;
         args.extend(["--ssh-key", STAGED_KEYS]);
     }
-    let edited = docker::run(workspace, "usb", &args);
+    let edited = docker::run_locked(workspace, "usb", &args);
     fs::remove_file(&staged).ok();
     edited
 }
 
+/// The public-key types that the root's sshd takes, and how many SSH strings follow the type's
+/// name in a key's blob: Ed25519's key; RSA's exponent and modulus; ECDSA's curve and point; and,
+/// for security keys, the application too (RFC 4253, RFC 5656, RFC 8709, and OpenSSH's
+/// PROTOCOL.u2f).
+const KEY_TYPES: [(&str, usize); 7] = [
+    ("ssh-ed25519", 1),
+    ("ssh-rsa", 2),
+    ("ecdsa-sha2-nistp256", 2),
+    ("ecdsa-sha2-nistp384", 2),
+    ("ecdsa-sha2-nistp521", 2),
+    ("sk-ssh-ed25519@openssh.com", 2),
+    ("sk-ecdsa-sha2-nistp256@openssh.com", 3),
+];
+
 /// The OpenSSH public keys in `text`, as `ssh-keygen` writes them to a `.pub` file: one per line,
-/// each a key type, the key in base64, and an optional comment. It refuses a private key, whose
-/// file sits next to the `.pub` one.
+/// each a key type, the key's blob in base64, and an optional comment. Each blob must decode to
+/// its type's fields, so that sshd can use the key. It refuses a private key, whose file sits next
+/// to the `.pub` one.
 fn public_keys(text: &str) -> Result<String> {
     ensure!(
         !text.contains("PRIVATE KEY"),
@@ -127,14 +144,17 @@ fn public_keys(text: &str) -> Result<String> {
         }
         let mut fields = line.split_ascii_whitespace();
         let (kind, key) = (fields.next().unwrap_or_default(), fields.next());
-        let known = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-sha2-"];
-        let base64 = |key: &str| {
-            key.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
-        };
+        let fields = KEY_TYPES
+            .iter()
+            .find(|&&(name, _)| name == kind)
+            .map(|&(_, fields)| fields);
+        let blob = key.and_then(base64).unwrap_or_default();
+        let strings = ssh_strings(&blob);
         ensure!(
-            known.iter().any(|prefix| kind.starts_with(prefix)) && key.is_some_and(base64),
-            "line {} isn't an OpenSSH public key",
+            fields.zip(strings).is_some_and(|(fields, strings)| {
+                strings.len() == 1 + fields && strings[0] == kind.as_bytes()
+            }),
+            "line {} isn't an OpenSSH public key of a type that sshd takes",
             index + 1
         );
         keys.push_str(line);
@@ -142,6 +162,50 @@ fn public_keys(text: &str) -> Result<String> {
     }
     ensure!(!keys.is_empty(), "there's no public key in it");
     Ok(keys)
+}
+
+/// The bytes that `text` encodes in base64 with padding, or `None` if it isn't such a text.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if text.is_empty() || !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let (chunks, _) = text.as_chunks::<4>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let padding = chunk.iter().rev().take_while(|&&byte| byte == b'=').count();
+        if padding > 2 || (padding > 0 && index + 1 != chunks.len()) {
+            return None;
+        }
+        let mut value = 0u32;
+        for &byte in &chunk[..4 - padding] {
+            let digit = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            value = value << 6 | u32::from(digit);
+        }
+        value <<= 6 * padding;
+        bytes.extend_from_slice(&value.to_be_bytes()[1..4 - padding]);
+    }
+    Some(bytes)
+}
+
+/// The SSH strings (RFC 4251: a 32-bit big-endian length, then the bytes) that make up all of
+/// `blob`, or `None` if it isn't a sequence of them.
+fn ssh_strings(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut strings = Vec::new();
+    while let Some((length, rest)) = blob.split_first_chunk::<4>() {
+        let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+        let string = rest.get(..length)?;
+        strings.push(string);
+        blob = &rest[length..];
+    }
+    blob.is_empty().then_some(strings)
 }
 
 /// The USB image's hvloader configuration: hv's defaults, and the root disk's kernel, initramfs,

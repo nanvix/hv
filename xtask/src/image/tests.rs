@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use super::{hv_toml, public_keys, usb_disk};
+use super::{base64, hv_toml, public_keys, usb_disk};
 use crate::gpt::{self, BLOCK, ESP, Partition};
 
 const MIB: usize = 1 << 20;
@@ -93,9 +93,11 @@ fn usb_disks_need_a_root_disk_with_one_esp() {
 }
 
 #[test]
-fn ssh_keys_are_public_openssh_keys() {
-    let ed25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGz7 lab@host";
-    let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAA=";
+fn ssh_keys_are_public_openssh_keys_that_sshd_takes() {
+    let ed25519 = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAIHyiQKw+t6oQc7bRv5X4rUqzti68kcGjpC1aFMlV6Zef lab@host";
+    let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDc2Q53TfKYa\
+        QtXbqsWHxCF20pl5fv5nVEVLfIsKJPN8AHBO53YBpP5WbfAZLaU4469Zip+JBZQsN9HMy8L+cm0=";
     let text = format!("# the lab's keys\n{ed25519}\r\n\n  {ecdsa}  \n");
     assert_eq!(public_keys(&text).unwrap(), format!("{ed25519}\n{ecdsa}\n"));
     let error = |text: &str| public_keys(text).unwrap_err().to_string();
@@ -103,6 +105,26 @@ fn ssh_keys_are_public_openssh_keys() {
     assert!(error(private).contains("private key"), "{}", error(private));
     assert!(error("\n# none\n").contains("no public key"));
     assert!(error(&format!("{ed25519}\nssh-rsa\n")).contains("line 2"));
-    assert!(error("rsa AAAAB3NzaC1yc2E=").contains("line 1"));
-    assert!(error("ssh-ed25519 AAAA$$").contains("line 1"));
+    let blob = ed25519.split(' ').nth(1).unwrap();
+    for line in [
+        "ssh-ed25519 ====".to_owned(),
+        "ssh-not-a-key AAAA".to_owned(),
+        // The blob says Ed25519.
+        format!("ssh-rsa {blob}"),
+        // The blob ends inside the key.
+        format!("ssh-ed25519 {}", &blob[..blob.len() - 4]),
+        format!("ssh-ed25519 {}$", &blob[..blob.len() - 1]),
+    ] {
+        assert!(error(&line).contains("line 1"), "{line}: {}", error(&line));
+    }
+}
+
+#[test]
+fn base64_decodes_padded_text_only() {
+    assert_eq!(base64("QUJD").unwrap(), b"ABC");
+    assert_eq!(base64("QUI=").unwrap(), b"AB");
+    assert_eq!(base64("QQ==").unwrap(), b"A");
+    for text in ["", "QUJ", "Q===", "QQ==QUJD", "QU=D", "QUJ*"] {
+        assert!(base64(text).is_none(), "{text:?}");
+    }
 }
