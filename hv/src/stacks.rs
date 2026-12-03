@@ -22,19 +22,26 @@ use crate::percpu::MAX_CPUS;
 const REGION: u64 = 0xffff_ffff_7000_0000;
 
 /// The pages of a CPU's slot in the region.
-const SLOT_PAGES: u64 = 32;
+const SLOT_PAGES: u64 = 64;
 
 /// A CPU's stacks, its own and then IST1 to IST3, as the first page of each in the CPU's slot and
-/// its pages. A guard page lies below each of them, and above the last one.
-const STACKS: [(u64, u64); 4] = [(1, 8), (10, 4), (15, 4), (20, 4)];
+/// its pages. A guard page lies below each of them, and above the last one. A CPU's own stack is
+/// 128 KiB: in a dev build, an AP that ran the root's vCPU loop through INIT-SIPI cycles has used
+/// 48 KiB of it.
+const STACKS: [(u64, u64); 4] = [(1, 32), (34, 4), (39, 4), (44, 4)];
 
 /// The frames of a CPU's stacks.
-const FRAMES: u64 = 8 + 4 + 4 + 4;
+const FRAMES: u64 = 32 + 4 + 4 + 4;
 
 /// The size of an IST stack.
 const IST_SIZE: usize = 4 * PAGE_SIZE as usize;
 
 const _: () = assert!(REGION + MAX_CPUS as u64 * SLOT_PAGES * PAGE_SIZE <= 0xffff_ffff_8000_0000);
+// The guard page above the last stack lies in the slot, and the frames cover every stack.
+const _: () = assert!(
+    STACKS[3].0 + STACKS[3].1 < SLOT_PAGES
+        && FRAMES == STACKS[0].1 + STACKS[1].1 + STACKS[2].1 + STACKS[3].1
+);
 
 /// The IST stacks that the bootstrap processor uses until hv's page tables map its own.
 static mut BOOT_IST: [[u8; IST_SIZE]; 3] = [[0; IST_SIZE]; 3];

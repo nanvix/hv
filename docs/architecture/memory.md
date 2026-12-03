@@ -41,7 +41,7 @@ validated BootInfo and the linker's symbols:
 | Part | Where | Mapping |
 |---|---|---|
 | Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
-| Stacks | A region below the image, from `0xffff_ffff_7000_0000`: a slot per CPU, with the CPU's own stack, which an AP runs on, and its IST stacks, in frames from the boot pool | R W, not executable, global; WB. Each stack lies above a guard page that the tables leave unmapped |
+| Stacks | A region below the image, from `0xffff_ffff_7000_0000`: a 256 KiB slot per CPU, with the CPU's own 128 KiB stack, which an AP runs on, and its three 16 KiB IST stacks, in frames from the boot pool | R W, not executable, global; WB. Each stack lies above a guard page that the tables leave unmapped |
 | Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB (PAT entry 0, as on the entry tables, so the framebuffer keeps the type that the MTRRs give it), UC for the IOMMU's registers |
 | Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
