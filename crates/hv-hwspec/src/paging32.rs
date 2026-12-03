@@ -81,6 +81,7 @@ pub open spec fn translation_4m(pde: u64) -> Translation {
         rights: entry_rights(pde),
         pat_index: bits(pde, 4, 3) | (bits(pde, 12, 12) << 2),
         global: bit(pde, 8),
+        pkey: 0,
     }
 }
 
