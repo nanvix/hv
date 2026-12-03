@@ -5,13 +5,13 @@
 # The root-reboot-children scenario's driver (tests/scenarios/root-reboot-children.toml;
 # docs/PLAN.md section 9.4, `child-tests`). The root's command line starts it from hv's ESP, which
 # it mounts at /run/hv-esp, as a unit of its own, on every boot. On the first boot, once the root
-# has booted and hvdrv has found hv, it starts two flat test partitions, hv-testvmm running
-# child-payload, marks the root disk once both tick, and reboots the root at once, without stopping
-# a service, so that both children still run when Linux resets the machine. On the second boot,
-# which its mark tells apart, hv must hold no child, `hvctl log` must show the first boot's last
-# lines, which hv replays from its persistent log region, and a new child must run to its exit,
-# after which hv holds no child again. It ends the run through isa-debug-exit: 0x30 once all of
-# that holds, and 0x31 after a line that says what failed.
+# has booted and hvdrv has found hv, it marks the root disk, starts two flat test partitions,
+# hv-testvmm running child-payload, and once both tick, reboots the root at once, without stopping
+# a service or syncing, so that both children still run when Linux resets the machine. On the
+# second boot, which its mark tells apart, hv must hold no child, `hvctl log` must show the first
+# boot's last lines, which hv replays from its persistent log region, and a new child must run to
+# its exit, after which hv holds no child again. It ends the run through isa-debug-exit: 0x30 once
+# all of that holds, and 0x31 after a line that says what failed.
 #
 # Usage: driver.sh root-reboot-children
 set -uo pipefail
@@ -74,6 +74,9 @@ need_hv
 
 if [[ ! -e $mark ]]; then
     none || fail "hv holds $(children) children before the scenario starts any"
+    # The mark goes to disk first: the reboot syncs nothing, so that it comes while both children
+    # still run, each of which ticks for about 5 s.
+    { touch "$mark" && sync; } || fail "can't mark the root disk"
     for name in left right; do
         hvctl create "$esp/$name.toml" >/dev/null || fail "hvctl create $name failed"
         hvctl start "$name" || fail "hvctl start $name failed"
@@ -82,16 +85,15 @@ if [[ ! -e $mark ]]; then
         retry "$name's first tick" printed "$name" "child-payload: tick 1 of"
     done
     say "both children tick"
-    # Each ticks for about 5 s: the reboot must come while both still run.
     for name in left right; do
         is "$name" running || fail "$name is $(status "$name") before the reboot, not running"
     done
     [[ $(children) == 2 ]] || fail "hv holds $(children) children, not 2, before the reboot"
-    { touch "$mark" && sync; } || fail "can't mark the root disk"
     say "rebooting with 2 children running"
     # Twice --force: reboot(2) at once, with no service stopped and no file system unmounted, so
-    # that the children's VMMs are still running their VPs when Linux resets the machine.
-    systemctl reboot --force --force
+    # that the children's VMMs are still running their VPs when Linux resets the machine; and no
+    # sync, which could outlast them.
+    systemctl reboot --force --force --no-sync
     sleep 60
     fail "the root didn't reboot"
 fi
@@ -100,18 +102,16 @@ say "back after the reboot"
 none || fail "hv holds $(children) children after the reboot, not 0"
 hvctl log | grep -F "previous boot: " >/dev/null ||
     fail "hvctl log shows none of the first boot's lines, which hv replays after a reset"
-# The first boot's manifests are still installed, since the root disk kept them: they go first.
-for name in left right; do
-    hvctl destroy "$name" || fail "hvctl destroy $name failed"
-done
-hvctl create "$esp/left.toml" >/dev/null || fail "hvctl create left failed after the reboot"
-hvctl start left || fail "hvctl start left failed after the reboot"
-retry "the new child's exit" ended left
-is left stopped || fail "the new child's VMM ended $(status left), not stopped: $(last left)"
+# A partition of its own: the first boot's manifests may still be installed, since the root disk
+# keeps what reached it.
+hvctl create "$esp/after.toml" >/dev/null || fail "hvctl create after failed"
+hvctl start after || fail "hvctl start after failed"
+retry "the new child's exit" ended after
+is after stopped || fail "the new child's VMM ended $(status after), not stopped: $(last after)"
 # The journal may take in the VMM's last line after the unit has stopped.
-retry "the new child's last line" printed left "child-payload: done"
+retry "the new child's last line" printed after "child-payload: done"
 say "a new child ran to its exit"
-hvctl destroy left || fail "hvctl destroy left failed"
+hvctl destroy after || fail "hvctl destroy after failed"
 # hvdrv tears a partition down when its VMM's /dev/hv file closes, which may come just after
 # systemd sees the VMM end.
 retry "hv to let the new child go" none

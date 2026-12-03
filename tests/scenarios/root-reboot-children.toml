@@ -3,15 +3,15 @@
 
 # The root reboots while children run (docs/PLAN.md section 9.4, `child-tests`). hv boots the Azure
 # Linux root, and the root's command line starts root-reboot-children/driver.sh from hv's ESP on
-# every boot. On the first boot, the driver starts two flat test partitions, hv-testvmm running
-# child-payload, marks the root disk once both tick, and reboots the root at once, without stopping
-# a service first, so that both children still run when Linux resets the machine through the FADT's
-# reset register, which hv leaves to the root. The firmware boots hvloader and hv again; hv replays
-# the previous boot's last lines from its persistent log region and boots the root again. On the
-# second boot, the driver finds its mark: hv must hold no child, `hvctl log` must show the previous
-# boot's lines, and a new child must run to its exit. The driver ends the run through
-# isa-debug-exit with 0x30, or 0x31 after a line that says what failed. The root disk is a snapshot,
-# which keeps its writes until QEMU exits.
+# every boot. On the first boot, the driver marks the root disk, starts two flat test partitions,
+# hv-testvmm running child-payload, and once both tick, reboots the root at once, without stopping
+# a service or syncing first, so that both children still run when Linux resets the machine through
+# the FADT's reset register, which hv leaves to the root. The firmware boots hvloader and hv again;
+# hv replays the previous boot's last lines from its persistent log region and boots the root
+# again. On the second boot, the driver finds its mark: hv must hold no child, `hvctl log` must
+# show the previous boot's lines, and a new child must run to its exit. The driver ends the run
+# through isa-debug-exit with 0x30, or 0x31 after a line that says what failed. The root disk is a
+# snapshot, which keeps its writes until QEMU exits.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
 # (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools;
@@ -34,6 +34,7 @@ qemu-args = [
 'hv-test/driver.sh' = "tests/scenarios/root-reboot-children/driver.sh"
 'hv-test/left.toml' = "tests/scenarios/root-reboot-children/left.toml"
 'hv-test/right.toml' = "tests/scenarios/root-reboot-children/right.toml"
+'hv-test/after.toml' = "tests/scenarios/root-reboot-children/after.toml"
 'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
 
 [esp.payloads]
