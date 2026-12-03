@@ -79,22 +79,6 @@ pub trait Processor {
             )),
     ;
 
-    /// `controls_ok` reads only a block's controls and placement: the guest's registers,
-    /// activity, blocking, injection, and windows don't change it.
-    proof fn lemma_controls_by_controls(&self, b1: &Self::Block, b2: &Self::Block)
-        requires
-            b1.placement() == b2.placement(),
-            b1.guest().intercepts == b2.guest().intercepts,
-            b1.guest().filter == b2.guest().filter,
-            b1.guest().cr0_owned == b2.guest().cr0_owned,
-            b1.guest().cr4_owned == b2.guest().cr4_owned,
-            b1.guest().timer == b2.guest().timer,
-            b1.guest().nested_root == b2.guest().nested_root,
-            b1.guest().vp_tag == b2.guest().vp_tag,
-        ensures
-            self.controls_ok(b1) == self.controls_ok(b2),
-    ;
-
     fn capabilities(&self) -> (caps: Caps)
         ensures
             caps == self.caps(),
