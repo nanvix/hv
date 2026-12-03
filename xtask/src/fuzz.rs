@@ -8,6 +8,7 @@
 //! fuzzes changes.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -106,11 +107,15 @@ pub fn test(workspace: &Workspace) -> Result<Option<Command>> {
 }
 
 /// `cargo <subcommand>` on fuzz/ with the root's toolchain, which builds in target/fuzz: under the
-/// root's target directory, which CI's cache keeps. fuzz/Cargo.lock must be up to date, as the
-/// container's read-only checkout needs it to be.
+/// root's target directory, which CI's cache keeps. In CI, fuzz/Cargo.lock must be up to date, as
+/// the container's read-only checkout needs it to be. Elsewhere, cargo updates it, as it does the
+/// root's lock, when a crate that fuzz/ depends on changes its dependencies.
 fn cargo(workspace: &Workspace, subcommand: &str) -> Command {
     let mut cargo = workspace.cargo();
-    cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml", "--locked"]);
+    cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml"]);
+    if env::var_os("CI").is_some() {
+        cargo.arg("--locked");
+    }
     cargo.args(["--target-dir", "target/fuzz"]);
     cargo
 }
