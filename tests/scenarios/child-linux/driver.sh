@@ -20,8 +20,15 @@ scenario=${1-}
 # The scenario's files on hv's ESP.
 esp=/run/hv-esp/hv-test
 
+# kmsg <line>: writes the line to the kernel log, cut to what one /dev/kmsg record takes (1024 bytes
+# with its newline): the kernel refuses a longer write whole, which would lose the line.
+kmsg() {
+    local line=$1
+    printf '%s\n' "${line:0:1000}" >/dev/kmsg
+}
+
 say() {
-    echo "hv-test: $scenario: $*" >/dev/kmsg
+    kmsg "hv-test: $scenario: $*"
 }
 
 # finish <r|f>: ends the run through isa-debug-exit at I/O port 0xf4.
@@ -105,7 +112,7 @@ done
 # child's serial lines.
 relay() {
     hvctl console "$1" | while IFS= read -r line; do
-        printf '%s: %s\n' "$1" "${line%$'\r'}" >/dev/kmsg
+        kmsg "$1: ${line%$'\r'}"
     done
 }
 for name in "${children[@]}"; do
