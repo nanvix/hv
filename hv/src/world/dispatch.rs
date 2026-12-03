@@ -45,7 +45,7 @@ use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd}
 use hv_vp::record::{CPUID_ENTRIES, Record};
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
-use hv_vp::vps::policy::HANDLEABLE;
+use hv_vp::vps::policy::{self, HANDLEABLE};
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
@@ -542,13 +542,25 @@ impl Host<Block> for Child<'_> {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return false;
         }
+        // SAFETY: as above.
+        let (fields, n) = unsafe { read_dirty(registers, dirty) };
+        let fields = &fields[..n];
+        // The values must be ones that SetVpRegisters would take, which the port's verified check
+        // decides for the VP's CPUID table (docs/abi.md, the register page).
+        if !fields.iter().all(|&(name, value)| {
+            policy::check::<Block, Frames>(self.enabled, name, value, Ghost::assume_new())
+        }) {
+            self.bad = Status::INVALID_REGISTER_VALUE;
+            return false;
+        }
         self.windows = Windows {
             interrupt: interrupt == 1,
             class,
             nmi: nmi == 1,
         };
+        let rip = dirty & RegisterPage::DIRTY_INSTRUCTION_POINTER != 0;
         // SAFETY: as above.
-        unsafe { take_dirty(rec, registers, dirty) };
+        unsafe { take_dirty(rec, registers, fields, rip) };
         if let Some(e) = event {
             self.assert(e);
         }
@@ -834,43 +846,46 @@ fn injection_of(value: u64) -> Option<Option<Injection>> {
     }
 }
 
-/// Takes the fields of register page `page` that `dirty` marks into the VP of record `rec`, as
-/// SetVpRegisters would set them, and clears the page's dirty bits. A dirty RIP ends an STI or
-/// MOV SS interrupt shadow.
+/// The most register-page fields that a dispatch takes: the 16 general registers, RIP, RFLAGS,
+/// XMM0 to XMM5, and the six segments.
+const DIRTY_FIELDS: usize = 30;
+
+/// The fields of register page `page` that `dirty` marks, read once each, as the register names and
+/// values that SetVpRegisters would take, in the page's order, and how many there are.
 ///
 /// # Safety
 ///
 /// `page` is the VP's register page, which hv's direct map reaches.
-unsafe fn take_dirty(rec: &mut Record<Block>, page: *mut RegisterPage, dirty: u32) {
-    let mut write = |n: RegisterName, k: usize, value: u128| {
-        regs::write::<Block, Frames>(rec, n.0 + k as u32, value);
+unsafe fn read_dirty(
+    page: *const RegisterPage,
+    dirty: u32,
+) -> ([(u32, u128); DIRTY_FIELDS], usize) {
+    let mut fields = [(0, 0); DIRTY_FIELDS];
+    let mut n = 0;
+    let mut add = |name: RegisterName, k: usize, value: u128| {
+        fields[n] = (name.0 + k as u32, value);
+        n += 1;
     };
     // SAFETY: as the caller guarantees; each field is read once.
     unsafe {
         if dirty & RegisterPage::DIRTY_GENERAL_PURPOSE != 0 {
             let gp = addr_of!((*page).gp).read_volatile();
             for (k, value) in gp.into_iter().enumerate() {
-                write(RegisterName::RAX, k, u128::from(value));
+                add(RegisterName::RAX, k, u128::from(value));
             }
         }
         if dirty & RegisterPage::DIRTY_INSTRUCTION_POINTER != 0 {
-            write(
-                RegisterName::RIP,
-                0,
-                u128::from(addr_of!((*page).rip).read_volatile()),
-            );
+            let rip = addr_of!((*page).rip).read_volatile();
+            add(RegisterName::RIP, 0, u128::from(rip));
         }
         if dirty & RegisterPage::DIRTY_FLAGS != 0 {
-            write(
-                RegisterName::RFLAGS,
-                0,
-                u128::from(addr_of!((*page).rflags).read_volatile()),
-            );
+            let rflags = addr_of!((*page).rflags).read_volatile();
+            add(RegisterName::RFLAGS, 0, u128::from(rflags));
         }
         if dirty & RegisterPage::DIRTY_XMM != 0 {
             let xmm = addr_of!((*page).xmm).read_volatile();
             for (k, value) in xmm.into_iter().enumerate() {
-                write(RegisterName::XMM0, k, value);
+                add(RegisterName::XMM0, k, value);
             }
         }
         if dirty & RegisterPage::DIRTY_SEGMENTS != 0 {
@@ -880,12 +895,32 @@ unsafe fn take_dirty(rec: &mut Record<Block>, page: *mut RegisterPage, dirty: u3
                     | (u128::from(s.limit) << 64)
                     | (u128::from(s.selector) << 96)
                     | (u128::from(s.attributes) << 112);
-                write(RegisterName::ES, k, value);
+                add(RegisterName::ES, k, value);
             }
         }
-        addr_of_mut!((*page).dirty).write_volatile(0);
     }
-    if dirty & RegisterPage::DIRTY_INSTRUCTION_POINTER != 0 {
+    (fields, n)
+}
+
+/// Takes `fields`, the register page's dirty fields that `read_dirty` read, into the VP of record
+/// `rec`, as SetVpRegisters would set them, and clears the dirty bits of register page `page`. A
+/// dirty RIP (`rip`) ends an STI or MOV SS interrupt shadow.
+///
+/// # Safety
+///
+/// `page` is the VP's register page, which hv's direct map reaches.
+unsafe fn take_dirty(
+    rec: &mut Record<Block>,
+    page: *mut RegisterPage,
+    fields: &[(u32, u128)],
+    rip: bool,
+) {
+    for &(name, value) in fields {
+        regs::write::<Block, Frames>(rec, name, value);
+    }
+    // SAFETY: as the caller guarantees.
+    unsafe { addr_of_mut!((*page).dirty).write_volatile(0) };
+    if rip {
         let nmi_blocked = rec.block.interruptibility().nmi_blocked;
         rec.block.set_blocking(false, nmi_blocked);
     }
