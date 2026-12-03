@@ -222,6 +222,10 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
@@ -232,6 +236,10 @@ impl ControlBlock for Block {
 
     fn set_tsc_offset(&mut self, offset: u64) {
         self.tsc_offset = offset;
+    }
+
+    fn nested_root(&self) -> u64 {
+        self.nested_root
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
