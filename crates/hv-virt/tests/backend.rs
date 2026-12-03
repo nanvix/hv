@@ -162,6 +162,10 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
                 }
             }
             Disposition::Handle => complete(block, info),
+            Disposition::ToRoot if info.exit == Exit::Hlt => {
+                skip(block, info.insn_len);
+                return Stop::Exit(info);
+            }
             _ => return Stop::Exit(info),
         }
         handled += 1;
@@ -188,8 +192,11 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded) {
     block.set_reg(Reg::Cr2, r.cr2);
 }
 
-/// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, HLT halts
-/// the VP, and the VP continues after the instruction, out of any interrupt shadow.
+/// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, and HLT
+/// halts the VP, which then continues after the instruction. MSR, port, and CR accesses that the
+/// partition's policy gives hv only move the VP past them: their emulation (root-vmx,
+/// world-switch) is beyond this loop. The loop emulates no other exit, so it rejects them rather
+/// than skip them as if it had.
 fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
     match info.exit {
         Exit::Cpuid => {
@@ -198,10 +205,17 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
             }
         }
         Exit::Hlt => block.set_activity(Activity::Halted),
-        _ => {}
+        Exit::Msr { .. } | Exit::PortIo { .. } | Exit::CrAccess { .. } => {}
+        other => panic!("the test loop doesn't emulate {other:?}"),
     }
+    skip(block, info.insn_len);
+}
+
+/// Moves the VP past the instruction that exited, which also ends its interrupt shadow: hv
+/// completes a child's HLT so before the VMM gets it.
+fn skip<B: ControlBlock>(block: &mut B, insn_len: u8) {
     let rip = block.reg(Reg::Rip);
-    block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
+    block.set_reg(Reg::Rip, rip + u64::from(insn_len));
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
 }
@@ -339,6 +353,11 @@ fn a_blocked_interrupt_waits_for_its_window() {
     );
     assert_eq!(pending, Pending::default());
     assert_eq!(vp.injected, [Injection::Interrupt { vector: 0x30 }]);
+    assert_eq!(
+        (vp.reg(Reg::Rip), vp.activity()),
+        (1, Activity::Active),
+        "hv completes a child's HLT before the VMM gets it"
+    );
 }
 
 #[test]
