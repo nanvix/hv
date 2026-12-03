@@ -69,7 +69,7 @@ sequenceDiagram
 ```
 
 These completion rules are in the [ABI](../abi.md#exit-messages). A rep call that the VMM stops early keeps RIP on
-the VMCALL, with its new start index in RCX, as hv's own calls do.
+the VMCALL, with its new start index in the control word (RCX, or EDX:EAX in the 32-bit form), as hv's own calls do.
 
 **Synthetic MSRs** take the same path, with `MSR_INTERCEPT`. `hv1` answers them, or the VMM's APIC does for the APIC
 MSRs. The VMM returns an RDMSR's value in RAX and RDX, and moves RIP past the instruction.
