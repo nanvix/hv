@@ -3,8 +3,15 @@
 The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3, §8.4, and §10, and the
 `baremetal-laptop` todo fills it in (the todo keeps its ID, but targets the bare-metal test machine).
 
-> **Status: skeleton.** hv doesn't boot on the development machine (owner decision, 2026-12-01). Bare-metal work
-> targets a dedicated Intel test machine, which hasn't been provided yet.
+> **Status:** the USB image and the steps below are ready; the dedicated Intel test machine hasn't been provided
+> yet. hv doesn't boot on the development machine (owner decision, 2026-12-01). Some parts of hv that these steps
+> describe aren't on `main` yet, and until they are, a successful start is no evidence of them:
+>
+> - **VT-d** (`vtd-iommu`): hv reports the DMAR's size, but doesn't yet bring VT-d up or apply its VT-d refusals, so
+>   nothing protects its memory from DMA.
+> - **The root's boot** (`root-linux-boot`, #742): hv stops once it has checked its CPUs.
+> - **Crash diagnostics' runtime** (`crash-diagnostics`, #866): there's no panic screen or panic delay yet, and no
+>   replay of the previous boot's log, although hvloader already claims the persistent log region.
 
 ## Safety rules
 
@@ -38,24 +45,149 @@ serial numbers, asset tags, and anything else that identifies the machine.
 ## Prerequisites
 
 - [ ] The owner has approved this bring-up session.
-- [ ] The recovery key is at hand, and the firmware settings are written down.
-- [ ] The USB image is built with `cargo xtask image`: an ESP (hvloader, hv, the boot configuration, the
-      `kernel-hv` kernel and initramfs) plus the Azure Linux root partition.
-- [ ] The root image mounts nothing from internal disks.
+- [ ] The machine's device policy allows booting unsigned code and a custom hypervisor, and turning Secure Boot
+      off (PLAN.md §3.3). A managed machine may forbid either, or report it.
+- [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
+      down. Firmware changes and booting the USB stick change the TPM's measurements, so the machine's own OS may
+      ask for the key on its next boot.
+- [ ] A USB stick of 8 GB or more whose contents may be lost.
+- [ ] The USB image is built and written to the stick ([below](#the-usb-image)).
+- [ ] A way to see the consoles: the display shows hvloader, hv, and the root; a serial port or IPMI SOL, if the
+      machine has one, shows hv's log on COM1 and the root's console on COM2.
+- [ ] A network that the root can reach over Ethernet with DHCP, or a USB Ethernet adapter (RTL8152 or CDC
+      Ethernet), to log in over SSH.
+- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions.
 - [ ] The machine's ACPI tables are captured for fixtures, then scrubbed of identifying strings before they're
       committed ([testing](testing.md#fixtures)).
 
+## The USB image
+
+`cargo xtask image usb` builds the image, after the Linux artifacts that it's made from
+([Linux images](linux-images.md)):
+
+```powershell
+cargo xtask rpms        # kernel-hv, hvdrv-kmod, hv-tools, ... in the build container
+cargo xtask images      # target/images/root.raw and root-boot/, with the Image Customizer
+cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv and hvloader
+```
+
+`usb.raw` is a GPT disk: the root disk's Azure Linux root partition, and an ESP that holds:
+
+| ESP path | What it is |
+|---|---|
+| `\EFI\BOOT\BOOTX64.EFI` | hvloader, as the removable-media loader that firmware starts from a USB stick |
+| `\EFI\hv\hvloader.efi` | hvloader again, for a firmware boot entry |
+| `\EFI\hv\hv.elf` | hv |
+| `\EFI\hv\vmlinuz`, `\EFI\hv\initramfs.img` | The root's `kernel-hv` and its generic initramfs, which carries the USB storage drivers |
+| `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
+
+Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
+`unsafe_vtd_without_catch_all`, so once hv applies its VT-d checks ([status](#bare-metal)), it refuses a DMAR without
+a catch-all VT-d unit, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+`cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
+check to run before writing a stick.
+
+## Writing the image
+
+Writing the image replaces everything on the stick, so first make sure which disk the stick is: by its bus (USB),
+size, and model, never by its number alone.
+
+- **Windows:** list the USB disks with `Get-Disk | Where-Object BusType -eq USB`, then write `usb.raw` with a raw
+  image writer, such as balenaEtcher or Rufus in DD image mode, which verify the write.
+- **Linux:** find the stick with `lsblk -o NAME,TRAN,SIZE,MODEL` (`TRAN` is `usb`), then:
+
+  ```sh
+  sudo dd if=target/images/usb.raw of=/dev/sdX bs=4M conv=fsync status=progress
+  ```
+
+Afterwards, the stick has a FAT32 volume labeled `HV-ESP` with `EFI\hv\hv.toml` on it. The image is smaller than
+the stick, so its backup GPT sits at the image's end, not the stick's: Linux logs that the alternate GPT header
+isn't at the end of the disk, and firmware uses the primary table. `sudo sgdisk -e /dev/sdX` moves the backup table
+to the end.
+
 ## Firmware settings (with the owner's approval)
 
-- [ ] VT-x and VT-d on.
-- [ ] Secure Boot off; signing hv comes later.
-- [ ] USB boot allowed. Prefer the one-time boot menu over changing the boot order.
+- [ ] VT-x on (Intel Virtualization Technology). hv needs VMX outside SMX enabled in `IA32_FEATURE_CONTROL`, and
+      the register locked, which the firmware does when VT-x is on. Record the TXT setting too.
+- [ ] VT-d on (Intel VT for Directed I/O). Firmware lists the VT-d units in the ACPI DMAR table only when it's on,
+      and once its VT-d bring-up is on `main` ([status](#bare-metal)), hv protects its memory from device DMA with
+      them before it builds anything that it relies on.
+- [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
+      todo, before any boot with Secure Boot (PLAN.md §7.3).
+- [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. Prefer
+      the one-time boot menu over changing the boot order.
+
+## Booting
+
+1. Plug in the stick, and start the machine from it through the firmware's one-time boot menu (its UEFI entry).
+2. hvloader prints what it loads on the firmware's console, then starts hv.
+3. hv's log goes to the display (the GOP console) and to COM1. It brings up VT-d, starts the other CPUs, and boots
+   the root.
+4. The root's console is on the display (`console=tty0`) and on COM2 (`console=ttyS1,115200`), where root is
+   logged in automatically. Root has no password: log in over SSH with the key that the image build generated,
+   `ssh -i target/images/ssh/id_ed25519 root@<address>`.
+
+Until the parts that the [status](#bare-metal) lists are on `main`, a stick gets as far as hv's start-up log: hv
+stops once it has checked its CPUs, without VT-d, so step 3's VT-d bring-up and root boot, and step 4, wait for
+them.
+
+## Debugging
+
+`\EFI\hv\hv.toml` on the stick is a text file on a FAT32 volume, which any OS can edit between boots:
+
+- **hv's log:** `log = "debug"` or `"trace"` under `[hv]` shows more of it (the default is `"info"`).
+- **hv's serial console:** `serial` under `[hv]` picks the port, `"com1"` (the default) to `"com4"`, or `"none"`
+  without one. With IPMI SOL, pick the port that the BMC redirects. The root's console then needs another port in
+  `[root] cmdline`, and its automatic login doesn't follow: the image sets it up on ttyS1 (COM2) only
+  (`images/azurelinux/root.yaml`), so log in over SSH, or move that getty override and rebuild the image.
+- **The panic screen:** once hv draws one (`crash-diagnostics`, #866), a fatal error after BootInfo's validation
+  leaves hv's report on the display for `panic_seconds` (30 by default) under `[hv]` before the reset; raise it to
+  read or photograph the report, or set 0 to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)).
+  Until then, hv resets at once, and the report is only on its consoles.
+- **The root's command line:** `cmdline` under `[root]`. For example, replace `rd.shell=0` with `rd.shell rd.debug`
+  to get the initramfs's shell when it can't find the root partition, or add `systemd.log_level=debug`. hv appends
+  its own parameters after it ([boot](architecture/boot.md)).
+- **After a crash:** once hv's crash-diagnostics runtime is on `main` ([status](#bare-metal)), the next boot's hv
+  replays the end of the previous boot's log on its consoles, and `hvctl log` shows it from the root. That needs
+  the region to survive the warm reset: hvloader claims it at the same address on every boot, but the firmware may
+  still reuse its pages, so the bring-up checks it ("Crash diagnostics" below).
+
+hvloader rejects an `hv.toml` with an unknown key or a malformed value and says which line is wrong, so a typo
+stops the boot rather than being ignored.
+
+## What hv refuses on bare metal
+
+hv refuses to start on a machine whose firmware or hardware would leave a hole in its protections. It logs the
+reason, then stops as after any fatal error, by resetting the platform ([crash
+diagnostics](architecture/crash-diagnostics.md)). Where the report shows depends on how far hv got:
+
+- Once BootInfo is valid, on every console: COM1, the log ring, and the display, with the panic screen once hv
+  draws one.
+- With an invalid BootInfo, only on the serial console, since hv starts the GOP console after validation.
+- When hvloader and hv disagree on BootInfo's magic or version, nowhere: hv resets before its consoles start, so a
+  stick that resets right after hvloader's "starting hv" points there.
+
+The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up is on `main` ([status](#bare-metal)):
+
+- **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
+  DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
+  development-only override; never set it on a test machine.
+- **Other VT-d limits:** an open chipset lock bit; a unit that can't drain reads and writes or that needs
+  write-buffer flushing (RWBF); a unit in caching mode, or without queued invalidation or 4-level second-stage
+  tables, or narrower than 30 bits of guest address (MGAW) ([boot](architecture/boot.md#vt-d-first)).
+- **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
+  and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
+  stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
+  be more lenient.
+- **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
+
+A refusal is a finding: record the log in the table below, and ask the owner before trying a workaround.
 
 ## Bring-up
 
 | Step | Expected evidence | Result |
 |---|---|---|
-| hvloader starts from USB | Loader output on the GOP console | |
+| hvloader starts from USB | Loader output on the firmware's console | |
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
 | VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over | |
 | SMP and VMX | One hardware thread per core online in hv, and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
