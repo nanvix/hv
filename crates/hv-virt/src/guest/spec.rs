@@ -117,7 +117,8 @@ impl Guest {
 
 /// What an entry and the guest's run until the next exit change: the registers, the activity,
 /// and the blocking, which the guest's own execution changes, and the injection, which the entry
-/// delivers or the exit reports as interrupted (`ExitInfo::interrupted`). The controls stay.
+/// delivers or the exit reports as interrupted (`ExitInfo::interrupted`). The controls stay, and
+/// so do the bits of CR0 and CR4 that hv owns, which the guest can't change (`Owned`).
 pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.injection is None
     &&& post.interrupt_window == pre.interrupt_window
@@ -126,6 +127,8 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.filter == pre.filter
     &&& post.cr0_owned == pre.cr0_owned
     &&& post.cr4_owned == pre.cr4_owned
+    &&& post.reg(Reg::Cr0) & pre.cr0_owned.mask == pre.reg(Reg::Cr0) & pre.cr0_owned.mask
+    &&& post.reg(Reg::Cr4) & pre.cr4_owned.mask == pre.reg(Reg::Cr4) & pre.cr4_owned.mask
     &&& post.timer == pre.timer
     &&& post.tsc_offset == pre.tsc_offset
     &&& post.nested_root == pre.nested_root

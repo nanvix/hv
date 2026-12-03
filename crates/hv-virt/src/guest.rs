@@ -114,8 +114,9 @@ impl Reg {
 }
 
 /// The bits of CR0 or CR4 that hv owns (`mask`), and what the guest reads for them (`shadow`).
-/// The guest's writes that would change owned bits exit (VMX: the guest/host mask and the read
-/// shadow; SVM: the register's read and write intercepts, with hv emulating the reads).
+/// The guest can't change owned bits: its writes that would change what it reads for them exit,
+/// and its other writes leave them (VMX: the guest/host mask and the read shadow; SVM: the
+/// register's read and write intercepts, with hv emulating the reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Owned {
     pub mask: u64,
