@@ -44,6 +44,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown>(
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).generation == before.child(p).generation,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.view() == before.child(p).space.view().insert(
             g,
@@ -215,6 +216,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown>(
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).generation == before.child(p).generation,
+        after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         after.child(p).space.view() == before.child(p).space.view().remove(g),
         retabled(
@@ -256,6 +258,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown>(
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).generation == before.child(p).generation,
+        after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         after.child(p).space.view() == before.child(p).space.view(),
         retabled(
@@ -375,6 +378,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown>(
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).generation == mid.generation,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.view() == before.child(p).space.view().remove(g),
         retabled(
@@ -476,6 +480,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown>(
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).generation == mid.generation,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.tables() == before.child(p).space.tables(),
         mid.child(p).space.view() == before.child(p).space.view().insert(
