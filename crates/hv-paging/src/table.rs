@@ -80,7 +80,8 @@ pub fn index(va: u64, level: u64) -> (i: u64)
     i
 }
 
-/// Sets every entry of the table at `frame`, a table at `level`, to `Absent`.
+/// Sets every entry of the table at `frame`, a table at `level`, to `Absent`. Every memory that it
+/// goes through holds the other frames as they were.
 fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
     requires
         old(mem).inv(),
@@ -99,8 +100,16 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
                 #[trigger] final(mem).contents()[frame][i],
                 level as nat,
             ),
+        final(mem).history().len() == old(mem).history().len() + 512,
+        final(mem).history().subrange(0, old(mem).history().len() as int) == old(mem).history(),
+        final(mem).history().last() == final(mem).contents(),
+        forall|k: int|
+            old(mem).history().len() <= k < final(mem).history().len() ==> old(
+                mem,
+            ).contents().remove(frame).submap_of(#[trigger] final(mem).history()[k]),
 {
     let ghost before = mem.contents();
+    let ghost start = mem.history();
     let absent = F::encode(Entry::Absent, level);
     let mut i: u64 = 0;
     while i < 512
@@ -116,10 +125,21 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
             forall|f: u64|
                 f != frame && #[trigger] before.contains_key(f) ==> mem.contents()[f] == before[f],
             forall|j: int| 0 <= j < i ==> #[trigger] mem.contents()[frame][j] == absent,
+            start == old(mem).history(),
+            mem.history().len() == start.len() + i,
+            forall|k: int| 0 <= k < start.len() ==> #[trigger] mem.history()[k] == start[k],
+            i > 0 ==> mem.history().last() == mem.contents(),
+            forall|k: int|
+                start.len() <= k < mem.history().len() ==> before.remove(frame).submap_of(
+                    #[trigger] mem.history()[k],
+                ),
         decreases 512 - i,
     {
         mem.write(frame, i, absent);
         i += 1;
+    }
+    proof {
+        assert(mem.history().subrange(0, start.len() as int) =~= start);
     }
 }
 
@@ -207,6 +227,146 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
     }
 }
 
+/// Frames for the tables that a map adds, which it takes from its allocator before it changes any
+/// table, so that it can't run out midway: a map that fails changes nothing.
+struct Reserve {
+    frames: [u64; 4],
+    len: usize,
+}
+
+impl Reserve {
+    /// Hands out the last frame that the reserve holds.
+    fn pop(&mut self) -> (f: u64)
+        requires
+            0 < old(self).len <= 4,
+        ensures
+            final(self).len == old(self).len - 1,
+            final(self).held() == old(self).held().drop_last(),
+            f == old(self).held().last(),
+    {
+        self.len -= 1;
+        proof {
+            assert(self.held() =~= old(self).held().drop_last());
+        }
+        self.frames[self.len]
+    }
+
+    /// Gives every frame that the reserve holds back to `alloc`.
+    fn release<A: FrameAlloc>(&mut self, alloc: &mut A)
+        requires
+            old(alloc).inv(),
+            old(self).len <= 4,
+            old(self).held().no_duplicates(),
+            old(self).held().to_set() <= old(alloc).used(),
+        ensures
+            final(alloc).inv(),
+            final(alloc).used() == old(alloc).used().difference(old(self).held().to_set()),
+    {
+        while self.len > 0
+            invariant
+                alloc.inv(),
+                self.len <= 4,
+                self.held().no_duplicates(),
+                self.held().to_set() <= alloc.used(),
+                self.held().to_set() <= old(self).held().to_set(),
+                alloc.used() == old(alloc).used().difference(old(self).held().to_set()).union(
+                    self.held().to_set(),
+                ),
+            decreases self.len,
+        {
+            let ghost before = self.held();
+            let f = self.pop();
+            proof {
+                proofs::lemma_drop_last_set(before);
+            }
+            alloc.release(f);
+            proof {
+                assert(alloc.used() =~= old(alloc).used().difference(
+                    old(self).held().to_set(),
+                ).union(self.held().to_set()));
+            }
+        }
+        proof {
+            self.held().to_set_ensures();
+            assert(self.held().to_set() =~= Set::<u64>::empty());
+            assert(alloc.used() =~= old(alloc).used().difference(old(self).held().to_set()));
+        }
+    }
+}
+
+/// `n` frames for tables from `alloc`, each below `max_phys`, or none if it runs out.
+fn take<A: FrameAlloc>(alloc: &mut A, n: usize, max_phys: u64) -> (r: Result<Reserve, Error>)
+    requires
+        old(alloc).inv(),
+        n <= 4,
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(reserve) => {
+                &&& reserve.len == n
+                &&& reserve.held().no_duplicates()
+                &&& forall|j: int|
+                    0 <= j < n ==> {
+                        &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                        &&& reserve.held()[j] < max_phys
+                        &&& !old(alloc).used().contains(reserve.held()[j])
+                    }
+                &&& final(alloc).used() == old(alloc).used().union(reserve.held().to_set())
+            },
+            Err(e) => e == Error::OutOfMemory && final(alloc).used() == old(alloc).used(),
+        },
+{
+    let mut reserve = Reserve { frames: [0;4], len: 0 };
+    proof {
+        reserve.held().to_set_ensures();
+        assert(reserve.held().to_set() =~= Set::<u64>::empty());
+    }
+    while reserve.len < n
+        invariant
+            alloc.inv(),
+            n <= 4,
+            reserve.len <= n,
+            reserve.held().no_duplicates(),
+            forall|j: int|
+                0 <= j < reserve.len ==> {
+                    &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                    &&& reserve.held()[j] < max_phys
+                    &&& !old(alloc).used().contains(reserve.held()[j])
+                },
+            alloc.used() == old(alloc).used().union(reserve.held().to_set()),
+        decreases n - reserve.len,
+    {
+        let ghost before = reserve.held();
+        match alloc.alloc() {
+            Some(f) => {
+                if f >= max_phys {
+                    alloc.release(f);
+                    proof {
+                        assert(alloc.used() =~= old(alloc).used().union(before.to_set()));
+                        proofs::lemma_disjoint_set(before, old(alloc).used());
+                    }
+                    reserve.release(alloc);
+                    return Err(Error::OutOfMemory);
+                }
+                reserve.frames[reserve.len] = f;
+                reserve.len += 1;
+                proof {
+                    assert(reserve.held() =~= before.push(f));
+                    proofs::lemma_push_set(before, f);
+                }
+            },
+            None => {
+                proof {
+                    proofs::lemma_disjoint_set(before, old(alloc).used());
+                }
+                reserve.release(alloc);
+                return Err(Error::OutOfMemory);
+            },
+        }
+    }
+    Ok(reserve)
+}
+
 impl<F: Format, M: TableMem> PageTable<F, M> {
     /// An empty page table in `mem`, which holds no frame yet, with its root from `alloc`.
     pub fn new<A: FrameAlloc>(
@@ -235,6 +395,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 &&& t.frames() == Set::empty().insert(t.spec_root())
                 &&& final(alloc).used() == old(alloc).used().insert(t.spec_root())
                 &&& !old(alloc).used().contains(t.spec_root())
+                &&& 0 < t.history().len()
+                &&& t.history().last() == t.contents()
             },
             r is Err ==> final(alloc).used() == old(alloc).used(),
     {
@@ -403,8 +565,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     }
 
     /// The table at `level` that the walk of `va` reaches, once the tables that it needs on the
-    /// way are added, with frames from `alloc`. If a page is in the way, it fails with
-    /// `Occupied`, and if it can't allocate a table, with `OutOfMemory`. Either way, the view is
+    /// way are added, with frames from `alloc`. It takes every frame that it needs before it
+    /// adds any table, so if a page is in the way, it fails with `Occupied`, and if it can't
+    /// allocate the tables, with `OutOfMemory`, and either way it changes nothing. It also changes
+    /// nothing unless the entry for `va` in the table that it returns is absent. The view is
     /// unchanged, and so is every slot but those that the new tables take.
     fn reach<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64, level: u64) -> (r: Result<
         u64,
@@ -440,38 +604,64 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 t,
             ),
             r == Err::<u64, Error>(Error::Occupied) ==> old(self)@(va) is Some,
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
+            r matches Ok(t) && !(F::interp(
+                final(self).contents()[t][table_index(va, level as nat) as int],
+                level as nat,
+            ) is Absent) ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             old(self).keeps_links(final(self).contents()),
             forall|x: u64| #[trigger]
                 old(self).nodes@.contains_key(x) ==> final(self).nodes@.contains_key(x)
                     && final(self).nodes@[x] == old(self).nodes@[x],
-            forall|v: u64| #[trigger]
-                spec::keeps_tables::<F>(
-                    old(self).contents(),
-                    final(self).contents(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            forall|k: int, v: u64|
+                old(self).history().len() <= k < final(self).history().len()
+                    ==> #[trigger] spec::walk::<F>(
+                    final(self).history()[k],
                     old(self).spec_root(),
                     old(self).spec_levels() as nat,
                     v,
-                ),
+                ) == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
-        proof {
-            self.lemma_keeps(self.contents());
-        }
         let mut table = self.root;
         let mut l = self.levels;
+        let mut reserve = Reserve { frames: [0;4], len: 0 };
+        let ghost mut taken = false;
+        proof {
+            reserve.held().to_set_ensures();
+            assert(reserve.held().to_set() =~= Set::<u64>::empty());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
+        }
         while l > level
             invariant
                 self.wf(),
                 self.same_shape(old(self)),
                 alloc.inv(),
                 self.frames() <= alloc.used(),
-                alloc.used().difference(self.frames()) == old(alloc).used().difference(
-                    old(self).frames(),
-                ),
                 1 <= level <= l <= self.levels,
                 self.has_node(table, l as nat),
                 spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
                 old(self).pruned() ==> self.pruned_but(va),
+                old(self).keeps_links(self.contents()),
+                forall|x: u64| #[trigger]
+                    old(self).nodes@.contains_key(x) ==> self.nodes@.contains_key(x)
+                        && self.nodes@[x] == old(self).nodes@[x],
                 forall|v: u64, k: nat| #[trigger]
                     old(self).slot(v, k) && !(level < k && spec::same_page(
                         v,
@@ -479,25 +669,57 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         k,
                         self.levels as nat,
                     )) ==> self.slot(v, k),
-                forall|x: u64| #[trigger]
-                    old(self).nodes@.contains_key(x) ==> self.nodes@.contains_key(x)
-                        && self.nodes@[x] == old(self).nodes@[x],
-                old(self).wf(),
-                old(self).keeps_links(self.contents()),
-                forall|v: u64| #[trigger]
-                    spec::keeps_tables::<F>(
-                        old(self).contents(),
-                        self.contents(),
-                        old(self).root,
-                        old(self).levels as nat,
-                        v,
+                reserve.len <= 4,
+                reserve.held().no_duplicates(),
+                forall|j: int|
+                    0 <= j < reserve.len ==> {
+                        &&& #[trigger] reserve.held()[j] % 0x1000 == 0
+                        &&& reserve.held()[j] < self.max_phys
+                        &&& !self.nodes@.contains_key(reserve.held()[j])
+                        &&& !old(alloc).used().contains(reserve.held()[j])
+                    },
+                alloc.used().difference(self.frames()) == old(alloc).used().difference(
+                    old(self).frames(),
+                ).union(reserve.held().to_set()),
+                !taken ==> reserve.len == 0 && *self == *old(self) && alloc.used() == old(
+                    alloc,
+                ).used(),
+                taken ==> reserve.len == l - level && forall|j: int|
+                    0 <= j < 512 ==> #[trigger] spec::absent::<F>(
+                        self.contents()[table][j],
+                        l as nat,
                     ),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int, v: u64|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        self.root,
+                        self.levels as nat,
+                        v,
+                    ) == old(self)@(v),
+                old(self).synced() ==> self.synced(),
+                old(self).synced() ==> spec::disciplined::<F>(
+                    self.history(),
+                    old(self).history().len() - 1,
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    old(self).spec_max_leaf() as nat,
+                    old(self).spec_max_phys(),
+                ),
             decreases l,
         {
             let i = index(va, l);
             let entry = self.mem.read(table, i);
             proof {
                 self.lemma_entry(table, i as int);
+                if taken {
+                    assert(spec::absent::<F>(self.contents()[table][i as int], l as nat));
+                }
             }
             match F::decode(entry, l) {
                 Entry::Page { .. } => {
@@ -514,22 +736,33 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     table = next;
                 },
                 Entry::Absent => {
-                    let ghost pre = *self;
-                    let ghost pre_used = alloc.used();
-                    let child = match alloc.alloc() {
-                        Some(f) => f,
-                        None => return Err(Error::OutOfMemory),
-                    };
-                    if child >= self.max_phys {
-                        alloc.release(child);
+                    if reserve.len == 0 {
+                        reserve = take(alloc, (l - level) as usize, self.max_phys)?;
                         proof {
-                            assert(alloc.used() =~= pre_used);
+                            taken = true;
+                            proofs::lemma_fresh_set(reserve.held(), old(alloc).used());
+                            assert forall|j: int|
+                                0 <= j < reserve.len implies !self.nodes@.contains_key(
+                                #[trigger] reserve.held()[j],
+                            ) by {
+                                assert(!old(alloc).used().contains(reserve.held()[j]));
+                            }
+                            assert(alloc.used().difference(self.frames()) =~= old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(reserve.held().to_set()));
                         }
-                        return Err(Error::OutOfMemory);
+                    }
+                    let ghost pre = *self;
+                    let ghost held = reserve.held();
+                    let child = reserve.pop();
+                    proof {
+                        proofs::lemma_drop_last_set(held);
                     }
                     self.mem.adopt(child);
                     let ghost allocated = self.mem.contents();
+                    let ghost adopted = self.mem.history();
                     clear::<F, M>(&mut self.mem, child, l - 1);
+                    let ghost cleared = self.mem.history();
                     let link = F::encode(Entry::Table { addr: child }, l);
                     self.mem.write(table, i, link);
                     self.nodes = Ghost(
@@ -560,9 +793,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             pre.lemma_uses(va, table, v);
                         }
                         assert(self.frames() =~= pre.frames().insert(child));
-                        assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
-                            pre.frames(),
-                        ));
+                        assert(held.to_set().contains(child));
+                        assert(!old(alloc).used().contains(child)) by {
+                            assert(child == held[held.len() - 1]);
+                        }
+                        assert(alloc.used().difference(pre.frames()).contains(child));
+                        assert forall|x: u64| #[trigger]
+                            alloc.used().difference(self.frames()).contains(x) == old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(
+                                reserve.held().to_set(),
+                            ).contains(x) by {
+                            assert(alloc.used().difference(pre.frames()).contains(x) == old(
+                                alloc,
+                            ).used().difference(old(self).frames()).union(held.to_set()).contains(
+                                x,
+                            ));
+                        }
+                        assert(alloc.used().difference(self.frames()) =~= old(
+                            alloc,
+                        ).used().difference(old(self).frames()).union(reserve.held().to_set()));
+                        assert forall|j: int|
+                            0 <= j < reserve.len implies !self.nodes@.contains_key(
+                            #[trigger] reserve.held()[j],
+                        ) by {
+                            assert(held[j] != held[held.len() - 1]);
+                        }
                         assert forall|v: u64| #[trigger] self@(v) == old(self)@(v) by {
                             if pre.uses(v, table, i as int) {
                                 proofs::lemma_index(v, (l - 1) as nat);
@@ -581,6 +837,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             table,
                         );
                         self.lemma_visits_next(self.root, self.levels as nat, va, table, child);
+                        assert(!old(self).nodes@.contains_key(child));
+                        assert forall|x: u64, j: int|
+                            old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                #[trigger] old(self).contents()[x][j],
+                                old(self).nodes@[x].level,
+                            ) is Table implies self.contents().contains_key(x)
+                            && self.contents()[x][j] == old(self).contents()[x][j] by {
+                            assert(pre.contents()[x][j] == old(self).contents()[x][j]);
+                            assert(pre.nodes@[x] == old(self).nodes@[x]);
+                        }
                         if old(self).pruned() {
                             pre.lemma_pruned_last(va, table);
                             assert forall|x: u64| #[trigger]
@@ -603,28 +869,124 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                                 }
                             }
                         }
-                        assert forall|x: u64, j: int|
-                            old(self).nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
-                                #[trigger] old(self).contents()[x][j],
-                                old(self).nodes@[x].level,
-                            ) is Table implies self.contents().contains_key(x)
-                            && self.contents()[x][j] == old(self).contents()[x][j] by {
-                            assert(pre.contents()[x][j] == old(self).contents()[x][j]);
+                        // Until the link, the memories hold `child` besides, which nothing links.
+
+                        assert(allocated.remove(child) =~= pre.contents());
+                        assert(pre.contents().submap_of(allocated));
+                        pre.lemma_walk_supermap(allocated);
+                        assert forall|k: int|
+                            0 <= k <= pre.history().len() implies #[trigger] self.history()[k]
+                            == adopted[k] by {
+                            assert(cleared.subrange(0, adopted.len() as int)[k] == cleared[k]);
                         }
-                        old(self).lemma_keeps(self.contents());
+                        assert forall|k: int|
+                            0 <= k < old(self).history().len() implies #[trigger] self.history()[k]
+                            == old(self).history()[k] by {
+                            assert(self.history()[k] == pre.history()[k]);
+                        }
+                        assert forall|k: int, v: u64|
+                            old(self).history().len() <= k
+                                < self.history().len() implies #[trigger] spec::walk::<F>(
+                            self.history()[k],
+                            self.root,
+                            self.levels as nat,
+                            v,
+                        ) == old(self)@(v) by {
+                            assert(pre@(v) == old(self)@(v));
+                            if k < pre.history().len() {
+                                assert(self.history()[k] == pre.history()[k]);
+                            } else if k == pre.history().len() {
+                                assert(self.history()[k] == allocated);
+                            } else if k < cleared.len() {
+                                assert(self.history()[k] == cleared[k]);
+                                pre.lemma_walk_supermap(cleared[k]);
+                            } else {
+                                assert(self.history()[k] == self.contents());
+                                assert(self@(v) == old(self)@(v));
+                            }
+                        }
+                        // Until the link, each change adds or clears `child`, which nothing
+                        // links; the link keeps the tables.
+                        if old(self).synced() {
+                            let h = self.history();
+                            let n = pre.history().len();
+                            assert forall|j: int|
+                                n - 1 <= j < h.len() - 1 implies pre.contents().submap_of(
+                                #[trigger] h[j],
+                            ) by {
+                                if j < n {
+                                    assert(h[j] == pre.history()[j]);
+                                } else if j == n {
+                                    assert(h[j] == allocated);
+                                } else {
+                                    assert(h[j] == cleared[j]);
+                                }
+                            }
+                            assert forall|x: u64, j: int|
+                                pre.nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                    #[trigger] pre.contents()[x][j],
+                                    pre.nodes@[x].level,
+                                ) is Table implies self.contents().contains_key(x)
+                                && self.contents()[x][j] == pre.contents()[x][j] by {
+                                if x == table && j == i as int {
+                                    assert(pre.nodes@[x].level == l as nat);
+                                }
+                            }
+                            assert forall|k: int|
+                                n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                                h,
+                                k,
+                                pre.spec_root(),
+                                pre.spec_levels() as nat,
+                                pre.spec_max_leaf() as nat,
+                                pre.spec_max_phys(),
+                            ) by {
+                                if k < h.len() - 2 {
+                                    pre.lemma_step_supermap(h, k);
+                                } else {
+                                    pre.lemma_step_core(*self, h, k);
+                                }
+                            }
+                            proofs::lemma_disciplined_extend::<F>(
+                                pre.history(),
+                                old(self).history().len() - 1,
+                                h,
+                                pre.spec_root(),
+                                pre.spec_levels() as nat,
+                                pre.spec_max_leaf() as nat,
+                                pre.spec_max_phys(),
+                            );
+                        }
                     }
                     table = child;
                 },
             }
             l -= 1;
         }
+        proof {
+            reserve.held().to_set_ensures();
+            assert(reserve.held().to_set() =~= Set::<u64>::empty());
+            assert(alloc.used().difference(self.frames()) =~= old(alloc).used().difference(
+                old(self).frames(),
+            ));
+            if taken {
+                proofs::lemma_index(va, level as nat);
+                assert(spec::absent::<F>(
+                    self.contents()[table][table_index(va, level as nat) as int],
+                    level as nat,
+                ));
+            }
+        }
         Ok(table)
     }
 
     /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
     /// contains `va`, and adds the tables that it needs on the way, with frames from `alloc`. If a
-    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate a
-    /// table, with `OutOfMemory`; the view is unchanged then.
+    /// page or a table is already there, it fails with `Occupied`, and if it can't allocate the
+    /// tables, with `OutOfMemory`. It takes every frame that it needs before it changes any
+    /// table, so a map that fails changes nothing: no processor can have walked a table that it
+    /// would give back. Until the write that maps the page, every memory that it goes through
+    /// translates each address as before.
     pub fn map<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
@@ -644,6 +1006,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
@@ -662,7 +1025,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             r is Ok ==> forall|v: u64|
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
+            r is Ok ==> spec::walk_steps::<F>(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self)@,
+                final(self).contents(),
+            ),
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
             old(self).pruned() ==> final(self).pruned_but(va),
             old(self).pruned() && r is Ok ==> final(self).pruned(),
@@ -681,7 +1053,18 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
+        proof {
+            self.lemma_keeps(self.contents());
+        }
         let table = self.reach(alloc, va, level)?;
         let i = index(va, level);
         let entry = self.mem.read(table, i);
@@ -751,6 +1134,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         assert(pre.nodes@[x] == old(self).nodes@[x]);
                     }
                     old(self).lemma_keeps(self.contents());
+                    assert(self.history().subrange(0, old(self).history().len() as int) =~= old(
+                        self,
+                    ).history());
+                    assert forall|k: int, v: u64|
+                        old(self).history().len() <= k < self.history().len()
+                            - 1 implies #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        old(self).spec_root(),
+                        old(self).spec_levels() as nat,
+                        v,
+                    ) == old(self)@(v) by {
+                        assert(self.history()[k] == pre.history()[k]);
+                    }
+                    if old(self).synced() {
+                        assert(pre.keeps_links(self.contents()));
+                        pre.lemma_disciplined_write(*self);
+                        proofs::lemma_disciplined_concat::<F>(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            self.history(),
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        );
+                    }
                 }
                 Ok(())
             },
@@ -768,9 +1177,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
     /// contains `va`, as a table of the 512 pages one level down that cover it, and adds the
     /// tables that it needs on the way, that one included, with frames from `alloc`. The table is
-    /// full before one write links it, so a walk finds either none of its pages or all of them.
+    /// full before one write links it, so a walk finds either none of its pages or all of them:
+    /// until that write, every memory that it goes through translates each address as before.
     /// If a page or a table is already there, it fails with `Occupied`, and if it can't allocate
-    /// a table, with `OutOfMemory`; the view is unchanged then.
+    /// the tables, with `OutOfMemory`; like `map`, it then changes nothing.
     pub fn map_table<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
@@ -793,6 +1203,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
@@ -819,7 +1230,16 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             r is Ok ==> forall|v: u64|
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
+            r is Ok ==> spec::walk_steps::<F>(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self)@,
+                final(self).contents(),
+            ),
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             old(self).pruned() ==> final(self).pruned_but(va),
             old(self).pruned() && r is Ok ==> final(self).pruned(),
             forall|v: u64| #[trigger]
@@ -830,31 +1250,57 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
-        let table = self.reach(alloc, va, level)?;
+        proof {
+            self.lemma_keeps(self.contents());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
+        }
+        let child = match alloc.alloc() {
+            Some(f) => f,
+            None => return Err(Error::OutOfMemory),
+        };
+        if child >= self.max_phys {
+            alloc.release(child);
+            proof {
+                assert(alloc.used() =~= old(alloc).used());
+            }
+            return Err(Error::OutOfMemory);
+        }
+        let ghost taken = alloc.used();
+        let table = match self.reach(alloc, va, level) {
+            Ok(t) => t,
+            Err(e) => {
+                alloc.release(child);
+                proof {
+                    assert(alloc.used() =~= old(alloc).used());
+                }
+                return Err(e);
+            },
+        };
         let i = index(va, level);
         let entry = self.mem.read(table, i);
         proof {
             self.lemma_entry(table, i as int);
+            assert(taken.difference(old(self).frames()).contains(child));
         }
         match F::decode(entry, level) {
             Entry::Absent => {
                 let ghost pre = *self;
-                let ghost pre_used = alloc.used();
-                let child = match alloc.alloc() {
-                    Some(f) => f,
-                    None => return Err(Error::OutOfMemory),
-                };
-                if child >= self.max_phys {
-                    alloc.release(child);
-                    proof {
-                        assert(alloc.used() =~= pre_used);
-                    }
-                    return Err(Error::OutOfMemory);
-                }
                 self.mem.adopt(child);
                 let ghost allocated = self.mem.contents();
+                let ghost adopted = self.mem.history();
                 fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
+                let ghost filled = self.mem.history();
                 let link = F::encode(Entry::Table { addr: child }, level);
                 self.mem.write(table, i, link);
                 self.nodes = Ghost(
@@ -881,8 +1327,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     }
                     pre.lemma_write_link(*self, table, i as int, link, child);
                     assert(self.frames() =~= pre.frames().insert(child));
-                    assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
-                        pre.frames(),
+                    assert forall|x: u64| #[trigger]
+                        alloc.used().difference(self.frames()).contains(x) == old(
+                            alloc,
+                        ).used().difference(old(self).frames()).contains(x) by {
+                        assert(alloc.used().difference(pre.frames()).contains(x)
+                            == taken.difference(old(self).frames()).contains(x));
+                    }
+                    assert(alloc.used().difference(self.frames()) =~= old(alloc).used().difference(
+                        old(self).frames(),
                     ));
                     assert forall|v: u64| #[trigger]
                         self@(v) == if spec::same_page(v, va, level as nat, self.levels as nat) {
@@ -943,10 +1396,98 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         assert(pre.nodes@[x] == old(self).nodes@[x]);
                     }
                     old(self).lemma_keeps(self.contents());
+                    // Until the link, the memories hold `child` besides, which nothing links.
+                    assert(allocated.remove(child) =~= pre.contents());
+                    assert(pre.contents().submap_of(allocated));
+                    pre.lemma_walk_supermap(allocated);
+                    assert forall|k: int|
+                        0 <= k <= pre.history().len() implies #[trigger] self.history()[k]
+                        == adopted[k] by {
+                        assert(filled.subrange(0, adopted.len() as int)[k] == filled[k]);
+                    }
+                    assert(self.history().subrange(0, old(self).history().len() as int) =~= old(
+                        self,
+                    ).history());
+                    assert forall|k: int, v: u64|
+                        old(self).history().len() <= k < self.history().len()
+                            - 1 implies #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        old(self).spec_root(),
+                        old(self).spec_levels() as nat,
+                        v,
+                    ) == old(self)@(v) by {
+                        assert(pre@(v) == old(self)@(v));
+                        if k < pre.history().len() {
+                            assert(self.history()[k] == pre.history()[k]);
+                        } else if k == pre.history().len() {
+                            assert(self.history()[k] == allocated);
+                        } else {
+                            assert(self.history()[k] == filled[k]);
+                            pre.lemma_walk_supermap(filled[k]);
+                        }
+                    }
+                    // Until the link, each change adds or fills `child`, which nothing links;
+                    // the link keeps the tables.
+                    if old(self).synced() {
+                        let h = self.history();
+                        let n = pre.history().len();
+                        assert forall|j: int|
+                            n - 1 <= j < h.len() - 1 implies pre.contents().submap_of(
+                            #[trigger] h[j],
+                        ) by {
+                            if j < n {
+                                assert(h[j] == pre.history()[j]);
+                            } else if j == n {
+                                assert(h[j] == allocated);
+                            } else {
+                                assert(h[j] == filled[j]);
+                            }
+                        }
+                        assert forall|x: u64, j: int|
+                            pre.nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                #[trigger] pre.contents()[x][j],
+                                pre.nodes@[x].level,
+                            ) is Table implies self.contents().contains_key(x)
+                            && self.contents()[x][j] == pre.contents()[x][j] by {
+                            if x == table && j == i as int {
+                                assert(pre.nodes@[x].level == level as nat);
+                            }
+                        }
+                        assert forall|k: int|
+                            n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                            h,
+                            k,
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        ) by {
+                            if k < h.len() - 2 {
+                                pre.lemma_step_supermap(h, k);
+                            } else {
+                                pre.lemma_step_core(*self, h, k);
+                            }
+                        }
+                        proofs::lemma_disciplined_extend::<F>(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            h,
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        );
+                    }
                 }
                 Ok(())
             },
-            _ => Err(Error::Occupied),
+            _ => {
+                alloc.release(child);
+                proof {
+                    assert(alloc.used() =~= old(alloc).used());
+                }
+                Err(Error::Occupied)
+            },
         }
     }
 
@@ -991,6 +1532,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
         let mut table = self.root;
@@ -1051,6 +1600,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             assert(pre.keeps_links(self.contents()));
             pre.lemma_keeps(self.contents());
+            if pre.synced() {
+                pre.lemma_disciplined_write(*self);
+            }
         }
     }
 
@@ -1144,6 +1696,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1191,6 +1751,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             assert(pre.keeps_links(self.contents()));
             pre.lemma_keeps(self.contents());
+            if pre.synced() {
+                pre.lemma_disciplined_write(*self);
+            }
         }
     }
 
@@ -1226,6 +1789,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1263,6 +1834,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 assert(pre.keeps_links(self.contents()));
                 pre.lemma_keeps(self.contents());
+                if pre.synced() {
+                    pre.lemma_disciplined_write(*self);
+                }
             }
         }
     }
@@ -1324,9 +1898,21 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 final(self).contents(),
             ),
             r is Err ==> final(self).history() == old(self).history(),
+            old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
         }
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1420,6 +2006,38 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     assert(filled[k] == adopted[k]);
                 }
                 assert(self.history().subrange(0, n as int) =~= pre.history());
+                // Each change but the link only adds or fills the new frame; the link keeps the
+                // tables.
+                if pre.synced() {
+                    let h = self.history();
+                    assert forall|k: int|
+                        n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                        h,
+                        k,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    ) by {
+                        if k < h.len() - 2 {
+                            if k == n - 1 {
+                                assert(h[k] == pre.history()[k]);
+                            }
+                            pre.lemma_step_supermap(h, k);
+                        } else {
+                            pre.lemma_step_core(*self, h, k);
+                        }
+                    }
+                    proofs::lemma_disciplined_extend::<F>(
+                        pre.history(),
+                        n - 1,
+                        h,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    );
+                }
             }
         }
         Ok(())
@@ -1515,7 +2133,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames go back to `alloc` at once, though processors may still cache the links to these
     /// tables, or be walking them. If hardware uses the tables, the caller must keep anything from
     /// reusing the frames until every processor that may cache or walk them has invalidated its
-    /// translations, as hv's unmaps do before they release hv's lock.
+    /// translations, as hv's unmaps do before they release hv's lock. Meanwhile, every memory that
+    /// it goes through translates each address as before.
     pub fn prune<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64)
         requires
             old(self).wf(),
@@ -1533,7 +2152,34 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).frames(),
             ),
             forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            forall|k: int, v: u64|
+                old(self).history().len() <= k < final(self).history().len()
+                    ==> #[trigger] spec::walk::<F>(
+                    final(self).history()[k],
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ) == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
+        proof {
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
+        }
         loop
             invariant
                 self.wf(),
@@ -1546,6 +2192,28 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).frames(),
                 ),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int, v: u64|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        self.root,
+                        self.levels as nat,
+                        v,
+                    ) == old(self)@(v),
+                old(self).synced() ==> self.synced(),
+                old(self).synced() ==> spec::disciplined::<F>(
+                    self.history(),
+                    old(self).history().len() - 1,
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    old(self).spec_max_leaf() as nat,
+                    old(self).spec_max_phys(),
+                ),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
@@ -1563,12 +2231,34 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             let absent = F::encode(Entry::Absent, level + 1);
             self.mem.write(parent, at, absent);
+            let ghost unlinked = self.mem.contents();
+            let ghost unlinked_h = self.mem.history();
             self.mem.forget(t);
             alloc.release(t);
             self.nodes = Ghost(self.nodes@.remove(t));
             proof {
                 pre.lemma_unlink(*self, t, absent);
                 pre.lemma_visits_parent(pre.root, pre.levels as nat, va, t);
+                // The memory between the two steps still holds `t`, which nothing links anymore.
+                assert(self.contents().submap_of(unlinked));
+                self.lemma_walk_supermap(unlinked);
+                assert forall|k: int, v: u64|
+                    old(self).history().len() <= k
+                        < self.history().len() implies #[trigger] spec::walk::<F>(
+                    self.history()[k],
+                    self.root,
+                    self.levels as nat,
+                    v,
+                ) == old(self)@(v) by {
+                    assert(self@(v) == pre@(v));
+                    if k == pre.history().len() {
+                        assert(self.history()[k] == unlinked);
+                    } else if k > pre.history().len() {
+                        assert(self.history()[k] == self.contents());
+                    } else {
+                        assert(self.history()[k] == pre.history()[k]);
+                    }
+                }
                 assert forall|x: u64| #[trigger]
                     self.nodes@.contains_key(x) && x != self.root && self.empty(
                         x,
@@ -1587,6 +2277,26 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
                     pre.frames(),
                 ));
+                // The unlink drops `t`, which the next change removes.
+                if old(self).synced() {
+                    let h = self.history();
+                    let k = pre.history().len() - 1;
+                    assert(h[k] == pre.history()[k]);
+                    pre.lemma_step_unlink(*self, h, k, t, absent);
+                    assert forall|j: int| 0 <= j < pre.history().len() implies #[trigger] h[j]
+                        == pre.history()[j] by {
+                        assert(h[j] == unlinked_h[j]);
+                    }
+                    proofs::lemma_disciplined_extend::<F>(
+                        pre.history(),
+                        old(self).history().len() - 1,
+                        h,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    );
+                }
             }
         }
     }

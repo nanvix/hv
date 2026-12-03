@@ -159,4 +159,15 @@ impl Activity {
     }
 }
 
+/// The bits that a backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever the
+/// guest writes: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes to 1 even with
+/// unrestricted guest, and IA32_EFER.SVME under SVM, which VMRUN needs. A guest's reset state
+/// holds them beside the architectural values (`spec::real_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub cr0: u64,
+    pub cr4: u64,
+    pub efer: u64,
+}
+
 } // verus!

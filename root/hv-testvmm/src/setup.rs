@@ -3,7 +3,8 @@
 
 //! The payload's machine: its memory, from GPA 0, with identity page tables and a GDT, and its
 //! VP, in 64-bit mode at the payload's first byte, with interrupts off and the stack at the top
-//! of memory. The VP's CPUID holds what hv supports at the leaves that 64-bit mode needs.
+//! of memory. The VP's CPUID holds what hv supports at the leaves that 64-bit mode needs, and the
+//! highest basic and extended leaves, which hv leaves to the VMM.
 
 use anyhow::{Result, ensure};
 use libhv::Hv;
@@ -34,14 +35,17 @@ const PAE: u32 = 1 << 6;
 const LONG_MODE: u32 = 1 << 29;
 
 /// The VP's CPUID table: what hv supports at [`CPUID_LEAVES`], which must include PAE and long
-/// mode.
+/// mode, with the highest basic and extended leaves that hv reports as zero.
 pub fn cpuid(hv: &Hv) -> Result<Vec<CpuidEntry>> {
     let queries = CPUID_LEAVES.map(|leaf| CpuidQuery { leaf, subleaf: 0 });
-    let results = hv.supported_cpuid(&queries)?;
+    let mut results = hv.supported_cpuid(&queries)?;
     ensure!(
         results[1].edx & PAE != 0 && results[3].edx & LONG_MODE != 0,
         "hv doesn't support PAE and long mode for children"
     );
+    // The highest basic and extended leaves are the VMM's to set: leaves 1 and 8000_0001h.
+    results[0].eax = CPUID_LEAVES[1];
+    results[2].eax = CPUID_LEAVES[3];
     let entry = |(leaf, result)| CpuidEntry {
         leaf,
         subleaf: 0,
