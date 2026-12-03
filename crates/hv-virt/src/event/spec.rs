@@ -36,6 +36,25 @@ pub open spec fn chosen(
     }
 }
 
+/// hv's view of what waits for VP `vp` (a pending NMI `nmi`, the pending interrupt `interrupt`, and
+/// the VP's interruptibility `state`) picks the event that hv-spec's events put first: every event
+/// that waits has an x86 vector, an NMI that hv won't inject now is none that the VP can take, and
+/// the pending interrupt has the highest vector that the VP can take. That's hv-abi's order: an
+/// NMI first, then the highest vector.
+pub open spec fn first_pending(
+    vp: Vp,
+    nmi: bool,
+    interrupt: Option<u8>,
+    state: Interruptibility,
+) -> bool {
+    &&& forall|f: Event| #[trigger] vp.events.contains(f) ==> f.vector < 256
+    &&& !(nmi && state.can_take(Injection::Nmi)) ==> forall|f: Event| #[trigger]
+        vp.events.contains(f) && f.vector == 2 ==> !model::can_take(vp.regs, vp.activity, f)
+    &&& interrupt matches Some(vector) ==> forall|f: Event| #[trigger]
+        vp.events.contains(f) && f.vector != 2 && model::can_take(vp.regs, vp.activity, f)
+            ==> f.vector <= vector as nat
+}
+
 /// Injection `i` delivers hv-spec event `e`: an interrupt with its vector, or an NMI (vector 2).
 /// An exception that hv raises is part of the exit step that raises it, and a redelivery
 /// completes the injection that an exit interrupted, so neither is a step of its own.

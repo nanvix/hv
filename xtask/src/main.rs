@@ -5,6 +5,8 @@ mod build;
 mod docker;
 mod elf;
 mod esp;
+mod fuzz;
+mod gpt;
 mod image;
 mod lint;
 mod process;
@@ -43,8 +45,8 @@ enum Command {
     Lint,
     /// Verify the Verus crates with cargo verus
     Verify(verify::Args),
-    /// Build the bare-metal test machine's ESP image (target/images/esp.img)
-    Image(build::Args),
+    /// Build a bare-metal image: `usb`, the test machine's USB image (target/images/usb.raw)
+    Image(image::Args),
     /// Boot a QEMU scenario from tests/scenarios and check its outcome
     Qemu(qemu::Args),
     /// List what the verified crates trust (external_body, assume_specification, ...), and check
@@ -58,6 +60,9 @@ enum Command {
     Images,
     /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
     Openvmm,
+    /// Build and run a fuzz target from fuzz/ in the build container (docker/scripts/fuzz.sh), or
+    /// minimize a crash that it found
+    Fuzz(fuzz::Args),
 }
 
 fn main() -> ExitCode {
@@ -84,21 +89,44 @@ fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Build(args) => build::run(&workspace, &args),
-        Command::Test => match workspace.cargo_host("test") {
-            Some(mut test) => process::run(&mut test),
-            None => {
-                println!("no affected package has host tests");
-                Ok(())
-            }
-        },
+        Command::Test => test(&workspace),
         Command::Lint => lint::run(&workspace),
-        Command::Verify(args) => verify::run(&workspace, &args),
+        Command::Verify(args) => {
+            // `--no-cheating` depends on the macros of what each crate builds on.
+            workspace.resolve()?;
+            verify::run(&workspace, &args)
+        }
         Command::Image(args) => image::run(&workspace, &args),
         Command::Qemu(args) => qemu::run(&workspace, &args),
-        Command::TrustReport => trust::run(&workspace),
+        Command::TrustReport => {
+            workspace.resolve()?;
+            trust::run(&workspace)
+        }
         Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
-        Command::Rpms => docker::run(&workspace, "rpms", &[]),
+        Command::Rpms => {
+            docker::check_openvmm(&workspace, true)?;
+            docker::run(&workspace, "rpms", &[])
+        }
         Command::Images => docker::images(&workspace),
-        Command::Openvmm => docker::run(&workspace, "openvmm", &[]),
+        Command::Openvmm => {
+            docker::check_openvmm(&workspace, false)?;
+            docker::run(&workspace, "openvmm", &[])
+        }
+        Command::Fuzz(args) => fuzz::run(&workspace, &args),
     }
+}
+
+/// `cargo xtask test`: the host tests of the packages in scope, and fuzz/'s if it's in scope. A
+/// stale fuzz/Cargo.lock in CI leaves fuzz/'s tests out, and fails the run after the others.
+fn test(workspace: &Workspace) -> Result<()> {
+    let stale = fuzz::stale_lock(workspace)?;
+    let mut tests: Vec<_> = workspace.cargo_host("test").into_iter().collect();
+    if stale.is_none() {
+        tests.extend(fuzz::test(workspace)?);
+    }
+    if tests.is_empty() && stale.is_none() {
+        println!("no affected package has host tests");
+        return Ok(());
+    }
+    fuzz::finish(process::run_all(tests), stale)
 }

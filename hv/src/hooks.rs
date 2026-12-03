@@ -1,10 +1,41 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception on
-//! purpose, so that a scenario checks hv's exception path end to end.
+//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
+//! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
+//! diagnostics end to end.
 
+#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
+
+#[cfg(feature = "test-gp")]
+use hv_intrinsics::msr;
+
+#[cfg(feature = "test-gp")]
+use crate::log::info;
+
+/// IA32_X2APIC_APICID, which is read-only in x2APIC mode, so that a WRMSR to it raises #GP (SDM
+/// Vol. 3A §13.12.1.2), also under QEMU, which drops writes to MSRs that it doesn't know.
+#[cfg(feature = "test-gp")]
+const X2APIC_ID: u32 = 0x802;
+
+/// IA32_SYSENTER_CS, which every 64-bit processor has, and which hv doesn't use.
+#[cfg(feature = "test-gp")]
+const IA32_SYSENTER_CS: u32 = 0x174;
+
+/// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
+/// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
+/// the first write was refused and the second taken.
+#[cfg(feature = "test-gp")]
+pub fn recover_general_protection() {
+    // SAFETY: the processor refuses the write, which changes nothing, and hv runs on its IDT.
+    let refused = !unsafe { msr::try_write(X2APIC_ID, 0) };
+    // SAFETY: every 64-bit processor has IA32_SYSENTER_CS, which reads without side effects.
+    let sysenter_cs = unsafe { msr::read(IA32_SYSENTER_CS) };
+    // SAFETY: the write puts back the MSR's own value, which changes nothing.
+    let taken = unsafe { msr::try_write(IA32_SYSENTER_CS, sysenter_cs) };
+    info!("try_write: x2APIC ID refused: {refused}, IA32_SYSENTER_CS taken: {taken}");
+}
 
 /// Raises #UD.
 #[cfg(feature = "test-ud")]
@@ -13,9 +44,51 @@ pub fn raise_undefined_opcode() {
     unsafe { asm!("ud2", options(nomem, nostack)) };
 }
 
+/// Runs hv's #MC handler through `int 18`, as a machine check would, though no bank holds an
+/// error.
+#[cfg(feature = "test-mce")]
+pub fn raise_machine_check() {
+    // SAFETY: `int 18` runs vector 18's gate, hv's #MC handler, which reports it and stops hv.
+    unsafe { asm!("int 18", options(nomem, nostack)) };
+}
+
 /// Raises #PF by reading `address`, which no page table maps.
 #[cfg(feature = "test-pf")]
 pub fn raise_page_fault(address: u64) {
     // SAFETY: the read faults, and the #PF handler reports it and stops hv.
     unsafe { asm!("mov {0}, [{0}]", inout(reg) address => _, options(readonly, nostack)) };
+}
+
+/// Panics on the first boot of a run, the persistent log region's boot 0, after making the fatal
+/// path reset the platform instead of ending the run, so that the next boot logs the report again.
+/// Later boots go on.
+#[cfg(feature = "test-crash")]
+pub fn crash_on_first_boot(boot: Option<u64>) {
+    if boot == Some(0) {
+        crate::stop::reset_in_tests();
+        panic!("test-crash: the first boot of the run panics on purpose");
+    }
+}
+
+/// Makes CPU 1, once it's online, hang in hv as if it handled a partition's exit, with NMIs still
+/// enabled, so that the watchdog catches it.
+#[cfg(feature = "test-hang")]
+pub fn hang(cpu: &crate::percpu::PerCpu) {
+    if cpu.index == 1 {
+        crate::watchdog::enter();
+        loop {
+            hv_intrinsics::cpu::pause();
+        }
+    }
+}
+
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s: the
+/// watchdog stops hv long before, even with the longer threshold under a hypervisor (10 s), unless
+/// it fails to catch the hang.
+#[cfg(feature = "test-hang")]
+pub fn watch() {
+    let _ = crate::tsc::wait(30_000_000, || {
+        crate::watchdog::check();
+        false
+    });
 }

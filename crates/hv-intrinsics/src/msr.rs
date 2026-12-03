@@ -43,15 +43,19 @@ pub unsafe fn read(msr: u32) -> u64
 ///
 /// # Safety
 ///
-/// The MSR must exist and accept `value`, and the new configuration must keep the code that runs
-/// afterwards sound.
+/// The MSR must exist and accept `value`. Afterwards, hv's running state is what the code that runs
+/// next expects: its page tables and their protections (CR0.WP, CR4.SMEP and CR4.SMAP, EFER.NXE),
+/// the memory types that its mappings assume (IA32_PAT and the MTRRs), its descriptor tables and
+/// task-state segment, its stacks, and the GS base, which locates its per-CPU data. hv has no user
+/// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
 #[verifier::external_body]
 pub unsafe fn write(msr: u32, value: u64)
     opens_invariants none
     no_unwind
 {
     let (low, high) = (value as u32, (value >> 32) as u32);
-    // SAFETY: the caller guarantees that the write is sound.
+    // SAFETY: the caller guarantees that the MSR takes the value, and that hv's running state stays
+    // what the code that runs next expects.
     unsafe {
         asm!(
             "wrmsr",
@@ -73,6 +77,47 @@ pub fn fence()
 {
     // SAFETY: `mfence` and `lfence` only order the processor's memory accesses and instructions.
     unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+}
+
+/// Writes `value` to the MSR `msr` if the processor takes it, and returns whether it did. A write
+/// that the processor refuses with #GP, such as one to an MSR that it doesn't have or one that
+/// sets a reserved bit, changes nothing: hv's #GP handler resumes after the `wrmsr`, through the
+/// entry that this adds to the `.hv_fixup` table (the fault's address, then the resume address).
+///
+/// # Safety
+///
+/// If the processor takes the write, hv's running state is afterwards what the code that runs next
+/// expects, as for [`write`]. The processor must run on hv's IDT, whose #GP handler resumes at the
+/// fixups.
+#[verifier::external_body]
+pub unsafe fn try_write(msr: u32, value: u64) -> bool
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    let ok: u32;
+    // SAFETY: the caller guarantees that hv's running state stays what the code that runs next
+    // expects if the processor takes the write, and that a #GP at the `wrmsr` resumes at the label
+    // after it, with `ok` still 0.
+    unsafe {
+        asm!(
+            "xor {ok:e}, {ok:e}",
+            "2:",
+            "wrmsr",
+            "mov {ok:e}, 1",
+            "3:",
+            ".pushsection .hv_fixup, \"a\"",
+            ".balign 8",
+            ".quad 2b, 3b",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr,
+            in("eax") low,
+            in("edx") high,
+            options(nostack),
+        );
+    }
+    ok != 0
 }
 
 } // verus!

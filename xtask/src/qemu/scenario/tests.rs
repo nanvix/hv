@@ -1,4 +1,45 @@
-use super::Scenario;
+use super::{Bus, Exit, Scenario};
+
+#[test]
+fn a_scenario_passes_through_debug_exit_or_shutdown() {
+    let parse = |exit: &str, serial: &str| {
+        Scenario::parse(&format!("timeout-secs = 1\n{exit}{serial}"))
+            .map(|scenario| scenario.exit())
+    };
+    let markers = "[serial]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(
+        parse("debug-exit = 0x72\n", "").unwrap(),
+        Exit::DebugExit(0x72)
+    );
+    assert_eq!(parse("shutdown = true\n", markers).unwrap(), Exit::Shutdown);
+    let error = |exit: &str, serial: &str| parse(exit, serial).unwrap_err().to_string();
+    assert!(error("debug-exit = 0x72\nshutdown = true\n", markers).contains("not both"));
+    assert!(error("", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = false\n", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = true\n", "").contains("needs serial markers"));
+    assert!(error("shutdown = true\n", "[serial]\ncom1 = []\n").contains("needs serial markers"));
+    let empty = "[serial]\ncom1 = [\"\"]\ncom2 = [\"\"]\n";
+    assert!(error("shutdown = true\n", empty).contains("needs serial markers"));
+    let one = "[serial]\ncom1 = [\"\"]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(parse("shutdown = true\n", one).unwrap(), Exit::Shutdown);
+    assert!(error("debug-exit = 0\n", "").contains("0x01..=0x7f"));
+}
+
+#[test]
+fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
+    let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
+        boot = \"target/images/root-boot\"\n";
+    let usb = |text: &str| Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.usb);
+    assert_eq!(usb("[usb]\n").unwrap().unwrap().bus, Bus::Usb);
+    assert_eq!(
+        usb("[usb]\nbus = \"nvme\"\n").unwrap().unwrap().bus,
+        Bus::Nvme
+    );
+    assert!(usb("[usb]\nbus = \"sata\"\n").is_err());
+    let error = Scenario::parse("timeout-secs = 1\ndebug-exit = 0x10\n[usb]\n").err();
+    let error = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("needs a [root] disk"), "{error:?}");
+}
 
 #[test]
 fn root_scenarios_boot_a_disk_through_the_esp() {
@@ -30,6 +71,46 @@ fn kernel_scenarios_boot_without_an_esp() {
 }
 
 #[test]
+fn kernel_scenarios_boot_a_package_or_an_image() {
+    let parse = |kernel: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\nshutdown = true\n[serial]\ncom1 = [\"ready\"]\n[kernel]\n{kernel}"
+        ))
+    };
+    let error = |kernel: &str| {
+        parse(kernel)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    };
+    let image = "image = \"target/images/minimal/vmlinuz\"\n";
+    let initrd_image = "initrd-image = \"target/images/minimal/initramfs.img\"\n";
+    let scenario = parse(&format!(
+        "{image}{initrd_image}cmdline = \"console=ttyS0\"\n"
+    ))
+    .unwrap();
+    let kernel = scenario.kernel.unwrap();
+    assert_eq!(
+        (kernel.package, kernel.image.as_deref()),
+        (None, Some("target/images/minimal/vmlinuz"))
+    );
+    assert_eq!(
+        kernel.initrd_image.as_deref(),
+        Some("target/images/minimal/initramfs.img")
+    );
+    assert!(error(&format!("package = \"payloads\"\n{image}")).contains("not both"));
+    assert!(error("cmdline = \"console=ttyS0\"\n").contains("needs package or image"));
+    let initrds = format!("{image}initrd = \"payloads\"\n{initrd_image}");
+    assert!(error(&initrds).contains("one initrd"));
+    let features = Scenario::parse(&format!(
+        "timeout-secs = 1\nshutdown = true\nhv-features = [\"test-dma\"]\n[serial]\n\
+         com1 = [\"ready\"]\n[kernel]\n{image}"
+    ));
+    let features = features.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(features.contains("builds no hv"), "{features:?}");
+}
+
+#[test]
 fn hv_features_are_feature_names_in_order() {
     let parse = |features: &str| {
         Scenario::parse(&format!(
@@ -43,5 +124,31 @@ fn hv_features_are_feature_names_in_order() {
             panic!("{features} parsed");
         };
         assert!(error.to_string().contains("isn't the name"), "{error}");
+    }
+}
+
+#[test]
+fn a_screen_check_has_a_marker_a_color_and_a_share() {
+    let parse = |screen: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x10\n[screen]\n{screen}\n"
+        ))
+    };
+    let scenario = parse("after = \"hv: error\"\ncolor = 0xa00000\nat-least = 0.5").unwrap();
+    let screen = scenario.screen.unwrap();
+    assert_eq!(
+        (screen.after.as_str(), screen.color, screen.at_least),
+        ("hv: error", 0xa0_0000, 0.5)
+    );
+    for (screen, message) in [
+        ("after = \"\"\ncolor = 0\nat-least = 0.5", "can't be empty"),
+        ("after = \"x\"\ncolor = 0x1000000\nat-least = 0.5", "24-bit"),
+        ("after = \"x\"\ncolor = 0\nat-least = 0.0", "share"),
+        ("after = \"x\"\ncolor = 0\nat-least = 1.5", "share"),
+    ] {
+        let Err(error) = parse(screen) else {
+            panic!("{screen:?} parsed");
+        };
+        assert!(error.to_string().contains(message), "{screen:?}: {error}");
     }
 }
