@@ -17,11 +17,11 @@ fn sets_and_gets_registers() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
     let vp = partition.create_vp(1).unwrap();
-    let names = [RegisterName::RIP, RegisterName::RAX, RegisterName::CR0];
+    let names = [RegisterName::RIP, RegisterName::XMM0, RegisterName::CR0];
     vp.set_registers(&names, &[0xfff0, 1 << 100, 0x6000_0010])
         .unwrap();
     let id = partition.id().0;
-    assert_eq!(fake.register(id, 1, RegisterName::RAX.0), 1 << 100);
+    assert_eq!(fake.register(id, 1, RegisterName::XMM0.0), 1 << 100);
     let mut values = [0; 4];
     let names = [names[2], RegisterName::RBX, names[0], names[1]];
     vp.get_registers(&names, &mut values).unwrap();
@@ -52,17 +52,20 @@ fn sets_and_gets_state() {
     let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     let vp = partition.create_vp(0).unwrap();
     assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), 0);
-    let xsave: Vec<u8> = (0..=255).collect();
+    let xsave: Vec<u8> = (0..5000).map(|i| i as u8).collect();
     vp.set_state(StateType::XSAVE, &xsave).unwrap();
     assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), xsave.len());
-    let mut buffer = [0; 4096];
+    let mut buffer = vec![0; 2 * 4096];
     let size = vp.get_state(StateType::XSAVE, &mut buffer).unwrap();
     assert_eq!(buffer[..size], xsave);
-    let error = vp
-        .get_state(StateType::XSAVE, &mut buffer[..255])
-        .unwrap_err();
-    assert_eq!(error.request(), "GET_VP_STATE");
-    assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
+    // hvdrv lends hv whole pages: hv refuses a buffer a page short, and takes one a byte short.
+    for short in [4096, 4999] {
+        let error = vp
+            .get_state(StateType::XSAVE, &mut buffer[..short])
+            .unwrap_err();
+        assert_eq!(error.request(), "GET_VP_STATE");
+        assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
+    }
 }
 
 #[test]

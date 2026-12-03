@@ -54,7 +54,7 @@ fn reads_the_counters() {
         rflags: 2,
     };
     let halt = message(MessageType::X64_HALT, header);
-    fake.on_run(partition.id().0, 0, move |page| page.control.message = halt);
+    fake.on_run(partition.id().0, 0, move |run| *run.message = halt);
     vp.dispatch().unwrap();
     let hv_stats = HvStats {
         partitions: 1,
