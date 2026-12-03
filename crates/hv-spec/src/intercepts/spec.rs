@@ -125,8 +125,11 @@ pub open spec fn policed(i: RootIntercepts, port: nat) -> bool {
     ||| i.smi matches Some(smi) && port == smi.port
 }
 
-/// Byte `k` of `value`.
-pub open spec fn byte(value: u32, k: nat) -> u32 {
+/// Byte `k` of `value`, for `k` below 4: the I/O sizes of `refused` and `sleeps` are 1, 2, or 4.
+pub open spec fn byte(value: u32, k: nat) -> u32
+    recommends
+        k < 4,
+{
     (value >> ((k * 8) as u32)) & 0xff
 }
 
@@ -207,6 +210,13 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
 ///
 /// Where a conjunct names a handling, `Contained` is stricter and does too.
+///
+/// `confines` checks only each handling's kind. What a handling means is an obligation on hv's
+/// code: hv-partition proves that the root's MSR and port policies do what their handlings say,
+/// and hv-vp proves that the IPIs of its ICR emulation meet `ipi_confined`, which `Ipi` stands for.
+/// Until those proofs land, T3's conjuncts about them rest on them. It's opaque, so the proofs that
+/// carry the invariant don't see its quantifiers; the ones that need them reveal it.
+#[verifier::opaque]
 pub open spec fn confines(i: RootIntercepts) -> bool {
     &&& i.msr_default is Contained
     &&& forall|msr: nat| #[trigger] sealed(msr) ==> i.msr(msr, true) is Contained

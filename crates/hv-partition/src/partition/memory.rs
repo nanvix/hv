@@ -537,6 +537,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             proof {
                 assert(!pre@.in_run_page(h as nat));
+                assert forall|x: nat| frame <= x < frame + k + 1 implies #[trigger]
+                    pre@.frames.contains_key(x) && pre@.frames[x] is Root && !pre@.in_run_page(
+                        x,
+                    ) by {
+                    if x == frame + k {
+                        assert(x == h as nat);
+                    }
+                }
             }
             k += 1;
         }
