@@ -379,3 +379,36 @@ fn remap_works_at_every_level_that_holds_pages() {
     assert_eq!(t.lookup(0x3f_ffff), leaf(0x60_0000, 2, 4));
     assert_eq!(t.mem.frames.len(), 3);
 }
+
+#[test]
+fn prune_gives_back_the_tables_that_map_nothing() {
+    let (mut t, mut a) = table(4);
+    t.prune(&mut a, 0x1000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 0));
+    t.map(&mut a, 0x1000, 1, 0x5000, 0).unwrap();
+    t.map(&mut a, 0x2000, 1, 0x6000, 0).unwrap();
+    t.map(&mut a, 0x4000_0000, 3, 0x4000_0000, 1).unwrap();
+    t.unmap(0x1000, 1);
+    t.prune(&mut a, 0x1000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (4, 0));
+    assert_eq!(t.lookup(0x2000), leaf(0x6000, 1, 0));
+    t.unmap(0x2000, 1);
+    t.prune(&mut a, 0x2fff);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (2, 2));
+    assert_eq!(t.lookup(0x4000_0000), leaf(0x4000_0000, 3, 1));
+    t.unmap(0x4000_0000, 3);
+    t.prune(&mut a, 0x4000_0000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 3));
+    assert!(t.mem.frames.contains_key(&t.root()));
+}
+
+#[test]
+fn prune_undoes_a_failed_map() {
+    let (mut t, mut a) = table(3);
+    assert_eq!(t.map(&mut a, 0x1000, 1, 0x1000, 0), Err(Error::OutOfMemory));
+    assert_eq!(t.mem.frames.len(), 3);
+    t.prune(&mut a, 0x1000);
+    assert_eq!((t.mem.frames.len(), a.released.len()), (1, 2));
+    t.map(&mut a, 0x20_0000, 2, 0x20_0000, 0).unwrap();
+    assert_eq!(t.lookup(0x3f_ffff), leaf(0x20_0000, 2, 0));
+}
