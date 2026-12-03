@@ -50,7 +50,11 @@ fn request(ioctl: Ioctl<'_>) -> (u32, *mut c_void) {
     }
 }
 
-impl Device for DevHv {
+// SAFETY: hvdrv maps each VP's run page, its own two pages, shared, at the VP's own offset
+// (docs/hvdrv.md), and they hold plain data. hv writes them only while the VP runs and during the
+// calls that change its state, hvdrv reads `immediate_exit` atomically, and hvdrv's ioctls access
+// only the memory that their arguments name.
+unsafe impl Device for DevHv {
     unsafe fn ioctl(&self, ioctl: Ioctl<'_>) -> io::Result<()> {
         let (request, arg) = request(ioctl);
         // SAFETY: `arg` is `request`'s argument, and the caller vouches for the memory that it

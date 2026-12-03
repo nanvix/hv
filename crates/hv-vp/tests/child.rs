@@ -383,6 +383,7 @@ fn a_spurious_nested_fault_resumes_the_child() {
             write: true,
             execute: false,
         },
+        linear: None,
     };
     let (mut cpu, mut rec) = child([Run::exit(fault, 0), Run::exit(Exit::Hlt, 1)]);
     let mut hv = Hv {
