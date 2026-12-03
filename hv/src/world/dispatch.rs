@@ -148,7 +148,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
                     Status::INVALID_VP_STATE
                 }
                 Refusal::Inputs => host.bad,
-                Refusal::Invalid => Status::INVALID_REGISTER_VALUE,
+                Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
             })
         }
     }

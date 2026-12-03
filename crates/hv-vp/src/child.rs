@@ -23,7 +23,7 @@ use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_virt::reflect::{Recorded, Reflection, reflection};
+use hv_virt::reflect::{Recorded, Reflection, reflect, reflection};
 
 use crate::record::Record;
 use crate::root::complete;
@@ -210,6 +210,68 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     block.set_reg(Reg::Dr6, r.dr6);
     block.set_reg(Reg::Dr7, r.dr7);
     block.set_reg(Reg::Cr2, r.cr2);
+}
+
+/// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
+/// pending exception event (its pending event 0), which DispatchVp refuses (docs/abi.md).
+pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
+    rec.event0 & 1 == 1 && rec.redo is Some
+}
+
+/// Takes the pending exception event of record `rec`, the ABI's pending event 0 in its TLFS format
+/// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
+/// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
+/// where the event delivers one, but not in real mode, where no exception pushes one, and its
+/// parameter as the exception's payload, which a #DB records in DR6 and a #PF in CR2. The event is
+/// no longer pending then. False, with nothing changed, if a delivery already waits: a VP holds at
+/// most one of the two (`both_pending`).
+pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
+        taken == !both_pending(*old(rec)),
+        !taken ==> *final(rec) == *old(rec),
+        taken ==> final(rec).event0 & 1 == 0,
+        old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+{
+    let event = rec.event0;
+    if event & 1 == 0 {
+        return true;
+    }
+    proof {
+        assert(event & 1 != 0 ==> event & 1 == 1) by (bit_vector);
+    }
+    if rec.redo.is_some() {
+        return false;
+    }
+    let vector = (event >> 16) & 0xff;
+    let error = (event >> 32) & 0xffff_ffff;
+    proof {
+        assert((event >> 16) & 0xff <= 0xff) by (bit_vector);
+        assert((event >> 32) & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+        assert(0u128 & 1 == 0) by (bit_vector);
+    }
+    let error_code = if event & 0x100 != 0 && rec.block.reg(Reg::Cr0) & 1 != 0 {
+        Some(error as u32)
+    } else {
+        None
+    };
+    let exception = Exit::Exception {
+        vector: vector as u8,
+        error_code,
+        payload: (event >> 64) as u64,
+        software: false,
+    };
+    let (now, recorded) = reflect(exception, 0, recorded_by(&rec.block));
+    record(&mut rec.block, recorded);
+    rec.redo = Some(now);
+    rec.event0 = 0;
+    true
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv

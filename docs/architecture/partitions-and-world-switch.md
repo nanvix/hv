@@ -113,6 +113,13 @@ debug trap, is reflected, and hv re-enters the child at once. A native INIT does
 it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
 physical INIT once its CPUs are up. The drop counts toward the 64 exits.
 
+An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
+dispatch as a reflected exception would: hv-vp's `take_event` makes it the delivery that the first entry makes, with
+its error code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF
+and DR6's conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its
+delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),

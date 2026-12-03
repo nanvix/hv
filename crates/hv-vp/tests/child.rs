@@ -16,7 +16,7 @@ use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
@@ -582,5 +582,83 @@ fn a_dispatch_takes_the_vmms_inputs_first_and_switches_state_around_the_run() {
         (hv.entered, hv.left),
         (1, 1),
         "once each, around the whole run"
+    );
+}
+
+/// A pending #PF event (the ABI's pending event 0, TLFS format) with error code 2 and CR2
+/// DEAD_B000h.
+const PF_EVENT: u128 = 1 | 0x100 | (14 << 16) | (2 << 32) | (0xdead_b000 << 64);
+
+#[test]
+fn a_pending_exception_event_becomes_the_next_entrys_delivery() {
+    let mut rec = record();
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.event0 = PF_EVENT;
+    assert!(take_event(&mut rec));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!((rec.redo, rec.event0), (Some(pf), 0));
+    assert_eq!(rec.block.reg(Reg::Cr2), 0xdead_b000, "a #PF records CR2");
+    assert_ne!(rec.block.reg(Reg::Rflags) & (1 << 16), 0, "a fault sets RF");
+    let mut real = record();
+    real.block.set_reg(Reg::Cr0, 0x10);
+    real.event0 = 1 | 0x100 | (13 << 16) | (0x18 << 32);
+    assert!(take_event(&mut real));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: None,
+    };
+    assert_eq!(real.redo, Some(gp), "no error code in real mode");
+    let mut db = record();
+    db.block.set_reg(Reg::Dr6, 0xffff_0ff0);
+    db.event0 = 1 | (1 << 16) | (0x4000 << 64);
+    assert!(take_event(&mut db));
+    assert_eq!(
+        db.block.reg(Reg::Dr6),
+        0xffff_4ff0,
+        "a #DB records BS in DR6"
+    );
+    let mut none = record();
+    let before = (none.redo, none.block.reg(Reg::Cr2));
+    assert!(take_event(&mut none));
+    assert_eq!((none.redo, none.block.reg(Reg::Cr2)), before);
+}
+
+#[test]
+fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
+    let mut rec = record();
+    rec.redo = Some(Injection::Nmi);
+    rec.event0 = PF_EVENT;
+    assert!(!take_event(&mut rec));
+    assert_eq!((rec.redo, rec.event0), (Some(Injection::Nmi), PF_EVENT));
+    let both = idle(|rec| {
+        rec.redo = Some(Injection::Nmi);
+        rec.event0 = PF_EVENT;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        bad_inputs: true,
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &both, &mut hv);
+    assert_eq!(refused, Err(Refusal::Events), "before the VMM's inputs");
+    let kept = held(&both, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (Some(Injection::Nmi), PF_EVENT), "nothing changes");
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = PF_EVENT;
+    });
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(go(&mut cpu, &mut binding, &event), Ok(exit(Exit::Hlt, 1)));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(
+        held(&event, |rec| (rec.event0, rec.block.injected.clone())),
+        (0, vec![pf])
     );
 }

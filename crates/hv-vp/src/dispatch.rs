@@ -20,7 +20,7 @@ use hv_virt::flush::Flush;
 use hv_virt::guest::Activity;
 use hv_virt::processor::Processor;
 
-use crate::child::{Host, Stop, run};
+use crate::child::{Host, Stop, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Observed, Slot};
 use crate::record::Record;
@@ -51,6 +51,8 @@ pub enum Refusal {
     Shutdown,
     /// The VP's control block fails the entry checks.
     Invalid,
+    /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
+    Events,
 }
 
 impl Binding {
@@ -108,10 +110,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let refusal = {
         let rec = claim.get_mut();
         rec.block.set_tsc_offset(offset);
-        if !host.prepare(rec) {
+        if rec.event0 & 1 == 1 && rec.redo.is_some() {
+            Some(Refusal::Events)
+        } else if !host.prepare(rec) {
             Some(Refusal::Inputs)
         } else if let Activity::Shutdown = rec.block.activity() {
             Some(Refusal::Shutdown)
+        } else if !take_event(rec) {
+            Some(Refusal::Events)
         } else if !cpu.check(&rec.block) {
             Some(Refusal::Invalid)
         } else {
