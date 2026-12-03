@@ -64,6 +64,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         &&& supported(self.caps)
         &&& self.queue.wf(self.regs.hw())
         &&& self.records.wf()
+        &&& self.records.of(self.regs.hw().cap)
     }
 
     /// The unit's state.
@@ -215,6 +216,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
 fn drop_faults<B: Bus>(regs: &mut Regs<B>, records: &Records)
     requires
         records.wf(),
+        records.of(old(regs).hw().cap),
     ensures
         final(regs).hw() == old(regs).hw(),
 {
@@ -223,6 +225,7 @@ fn drop_faults<B: Bus>(regs: &mut Regs<B>, records: &Records)
     while more && n < 256
         invariant
             records.wf(),
+            records.of(regs.hw().cap),
             regs.hw() == old(regs).hw(),
         decreases 256 - n,
     {
