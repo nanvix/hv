@@ -4,13 +4,13 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
-use crate::{build, esp, gpt};
+use crate::{build, docker, esp, gpt};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -22,8 +22,25 @@ pub struct Args {
 enum Image {
     /// The USB image, target/images/usb.raw: target/images/root.raw (from `cargo xtask images`)
     /// with an ESP that boots hv, which boots the disk's kernel as its root
-    Usb(build::Args),
+    Usb(Usb),
 }
+
+#[derive(clap::Args)]
+struct Usb {
+    #[command(flatten)]
+    build: build::Args,
+    /// Also log root in on tty1, the display's console, without a password, for a test machine
+    /// without a serial port. For test labs only (docs/bare-metal.md)
+    #[arg(long)]
+    autologin_tty1: bool,
+    /// Also authorize the OpenSSH public keys in FILE (a .pub file) for root. For test labs only
+    /// (docs/bare-metal.md)
+    #[arg(long, value_name = "FILE")]
+    ssh_key: Option<PathBuf>,
+}
+
+/// The name, in target/images, under which the build container gets `--ssh-key`'s keys.
+const STAGED_KEYS: &str = "usb.authorized_keys";
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     match &args.image {
@@ -32,7 +49,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
 }
 
 /// Writes target/images/usb.raw.
-fn usb(workspace: &Workspace, args: &build::Args) -> Result<()> {
+fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     let dir = workspace.root.join("target").join("images");
     let root = dir.join("root.raw");
     ensure!(
@@ -40,18 +57,91 @@ fn usb(workspace: &Workspace, args: &build::Args) -> Result<()> {
         "{} is missing: cargo xtask images builds it",
         root.display()
     );
+    let keys = match &args.ssh_key {
+        Some(path) => {
+            let text = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Some(public_keys(&text).with_context(|| format!("{}", path.display()))?)
+        }
+        None => None,
+    };
     let boot = RootBoot::read(&dir.join("root-boot"))?;
     let toml = hv_toml(&boot.cmdline)?;
-    let images = build::build(workspace, args.release, &[])?;
+    let images = build::build(workspace, args.build.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.
     let loader = files[0].1.clone();
     files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
     files.extend(boot.files(toml));
     let path = dir.join("usb.raw");
-    write_usb(&path, &esp::build(&files)?, &root)?;
+    write_usb(&path, &esp::build(&files)?, &root, |image| {
+        test_lab(workspace, image, args.autologin_tty1, keys.as_deref())
+    })?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// Applies the test-lab options to the root partition of `image`, which is in target/images:
+/// docker/scripts/usb.sh edits it in the build container.
+fn test_lab(
+    workspace: &Workspace,
+    image: &Path,
+    autologin: bool,
+    keys: Option<&str>,
+) -> Result<()> {
+    if !autologin && keys.is_none() {
+        return Ok(());
+    }
+    let name = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("the image's name isn't UTF-8")?;
+    let mut args = vec![name];
+    if autologin {
+        args.push("--autologin-tty1");
+    }
+    let staged = image.with_file_name(STAGED_KEYS);
+    if let Some(keys) = keys {
+        fs::write(&staged, keys)
+            .with_context(|| format!("failed to write {}", staged.display()))?;
+        args.extend(["--ssh-key", STAGED_KEYS]);
+    }
+    let edited = docker::run(workspace, "usb", &args);
+    fs::remove_file(&staged).ok();
+    edited
+}
+
+/// The OpenSSH public keys in `text`, as `ssh-keygen` writes them to a `.pub` file: one per line,
+/// each a key type, the key in base64, and an optional comment. It refuses a private key, whose
+/// file sits next to the `.pub` one.
+fn public_keys(text: &str) -> Result<String> {
+    ensure!(
+        !text.contains("PRIVATE KEY"),
+        "this is a private key: pass its .pub file"
+    );
+    let mut keys = String::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_ascii_whitespace();
+        let (kind, key) = (fields.next().unwrap_or_default(), fields.next());
+        let known = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-sha2-"];
+        let base64 = |key: &str| {
+            key.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+        };
+        ensure!(
+            known.iter().any(|prefix| kind.starts_with(prefix)) && key.is_some_and(base64),
+            "line {} isn't an OpenSSH public key",
+            index + 1
+        );
+        keys.push_str(line);
+        keys.push('\n');
+    }
+    ensure!(!keys.is_empty(), "there's no public key in it");
+    Ok(keys)
 }
 
 /// The USB image's hvloader configuration: hv's defaults, and the root disk's kernel, initramfs,
@@ -81,9 +171,14 @@ cmdline = "{cmdline}"
 /// Writes a USB image to `path`: the disk image `root`, with the ESP image `esp` in place of the
 /// disk's ESP. Every partition keeps its GUID, since the root's command line names its root
 /// partition by it and its /etc/fstab the ESP; only their positions change, with the ESP's size.
-/// The image goes to `path` only once it's complete, so that a failed run leaves no image to
-/// write to a USB stick.
-pub fn write_usb(path: &Path, esp: &[u8], root: &Path) -> Result<()> {
+/// `finish` gets the written image before it goes to `path`, which happens only once it's complete,
+/// so that a failed run leaves no image to write to a USB stick.
+pub fn write_usb(
+    path: &Path,
+    esp: &[u8],
+    root: &Path,
+    finish: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let mut source =
         File::open(root).with_context(|| format!("failed to open {}", root.display()))?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
@@ -93,7 +188,7 @@ pub fn write_usb(path: &Path, esp: &[u8], root: &Path) -> Result<()> {
         .with_context(|| format!("failed to create {}", partial.display()))?;
     let written = usb_disk(&mut disk, esp, &mut source);
     drop(disk);
-    if let Err(error) = written {
+    if let Err(error) = written.and_then(|()| finish(&partial)) {
         fs::remove_file(&partial).ok();
         let source = root.display();
         return Err(error.context(format!("failed to write {} from {source}", path.display())));

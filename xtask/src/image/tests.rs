@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use super::{hv_toml, usb_disk};
+use super::{hv_toml, public_keys, usb_disk};
 use crate::gpt::{self, BLOCK, ESP, Partition};
 
 const MIB: usize = 1 << 20;
@@ -90,4 +90,19 @@ fn usb_disks_need_a_root_disk_with_one_esp() {
         let error = error.unwrap_err().to_string();
         assert!(error.contains("one ESP"), "{error}");
     }
+}
+
+#[test]
+fn ssh_keys_are_public_openssh_keys() {
+    let ed25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGz7 lab@host";
+    let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAA=";
+    let text = format!("# the lab's keys\n{ed25519}\r\n\n  {ecdsa}  \n");
+    assert_eq!(public_keys(&text).unwrap(), format!("{ed25519}\n{ecdsa}\n"));
+    let error = |text: &str| public_keys(text).unwrap_err().to_string();
+    let private = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n";
+    assert!(error(private).contains("private key"), "{}", error(private));
+    assert!(error("\n# none\n").contains("no public key"));
+    assert!(error(&format!("{ed25519}\nssh-rsa\n")).contains("line 2"));
+    assert!(error("rsa AAAAB3NzaC1yc2E=").contains("line 1"));
+    assert!(error("ssh-ed25519 AAAA$$").contains("line 1"));
 }
