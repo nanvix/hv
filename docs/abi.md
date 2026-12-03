@@ -255,7 +255,8 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero; so does pending event 1, since an
-exception's event fits in pending event 0. Writing the activity state makes a VP that a triple fault shut down
+exception's event fits in pending event 0. Children don't see CET in v0, so S_CET, SSP, and the interrupt SSP table
+address read as zero and take only zero too. Writing the activity state makes a VP that a triple fault shut down
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds
