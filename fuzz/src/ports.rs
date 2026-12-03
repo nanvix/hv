@@ -322,17 +322,22 @@ impl Iommu for Domain {
 }
 
 /// The VP directory: the phase of each slot that holds a child, and the VPs, by partition and
-/// index, with their run pages and the pool frames of their records; and the VP that the lock
-/// holder holds. No dispatch runs a VP here, so none is ever found running, a VP's registers read
-/// as their reset values, and the host's TSC stays 0.
+/// index, with their run pages, the pool frames of their records, and the registers that they
+/// were set to; and the VP that the lock holder holds. No dispatch runs a VP here, so none is ever
+/// found running, and the host's TSC stays 0.
 #[derive(Default)]
 pub struct Directory {
     phases: BTreeMap<u16, Phase>,
     run_pages: BTreeMap<(u16, u32), [u64; 2]>,
     /// The pool frames that hold each VP's control block, registers, and XSAVE area.
     records: BTreeMap<(u16, u32), Vec<u64>>,
+    /// The registers that the VPs' records hold, by name; the others read as their reset values.
+    regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
     held: Option<(u16, u32)>,
 }
+
+/// A value that the double's registers never hold, as in hv-partition's double.
+const INVALID: u128 = u128::MAX;
 
 /// What register `name` reads as in the power-up state: hv-spec's `reset_value`, as
 /// hv-partition's double gives it (crates/hv-partition/src/ports/vps/mock.rs), with the segments
@@ -430,6 +435,7 @@ impl Vps for Directory {
 
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
         assert!(self.run_pages.remove(&(p, i)).is_some());
+        self.regs.remove(&(p, i));
         for frame in self.records.remove(&(p, i)).unwrap_or_default() {
             frames.release(frame, p).unwrap();
         }
@@ -450,11 +456,34 @@ impl Vps for Directory {
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {
         assert!(self.exists(p, i) && name != TSC);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        reset_value(name)
+        match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
+            Some(&value) => value,
+            None => reset_value(name),
+        }
     }
 
     fn tsc(&self) -> u64 {
         0
+    }
+
+    fn set_tsc_offset(&mut self, p: u16, _offset: u64) {
+        assert!(self.phases.contains_key(&p));
+    }
+
+    fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {
+        assert!(self.exists(p, i));
+        value != INVALID
+    }
+
+    fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
+        assert!(self.exists(p, i) && name != TSC && value != INVALID);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        self.regs.entry((p, i)).or_default().insert(name, value);
+    }
+
+    fn activate(&mut self, p: u16, i: u32) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
     }
 }
 
