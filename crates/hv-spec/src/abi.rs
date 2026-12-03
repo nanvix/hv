@@ -24,6 +24,8 @@ use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
 pub mod decode;
+pub mod encode;
+pub mod explain;
 
 verus! {
 
