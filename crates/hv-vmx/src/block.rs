@@ -29,7 +29,7 @@ use vstd::prelude::*;
 use crate::caps::Caps;
 use crate::filter::Filter;
 use crate::view;
-use crate::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
+use crate::vmcs::{self, Checked, Choice, SOFT_CR2, SOFT_DR6, Unchecked, Vmcs};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -40,12 +40,10 @@ verus! {
 
 /// A VP's control block.
 pub struct Block {
-    /// The VMCS shadow: the controls, the guest state, the general registers, and the launch
-    /// state that the processor last left the VMCS in. Its host state is the entering processor's.
+    /// The VMCS shadow: the controls, the guest state, the general registers and the soft ones
+    /// (CR2, DR0 to DR3, and DR6), and the launch state that the processor last left the VMCS in.
+    /// Its host state is the entering processor's.
     pub(crate) vmcs: Vmcs,
-    pub(crate) cr2: u64,
-    pub(crate) dr: [u64; 4],
-    pub(crate) dr6: u64,
     /// The filter whose bitmaps the controls point at.
     pub(crate) filter: Filter,
     pub(crate) timer: Option<u64>,
@@ -136,9 +134,6 @@ impl Block {
         };
         let mut b = Block {
             vmcs: Vmcs::new(region, checked, unchecked),
-            cr2: 0,
-            dr: [0;4],
-            dr6: 0,
             filter: *filter,
             timer: None,
             nested_root: 0,
@@ -153,7 +148,8 @@ impl Block {
         b
     }
 
-    /// Guest register `r` (`spec::reg_view`).
+    /// Guest register `r` (`spec::reg_view`). A root's CR2, DR0 to DR3, and DR6 read as hv last
+    /// set them: the root's own stay in the processor (`Vmcs::soft`).
     pub fn read(&self, r: Reg) -> (v: u64)
         requires
             r.wf(),
@@ -175,11 +171,11 @@ impl Block {
             Reg::Rip => g.rip,
             Reg::Rflags => g.rflags,
             Reg::Cr0 => g.cr0,
-            Reg::Cr2 => self.cr2,
+            Reg::Cr2 => self.vmcs.soft.cr2,
             Reg::Cr3 => g.cr3,
             Reg::Cr4 => g.cr4,
-            Reg::Dr(n) => self.dr[n as usize],
-            Reg::Dr6 => self.dr6,
+            Reg::Dr(n) => self.vmcs.soft.dr[n as usize],
+            Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
@@ -261,7 +257,8 @@ impl Block {
     }
 
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
-    /// DR6.
+    /// DR6. A soft register that hv sets goes into the processor at the next entry, even the
+    /// root's (`Vmcs::soft_set`).
     fn set_beside(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
@@ -275,9 +272,18 @@ impl Block {
             } else {
                 self.vmcs.gprs[n as usize] = v;
             },
-            Reg::Cr2 => self.cr2 = v,
-            Reg::Dr(n) => self.dr[n as usize] = v,
-            _ => self.dr6 = v,
+            Reg::Cr2 => {
+                self.vmcs.soft.cr2 = v;
+                self.vmcs.soft_set |= SOFT_CR2;
+            },
+            Reg::Dr(n) => {
+                self.vmcs.soft.dr[n as usize] = v;
+                self.vmcs.soft_set |= vmcs::soft_dr(n);
+            },
+            _ => {
+                self.vmcs.soft.dr6 = v;
+                self.vmcs.soft_set |= SOFT_DR6;
+            },
         }
         proof {
             reveal(spec::assigned);

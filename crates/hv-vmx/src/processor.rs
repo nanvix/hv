@@ -231,7 +231,16 @@ impl Processor for Cpu {
         // SAFETY: the block's VMCS is current here, its host state is this processor's, its
         // controls confine the guest to what hv gave it, and the processor supports the
         // mitigations that `set_mitigations` turned on.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, self.gate, &mut switch) };
+        let ran = unsafe {
+            run::run(
+                &self.caps,
+                &mut block.vmcs,
+                self.gate,
+                &mut switch,
+                &mut self.soft,
+                block.child,
+            )
+        };
         block.spec_ctrl = switch.guest_spec_ctrl;
         let gated = matches!(ran, Err(run::NotRun::Gated));
         block.vmcs.checked.controls.event = 0;
