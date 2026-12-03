@@ -57,8 +57,10 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
 }
 
 pub(crate) fn arguments(file: &File) -> Outcome {
+    // A status that an earlier call left must not survive a failure without a hypercall.
     let mut flags = uapi::CreatePartition {
         flags: 1,
+        status: 0xffff,
         ..Default::default()
     };
     let result = call(file, uapi::CREATE_PARTITION, &mut flags);
@@ -70,13 +72,19 @@ pub(crate) fn arguments(file: &File) -> Outcome {
     let result = call(file, uapi::CREATE_PARTITION, &mut reserved);
     fails(result, EINVAL, "a reserved field")?;
     let id = create(file)?;
-    let mut reserved = uapi::Partition {
+    let mut finalize = uapi::Partition {
         partition: id,
         reserved: [1, 0, 0],
-        ..Default::default()
+        status: 0xffff,
     };
-    let result = call(file, uapi::FINALIZE_PARTITION, &mut reserved);
+    let result = call(file, uapi::FINALIZE_PARTITION, &mut finalize);
     fails(result, EINVAL, "finalizing with a reserved field")?;
+    if (flags.status, finalize.status) != (0, 0) {
+        return Err(format!(
+            "statuses after argument errors: {:#x}, {:#x}",
+            flags.status, finalize.status
+        ));
+    }
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
 }
 
