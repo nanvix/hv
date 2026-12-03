@@ -123,8 +123,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
-    // No frame past the table's limit is the root's RAM, which the root's identity domain hides.
-    let bound = table.frames();
+    // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
+    let bound = vtd::bound(&dmar, &table);
     let frames = frames::start(table, boot.hv.deposit_limit);
     paging::enter(paging::build(
         &boot,
