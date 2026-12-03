@@ -158,6 +158,9 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             &&& final(regs).hw().submitted.len() == old(regs).hw().submitted.len() + descs.len() + 1
             &&& final(regs).hw().submitted.take(old(regs).hw().submitted.len() + descs.len())
                 == old(regs).hw().submitted + descs@
+            &&& decode(
+                final(regs).hw().submitted[old(regs).hw().submitted.len() + descs.len()],
+            ) matches Some(Desc::Wait { .. })
         },
         r is Err ==> final(queue).spent(),
 {
@@ -249,6 +252,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
                 );
                 assert(regs.hw().submitted.take(old(regs).hw().submitted.len() + descs.len())
                     =~= old(regs).hw().submitted + descs@);
+                assert(regs.hw().submitted[old(regs).hw().submitted.len() + descs.len()] == wait);
             }
             return Ok(());
         }
