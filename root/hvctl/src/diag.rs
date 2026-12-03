@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use libhv::hv_abi::diag::HvStats;
+use libhv::hv_abi::diag::{ExitCounts, ExitStats, HvStats};
 use libhv::{Hv, LogChunk};
 
 /// How long `hvctl log --follow` waits at the log's end before it reads again.
@@ -98,6 +98,112 @@ pub fn room(hv: &Hv) -> Result<()> {
 fn max_children(hv: &Hv) -> Result<Option<u32>> {
     Ok(hv.info()?.max_partitions.checked_sub(1))
 }
+
+/// Writes hv's VM exits to `out`: a line for each basic exit reason that the root's or the
+/// children's VPs exited for, with its number, its name, and the two counts, after a header.
+pub fn exit_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
+    let ExitStats { reasons } = hv.exit_stats()?;
+    let header = ("reason", "name", "root", "children");
+    writeln!(
+        out,
+        "{:<6} {:<20} {:>20} {:>20}",
+        header.0, header.1, header.2, header.3
+    )?;
+    for (reason, counts) in reasons.iter().enumerate() {
+        if counts.root != 0 || counts.children != 0 {
+            let name = EXIT_REASON_NAMES.get(reason).copied().unwrap_or_default();
+            let ExitCounts { root, children } = counts;
+            writeln!(out, "{reason:<6} {name:<20} {root:>20} {children:>20}")?;
+        }
+    }
+    Ok(())
+}
+
+/// The names of the VMX basic exit reasons (SDM Vol. 3D, Appendix C), by number: Linux's names
+/// (`VMX_EXIT_REASONS`), and names in their style for the reasons that Linux doesn't name. The SDM
+/// leaves the empty ones unused.
+const EXIT_REASON_NAMES: [&str; 80] = [
+    "EXCEPTION_NMI",
+    "EXTERNAL_INTERRUPT",
+    "TRIPLE_FAULT",
+    "INIT_SIGNAL",
+    "SIPI_SIGNAL",
+    "IO_SMI",
+    "OTHER_SMI",
+    "INTERRUPT_WINDOW",
+    "NMI_WINDOW",
+    "TASK_SWITCH",
+    "CPUID",
+    "GETSEC",
+    "HLT",
+    "INVD",
+    "INVLPG",
+    "RDPMC",
+    "RDTSC",
+    "RSM",
+    "VMCALL",
+    "VMCLEAR",
+    "VMLAUNCH",
+    "VMPTRLD",
+    "VMPTRST",
+    "VMREAD",
+    "VMRESUME",
+    "VMWRITE",
+    "VMOFF",
+    "VMON",
+    "CR_ACCESS",
+    "DR_ACCESS",
+    "IO_INSTRUCTION",
+    "MSR_READ",
+    "MSR_WRITE",
+    "INVALID_STATE",
+    "MSR_LOAD_FAIL",
+    "",
+    "MWAIT_INSTRUCTION",
+    "MONITOR_TRAP_FLAG",
+    "",
+    "MONITOR_INSTRUCTION",
+    "PAUSE_INSTRUCTION",
+    "MCE_DURING_VMENTRY",
+    "",
+    "TPR_BELOW_THRESHOLD",
+    "APIC_ACCESS",
+    "EOI_INDUCED",
+    "GDTR_IDTR",
+    "LDTR_TR",
+    "EPT_VIOLATION",
+    "EPT_MISCONFIG",
+    "INVEPT",
+    "RDTSCP",
+    "PREEMPTION_TIMER",
+    "INVVPID",
+    "WBINVD",
+    "XSETBV",
+    "APIC_WRITE",
+    "RDRAND",
+    "INVPCID",
+    "VMFUNC",
+    "ENCLS",
+    "RDSEED",
+    "PML_FULL",
+    "XSAVES",
+    "XRSTORS",
+    "PCONFIG",
+    "SPP",
+    "UMWAIT",
+    "TPAUSE",
+    "LOADIWKEY",
+    "ENCLV",
+    "",
+    "ENQCMD_PASID_FAIL",
+    "ENQCMDS_PASID_FAIL",
+    "BUS_LOCK",
+    "NOTIFY",
+    "SEAMCALL",
+    "TDCALL",
+    "RDMSRLIST",
+    "WRMSRLIST",
+];
 
 #[cfg(test)]
 mod tests;
