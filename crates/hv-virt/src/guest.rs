@@ -146,6 +146,20 @@ impl Owned {
     {
         self.mask & bits == bits
     }
+
+    /// What the guest reads from the register whose actual value is `actual`: the shadow's bits
+    /// where hv owns them, and the actual value's elsewhere.
+    pub open spec fn spec_visible(self, actual: u64) -> u64 {
+        (actual & !self.mask) | (self.shadow & self.mask)
+    }
+
+    #[verifier::when_used_as_spec(spec_visible)]
+    pub fn visible(self, actual: u64) -> (r: u64)
+        ensures
+            r == self.visible(actual),
+    {
+        (actual & !self.mask) | (self.shadow & self.mask)
+    }
 }
 
 /// A VP's activity state.
