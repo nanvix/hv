@@ -33,14 +33,16 @@ bench = false
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
 # test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-crash, the first
 # boot of a run that has a persistent log region panics, and its fatal path resets the platform
-# instead of ending the run, so that the next boot reads the report back; with test-mce, hv runs its
-# #MC handler through `int 18` once it has logged its boot summary.
+# instead of ending the run, so that the next boot reads the report back; with test-hang, CPU 1
+# hangs in hv once it's online, while the bootstrap processor runs the watchdog's checks; with
+# test-mce, hv runs its #MC handler through `int 18` once it has logged its boot summary.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
 test-crash = []
+test-hang = []
 test-mce = []
 
 # `cargo xtask build` builds this package for this target only.
