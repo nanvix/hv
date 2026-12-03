@@ -53,16 +53,18 @@ pub struct PerCpu {
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
-    /// once, before it comes online, and only the CPU itself changes it, once the bootstrap
-    /// processor has published the capabilities that the CPUs share (`vmx::share`).
+    /// once, before another CPU reads it: an AP before it comes online, and the bootstrap
+    /// processor, whose state no AP reads, after it starts the APs. Only the CPU itself changes it,
+    /// once the bootstrap processor has published the capabilities that the CPUs share
+    /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, and through its VMX state, which it sets once before it comes
-// online and changes only once no other CPU reads it.
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it and changes only once no other CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -84,11 +86,14 @@ impl PerCpu {
     /// # Safety
     ///
     /// The CPU that this data belongs to runs this, and holds no mutable reference to its VMX
-    /// state (`vmx_mut`); or another CPU does, once it has seen the CPU online and before the
-    /// bootstrap processor publishes the capabilities that the CPUs share (`vmx::share`).
+    /// state (`vmx_mut`); or another CPU does, only for an AP, once it has seen the AP online and
+    /// before the bootstrap processor publishes the capabilities that the CPUs share
+    /// (`vmx::share`). An AP sets its VMX state before it comes online, and the bootstrap
+    /// processor sets its own after, which no AP reads.
     pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
-        // SAFETY: the CPU sets its VMX state before it comes online, and changes it only once the
-        // shared capabilities are published, through `vmx_mut`, which the caller doesn't hold.
+        // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
+        // CPU has set it, if ever, before this, and changes it only through `vmx_mut`, which the
+        // caller's contract rules out meanwhile.
         unsafe { (*self.vmx.get()).as_ref() }
     }
 
@@ -96,9 +101,9 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, before it comes online or once the bootstrap
-    /// processor has published the shared capabilities (`vmx::shared`), and holds no other
-    /// reference to its VMX state.
+    /// The CPU that this data belongs to runs this, and holds no other reference to its VMX
+    /// state; an AP does so before it comes online, or once the bootstrap processor has published
+    /// the shared capabilities (`vmx::shared`). No AP reads the bootstrap processor's state.
     #[allow(
         clippy::mut_from_ref,
         reason = "the state is in an UnsafeCell, which no other CPU reads then"
@@ -113,9 +118,10 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, once, before it comes online.
+    /// The CPU that this data belongs to runs this, once, before another CPU reads its VMX state:
+    /// an AP does before it comes online, and no AP reads the bootstrap processor's.
     pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
-        // SAFETY: no other CPU reads the state before this CPU comes online.
+        // SAFETY: no other CPU reads the state yet.
         unsafe { *self.vmx.get() = Some(vmx) };
     }
 
@@ -219,15 +225,14 @@ fn processors(madt: &Madt) -> impl Iterator<Item = u32> {
 }
 
 /// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
-/// low `bits` bits number a core's threads: `hv_smp::topology` proves that each core runs at most
-/// one root vCPU. Without `bits`, which threads share a core is unknown, so only the bootstrap
-/// processor runs one.
+/// low `bits` bits, if CPUID gives them, number a core's threads: `hv_smp::topology` decides, and
+/// proves that no two CPUs that may be threads of one core both run a root vCPU.
 fn role(id: u32, bsp: u32, bits: Option<u32>) -> Role {
-    let root = match bits {
-        Some(bits) => topology::runs_root(id, bsp, bits),
-        None => id == bsp,
-    };
-    if root { Role::Root } else { Role::Sibling }
+    if topology::runs_root_with(id, bsp, bits) {
+        Role::Root
+    } else {
+        Role::Sibling
+    }
 }
 
 /// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, then points
@@ -265,13 +270,10 @@ fn apic_id() -> u32 {
     }
 }
 
-/// The low x2APIC ID bits that number a core's hardware threads: the shift of CPUID leaf 0x0B's
-/// first level, the SMT level (SDM Vol. 2A, CPUID). None where the leaf doesn't exist or doesn't
-/// start with that level, since the topology is then unknown, which isn't the same as no SMT.
+/// The low x2APIC ID bits that number a core's hardware threads, if CPUID leaf 0x0B gives them:
+/// `hv_smp::topology` decodes the leaf. A leaf above CPUID's maximum leaf returns another leaf's
+/// registers, which the decoding ignores.
 fn thread_bits() -> Option<u32> {
-    if cpu::cpuid(0, 0).eax < 0xb {
-        return None;
-    }
     let level = cpu::cpuid(0xb, 0);
-    (level.ebx & 0xffff != 0 && (level.ecx >> 8) & 0xff == 1).then_some(level.eax & 0x1f)
+    topology::thread_bits_from_cpuid(cpu::cpuid(0, 0).eax, level.eax, level.ebx, level.ecx)
 }
