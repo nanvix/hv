@@ -9,8 +9,9 @@
 //!   leaf's entry for every subleaf, else zeros. hv then sets the bits that follow the VP's
 //!   registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE,
 //!   CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
-//!   (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The hypervisor range, leaves
-//!   4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V leaves of OpenVMM's emulator.
+//!   follow XCR0 and `IA32_XSS`: EBX of subleaf 0, and EBX of subleaf 1 if its EAX reports XSAVEC
+//!   or XSAVES, as KVM does. The hypervisor range, leaves 4000_0000h to 4FFF_FFFFh, is the VMM's,
+//!   such as for the Hyper-V leaves of OpenVMM's emulator.
 //!   Elsewhere, an entry may set only the features that `GET_SUPPORTED_CPUID` reports: the bits
 //!   that [`feature_bits`] names, leaf 0Dh's XSAVE components, and leaf 8000_0008h's address
 //!   widths, which it may narrow but not widen. Its other bits are the VMM's: the vendor, the
@@ -19,7 +20,8 @@
 //!   CPUID before its registers.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM. hv can handle
-//!   [`HANDLEABLE_MSRS`], whose state it switches, and a new child's policy holds all of them.
+//!   [`HANDLEABLE_MSRS`]: those whose state it switches, and `IA32_PRED_CMD`, which it emulates. A
+//!   new child's policy holds all of them.
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
@@ -142,9 +144,11 @@ pub const MSR_POLICY_MAX: u32 =
     ((PAGE_SIZE - size_of::<MsrPolicyHeader>()) / size_of::<MsrRange>()) as u32;
 
 /// The MSRs that hv can handle for a child: those whose state VM transitions or hv switch at
-/// every world switch. A new child's MSR policy holds all of them, and `SET_MSR_POLICY` takes
-/// only these.
-pub const HANDLEABLE_MSRS: [u32; 16] = [
+/// every world switch, and `IA32_PRED_CMD`, a command MSR that hv emulates. A child's write of 1
+/// to `IA32_PRED_CMD` runs IBPB, and a write of 0 does nothing. Any other value, and every read,
+/// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
+/// them, and `SET_MSR_POLICY` takes only these. The list only grows, at its end.
+pub const HANDLEABLE_MSRS: [u32; 17] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
     0x176,       // IA32_SYSENTER_EIP
@@ -161,6 +165,7 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0101, // IA32_GS_BASE
     0xc000_0102, // IA32_KERNEL_GS_BASE
     0xc000_0103, // IA32_TSC_AUX
+    0x49,        // IA32_PRED_CMD
 ];
 
 /// Leaf 1's feature bits, by register (EAX, EBX, ECX, EDX): ECX's and EDX's, but OSXSAVE (ECX
