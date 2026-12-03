@@ -119,11 +119,11 @@ a lock ([memory](memory.md)) and re-enters the child if it now allows the access
 translations that the CPU had cached for the address. This also counts toward the 64 exits.
 
 An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
-dispatch as a reflected exception would: hv-vp's `take_event` makes it the delivery that the first entry makes, with
-its error code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF
-and DR6's conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its
-delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
-(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
+dispatch as a reflected exception would: hv-vp makes it the delivery that the first entry makes, with its error
+code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF and DR6's
+conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its delivery
+completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both (`INVALID_REGISTER_VALUE`),
+before it takes the run page's inputs.
 
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
@@ -159,9 +159,9 @@ stateDiagram-v2
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
 - A dispatch that fails changes nothing, as the ABI says of every failed call. The entry checks must see the
-  register-page fields that the VMM changed, so hv-vp's `inputs::take` writes them into the VP's state first, and
-  `inputs::restore` puts back what they replaced if the checks fail. Only a dispatch that runs the VP clears their
-  dirty bits and queues the run page's injection.
+  register-page fields that the VMM changed, so hv-vp writes them into the VP's state first, and puts back what they
+  replaced if the checks fail. Only a dispatch that runs the VP clears their dirty bits and queues the run page's
+  injection.
 - A VP that a triple fault shut down parks as `Shut`, behind a token: the dispatch hands the VP back still claimed as
   running on its CPU, and DispatchVp's glue parks it shut through the partition calls, under their lock, which keep
   the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
@@ -198,19 +198,17 @@ and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUI
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
 switch: no child can turn them on. hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes
-through hv as the root's do, rather than happen in VMX non-root operation: hv sets IA32_EFER.LMA, and with it the
-VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations itself. A child's MOV
-to CR0 that changes CD, NW, NE, or PG exits, and hv applies it as the processor would (hv-vp's
-`exits::mov_to_cr0`): the child reads back what it wrote, while it runs with CD and NW
-clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG and drops the
-VP's guest-linear translations, as the processor does. A write that turns on 32-bit PAE paging takes effect too,
-but hv doesn't load that mode's page-directory pointers in v0, so the run ends there with
-`INVALID_VP_REGISTER_VALUE`, as `DispatchVp` would refuse it. When a feature leaves the mask, its obligations join
-the list above: XFD and
-`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
-may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
-stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter
-makes the CET MSRs exit, and a child's IA32_XSS, which hv switches, holds no CET bit.
+through hv as the root's do, rather than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
+NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
+CD and NW clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG, and
+with it the VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations. A write
+that turns on 32-bit PAE paging takes effect too, but hv doesn't load that mode's page-directory pointers in v0, so
+the run ends there with `INVALID_VP_REGISTER_VALUE`, as `DispatchVp` would refuse it. When a feature leaves the
+mask, its obligations join the list above: XFD and `XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields
+or MSRs, plus the shadow-stack pointers. The root may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave
+the CET load controls off, so the root's values stay in the CPU while a child runs. No child can use them: hv owns
+CR4.CET for children, the children's filter makes the CET MSRs exit, and a child's IA32_XSS, which hv switches,
+holds no CET bit.
 
 XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
 changes at run time (and which QEMU 11.1 under WHPX misreports).
@@ -243,8 +241,8 @@ online after hv chose the value, and lacks one of its controls, runs no guest.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
-as on the CPU (hv-vp's verified `exits::pred_cmd`). A child's `IA32_SPEC_CTRL` is its own, which every entry and
-exit switches.
+as on the CPU, which hv-vp's proofs check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit
+switches.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
