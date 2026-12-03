@@ -40,6 +40,7 @@ fn raw(reason: u32, qualification: u64) -> run::Exit {
         idt_vectoring_info: 0,
         idt_vectoring_error_code: 0,
         guest_physical: 0,
+        guest_linear: 0,
     }
 }
 
@@ -47,8 +48,8 @@ fn raw(reason: u32, qualification: u64) -> run::Exit {
 fn instruction_exits_carry_their_length() {
     let info = decode(&raw(10, 0), &block());
     assert_eq!(
-        (info.exit, info.insn_len, info.interrupted),
-        (Exit::Cpuid, 2, None)
+        (info.exit, info.insn_len, info.interrupted, info.reason),
+        (Exit::Cpuid, 2, None, 10)
     );
     assert_eq!(decode(&raw(18, 0), &block()).exit, Exit::Hypercall);
 }
@@ -97,6 +98,20 @@ fn exceptions_exit_by_the_exception_bitmap() {
     nmi.interruption_info = 0x8000_0202;
     // hv's VMCSs always set NMI exiting.
     assert_eq!(decode(&nmi, &block).exit, Exit::Nmi);
+}
+
+#[test]
+fn a_machine_check_is_its_own_exit() {
+    let mut block = block();
+    // A #MC, a hardware exception with vector 18, exits only where the bitmap has it, as every
+    // child's does.
+    let mut machine_check = raw(0, 0);
+    machine_check.interruption_info = 0x8000_0312;
+    let unsupported = Exit::Unsupported { reason: 0 };
+    assert_eq!(decode(&machine_check, &block).exit, unsupported);
+    block.vmcs.unchecked.exception_bitmap = 1 << 18;
+    let info = decode(&machine_check, &block);
+    assert_eq!((info.exit, info.reason), (Exit::MachineCheck, 0));
 }
 
 #[test]
@@ -200,6 +215,7 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
     let exit = Exit::NestedFault {
         gpa: 0xfee0_0000,
         access,
+        linear: None,
     };
     assert_eq!(info.exit, exit);
     let page_fault = Injection::Exception {
@@ -207,6 +223,31 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         error_code: Some(3),
     };
     assert_eq!(info.interrupted, Some(page_fault));
+}
+
+#[test]
+fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
+    // A write to a linear address's translation (bits 1, 7, and 8), a read of a guest
+    // paging-structure entry while translating one (bits 0 and 7), and a read without a valid
+    // linear address (bit 0).
+    let cases = [
+        (0x182, Some((0x7fff_1234, true))),
+        (0x81, Some((0x7fff_1234, false))),
+        (0x1, None),
+    ];
+    for (qualification, linear) in cases {
+        let mut ept_violation = raw(48, qualification);
+        ept_violation.guest_physical = 0x1234_5000;
+        ept_violation.guest_linear = 0x7fff_1234;
+        let linear = linear.map(|(addr, translated)| Linear { addr, translated });
+        let Exit::NestedFault {
+            linear: decoded, ..
+        } = decode(&ept_violation, &block()).exit
+        else {
+            panic!("an EPT violation decodes to a nested fault");
+        };
+        assert_eq!(decoded, linear);
+    }
 }
 
 #[test]

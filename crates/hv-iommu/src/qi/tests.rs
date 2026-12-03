@@ -10,11 +10,13 @@ use crate::regs::sim::{Pages, QEMU_HAW, Sim, Word};
 /// Turns on a queue in a page of its own, whose waits write `word`.
 fn start(regs: &mut Regs<&Sim>, word: &Word) -> Result<Queue<Pages>, Timeout> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: each test gives a fresh `word` to one set of registers and builds no waits of its
+    // own. The simulated unit reads the pages themselves, only while the test submits, so
+    // dropping them frees nothing it may fetch.
     unsafe { enable(regs, pages, frame, word.status()) }
 }
 
-/// Invalidates through `queue`, which [`start`] gave the unit of `regs`.
+/// Invalidates through `queue`, which [`start`] turned on with `regs`.
 fn run(
     regs: &mut Regs<&Sim>,
     queue: &mut Queue<Pages>,

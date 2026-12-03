@@ -6,7 +6,7 @@ use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
 use crate::ports::Rights;
-use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space};
+use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
 use crate::ports::vps::mock::Directory;
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
@@ -21,7 +21,7 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
         region(0x100, 0x100, RegionKind::Hv),
         region(0x400, 0x400, RegionKind::Ram),
     ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
     let deposits = 0x80..0x80 + pool;
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
@@ -70,8 +70,11 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
-    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    // The table holds its cap of partitions, the root's included: a deposit wouldn't help.
+    assert_eq!(create(&mut t), Err(Error::Invalid(Reason::NoResources)));
     assert_eq!(t.cpus.last, 3);
+    assert_eq!(delete(&mut t, 2), Ok(()));
+    assert_eq!(create(&mut t), Ok(2));
 }
 
 #[test]
@@ -79,7 +82,7 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
     let root = t.child_at(1).space.root;
-    assert_eq!(t.ept(1), Some(root));
+    assert_eq!(t.ept(1), Some(root << 12));
     assert_eq!(t.cpus.generations[&1], 1);
     assert_eq!(t.child_at(1).phase, Phase::Setup);
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });

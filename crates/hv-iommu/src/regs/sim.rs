@@ -33,6 +33,9 @@ pub const QEMU_FRCD: usize = 0x220;
 /// FSTS_REG.PPF.
 const PPF: u32 = 1 << 1;
 
+/// FECTL_REG.IP: a fault event is pending. Software can't write it.
+pub const IP: u32 = 1 << 30;
+
 #[derive(Default)]
 pub struct Sim {
     pub gsts: Cell<u32>,
@@ -50,6 +53,9 @@ pub struct Sim {
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
     pub tail: Cell<u64>,
+    /// Whether the last descriptor that the unit fetched was a wait, which QEMU requires before
+    /// it turns its queue off.
+    pub last_wait: Cell<bool>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
@@ -61,10 +67,17 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// Records a fault, as QEMU does: the record and FSTS_REG.PPF, or FSTS_REG.PFO if the record
-    /// is taken.
+    /// Records a fault from the requester in `hi`'s bits 15:0, as QEMU does: it drops the fault
+    /// while FSTS_REG.PFO is set, or while the record holds a fault from the same requester; it
+    /// sets PFO if the record holds another requester's fault; and otherwise it fills the record
+    /// and sets FSTS_REG.PPF.
     pub fn record_fault(&self, lo: u64, hi: u64) {
-        if self.frcd.get().1 >> 63 != 0 {
+        let (_, held) = self.frcd.get();
+        let pending = held >> 63 != 0;
+        if self.fsts.get() & PFO != 0 || pending && held & 0xffff == hi & 0xffff {
+            return;
+        }
+        if pending {
             self.fsts.set(self.fsts.get() | PFO);
         } else {
             self.frcd.set((lo, hi | 1 << 63));
@@ -72,6 +85,8 @@ impl Sim {
         }
     }
 }
+
+impl sealed::Sealed for &Sim {}
 
 impl Bus for &Sim {
     fn read32(&self, offset: usize) -> u32 {
@@ -100,7 +115,7 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
-            FECTL => self.fectl.set(value),
+            FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             PMEN => {
                 assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
                 // PRS follows EPM, unless the unit is stuck.
@@ -161,8 +176,9 @@ impl Sim {
             self.head.set(0);
         }
         if changed & QIE != 0 && value & QIE == 0 {
-            // QEMU keeps a queue with descriptors that it hasn't fetched.
-            if self.head.get() != self.tail.get() {
+            // QEMU keeps a queue on unless it has fetched every descriptor, the last of them a
+            // wait.
+            if self.head.get() != self.tail.get() || !self.last_wait.get() {
                 return;
             }
             self.head.set(0);
@@ -203,6 +219,7 @@ impl Sim {
                 }
                 _ => panic!("descriptor {d:x?}"),
             }
+            self.last_wait.set(d.lo & 0xf == 5);
             self.completed.borrow_mut().push(d);
             self.head.set((self.head.get() + 1) % SLOTS);
         }
@@ -329,7 +346,8 @@ impl Word {
     }
 
     pub fn status(&self) -> Status {
-        // SAFETY: the word is host memory that only the test writes.
+        // SAFETY: the word is host memory, which outlives the queue that names it, and the tests
+        // name it only in waits that they submit from now on through one set of registers.
         unsafe { Status::new(self.0 as usize, self.addr()) }
     }
 

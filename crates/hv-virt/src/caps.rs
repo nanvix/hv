@@ -43,10 +43,11 @@ pub struct Intercepts {
     pub exceptions: u32,
 }
 
-/// The exceptions that a child's VPs always intercept: #DB (1) and #AC (17). Otherwise a guest can
-/// hang its CPU in an endless delivery of one of them, with no exit (CVE-2015-5307,
-/// CVE-2015-8104), so a child's VMM can't turn them off. hv reflects them into the guest.
-pub const CHILD_EXCEPTIONS: u32 = (1 << 1) | (1 << 17);
+/// The exceptions that a child's VPs always intercept: #DB (1) and #AC (17), which hv reflects
+/// into the guest, and #MC (18). Without the first two, a guest can hang its CPU in an endless
+/// delivery of one of them, with no exit (CVE-2015-5307, CVE-2015-8104), so a child's VMM can't
+/// turn them off. A machine check during a child's run is hv's to report (`Exit::MachineCheck`).
+pub const CHILD_EXCEPTIONS: u32 = (1 << 1) | (1 << 17) | (1 << 18);
 
 impl Intercepts {
     /// Every exit in this set is also in `other`.
@@ -83,9 +84,9 @@ impl Intercepts {
     }
 
     /// A child's VP may run with these intercepts: physical interrupts and NMIs end its runs
-    /// (§4.4, and hv's NMI kicks), #DB and #AC exit, and so does RDPMC, since the PMU is hidden
-    /// from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or sets
-    /// the CPU's TPR, which belongs to the root.
+    /// (§4.4, and hv's NMI kicks), #DB, #AC, and #MC exit, and so does RDPMC, since the PMU is
+    /// hidden from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or
+    /// sets the CPU's TPR, which belongs to the root.
     pub open spec fn spec_child_safe(self) -> bool {
         self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
             & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
@@ -139,16 +140,20 @@ pub enum TimeBound {
     ExternalInterrupt,
 }
 
-/// The instructions that a guest executes natively where the backend lets it, in every control
-/// block (VMX: the secondary controls that enable them, without which they raise #UD in a guest;
-/// SVM: unless intercepted). hv hides the others from guests' CPUID.
+/// The instructions that a guest executes natively where the backend lets it (VMX: the secondary
+/// controls that enable them, without which they raise #UD in a guest; SVM: unless intercepted):
+/// in every control block, except `user_wait`, which only the root's blocks get. hv hides the
+/// others from guests' CPUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Native {
     pub rdtscp: bool,
     pub invpcid: bool,
-    /// XSAVES and XRSTORS.
+    /// XSAVES and XRSTORS. A child runs with its own IA32_XSS, which hv switches at every world
+    /// switch (0 in v0), so they reach only the child's own state components.
     pub xsaves: bool,
-    /// TPAUSE, UMONITOR, and UMWAIT.
+    /// TPAUSE, UMONITOR, and UMWAIT, in the root's blocks only: they raise #UD in a child's, since
+    /// hv doesn't switch IA32_UMWAIT_CONTROL, whose time limit ends their waits and shows in their
+    /// result (CF).
     pub user_wait: bool,
 }
 

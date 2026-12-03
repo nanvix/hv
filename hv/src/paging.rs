@@ -6,11 +6,11 @@
 //! protections that their entries assume.
 //!
 //! The tables map hv's image at its link addresses, each part with its own rights, except a guard
-//! page below the boot stack; the boot pool, which holds the heap and the tables themselves, and
-//! the GOP framebuffer at their identity addresses, so that the pointers that hv made on the entry
-//! tables stay valid; the segments that other boot steps add, such as the VT-d units' registers;
-//! and, in the direct map, RAM and the ACPI tables, except hv's image, whose code nothing may
-//! write.
+//! page below the boot stack; the boot pool, which holds the heap and the tables themselves, the
+//! persistent log region, and the GOP framebuffer at their identity addresses, so that the pointers
+//! that hv made on the entry tables stay valid; the segments that other boot steps add, such as
+//! the VT-d units' registers; and, in the direct map, RAM and the ACPI tables, except hv's image,
+//! whose code nothing may write.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -45,7 +45,8 @@ unsafe extern "C" {
 }
 
 /// Builds hv's page tables for `boot`, whose ranges validation located in `layout` and whose
-/// memory map's regions are `regions`, with the `extra` segments that other boot steps map, and
+/// memory map's regions are `regions`, with the `extra` segments that other boot steps map, such
+/// as the CPUs' stacks and VT-d's registers, and
 /// returns the physical address of their root. Their frames come from the boot pool. Stops hv if
 /// the tables can't be built.
 pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segment]) -> u64 {
@@ -99,9 +100,10 @@ pub fn enter(root: u64) {
     // the entry tables, global ones included. The PAT value and EFER.NXE are what the entries'
     // memory types and no-execute bits assume, hv never writes to its read-only pages, and it has
     // no user pages, which SMEP and SMAP would guard. The entry tables map everything through PAT
-    // entry 0, and so do hv's, which this PAT makes write-back: the MTRRs decide every page's
-    // memory type, so a page that may hold dirty cache lines (write-back) stays write-back, and
-    // no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // entry 0, and so do hv's, which this PAT makes write-back, except the IOMMU's register
+    // windows: those stay uncacheable, as the MTRRs make device memory on the entry tables.
+    // Elsewhere the MTRRs decide every page's memory type, so a page that may hold dirty cache
+    // lines (write-back) stays write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
         msr::write(IA32_PAT, hv::PAT);
@@ -122,7 +124,7 @@ fn caps() -> Caps {
 }
 
 /// hv's image, by parts, at its link addresses, with the page below the boot stack left unmapped;
-/// the pool and the framebuffer, at their identity addresses.
+/// the pool, the persistent log region, and the framebuffer, at their identity addresses.
 fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
     let (start, rodata, data, guard, stack, end) = (
         &raw const __hv_start as u64,
@@ -147,6 +149,11 @@ fn segments(boot: &BootInfo, layout: &Layout) -> Vec<Segment> {
         image(stack, end, Access::ReadWrite),
     ];
     segments.push(identity(layout.pool));
+    // The log reaches the persistent log region through `memory::virt`, whose identity address
+    // must stay valid until the switch to these tables makes `virt` use the direct map.
+    if layout.persistent_log.start != layout.persistent_log.end {
+        segments.push(identity(layout.persistent_log));
+    }
     let fb = boot.framebuffer.memory;
     if fb.size != 0 {
         let first = fb.base / PAGE_SIZE;

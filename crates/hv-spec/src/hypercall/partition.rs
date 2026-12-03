@@ -5,6 +5,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::partition::property;
+use hv_abi_verus::policy::HANDLEABLE_MSRS;
 
 use crate::prim::*;
 use crate::state::*;
@@ -34,12 +35,12 @@ pub open spec fn default_msrs() -> Set<nat> {
     handleable_msrs()
 }
 
-/// The MSRs that hv can handle for a child: the ones whose state it switches. world-switch
-/// defines them.
+/// The MSRs that hv can handle for a child: the ones whose state it switches, and
+/// `IA32_PRED_CMD`, a command MSR that it emulates. They're hv-abi's `policy::HANDLEABLE_MSRS`
+/// (`proofs::lemma_handleable_msrs`).
 #[verifier::opaque]
 pub open spec fn handleable_msrs() -> Set<nat> {
-    // Tag 1, apart from `default_msrs`, which has the same type (crate docs).
-    arbitrary::<spec_fn(nat) -> Set<nat>>()(1)
+    HANDLEABLE_MSRS@.map_values(|m: u32| m as nat).to_set()
 }
 
 /// The TSC offset's property: what the partition's VPs read as their TSC, less the host's TSC.
@@ -55,6 +56,13 @@ pub open spec fn tsc_offset_property() -> nat {
 /// tag is reused only after every CPU has dropped what it cached under it.
 pub open spec fn unused(s: State, id: PartitionId) -> bool {
     id != ROOT && !s.partitions.contains_key(id)
+}
+
+/// hv holds fewer partitions than its cap, the root's included, so it can create a child. Once
+/// it holds that many, CreatePartition fails as invalid, with NO_RESOURCES, until a deletion
+/// frees a slot: a deposit can't help, so hv never asks for one (an owner decision).
+pub open spec fn has_room(s: State) -> bool {
+    s.partitions.len() < s.platform.partition_cap
 }
 
 /// Child `p` is being set up.

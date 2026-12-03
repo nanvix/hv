@@ -275,6 +275,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -310,6 +318,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -330,6 +339,8 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
+ "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -361,9 +372,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libhv",
+ "libhv-fake",
+]
+
+[[package]]
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -374,6 +397,7 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-spec",
  "hv-virt",
  "vstd",
 ]
@@ -383,6 +407,7 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-partition",
  "hv-shootdown",
  "hv-virt",
@@ -397,6 +422,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
@@ -496,6 +523,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "payloads"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "proc-macro2"

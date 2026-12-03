@@ -17,8 +17,9 @@ verus! {
 
 impl Exit {
     /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
-    /// or 4 bytes, and exception vectors below 32. Only #DB and #PF carry a payload, and #DB's
-    /// holds only debug conditions. Only INT1, INT3, and INTO are software exceptions.
+    /// or 4 bytes, and exception vectors below 32 but 18, since a machine check is
+    /// `Exit::MachineCheck`. Only #DB and #PF carry a payload, and #DB's holds only debug
+    /// conditions. Only INT1, INT3, and INTO are software exceptions.
     pub open spec fn wf(self) -> bool {
         match self {
             Exit::CrAccess { op, .. } => match op {
@@ -28,7 +29,7 @@ impl Exit {
             },
             Exit::PortIo { size, .. } => size == 1 || size == 2 || size == 4,
             Exit::Exception { vector, error_code, payload, software } => {
-                &&& vector < 32
+                &&& vector < 32 && vector != 18
                 &&& vector == 1 ==> payload & !DEBUG_CONDITIONS == 0
                 &&& vector != 1 && vector != 14 ==> payload == 0
                 &&& software ==> (vector == 1 || vector == 3 || vector == 4) && error_code is None
@@ -49,11 +50,13 @@ impl ExitInfo {
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
 /// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
 /// `vmm_window` whether a child's window is one that its VMM asked for, and `insn` holds the
-/// instruction bytes that hv fetched for a child's nested fault. A child's entry that the gate held
-/// back returns the CPU to the root as hv's own `Exit::Yield`. The other exits are no exit step: a
-/// window of hv's own only leads to injections, hv drops a native INIT, the root's NMIs and gated
-/// entries are mailbox work, its hypercalls are the dispatcher's steps, and a reset ends the
-/// system.
+/// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
+/// port I/O carries none). A child's entry that the gate held back returns the CPU to the root
+/// as hv's own `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step,
+/// as an exception that hv reflects is. The other exits are no exit step: a window of hv's own
+/// only leads to injections, hv drops a native INIT, the root's NMIs and gated entries are mailbox
+/// work, its hypercalls are the dispatcher's steps, and a reset, after a child's machine check
+/// too, ends the system.
 pub open spec fn model_exit(
     e: Exit,
     g: Guest,
@@ -79,6 +82,11 @@ pub open spec fn model_exit(
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
         Exit::TimerExpired => Some(model::Exit::PreemptionTimer),
         Exit::Exception { .. } => Some(model::Exit::Local),
+        Exit::MachineCheck => if root {
+            Some(model::Exit::Local)
+        } else {
+            None
+        },
         Exit::Msr { msr, .. } => Some(
             if covered {
                 model::Exit::Msr { msr: msr as nat }
@@ -108,14 +116,20 @@ pub open spec fn model_exit(
                 model::Exit::Hlt
             },
         ),
-        Exit::PortIo { .. } => Some(
+        Exit::PortIo { string, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {
-                model::Exit::PortIo
+                model::Exit::PortIo {
+                    insn: if string {
+                        insn
+                    } else {
+                        Seq::empty()
+                    },
+                }
             },
         ),
-        Exit::NestedFault { gpa, access } => Some(
+        Exit::NestedFault { gpa, access, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {

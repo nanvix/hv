@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 hv-partition = { path = "../hv-partition" }
 hv-shootdown = { path = "../hv-shootdown" }
 hv-virt = { path = "../hv-virt" }

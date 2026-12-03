@@ -18,6 +18,8 @@ use hv_mm::frames;
 use hv_mm::region::{self, RegionKind};
 use hv_mm::table::build::Range;
 use hv_mm::table::{FrameTable, Owner};
+use hv_paging::hv::DIRECT_BASE;
+use hv_paging::mem::DirectMem;
 use hv_smp::lock::{TicketLock, Unconstrained};
 
 use crate::log::{error, info};
@@ -46,17 +48,20 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
             },
         })
         .collect();
-    // What hv keeps for good: its own memory, and what hvloader handed over with it.
+    // What hv keeps for good: its own memory, and what hvloader handed over with it. An absent
+    // persistent log region has no frames.
     let hv: Vec<Range> = [
         layout.image,
         layout.pool,
         layout.trampoline,
+        layout.persistent_log,
         layout.page_tables,
         layout.stack,
         layout.boot_info,
         layout.memory_map,
     ]
     .into_iter()
+    .filter(|frames| frames.start < frames.end)
     .map(|frames: Frames| Range {
         start: frames.start,
         pages: frames.end - frames.start,
@@ -111,8 +116,14 @@ pub fn start(table: FrameTable, deposit_limit: u64) {
         });
     }
     info!("deposit pool: up to {capacity:#x} of the root's {root:#x} frames");
+    // SAFETY: the pool adopts a frame only to zero it, when it frees the frame or hands it back to
+    // the root, which happens in hypercalls, once every CPU runs on hv's tables. Their direct map
+    // maps all RAM but hv's image read-write at DIRECT_BASE plus its address, and nothing else
+    // uses a frame that the pool frees or hands back. `new` adopts nothing. The offset isn't
+    // `memory::virt(0)`, which is still the entry identity map's here, before `paging::enter`.
+    let direct = unsafe { DirectMem::new(DIRECT_BASE) };
     let mut guard = FRAMES.lock();
-    *guard.get_mut() = Some(frames::Frames::new(table, capacity as usize));
+    *guard.get_mut() = Some(frames::Frames::new(table, capacity as usize, direct));
     guard.unlock();
 }
 

@@ -13,8 +13,8 @@ One VMM process in the root drives it. Its VPs run only when the root dispatches
 Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `DispatchVp` hypercall, through
 `hvdrv`, on its current CPU. hv runs the VP on that CPU until an exit needs the root.
 - Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, and overcommit comes from the
-  Linux scheduler. SMT is off by default; with the explicit SMT opt-in, isolation between siblings comes from core
-  scheduling.
+  Linux scheduler. SMT is off; an explicit opt-in to it comes later (`perf-hardening`), and then isolation between
+  siblings comes from core scheduling.
 - hv has no scheduler and no run queues.
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
@@ -111,12 +111,16 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once.
 
+A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
+intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
 which an unmap holds while it waits for other CPUs, so a verified, atomic state machine decides who owns a VP's
 state. Each VP has a word in a directory that hv allocates at boot and never frees, with an entry per partition
-identifier, and `DispatchVp` reads it without the lock:
+identifier, and `DispatchVp` reads it without the lock. The partition calls keep each entry's phase in step with
+the partition table, under the lock, and a VP of a child in setup never runs:
 
 ```mermaid
 stateDiagram-v2
@@ -128,6 +132,9 @@ stateDiagram-v2
     Held --> Idle: the call is done, or the checks fail
     Held --> Running: the checks pass, on CPU c
     Running --> Idle: return to the root, after VMCLEAR on CPU c
+    Running --> Shut: a triple fault, after VMCLEAR on CPU c, through the call's lock
+    Held --> Running: a dispatch finds it shut down
+    Shut --> Held: the call that keeps its token holds it
     Held --> [*]: DeleteVp
 ```
 
@@ -137,6 +144,11 @@ stateDiagram-v2
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
+- A VP that a triple fault shut down parks as `Shut`, behind a token: the dispatch hands the VP back still claimed as
+  running on its CPU, and DispatchVp's glue parks it shut through the partition calls, under their lock, which keep
+  the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
+  that it parked, as when the VMM writes its activity state to make it active again. So while a call holds the
+  lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.
