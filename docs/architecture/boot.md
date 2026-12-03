@@ -173,8 +173,10 @@ record is invalid, hv logs why and stops. Only then does it start the GOP consol
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
 hv draw over its own memory.
 
-Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
-the registers, then stops as after a panic. A fault while it reports one stops it at once.
+Until hv runs partitions, every exception is fatal, but a #GP at one of the few instructions whose fault hv expects:
+a WRMSR that hv issues for the root, which the processor may refuse. hv lists those instructions in a fixup table
+and resumes after them, reporting the refusal. Otherwise hv logs the exception, its error code, where it happened,
+and the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Starting hv's CPUs
 
