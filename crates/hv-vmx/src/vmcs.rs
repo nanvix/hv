@@ -19,6 +19,10 @@ use crate::caps::{Caps, PROC2_NATIVE};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -284,13 +288,28 @@ fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segm
 
 /// The guest state of a guest in real mode at `cs_base` + `rip`, active and with interrupts
 /// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
-/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Its
-/// state beyond hv-virt's view is clear (`block::spec::hidden_clear`).
+/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Below 4
+/// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`). Its state beyond
+/// hv-virt's view is clear (`block::spec::hidden_clear`).
 pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
     ensures
+        cs_base >> 32 == 0 && rip >> 32 == 0 ==> spec::real_mode(caps@, g),
         crate::block::spec::hidden_clear(g),
 {
     let vmx = caps.vmx();
+    proof {
+        use_type_invariant(caps);
+        let c = caps@;
+        proofs::lemma_fixed_crs(c);
+        proofs::lemma_real_constants(c);
+        proofs::lemma_reset_pat();
+        proofs::lemma_real_segments(
+            c,
+            #[verifier::truncate]
+            ((cs_base >> 4) as u16),
+            cs_base,
+        );
+    }
     let g = VmcsGuest {
         cr0: ((vmx.cr0_fixed0 & !0x8000_0001) | 0x10) & vmx.cr0_fixed1,
         cr3: 0,
