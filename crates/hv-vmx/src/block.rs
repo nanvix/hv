@@ -144,7 +144,8 @@ impl Block {
         b
     }
 
-    /// Guest register `r` (`spec::reg_view`).
+    /// Guest register `r` (`spec::reg_view`). A root's CR2, DR0 to DR3, and DR6 read as hv last
+    /// set them: the root's own stay in the processor (`Vmcs::soft`).
     pub fn read(&self, r: Reg) -> (v: u64)
         requires
             r.wf(),
