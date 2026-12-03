@@ -190,3 +190,21 @@ pub fn vmxon() -> Result<(), Exception> {
     // SAFETY: with CR4.VMXE clear, VMXON raises #UD without reading its operand.
     unsafe { guarded!("vmxon qword ptr [{region}]", region = in(reg) &region) }.map_or(Ok(()), Err)
 }
+
+/// Executes VMCALL with `rcx`, `rdx`, and `r8` in RCX, RDX, and R8, and returns RAX, RCX, RDX, and
+/// R8 after it. Under hv, the root's VMCALL is a hypercall (`hypercall`).
+///
+/// # Safety
+///
+/// The call must not break the payload's memory safety: hv may write the page that R8 names, and
+/// take the frames that the call names away from the root.
+pub unsafe fn vmcall(rcx: u64, rdx: u64, r8: u64) -> Result<[u64; 4], Exception> {
+    let rax: u64;
+    let (mut rcx, mut rdx, mut r8) = (rcx, rdx, r8);
+    // SAFETY: the caller guarantees the call is harmless, hv preserves the other registers, and an
+    // exception resumes after the VMCALL.
+    let exception = unsafe {
+        guarded!("vmcall", out("rax") rax, inout("rcx") rcx, inout("rdx") rdx, inout("r8") r8)
+    };
+    exception.map_or(Ok([rax, rcx, rdx, r8]), Err)
+}
