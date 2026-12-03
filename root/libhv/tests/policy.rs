@@ -51,7 +51,9 @@ fn sets_a_vps_cpuid_in_setup() {
         },
         reserved: 0,
     };
-    let entries: Vec<_> = (0..130).map(entry).collect();
+    // Over a call's worth of entries. Leaves 7 and 0Dh would need their subleaf named.
+    let leaves = (0..130).filter(|&leaf| leaf != 7 && leaf != 0xd);
+    let entries: Vec<_> = leaves.map(entry).collect();
     vp.set_cpuid(&entries).unwrap();
     assert_eq!(fake.cpuid(partition.id().0, 0), entries);
     partition.finalize().unwrap();
@@ -96,6 +98,62 @@ fn refuses_a_cpuid_batch_with_a_malformed_entry() {
         );
     }
     assert_eq!(fake.cpuid(partition.id().0, 0), [entry]);
+}
+
+#[test]
+fn refuses_cpuid_features_that_hv_does_not_support() {
+    let fake = FakeHv::new();
+    // PAE; 39-bit physical and 48-bit linear addresses; x87, SSE, and AVX.
+    fake.set_supported_cpuid(1, 0, [0, 0, 0, 1 << 6]);
+    fake.set_supported_cpuid(0x8000_0008, 0, [0x3027, 0, 0, 0]);
+    fake.set_supported_cpuid(0xd, 0, [0b111, 0, 0, 0]);
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    let entry = |leaf, subleaf, [eax, ebx, ecx, edx]: [u32; 4]| CpuidEntry {
+        leaf,
+        subleaf,
+        flags: if leaf == 7 || leaf == 0xd {
+            CpuidEntry::SUBLEAF_SIGNIFICANT
+        } else {
+            0
+        },
+        result: CpuidResult { eax, ebx, ecx, edx },
+        reserved: 0,
+    };
+    // The VMM's own bits (leaf 1's signature and hypervisor bit, and the hypervisor range),
+    // supported features, and narrower address widths.
+    let mut accepted = vec![
+        entry(1, 0, [0x806f8, 0, 1 << 31, 1 << 6]),
+        entry(0x8000_0008, 0, [0x3024, 0, 0, 0]),
+        entry(0xd, 0, [0b11, 0, 0, 0]),
+        entry(0x4000_0000, 0, [u32::MAX; 4]),
+    ];
+    vp.set_cpuid(&accepted).unwrap();
+    let (feature, xsave) = (
+        Status::CPUID_FEATURE_VALIDATION_ERROR,
+        Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+    );
+    let refused = [
+        (entry(1, 0, [0, 0, 0, 1 << 5]), feature),
+        (
+            CpuidEntry {
+                flags: 0,
+                ..entry(7, 0, [0; 4])
+            },
+            feature,
+        ),
+        (entry(0x8000_0008, 0, [0x3028, 0, 0, 0]), feature),
+        (entry(0xd, 0, [1 << 9, 0, 0, 0]), xsave),
+        (entry(0xd, 0, [0, 0, 0, 1]), xsave),
+        (entry(0xd, 3, [1, 0, 0, 0]), xsave),
+    ];
+    for (bad, status) in refused {
+        let error = vp.set_cpuid(&[bad]).unwrap_err();
+        let expected = (io::ErrorKind::InvalidInput, Some(status));
+        assert_eq!((error.kind(), error.status()), expected, "{bad:?}");
+    }
+    accepted.sort_by_key(|entry| (entry.leaf, entry.subleaf, entry.flags));
+    assert_eq!(fake.cpuid(partition.id().0, 0), accepted);
 }
 
 #[test]

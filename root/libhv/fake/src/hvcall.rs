@@ -13,7 +13,9 @@ use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
 use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
-use libhv::hv_abi::policy::{CpuidEntry, HANDLEABLE_MSRS, MsrRange};
+use libhv::hv_abi::policy::{
+    CpuidEntry, HANDLEABLE_MSRS, MsrRange, XSAVE_COMPONENTS, feature_bits,
+};
 use libhv::uapi;
 
 use crate::vp::Vp;
@@ -46,6 +48,45 @@ impl Input<'_> {
         let (partition, vp) = (self.u64()?, self.u32()?);
         state.partition(partition)?.vp(vp)
     }
+}
+
+/// Why hv refuses a CPUID entry, with its leaf, subleaf, and flags, given what hv supports, if it
+/// does (docs/abi.md, "Policy"). An entry without the subleaf-significant flag has subleaf 0.
+fn cpuid_refusal(
+    supported: &BTreeMap<(u32, u32), [u32; 4]>,
+    (leaf, subleaf, flags): (u32, u32, u32),
+    entry: [u32; 4],
+) -> Option<Status> {
+    /// CPUID.(0DH,1):EAX's XFD bit, which a child doesn't get.
+    const XFD: u32 = 1 << 4;
+    let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
+    let cpu = supported.get(&(leaf, subleaf)).copied().unwrap_or_default();
+    let [eax, _, ecx, edx] = entry;
+    let (valid, refusal) = match leaf {
+        0x4000_0000..=0x4fff_ffff => return None,
+        0xd => {
+            let valid = significant
+                && match subleaf {
+                    0 => eax & !(XSAVE_COMPONENTS as u32 & cpu[0]) == 0 && edx == 0,
+                    1 => eax & !(cpu[0] & !XFD) == 0 && ecx == 0 && edx == 0,
+                    2..=63 if XSAVE_COMPONENTS & 1 << subleaf != 0 => entry == cpu,
+                    _ => entry == [0; 4],
+                };
+            (valid, Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR)
+        }
+        _ => {
+            let features = feature_bits(leaf, subleaf);
+            let unsupported =
+                (entry.iter().zip(features).zip(cpu)).any(|((e, f), c)| e & f & !c != 0);
+            // Leaf 8000_0008h's physical and linear address widths may narrow, not widen.
+            let width = |value: u32, shift: u32| value >> shift & 0xff;
+            let wider =
+                leaf == 0x8000_0008 && [0, 8].iter().any(|&s| width(eax, s) > width(cpu[0], s));
+            let valid = (leaf != 7 || significant) && !unsupported && !wider;
+            (valid, Status::CPUID_FEATURE_VALIDATION_ERROR)
+        }
+    };
+    (!valid).then_some(refusal)
 }
 
 pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()> {
@@ -185,6 +226,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 valid &= significant || subleaf == 0;
                 valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
             }
+            let supported = &state.supported_cpuid;
+            let refusal =
+                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(supported, key, entry));
             let partition = state.partition(partition)?;
             // hvdrv claims the VP before hv checks the call.
             partition.vp(vp)?.idle()?;
@@ -198,6 +242,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
+            }
+            if let Some(refusal) = refusal {
+                return fail(status, io::ErrorKind::InvalidInput, refusal);
             }
             partition.vp(vp)?.cpuid.extend(entries);
         }
