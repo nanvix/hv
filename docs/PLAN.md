@@ -329,7 +329,8 @@ flowchart TB
 2. **The loader hands over to hv.** It collects the UEFI memory map, ACPI RSDP, SMBIOS, and the GOP framebuffer
    mode, and builds initial page tables for hv's entry (an identity map plus the hv image; hv replaces them in
    `hv-early`). Then it calls **ExitBootServices** and jumps to hv with a `BootInfo` record (`hv-abi::boot`).
-3. **hv validates `BootInfo`** (verified code), once its own stack, descriptor tables, and consoles are up, and
+3. **hv validates `BootInfo`** (verified code), once its own stack, descriptor tables, serial console, and log ring
+   are up; only then does it start the GOP console, which clears the framebuffer that validation accepted. hv
    parses ACPI, **DMAR first**. It marks RMRRs and ACPI regions `Reserved` before it allocates anything. An invalid
    firmware table, DSDT, or FACS stops the boot in v0 (owner, 2026-12-02: fail closed, revisited if real firmware
    trips it).
