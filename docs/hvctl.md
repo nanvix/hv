@@ -15,8 +15,8 @@ All of them need root.
 | Command | Effect |
 |---|---|
 | `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process, and for a failed one, the VMM's exit status or the signal that killed it |
-| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start` |
-| `hvctl start <name>` | Checks the manifest, and starts the service |
+| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
+| `hvctl start <name>` | Checks the manifest, and starts the service. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
@@ -41,7 +41,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
-| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build |
+| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build, which `openvmm-hv` installs as `/usr/share/openvmm/MSVM.fd` |
 | `[boot] image` | Required | `flat`: the payload |
 | `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
 | `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |
