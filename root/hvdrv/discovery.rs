@@ -25,6 +25,9 @@ pub(crate) struct Hv {
     pub(crate) max_vps: u32,
     /// The width of a child's guest-physical addresses, in bits.
     pub(crate) gpa_width: u32,
+    /// The most partitions that hv holds at once, the root's included, or 0 from an hv that
+    /// doesn't report it.
+    pub(crate) max_partitions: u32,
     /// The TSC's frequency, in Hz.
     pub(crate) tsc_frequency: u64,
 }
@@ -65,6 +68,7 @@ fn decode(cpuid: impl Fn(u32) -> CpuidResult) -> Result<Hv, Absent> {
         features: Features(cpuid(LEAF_FEATURES).eax),
         max_vps: limits.eax,
         gpa_width: limits.ebx,
+        max_partitions: limits.ecx,
         tsc_frequency: u64::from(tsc.ebx) << 32 | u64::from(tsc.eax),
     })
 }
