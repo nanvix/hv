@@ -53,8 +53,12 @@ use spec::{
 #[cfg(verus_keep_ghost)]
 mod coverage;
 pub mod memory;
+#[cfg(verus_keep_ghost)]
+mod o1;
 pub mod policy;
 pub mod pool;
+#[cfg(verus_keep_ghost)]
+mod pool_side;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 pub mod retype;
@@ -173,6 +177,9 @@ pub struct Partitions<A, S, E, I, V> {
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
+    /// The root's generation when its invalidation was last done: every CPU that runs the root
+    /// flushed it at that generation or a later one.
+    root_flushed: Ghost<nat>,
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -242,6 +249,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     },
             ),
             vps,
+            root_flushed: Ghost(generation),
         };
         proof {
             assert forall|s: State|
@@ -250,6 +258,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
                     == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
+                pool_side::lemma_hidden_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -426,6 +435,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_none_quarantined(before);
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
+            pool_side::lemma_taken(before, *self, pre@);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
