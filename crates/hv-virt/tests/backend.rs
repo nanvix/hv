@@ -552,7 +552,7 @@ fn hv_enters_only_blocks_that_pass_the_check() {
 #[test]
 fn a_dropped_exit_resumes_the_guest() {
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Init, 0), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
