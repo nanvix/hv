@@ -283,12 +283,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain; the root has the default properties, and `s` has v0's shape. The
-    /// root's VPs are other components'. `s`'s CPUs are the VP directory's, which a dispatch runs
-    /// VPs on.
+    /// and identity domain, and its capacity is the platform's partition cap; the root has the
+    /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
+    /// are the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
+        &&& s.platform.partition_cap == self.children@.len()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
