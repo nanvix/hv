@@ -17,12 +17,12 @@ use core::cell::UnsafeCell;
 use core::ptr::{addr_of, addr_of_mut};
 
 use hv_abi::hypercall::Status;
-use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::message::{
     AccessType, ExecutionState, HypercallIntercept, InterceptHeader, InterruptionDeliverable,
     InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType,
     MsrIntercept, PAYLOAD_SIZE,
 };
+use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
@@ -549,9 +549,10 @@ impl Host<Block> for Child<'_> {
         // The values must be ones that SetVpRegisters would take, which the port's verified check
         // decides (docs/abi.md, the register page). Until the record carries the VP's own limits
         // (vp-calls-2), it checks them against a new VP's: 48-bit linear addresses, the narrowest.
-        if !fields.iter().all(|&(name, value)| {
-            policy::check(&RESET_LIMITS, name, value, Ghost::assume_new())
-        }) {
+        if !fields
+            .iter()
+            .all(|&(name, value)| policy::check(&RESET_LIMITS, name, value, Ghost::assume_new()))
+        {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return false;
         }
