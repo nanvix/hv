@@ -51,6 +51,10 @@ os:
     - kernel-hv
     # hvdrv: loads at boot, and creates /dev/hv under hv.
     - hvdrv-kmod
+    # hvctl and hv-testvmm (docs/hvctl.md), and the child-payload scenario,
+    # whose service runs only when the command line has hv.test=child-payload.
+    - hv-tools
+    - hv-tools-tests
     - openssh-server
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
@@ -83,6 +87,7 @@ os:
   services:
     enable:
     - sshd
+    - hv-test-child-payload
 
 scripts:
   postCustomization:
