@@ -138,10 +138,11 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
         });
     }
     // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, which fits.
-    let Some(generations) = shootdown::start(cap as u16) else {
+    let ids = cap as u16;
+    let Some(generations) = shootdown::start(ids) else {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
-    let vps = Children::new(world::start(u64::from(cap)), cap as usize);
+    let vps = Children::new(world::start(u64::from(cap)), ids);
     let table = Partitions::new(frames, cap as usize, generations, ept, iommu, vps);
     let mut guard = PARTITIONS.lock();
     *guard.get_mut() = Some(table);
