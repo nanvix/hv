@@ -27,6 +27,8 @@ pub mod rep;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(verus_keep_ghost)]
+pub mod translate;
+#[cfg(verus_keep_ghost)]
 pub mod vp;
 
 verus! {
@@ -57,7 +59,10 @@ pub enum Call {
     SetVpCpuid { vp: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)> },
     /// Reads what hv can virtualize for each CPUID leaf and subleaf in `queries`.
     GetSupportedCpuid { queries: Seq<(nat, nat)> },
-    TranslateGva { vp: VpRef, gva: nat },
+    /// Translates guest-virtual page `gva` of VP `vp` as an access with the checks `flags` would,
+    /// with the register-page fields that the VMM changed, `dirty`, through the child's memory as
+    /// the walk read it, `memory` (`translate::gva`).
+    TranslateGva { vp: VpRef, gva: nat, flags: nat, dirty: Regs, memory: Map<nat, nat> },
     AssertInterrupt { vp: VpRef, vector: nat },
     /// Reads hv's log ring from `position` on.
     LogRead { position: nat },
@@ -108,7 +113,8 @@ pub enum Output {
     State { regs: Regs },
     /// GetSupportedCpuid's results, one per query.
     Cpuid { results: Seq<(nat, nat, nat, nat)> },
-    Translation { gfn: Option<Gfn> },
+    /// TranslateGva's result code (hv-abi's `TranslateResult`) and guest-physical page.
+    Translation { result: nat, page: nat },
     Bytes { bytes: Seq<u8> },
 }
 
@@ -296,7 +302,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
         },
         Call::GetSupportedCpuid { queries: _ } => true,
-        Call::TranslateGva { vp, gva: _ } => vp::idle_child_vp(s, vp),
+        Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),
         Call::AssertInterrupt { vp, vector } => {
             &&& s.is_child(vp.partition)
             &&& s.has_vp(vp)
@@ -340,11 +346,10 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
     }
 }
 
-/// Whether `out` is what valid simple call `call` returns in `s`. TranslateGva's result depends
-/// on guest memory, and LogRead's and Stats' on hv's log and counters, which the model leaves
-/// out; guest-pt-walker specifies TranslateGva against hv-hwspec. A VP's TSC is the host's TSC
-/// plus its partition's offset, so GetVpState may read any TSC, and SetVpState reports the
-/// offset it sets.
+/// Whether `out` is what valid simple call `call` returns in `s`. TranslateGva's result is the
+/// walk's, through the memory that the call read (`translate::gva`). LogRead's and Stats' depend on
+/// hv's log and counters, which the model leaves out. A VP's TSC is the host's TSC plus its
+/// partition's offset, so GetVpState may read any TSC, and SetVpState reports the offset it sets.
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::CreatePartition => out is Partition && partition::unused(s, out->id),
@@ -369,7 +374,10 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
                 results: Seq::new(queries.len(), |i: int| supported_cpuid(queries[i])),
             })
         },
-        Call::TranslateGva { vp: _, gva: _ } => out is Translation,
+        Call::TranslateGva { vp, gva, flags, dirty, memory } => {
+            let (result, page) = translate::gva(s, vp, gva, flags, dirty, memory);
+            out == (Output::Translation { result, page })
+        },
         Call::LogRead { position: _ } => out is Bytes,
         Call::Stats { scope: _ } => out is Bytes,
         _ => out is None,

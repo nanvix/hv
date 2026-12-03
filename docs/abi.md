@@ -224,13 +224,14 @@ the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
-page; a failed walk is a successful call. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
-and dirty bits, which fails with `INVALID_PARAMETER`. It uses the paging features of hv's CPUs, as the processor
-does, and in PAE paging it reads the PDPTEs from the table that CR3 locates, as a MOV to CR3 would load them. A
-non-canonical address, or a page beyond 52 bits, isn't present, and a register page with a reserved dirty bit
-counts as clean. `AssertInterrupt` makes an NMI or a fixed interrupt pending for a VP in any state; pending events
-are a set, and hv injects one per entry, NMIs first, then the highest vector, once the VP can take it, opening the
-interrupt or NMI window when it can't yet.
+page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does. In PAE
+mode, the walk reads the four PDPTEs at CR3 again, as `MOV` to CR3 would, so a present one that sets a reserved
+bit, which `MOV` to CR3 refuses, ends it with `INVALID_PAGE_TABLE_FLAGS`. A paging structure that the child's
+memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`, and a
+non-canonical address, or a page beyond 52 bits, isn't present. The walk only reads: v0 doesn't take the TLFS flag
+that sets the accessed and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a
+fixed interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first,
+then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
@@ -367,8 +368,8 @@ interruption, and the interrupt state are read only there. The calls that read r
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
 dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
 also ends an STI or MOV SS interrupt shadow, unless the call names the interrupt state. A reserved dirty bit fails
-these calls with `INVALID_PARAMETER`, and so do a window field above 1, a priority above 15, or a malformed
-injection for `DispatchVp`.
+each of these calls with `INVALID_PARAMETER`, `TranslateGva` included, and so do a window field above 1, a priority
+above 15, or a malformed injection for `DispatchVp`.
 
 ## Exit messages
 
