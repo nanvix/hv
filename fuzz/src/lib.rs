@@ -5,3 +5,7 @@
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
 
 pub mod ports;
+/// What hv-partition's VP-directory double (`ports::vps_mock`) names as `crate::partition`.
+pub mod partition {
+    pub use hv_partition::partition::Phase;
+}
