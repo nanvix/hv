@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_mm::frames::spec::moved;
-use hv_spec::hypercall::memory::{protect, unmap};
+use hv_spec::hypercall::memory::{map, protect, unmap};
 use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
@@ -16,6 +16,104 @@ use super::*;
 use crate::ports::spec::{invalidated, pool_of, retabled, running};
 
 verus! {
+
+/// A map rep that maps guest frame `g` of child `p` to frame `f`, which was the root's alone,
+/// refines hv-spec's map: the frame is shared with `p`, and `p`'s tables changed only by taking
+/// pool frames.
+pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    mid: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    shared: Result<(), hv_mm::table::Error>,
+)
+    requires
+        before.refines_reps(pre),
+        before.live(p),
+        pre.frames.contains_key(f),
+        pre.frames[f] is Root,
+        mid.frames.wf(),
+        mid.cpus == before.cpus,
+        mid.pending == before.pending,
+        mid.generation == before.generation,
+        mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        mid.live(p),
+        mid.child(p).phase == before.child(p).phase,
+        mid.child(p).generation == before.child(p).generation,
+        mid.child(p).space.wf(),
+        mid.child(p).space.view() == before.child(p).space.view().insert(
+            g,
+            Mapping { frame: f, perms },
+        ),
+        retabled(
+            before.frames@,
+            mid.frames@,
+            p,
+            before.child(p).space.tables(),
+            mid.child(p).space.tables(),
+        ),
+        after.frames.wf(),
+        after.children == mid.children,
+        after.cpus == mid.cpus,
+        after.pending == mid.pending,
+        after.generation == mid.generation,
+        moved(
+            mid.frames@,
+            after.frames@,
+            f,
+            FrameState::Root,
+            FrameState::Shared { child: p },
+            shared,
+        ),
+    ensures
+        pool_moves(
+            map(pre, p, g, f, perms),
+            State { frames: after.frames@, ..map(pre, p, g, f, perms) },
+        ),
+        after.refines_reps(State { frames: after.frames@, ..map(pre, p, g, f, perms) }),
+{
+    let mapped = map(pre, p, g, f, perms);
+    let post = State { frames: after.frames@, ..mapped };
+    lemma_retabled(before, mid, pre, p);
+    assert(mid.frames@[f] == before.frames@[f]);
+    assert(after.frames@ == mid.frames@.insert(f, FrameState::Shared { child: p }));
+    assert(post.partitions[p] == after.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(mid.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(mid.frames@, q) == mid.metadata(q));
+        assert(pool_of(after.frames@, q) =~= pool_of(mid.frames@, q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|f2: Frame| #[trigger]
+        post.frames.contains_key(f2) && post.frames[f2] != mapped.frames[f2] implies {
+        &&& mapped.frames[f2] is HvPool
+        &&& post.frames[f2] is HvPool
+        &&& mapped.frames[f2]->user is Some ==> mapped.partitions.contains_key(
+            mapped.frames[f2]->user->0,
+        )
+        &&& post.frames[f2]->user is Some ==> mapped.partitions.contains_key(
+            post.frames[f2]->user->0,
+        )
+    } by {
+        assert(mid.frames@[f2] != pre.frames[f2]);
+    }
+}
 
 /// Once the pending invalidation is done, the table refines what it refined between reps.
 pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown>(
@@ -107,7 +205,6 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown>(
 )
     requires
         before.refines_reps(pre),
-        inv(pre),
         before.live(p),
         !before.child(p).space.view().contains_key(g),
         after.frames.wf(),
@@ -120,7 +217,6 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown>(
         after.child(p).generation == before.child(p).generation,
         after.child(p).space.wf(),
         after.child(p).space.view() == before.child(p).space.view().remove(g),
-        after.child(p).space.tables() <= before.child(p).space.tables(),
         retabled(
             before.frames@,
             after.frames@,
@@ -136,9 +232,44 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown>(
         ),
         after.refines_reps(State { frames: after.frames@, ..pre }),
 {
-    let post = State { frames: after.frames@, ..pre };
     assert(pre.partitions[p] == before.child_view(p));
     assert(after.child(p).space.view() =~= before.child(p).space.view());
+    lemma_pool_only(before, after, pre, p);
+}
+
+/// A rep that changes only which pool frames hold child `p`'s tables, such as a map rep that ran
+/// out of memory, refines a state that differs from `pre` only by those pool frames.
+pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown>(
+    before: Partitions<A, S>,
+    after: Partitions<A, S>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        before.refines_reps(pre),
+        before.live(p),
+        after.frames.wf(),
+        after.cpus == before.cpus,
+        after.pending == before.pending,
+        after.generation == before.generation,
+        after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        after.live(p),
+        after.child(p).phase == before.child(p).phase,
+        after.child(p).generation == before.child(p).generation,
+        after.child(p).space.wf(),
+        after.child(p).space.view() == before.child(p).space.view(),
+        retabled(
+            before.frames@,
+            after.frames@,
+            p,
+            before.child(p).space.tables(),
+            after.child(p).space.tables(),
+        ),
+    ensures
+        pool_moves(pre, State { frames: after.frames@, ..pre }),
+        after.refines_reps(State { frames: after.frames@, ..pre }),
+{
+    let post = State { frames: after.frames@, ..pre };
     lemma_retabled(before, after, pre, p);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
         == after.child_view(q) by {
