@@ -137,10 +137,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
-    // SAFETY: this is the bootstrap processor's data, and no AP runs yet.
-    unsafe { vmx::start_bsp(cpu, &boot) };
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
     unsafe {
         vmx_smoke::run(cpu)
     };
