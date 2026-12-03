@@ -271,6 +271,32 @@ pub proof fn lemma_old_or_new_chain(
     }
 }
 
+/// Memories covered for the pair `(p, t0)` are covered for any older pair `(p, t)` too: a CPU that
+/// flushed earlier may cache all that a later flush allows.
+pub proof fn lemma_covered_earlier(
+    mems: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    t0: nat,
+    g: nat,
+)
+    requires
+        covered(mems, from, h, p, t0, g),
+        t <= t0,
+    ensures
+        covered(mems, from, h, p, t, g),
+{
+    reveal(covered);
+    assert forall|k: int, gfn: Gfn|
+        from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) implies exists|u: nat|
+        t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]) by {
+        let u = choose|u: nat| t0 <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]);
+        assert(holds(h[(p, u)], gfn, mems[k][gfn]));
+    }
+}
+
 /// Changing another partition's history keeps the memories of `q` covered.
 pub proof fn lemma_covered_other(
     mems: Memories,
@@ -340,6 +366,68 @@ pub proof fn lemma_reads_within(
         assert(s.local[c].tlb.map(|e: (nat, nat)| since(h, e.0, e.1, s.gens[e.0])).contains(
             since(h, p, t, s.gens[p]),
         ));
+    }
+}
+
+/// T4 for the caches that CPUs really hold. With no unmap or retirement in progress, suppose:
+/// - every CPU reads each partition's EPT only from memories that are covered for one of its
+///   pairs, from the memory that was current when that pair's generation came;
+/// - hv-spec's CPUs are the protocol's.
+/// Then hv-spec's invariant for the CPUs' caches holds, and what each CPU really caches, `reads`,
+/// is within what its pairs stand for: every stale translation that it holds is of a partition
+/// that it doesn't run, and it flushes it before it runs that partition again.
+pub proof fn lemma_caches(
+    s: ShootdownProtocol::State,
+    h: History,
+    st: State,
+    mems: spec_fn(PartitionId) -> Memories,
+    from: spec_fn(PartitionId, nat) -> int,
+    reads: spec_fn(CpuId) -> Set<TlbEntry>,
+)
+    requires
+        s.invariant(),
+        forall|p: nat| #[trigger] s.ops.contains_key(p) ==> s.ops[p] is Live || s.ops[p] is Free,
+        st.last_gen == s.last,
+        forall|p: PartitionId| #[trigger]
+            st.partitions.contains_key(p) <==> s.ops.contains_key(p) && s.ops[p] is Live,
+        forall|p: PartitionId| #[trigger]
+            st.partitions.contains_key(p) ==> {
+                &&& st.partitions[p].ept_gen == s.gens[p]
+                &&& h.contains_key((p, s.gens[p]))
+                &&& h[(p, s.gens[p])] == st.aspace(p)
+            },
+        forall|c: CpuId| #[trigger]
+            st.cpus.contains_key(c) ==> {
+                &&& s.local.contains_key(c)
+                &&& st.cpus[c] == abs_cpu(s, h, c, st.cpus[c].mode)
+                &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+            },
+        forall|e: IotlbEntry| #[trigger] st.iotlb.contains(e) ==> st.iotlb_current(e),
+        forall|c: CpuId, p: PartitionId, t: nat|
+            st.cpus.contains_key(c) && #[trigger] s.local[c].tlb.contains((p, t)) ==> covered(
+                mems(p),
+                from(p, t),
+                h,
+                p,
+                t,
+                s.gens[p],
+            ),
+        forall|c: CpuId, e: TlbEntry|
+            st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> exists|t: nat, k: int|
+                #![trigger s.local[c].tlb.contains((e.partition, t)), mems(e.partition)[k]]
+                {
+                    &&& s.local[c].tlb.contains((e.partition, t))
+                    &&& from(e.partition, t) <= k < mems(e.partition).len()
+                    &&& holds(mems(e.partition)[k], e.gfn, e.mapping)
+                },
+    ensures
+        inv_tlbs(st),
+        forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> reads(c) <= st.cpus[c].tlb,
+{
+    lemma_inv_tlbs(s, h, st);
+    assert forall|c: CpuId| #[trigger] st.cpus.contains_key(c) implies reads(c)
+        <= st.cpus[c].tlb by {
+        lemma_reads_within(s, h, c, mems, from, reads(c));
     }
 }
 
