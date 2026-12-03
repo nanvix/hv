@@ -6,10 +6,11 @@
 //!
 //! Each CPU stamps the TSC when it enters hv to handle a partition's exit ([`enter`]), and clears
 //! the stamp when it goes back ([`leave`]). A CPU in hv checks the others now and then
-//! ([`check`]). One that has been in hv for longer than the threshold gets an NMI that asks it to
-//! report: its NMI handler logs where the NMI interrupted it and stops hv ([`report`]). If no
-//! report comes in time, because that CPU blocks NMIs, the checking CPU stops hv itself. The
-//! watchdog needs another CPU that enters hv while the hang lasts, and a calibrated TSC.
+//! ([`check`]), and times each stamp on its own TSC. One whose stamp it has seen for longer than
+//! the threshold gets an NMI that asks it to report: its NMI handler logs where the NMI interrupted
+//! it and stops hv ([`report`]). If no report comes in time, because that CPU blocks NMIs, the
+//! checking CPU stops hv itself. The watchdog needs another CPU that enters hv while the hang
+//! lasts, and a calibrated TSC.
 
 use core::sync::atomic::Ordering;
 
@@ -67,17 +68,17 @@ pub fn leave() {
     percpu::current().in_hv_since.store(0, Ordering::Release);
 }
 
-/// Checks the other CPUs, at most every 100 ms on this CPU. One that has been in hv for a partition
-/// for longer than 2 s (10 s under a hypervisor) gets an NMI that asks it to report and stop hv; if
-/// it doesn't stop hv within 100 ms (500 ms), this CPU does. Before calibration, the TSC can't tell
-/// how long a CPU has been in hv, so nothing happens.
+/// Checks the other CPUs, at most every 100 ms on this CPU, unless hv is stopping. A CPU whose
+/// stamp this CPU's checks have seen for longer than 2 s (10 s under a hypervisor) gets an NMI that
+/// asks it to report and stop hv; if it doesn't stop hv within 100 ms (500 ms), this CPU does.
+/// Before calibration, the TSC can't tell how long a CPU has been in hv, so nothing happens.
 #[allow(
     dead_code,
     reason = "the root's and the children's exit handlers call it, on the integration line"
 )]
 pub fn check() {
     let hz = tsc::hz();
-    if hz == 0 {
+    if hz == 0 || stop::stopping() {
         return;
     }
     let me = percpu::current();
@@ -91,12 +92,19 @@ pub fn check() {
         if cpu.index == me.index {
             continue;
         }
+        let slot = cpu.index as usize;
         let since = cpu.in_hv_since.load(Ordering::Acquire);
-        // Read the TSC after the stamp, which the CPU may have taken after `now`. A stamp later
-        // than the read, as the processor may read the TSC before it loads the stamp, counts as no
-        // time in hv.
-        let elapsed = cpu::read_tsc().saturating_sub(since);
-        if since == 0 || elapsed < ticks(hz, threshold) {
+        // The stamp comes from the CPU's own TSC, which this CPU's may be ahead of or behind, so a
+        // check never compares it with this CPU's TSC: it times the stamp on this CPU's TSC, from
+        // when the checks first saw it.
+        let now = cpu::read_tsc();
+        if since == 0 || me.seen[slot].load(Ordering::Relaxed) != since {
+            me.seen[slot].store(since, Ordering::Relaxed);
+            me.seen_at[slot].store(now, Ordering::Relaxed);
+            continue;
+        }
+        let elapsed = now.saturating_sub(me.seen_at[slot].load(Ordering::Relaxed));
+        if elapsed < ticks(hz, threshold) {
             continue;
         }
         cpu.report.store(true, Ordering::Release);
@@ -113,7 +121,7 @@ pub fn check() {
         let stuck = milliseconds(elapsed, hz);
         stop::fatal(|| {
             error!(
-                "watchdog: CPU {} has been in hv for {stuck} ms, and doesn't answer NMIs",
+                "watchdog: CPU {} has been in hv for at least {stuck} ms, and doesn't answer NMIs",
                 cpu.index
             );
         });
@@ -121,8 +129,8 @@ pub fn check() {
 }
 
 /// Whether `cpu`, whose NMI handler found its report flag set, has still been in hv for a
-/// partition for longer than the threshold: it may have gone back to its partition since the check,
-/// and its NMI is then only a kick.
+/// partition for longer than the threshold, by its own TSC: it may have gone back to its partition
+/// since the check, and its NMI is then only a kick.
 pub fn stuck(cpu: &PerCpu) -> bool {
     let since = cpu.in_hv_since.load(Ordering::Acquire);
     let hz = tsc::hz();

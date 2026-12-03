@@ -15,7 +15,7 @@
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
-use crate::{percpu, smp, watchdog};
+use crate::{percpu, smp, stop, watchdog};
 
 global_asm!(
     ".global hv_nmi_entry",
@@ -57,8 +57,10 @@ extern "C" fn handle(frame: &mut Frame) {
     // among them, is then visible below, even if its kick found this NMI already in flight.
     let _kicked = smp::take_kick();
     // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
-    // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick.
-    if cpu.report.swap(false, Ordering::Acquire) && watchdog::stuck(cpu) {
+    // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick, and
+    // so it is once hv is stopping: a CPU that reports a fatal error, and then waits to reset,
+    // keeps its stamp, and a second report would cut the first one short.
+    if cpu.report.swap(false, Ordering::Acquire) && !stop::stopping() && watchdog::stuck(cpu) {
         watchdog::report(cpu, frame);
     }
     // An NMI that no kick explains is dropped for now: root-vmx will pass the root's on to it.

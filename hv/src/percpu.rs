@@ -65,6 +65,12 @@ pub struct PerCpu {
     pub report: AtomicBool,
     /// The TSC when the CPU last checked the others (`watchdog`). Only the CPU itself touches it.
     pub checked: AtomicU64,
+    /// For each other CPU, at its index, the stamp that this CPU's watchdog checks last saw in its
+    /// `in_hv_since`. Only the CPU itself touches it.
+    pub seen: [AtomicU64; MAX_CPUS],
+    /// For each other CPU, at its index, this CPU's TSC when its checks first saw that stamp: they
+    /// time a stay in hv on this CPU's TSC alone. Only the CPU itself touches it.
+    pub seen_at: [AtomicU64; MAX_CPUS],
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
@@ -92,6 +98,8 @@ impl PerCpu {
             in_hv_since: AtomicU64::new(0),
             report: AtomicBool::new(false),
             checked: AtomicU64::new(0),
+            seen: [const { AtomicU64::new(0) }; MAX_CPUS],
+            seen_at: [const { AtomicU64::new(0) }; MAX_CPUS],
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),

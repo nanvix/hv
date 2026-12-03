@@ -133,13 +133,17 @@ Instead, the watchdog (`hv/src/watchdog.rs`) counts on the CPUs themselves:
   (`watchdog::enter`), and clears the stamp right before it enters the partition again (`watchdog::leave`); the
   root's and the children's run loops call both. Parked CPUs, and CPUs waiting to start, have no stamp.
 - **Checks.** A CPU in hv runs `watchdog::check` as it handles an exit, which looks at the others at most every
-  100 ms of its TSC. If one has been in hv for longer than the threshold, two seconds, it sets that CPU's report
-  flag and kicks it with an NMI, as the cross-CPU requests do, so the NMI never reaches the root.
+  100 ms of its TSC. It times each CPU's stamp on its own TSC, from when its checks first saw it, since another
+  CPU's TSC may be ahead or behind. If it has seen one's stamp for longer than the threshold, two seconds, it
+  sets that CPU's report flag and kicks it with an NMI, as the cross-CPU requests do, so the NMI never reaches
+  the root.
 - **The report.** The NMI interrupts the hung CPU wherever it is. Its handler consumes the kick flag first, so it
   sees a report flag that came with a kick that found this NMI already in flight. It checks the flag before it
   serves its mailbox, which the hung CPU may hold, and logs how long the CPU has been in hv and where the NMI
   interrupted it (RIP, RSP, and RFLAGS from the processor's frame), then stops hv through the fatal path. If hv
   isn't stopping 100 ms after the kick, because the hung CPU blocks NMIs, the checking CPU stops hv itself.
+  Once hv is stopping, checks do nothing and the handler ignores the flag: a CPU that reports a fatal error
+  keeps its stamp while it waits to reset, and a second report would cut the first one short.
 - **Under a hypervisor,** as in CI, hv's CPUs are vCPUs, which the host may deschedule, in hv as anywhere else,
   and one that the host doesn't run for longer than the threshold looks stuck. No threshold rules that out, so
   when CPUID reports a hypervisor, the threshold and the wait for the report are five times longer: 10 s and
