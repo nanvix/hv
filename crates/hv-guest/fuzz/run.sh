@@ -12,6 +12,13 @@ shopt -s nullglob
 
 seconds=${1:?usage: run.sh <seconds> [jobs]}
 jobs=${2:-4}
+# libFuzzer runs without a time limit for 0 seconds, and no job would run for 0 jobs.
+for count in "$seconds" "$jobs"; do
+    if ! [[ $count =~ ^[1-9][0-9]*$ ]]; then
+        echo "run.sh: the seconds and the jobs must be positive integers, not '$count'" >&2
+        exit 2
+    fi
+done
 
 # Prints the value of key $2 in section [$1] of tools/versions.toml.
 pin() {
@@ -43,7 +50,7 @@ if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
     chmod +x /tmp/rustup-init
     /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain none
 fi
-rustup toolchain install "$nightly" --profile minimal
+rustup toolchain install "$nightly" --profile minimal --no-self-update
 cargo "+$nightly" fuzz --version | grep -qF "cargo-fuzz $cargo_fuzz" ||
     cargo "+$nightly" install cargo-fuzz --version "$cargo_fuzz" --locked
 
