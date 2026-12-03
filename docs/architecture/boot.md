@@ -306,7 +306,8 @@ hv delivers the signals through the target CPU's mailbox ([root partition](root-
 the sender latches each signal in the target's per-CPU INIT/SIPI latch, which keeps their order, posts a mailbox
 request, and kicks the target with an NMI. The target applies the latch at its next safe point, so applying it
 equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
-acknowledgment means that the target received the request.
+acknowledgment means that the target received the request. A verified protocol shows that the target takes every
+latched signal once, in the order in which the latch got them.
 
 A kick can land while the target is between its last look at the latch and the entry into its root vCPU, which
 would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with

@@ -271,10 +271,13 @@ fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
     let mut block = running();
     let mut local = Resets::default();
     let latch = Latch::new();
+    let mut taker = latch.taker().expect("the taker is in");
     latch.signal(INIT);
     let senders = Senders(RefCell::new([INIT, sipi(0x9a)].into()));
     assert_eq!(
-        park(&latch, &mut block, &mut local, false, SIGNATURE, &senders),
+        park(
+            &mut taker, &mut block, &mut local, false, SIGNATURE, &senders
+        ),
         Next::Enter
     );
     assert!(senders.0.borrow().is_empty());
@@ -287,11 +290,12 @@ fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
 fn init_at_a_parked_bsp_resets_the_platform() {
     let mut block = running();
     let latch = Latch::new();
+    let mut taker = latch.taker().expect("the taker is in");
     latch.signal(INIT);
     let senders = Senders(RefCell::new(Vec::new()));
     assert_eq!(
         park(
-            &latch,
+            &mut taker,
             &mut block,
             &mut Resets::default(),
             true,

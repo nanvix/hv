@@ -160,6 +160,7 @@ Every CPU runs hv code concurrently, and the shared protocols are proven with Ve
 and ghost atomics:
 - the ticket spinlock;
 - the generation-numbered per-CPU mailboxes, with acks and retries;
+- the per-CPU INIT/SIPI latches of the root's vCPUs, which hand their CPU every latched signal once, in order;
 - the TLB shootdown protocol, for unmaps and deposits;
 - the VP run-owner state machine.
 

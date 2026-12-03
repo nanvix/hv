@@ -13,18 +13,27 @@ use super::{Latch, Pending};
 #[test]
 fn a_latch_summarizes_its_signals_in_order_and_empties() {
     let latch = Latch::new();
+    let mut taker = latch.taker().expect("the taker is in");
     latch.signal(ApSignal::Sipi { vector: 1 });
     latch.signal(ApSignal::Init);
     latch.signal(ApSignal::Sipi { vector: 0x9a });
     latch.signal(ApSignal::Sipi { vector: 0x9b });
     assert_eq!(
-        latch.take(),
+        taker.take(),
         Pending {
             init: true,
             sipi: Some(0x9a)
         }
     );
-    assert_eq!(latch.take(), Pending::NONE);
+    assert_eq!(taker.take(), Pending::NONE);
+    assert!(latch.is_empty());
+}
+
+#[test]
+fn a_latch_hands_out_its_taker_once() {
+    let latch = Latch::new();
+    assert!(latch.taker().is_some());
+    assert!(latch.taker().is_none());
 }
 
 #[test]
@@ -43,6 +52,7 @@ fn words_round_trip() {
 #[test]
 fn concurrent_signals_are_all_latched() {
     static LATCH: Latch = Latch::new();
+    let mut taker = LATCH.taker().expect("the taker is in");
     let senders: Vec<_> = (0..4u8)
         .map(|vector| {
             thread::spawn(move || {
@@ -54,7 +64,7 @@ fn concurrent_signals_are_all_latched() {
     for sender in senders {
         sender.join().expect("sender");
     }
-    let p = LATCH.take();
+    let p = taker.take();
     assert!(p.init);
     assert!(p.sipi.is_some_and(|vector| vector < 4));
 }
