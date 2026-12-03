@@ -9,14 +9,14 @@ use vstd::prelude::*;
 
 use crate::block::ControlBlock;
 #[cfg(verus_only)]
-use crate::block::spec::Placement;
+use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 use crate::exit::ExitInfo;
 use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::flushed;
 #[cfg(verus_only)]
-use crate::guest::spec::ran;
+use crate::guest::spec::{Guest, GuestState, ran};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -26,9 +26,16 @@ verus! {
 pub trait Processor {
     type Block: ControlBlock;
 
+    /// What the backend's entry checks read of the CPU's capabilities (VMX: the CR0 and CR4 fixed
+    /// bits, MAXPHYADDR, the linear-address width, the activity states, and the supported
+    /// IA32_DEBUGCTL bits). hv checks at boot that every CPU's are the bootstrap processor's.
+    type EntryCaps;
+
     spec fn cpu(&self) -> CpuId;
 
     spec fn caps(&self) -> Caps;
+
+    spec fn entry_caps(&self) -> Self::EntryCaps;
 
     /// The block that's current on the CPU, by its `Placement::id` (VMX: the current VMCS).
     spec fn current(&self) -> Option<u64>;
@@ -45,16 +52,56 @@ pub trait Processor {
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
 
+    /// The backend's entry checks accept a guest in state `s` on a CPU whose capabilities are
+    /// `caps`, whatever hv's controls (`controls_ok`). Acceptance is a function of the guest's
+    /// registers, activity, and blocking alone, so DispatchVp refuses exactly the VP states that it
+    /// rejects (T7).
+    spec fn accepts(caps: Self::EntryCaps, s: GuestState) -> bool;
+
+    /// `block`'s controls and this CPU's host state pass the backend's entry checks, leaving any
+    /// injection aside (VMX: the execution, exit, and entry controls, and the host state).
+    spec fn controls_ok(&self, block: &Self::Block) -> bool;
+
+    /// A canonical block with no injection passes the entry checks exactly when its controls do
+    /// and its guest state does, where NMI exits come with the NMI window (VMX: the window needs
+    /// virtual NMIs, which follow NMI exits) and the guest doesn't page in 32-bit PAE mode
+    /// (`GuestState::pae`), whose page-directory pointers the view leaves out.
+    proof fn lemma_valid_splits(&self, block: &Self::Block)
+        requires
+            block.canonical(),
+            block.guest().injection is None,
+            block.guest().nmi_window ==> block.guest().intercepts.nmi,
+            !block.guest().state().pae(),
+        ensures
+            self.valid(block) == (self.controls_ok(block) && Self::accepts(
+                self.entry_caps(),
+                block.guest().state(),
+            )),
+    ;
+
+    /// Controls that every CPU with this one's capabilities accepts pass here: hv's host state
+    /// passes on every CPU, and a canonical block's controls beyond the view are the backend's
+    /// own. So a canonical block whose controls hv keeps well formed for the CPUs' shared
+    /// capabilities passes the control checks on whichever CPU runs it.
+    proof fn lemma_controls_ok(&self, block: &Self::Block)
+        requires
+            block.canonical(),
+            controls_wf(block, self.caps()),
+        ensures
+            self.controls_ok(block),
+    ;
+
     fn capabilities(&self) -> (caps: Caps)
         ensures
             caps == self.caps(),
     ;
 
-    /// Checks `block` for an entry on this CPU. A false result means only that hv mustn't enter
-    /// it.
+    /// Checks `block` for an entry on this CPU: the result is exactly the backend's entry checks
+    /// (`valid`), so hv refuses an entry only when it would fail them (DispatchVp's invalid-state
+    /// status, T7).
     fn check(&self, block: &Self::Block) -> (ok: bool)
         ensures
-            ok ==> self.valid(block),
+            ok == self.valid(block),
     ;
 
     /// Makes `block` current on this CPU (VMX: VMPTRLD), which needs it inactive or active here.
@@ -66,6 +113,7 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
@@ -74,7 +122,12 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            final(block).canonical() == old(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 
     /// Makes `block` inactive, with its state in memory, so that another CPU can load it (VMX:
@@ -85,6 +138,7 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).current() == if old(self).current() == Some(old(block).placement().id) {
                 None
@@ -98,14 +152,24 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            final(block).canonical() == old(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
-    /// VMRESUME once launched; SVM: VMRUN). The exit leaves the block valid, which a backend can
-    /// make sure of without trusting the hardware: VMX checks the state that the exit saved and,
-    /// should a check fail, puts back the guest state from before the entry and reports an
-    /// unsupported exit.
+    /// VMRESUME once launched; SVM: VMRUN). Every block has NMI exits on: hv owns physical NMIs,
+    /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
+    /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
+    /// loop of exception deliveries without an exit. The exit leaves the block valid, which a
+    /// backend can make sure of without trusting the hardware: VMX checks the state that the exit
+    /// saved and, should a check fail, puts back the guest state from before the entry and reports
+    /// an unsupported exit. A backend may hold the entry back when hv has work for the CPU
+    /// (`Exit::Gated`): then nothing runs, the block keeps its launch state, and the planned
+    /// injection comes back as interrupted.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -113,15 +177,30 @@ pub trait Processor {
             old(self).valid(old(block)),
             old(block).guest().activity.enterable(old(self).caps()),
             old(self).caps().allows(old(block).guest().intercepts),
+            old(block).guest().intercepts.nmi,
+            old(block).placement().child ==> old(block).guest().intercepts.child_safe(),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
-            final(block).placement() == (Placement { launched: true, ..old(block).placement() }),
+            final(block).placement() == (Placement {
+                launched: old(block).placement().launched || !(info.exit is Gated),
+                ..old(block).placement()
+            }),
             ran(old(block).guest(), final(block).guest()),
+            info.exit is Gated ==> {
+                &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
+                &&& info.interrupted == old(block).guest().injection
+            },
             final(self).valid(final(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            old(block).canonical() ==> final(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
             info.wf(),
             old(block).guest().allows_exit(info.exit),
     ;
@@ -131,9 +210,12 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 }
 
