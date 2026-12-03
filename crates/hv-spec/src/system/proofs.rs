@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::intercepts::*;
 use crate::invariant::*;
 
 verus! {
@@ -63,6 +64,21 @@ pub proof fn lemma_init_exists()
         ept_gen: 0,
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
+    // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
+    // register and no SMI command port.
+    let intercepts = RootIntercepts {
+        msrs: Seq::empty(),
+        msr_default: MsrHandling::Contained,
+        cr4_owned: CR4_CONFINED,
+        vmx: Answer::Ud,
+        getsec: Answer::Ud,
+        invd: Answer::Wbinvd,
+        pm1: Seq::empty(),
+        pm1_only: true,
+        smi_cmd: 0,
+        s4bios_req: 0,
+        smi: None,
+    };
     let s = State {
         frames,
         partitions: map![ROOT => root],
@@ -79,8 +95,11 @@ pub proof fn lemma_init_exists()
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
             enterable: Set::empty(),
+            root_intercepts: intercepts,
         },
     };
+    assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
+    assert(confines(intercepts));
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
     assert(s.domains.dom() =~= set![ROOT_DOMAIN]);

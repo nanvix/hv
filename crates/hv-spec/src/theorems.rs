@@ -20,6 +20,7 @@ use vstd::prelude::*;
 
 use crate::env::{caches_settle, pool_moves, runs_settle};
 use crate::hypercall::*;
+use crate::intercepts::confines;
 use crate::invariant::*;
 use crate::prim::*;
 use crate::state::*;
@@ -67,7 +68,12 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// T3, root confinement, for the CPU view and the DMA view alike: every translation of the
 /// root's address space (its identity EPT) and every translation of its device domains (VT-d)
 /// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
-/// child RAM stays in the root's identity domain: children trust the root.
+/// child RAM stays in the root's identity domain: children trust the root. And the root's
+/// intercepts keep it from reaching past them through the processor and the platform
+/// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
+/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX and SMX
+/// state that hv owns, points the processor at memory outside its address space, starts a
+/// processor outside hv's control, or resumes the platform without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
     &&& forall|g: Gfn| #[trigger]
         s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
@@ -75,6 +81,7 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
+    &&& confines(s.platform.root_intercepts)
 }
 
 /// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
