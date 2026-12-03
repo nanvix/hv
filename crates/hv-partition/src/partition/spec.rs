@@ -217,11 +217,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain; the root has the default properties, and `s` has v0's shape. The
-    /// root's VPs are other components'.
+    /// and identity domain, and its capacity is the platform's partition cap; the root has the
+    /// default properties, and `s` has v0's shape. The root's VPs are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
+        &&& s.platform.partition_cap == self.children@.len()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()
