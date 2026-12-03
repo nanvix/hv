@@ -194,8 +194,12 @@ fn log_read(h: &mut Harness) {
     let mut chained = true;
     let mut end = None;
     for _ in 0..LOG_READS {
+        // The log only grows, so the end that a read finds is at least what hv had logged before
+        // it: a read that stops short of that isn't at the end.
+        let floor = hv_stats().map_or(u64::MAX, |stats| stats[3]);
         match read_log(next) {
             Some((after, 0, 0)) => {
+                chained &= after >= floor;
                 end = Some(after);
                 break;
             }
@@ -208,7 +212,7 @@ fn log_read(h: &mut Harness) {
     }
     h.check(
         "LogRead resumes at the position after the bytes that it returned, until the end of the \
-         log",
+         log, past all that hv had logged before the read",
         chained && end == Some(next),
     );
     let past = read_log(u64::MAX);
