@@ -22,6 +22,7 @@ mod cmdline;
 mod console;
 mod exit;
 mod harness;
+mod hypercall;
 mod idt;
 mod irq;
 mod nmi;

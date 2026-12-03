@@ -29,6 +29,9 @@ build() {
 }
 
 build kernel-hv "$(pin azurelinux kernel-srpm)"
+# hvdrv-kmod builds in seconds, so it's rebuilt every time, for that kernel-hv.
+rm -rf /cache/rpms/hvdrv-kmod
+bash /src/packaging/rpm/hvdrv-kmod/build.sh /cache/rpms/kernel-hv /cache/rpms/hvdrv-kmod
 
 rm -rf /out/rpms
 mkdir -p /out/rpms
