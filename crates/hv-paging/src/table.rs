@@ -80,7 +80,8 @@ pub fn index(va: u64, level: u64) -> (i: u64)
     i
 }
 
-/// Sets every entry of the table at `frame`, a table at `level`, to `Absent`.
+/// Sets every entry of the table at `frame`, a table at `level`, to `Absent`. Every memory that it
+/// goes through holds the other frames as they were.
 fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
     requires
         old(mem).inv(),
@@ -99,8 +100,16 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
                 #[trigger] final(mem).contents()[frame][i],
                 level as nat,
             ),
+        final(mem).history().len() == old(mem).history().len() + 512,
+        final(mem).history().subrange(0, old(mem).history().len() as int) == old(mem).history(),
+        final(mem).history().last() == final(mem).contents(),
+        forall|k: int|
+            old(mem).history().len() <= k < final(mem).history().len() ==> old(
+                mem,
+            ).contents().remove(frame).submap_of(#[trigger] final(mem).history()[k]),
 {
     let ghost before = mem.contents();
+    let ghost start = mem.history();
     let absent = F::encode(Entry::Absent, level);
     let mut i: u64 = 0;
     while i < 512
@@ -116,10 +125,21 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
             forall|f: u64|
                 f != frame && #[trigger] before.contains_key(f) ==> mem.contents()[f] == before[f],
             forall|j: int| 0 <= j < i ==> #[trigger] mem.contents()[frame][j] == absent,
+            start == old(mem).history(),
+            mem.history().len() == start.len() + i,
+            forall|k: int| 0 <= k < start.len() ==> #[trigger] mem.history()[k] == start[k],
+            i > 0 ==> mem.history().last() == mem.contents(),
+            forall|k: int|
+                start.len() <= k < mem.history().len() ==> before.remove(frame).submap_of(
+                    #[trigger] mem.history()[k],
+                ),
         decreases 512 - i,
     {
         mem.write(frame, i, absent);
         i += 1;
+    }
+    proof {
+        assert(mem.history().subrange(0, start.len() as int) =~= start);
     }
 }
 
@@ -375,6 +395,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 &&& t.frames() == Set::empty().insert(t.spec_root())
                 &&& final(alloc).used() == old(alloc).used().insert(t.spec_root())
                 &&& !old(alloc).used().contains(t.spec_root())
+                &&& 0 < t.history().len()
+                &&& t.history().last() == t.contents()
             },
             r is Err ==> final(alloc).used() == old(alloc).used(),
     {
@@ -591,6 +613,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             forall|x: u64| #[trigger]
                 old(self).nodes@.contains_key(x) ==> final(self).nodes@.contains_key(x)
                     && final(self).nodes@[x] == old(self).nodes@[x],
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            forall|k: int, v: u64|
+                old(self).history().len() <= k < final(self).history().len()
+                    ==> #[trigger] spec::walk::<F>(
+                    final(self).history()[k],
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ) == old(self)@(v),
     {
         let mut table = self.root;
         let mut l = self.levels;
@@ -642,6 +677,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         self.contents()[table][j],
                         l as nat,
                     ),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int, v: u64|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        self.root,
+                        self.levels as nat,
+                        v,
+                    ) == old(self)@(v),
             decreases l,
         {
             let i = index(va, l);
@@ -691,7 +739,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     }
                     self.mem.adopt(child);
                     let ghost allocated = self.mem.contents();
+                    let ghost adopted = self.mem.history();
                     clear::<F, M>(&mut self.mem, child, l - 1);
+                    let ghost cleared = self.mem.history();
                     let link = F::encode(Entry::Table { addr: child }, l);
                     self.mem.write(table, i, link);
                     self.nodes = Ghost(
@@ -798,6 +848,42 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                                 }
                             }
                         }
+                        // Until the link, the memories hold `child` besides, which nothing links.
+
+                        assert(allocated.remove(child) =~= pre.contents());
+                        assert(pre.contents().submap_of(allocated));
+                        pre.lemma_walk_supermap(allocated);
+                        assert forall|k: int|
+                            0 <= k <= pre.history().len() implies #[trigger] self.history()[k]
+                            == adopted[k] by {
+                            assert(cleared.subrange(0, adopted.len() as int)[k] == cleared[k]);
+                        }
+                        assert forall|k: int|
+                            0 <= k < old(self).history().len() implies #[trigger] self.history()[k]
+                            == old(self).history()[k] by {
+                            assert(self.history()[k] == pre.history()[k]);
+                        }
+                        assert forall|k: int, v: u64|
+                            old(self).history().len() <= k
+                                < self.history().len() implies #[trigger] spec::walk::<F>(
+                            self.history()[k],
+                            self.root,
+                            self.levels as nat,
+                            v,
+                        ) == old(self)@(v) by {
+                            assert(pre@(v) == old(self)@(v));
+                            if k < pre.history().len() {
+                                assert(self.history()[k] == pre.history()[k]);
+                            } else if k == pre.history().len() {
+                                assert(self.history()[k] == allocated);
+                            } else if k < cleared.len() {
+                                assert(self.history()[k] == cleared[k]);
+                                pre.lemma_walk_supermap(cleared[k]);
+                            } else {
+                                assert(self.history()[k] == self.contents());
+                                assert(self@(v) == old(self)@(v));
+                            }
+                        }
                     }
                     table = child;
                 },
@@ -826,7 +912,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// page or a table is already there, it fails with `Occupied`, and if it can't allocate the
     /// tables, with `OutOfMemory`. It takes every frame that it needs before it changes any
     /// table, so a map that fails changes nothing: no processor can have walked a table that it
-    /// would give back.
+    /// would give back. Until the write that maps the page, every memory that it goes through
+    /// translates each address as before.
     pub fn map<A: FrameAlloc>(
         &mut self,
         alloc: &mut A,
@@ -864,6 +951,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             r is Ok ==> forall|v: u64|
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
+            r is Ok ==> spec::walk_steps::<F>(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self)@,
+                final(self).contents(),
+            ),
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
             r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             r == Err::<(), Error>(Error::Occupied) ==> level > 1 || old(self)@(va) is Some,
@@ -957,6 +1052,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         assert(pre.nodes@[x] == old(self).nodes@[x]);
                     }
                     old(self).lemma_keeps(self.contents());
+                    assert(self.history().subrange(0, old(self).history().len() as int) =~= old(
+                        self,
+                    ).history());
+                    assert forall|k: int, v: u64|
+                        old(self).history().len() <= k < self.history().len()
+                            - 1 implies #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        old(self).spec_root(),
+                        old(self).spec_levels() as nat,
+                        v,
+                    ) == old(self)@(v) by {
+                        assert(self.history()[k] == pre.history()[k]);
+                    }
                 }
                 Ok(())
             },
@@ -974,7 +1082,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// Maps the page at `addr`, of the size that entries at `level` map, with `attrs`, where it
     /// contains `va`, as a table of the 512 pages one level down that cover it, and adds the
     /// tables that it needs on the way, that one included, with frames from `alloc`. The table is
-    /// full before one write links it, so a walk finds either none of its pages or all of them.
+    /// full before one write links it, so a walk finds either none of its pages or all of them:
+    /// until that write, every memory that it goes through translates each address as before.
     /// If a page or a table is already there, it fails with `Occupied`, and if it can't allocate
     /// the tables, with `OutOfMemory`; like `map`, it then changes nothing.
     pub fn map_table<A: FrameAlloc>(
@@ -1025,6 +1134,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             r is Ok ==> forall|v: u64|
                 spec::same_page(v, va, level as nat, old(self).spec_levels() as nat)
                     ==> #[trigger] old(self)@(v) is None,
+            r is Ok ==> spec::walk_steps::<F>(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self)@,
+                final(self).contents(),
+            ),
             r is Err ==> forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
             r is Err ==> *final(self) == *old(self) && final(alloc).used() == old(alloc).used(),
             old(self).pruned() ==> final(self).pruned_but(va),
@@ -1074,7 +1191,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 let ghost pre = *self;
                 self.mem.adopt(child);
                 let ghost allocated = self.mem.contents();
+                let ghost adopted = self.mem.history();
                 fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
+                let ghost filled = self.mem.history();
                 let link = F::encode(Entry::Table { addr: child }, level);
                 self.mem.write(table, i, link);
                 self.nodes = Ghost(
@@ -1170,6 +1289,36 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         assert(pre.nodes@[x] == old(self).nodes@[x]);
                     }
                     old(self).lemma_keeps(self.contents());
+                    // Until the link, the memories hold `child` besides, which nothing links.
+                    assert(allocated.remove(child) =~= pre.contents());
+                    assert(pre.contents().submap_of(allocated));
+                    pre.lemma_walk_supermap(allocated);
+                    assert forall|k: int|
+                        0 <= k <= pre.history().len() implies #[trigger] self.history()[k]
+                        == adopted[k] by {
+                        assert(filled.subrange(0, adopted.len() as int)[k] == filled[k]);
+                    }
+                    assert(self.history().subrange(0, old(self).history().len() as int) =~= old(
+                        self,
+                    ).history());
+                    assert forall|k: int, v: u64|
+                        old(self).history().len() <= k < self.history().len()
+                            - 1 implies #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        old(self).spec_root(),
+                        old(self).spec_levels() as nat,
+                        v,
+                    ) == old(self)@(v) by {
+                        assert(pre@(v) == old(self)@(v));
+                        if k < pre.history().len() {
+                            assert(self.history()[k] == pre.history()[k]);
+                        } else if k == pre.history().len() {
+                            assert(self.history()[k] == allocated);
+                        } else {
+                            assert(self.history()[k] == filled[k]);
+                            pre.lemma_walk_supermap(filled[k]);
+                        }
+                    }
                 }
                 Ok(())
             },
@@ -1748,7 +1897,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames go back to `alloc` at once, though processors may still cache the links to these
     /// tables, or be walking them. If hardware uses the tables, the caller must keep anything from
     /// reusing the frames until every processor that may cache or walk them has invalidated its
-    /// translations, as hv's unmaps do before they release hv's lock.
+    /// translations, as hv's unmaps do before they release hv's lock. Meanwhile, every memory that
+    /// it goes through translates each address as before.
     pub fn prune<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64)
         requires
             old(self).wf(),
@@ -1766,6 +1916,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).frames(),
             ),
             forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            forall|k: int, v: u64|
+                old(self).history().len() <= k < final(self).history().len()
+                    ==> #[trigger] spec::walk::<F>(
+                    final(self).history()[k],
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ) == old(self)@(v),
     {
         loop
             invariant
@@ -1779,6 +1942,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).frames(),
                 ),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int, v: u64|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        self.root,
+                        self.levels as nat,
+                        v,
+                    ) == old(self)@(v),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
@@ -1796,12 +1972,33 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             let absent = F::encode(Entry::Absent, level + 1);
             self.mem.write(parent, at, absent);
+            let ghost unlinked = self.mem.contents();
             self.mem.forget(t);
             alloc.release(t);
             self.nodes = Ghost(self.nodes@.remove(t));
             proof {
                 pre.lemma_unlink(*self, t, absent);
                 pre.lemma_visits_parent(pre.root, pre.levels as nat, va, t);
+                // The memory between the two steps still holds `t`, which nothing links anymore.
+                assert(self.contents().submap_of(unlinked));
+                self.lemma_walk_supermap(unlinked);
+                assert forall|k: int, v: u64|
+                    old(self).history().len() <= k
+                        < self.history().len() implies #[trigger] spec::walk::<F>(
+                    self.history()[k],
+                    self.root,
+                    self.levels as nat,
+                    v,
+                ) == old(self)@(v) by {
+                    assert(self@(v) == pre@(v));
+                    if k == pre.history().len() {
+                        assert(self.history()[k] == unlinked);
+                    } else if k > pre.history().len() {
+                        assert(self.history()[k] == self.contents());
+                    } else {
+                        assert(self.history()[k] == pre.history()[k]);
+                    }
+                }
                 assert forall|x: u64| #[trigger]
                     self.nodes@.contains_key(x) && x != self.root && self.empty(
                         x,

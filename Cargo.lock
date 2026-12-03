@@ -319,6 +319,7 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
  "hv-mm",
  "hv-spec",
  "vstd",
