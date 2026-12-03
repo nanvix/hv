@@ -56,7 +56,7 @@ sequenceDiagram
     V->>E: the message's registers, CPL, and instruction length
     alt CPL above 0, or the hypercall page disabled
         E-->>V: invalid opcode
-        V->>V: pending event 0, an invalid-opcode fault, with RIP unchanged
+        V->>H: SetVpRegisters, through hvdrv: pending event 0, an invalid-opcode fault, with RIP unchanged
     else
         E->>E: run the call, with its input and output pages in guest memory
         E-->>V: the status, and any fast outputs
@@ -96,6 +96,10 @@ Two later options keep that property:
   also costs a TLB shootdown. The overlay page would be ordinary root RAM that the child maps, so T1/T10 would
   still hold. No guest that hv targets needs this, and OpenVMM's emulator doesn't do it either.
 
+Both options work on single 4 KiB pages. hv never splits a 2 MiB mapping, which hvdrv makes where the VMM's memory is
+contiguous: a protect or unmap of one page inside it fails. So for a page inside a large mapping, the VMM first
+unmaps the whole 2 MiB and maps it again in 4 KiB pages.
+
 ## Hypercall namespaces
 
 The caller decides what a VMCALL is. The root kernel's VMCALL is always an hv call. A child's is always a TLFS
@@ -123,7 +127,7 @@ in OpenVMM's backend for the Microsoft hypervisor (`virt_mshv`).
 
 | Fast path | What hv needs | Depends on |
 |---|---|---|
-| VP index, guest OS ID, TSC and APIC frequencies | State that it already keeps | — |
+| VP index, and the TSC and APIC frequencies | Read-only values that it already keeps | — |
 | Reference counter and reference TSC page | Reference time from the guest's TSC, and one page write per offset change | — |
 | APIC EOI, ICR, and TPR MSRs, and the VP assist page's lazy EOI | The vLAPIC | `vlapic-hv` |
 | Flush and IPI hypercalls | Invalidating the targets' translations; IPIs through the vLAPIC | `vlapic-hv` |
@@ -146,9 +150,13 @@ the frame table (T1). Its registers stay per VP (T6). Its hypercalls get a child
 
 Both of these are for the owner, with these recommendations:
 - **Remote TLB flush** (`hyperv-enlightenments`). A flush must invalidate the target VPs' cached translations on
-  their CPUs, and the ABI has no call that does that, so the VMM can't emulate one.
+  their CPUs. The ABI has no call for that alone, but the VMM can emulate a flush conservatively. It stops each
+  target VP with a kick, and sets one of its registers, such as its unchanged CR3. hv then invalidates the VP's
+  translations at its next dispatch, as it does after any call that sets a VP's registers
+  ([world switch](partitions-and-world-switch.md)). Each target costs an exit and a call, and the flush is total.
   - Recommended: in the first step the VMM doesn't advertise the flush hypercalls, so guests shoot down their TLBs
-    with IPIs. The second step makes flush and IPI hv fast paths.
+    with IPIs, as on hardware. The conservative emulation stays available if a guest needs the hypercalls before hv
+    does them. The second step makes flush and IPI hv fast paths.
   - The alternative is a new hv call that invalidates a set of VPs' translations, which would be new ABI for a slow
     path that the fast path replaces.
 - **The fast paths' opt-in** (`hyperv-enlightenments`). This is an ABI addition.
