@@ -61,7 +61,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals | IOTLB drain; VT-d | Boot inputs are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls; the MTRR retype | Root VMCS, filter, and exits; VT-d | The intercept policy's share is argued |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine | Coverage, IOTLBs, the pool side, the assembly, O1's lift, O2 | VPIDs |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine | Coverage, IOTLBs, the pool side, the assembly, O1's lift, O2 | O1's lift applied to the table; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step | AssertInterrupt; vLAPIC | Child-loop premises; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | The model; a child's view | T6 over the child's view; hv-vp's register split and its refinement to the model; hv's choices | Handled exits; rep stops |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher's core; the first VP calls | VMCALL handler, VP calls, hookup; DispatchVp's inputs | DispatchVp's run and exit |
@@ -135,11 +135,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#908, #909, #913, #914): O1's table side. hv-ept says what the root EPT's memories translate, frame by frame
   (#859), and its address-space calls carry hv-paging's guarantee: every call that changes a child's EPT or the
   root's keeps each walk's tables, or drops an empty one (#928), and a table that an unmap drops stays out of the
-  EPT's later memories (#953). A walk of one of an EPT's memories translates as hv-ept's translations of that memory
-  say, which the coverage below is about (#940). hv-partition keeps the tables that an unmap unlinks free until its
-  invalidation (#846, O3), its port says what CPUs may read from a child's EPT (#831), and what CPUs may read of the
-  children's EPTs stays covered by their generations (#856). hv-shootdown names its protocol's invariant for other
-  crates (#944).
+  EPT's later memories, reading as not present, until a call that takes frames runs (#953). A walk of one of an
+  EPT's memories translates as hv-ept's translations of that memory say, which the coverage below is about (#940).
+  hv-partition keeps the tables that an unmap unlinks free until its invalidation (#846, O3), its port says what
+  CPUs may read from a child's EPT (#831), and what CPUs may read of the children's EPTs stays covered by their
+  generations (#856). hv-shootdown names its protocol's invariant for other crates (#944).
 - **In review.**
   - Coverage per generation for the root's EPT (#918), hypercall-core.
   - The pool side (#932, stacked on #918), guest-pt-walker: the table records the root's generation at its last
@@ -156,10 +156,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     trusted assumption is added.
   - O1, hardware reads: a walk may read its levels at different times, or from paging-structure caches, which
     hv-hwspec's TLB model covers. Its lift to the EPTs, ept-manager: a whole call's changes keep what a processor
-    may cache (#955), what each CPU really caches meets the assembly's reads premise, CPU by CPU (#971, #986), and
-    maps and every root EPT call drop no table, so the root needs no quarantine (#1001); verification.md explains
-    it (#1002). O2, a flush follows its generation's publication, on the protocol's side: every pair in a CPU's
-    TLB is at its last flush of the pair's partition (#984).
+    may cache (#955), what each CPU really caches meets the assembly's reads premise, CPU by CPU, under hypotheses
+    that the table's quarantine and each partition's EPT pointer must instantiate (#971, #986; that instantiation is
+    open, below), and maps and every root EPT call drop no table, so the root needs no quarantine (#1001);
+    verification.md explains it (#1002). O2, a flush follows its generation's publication, on the protocol's side:
+    every pair in a CPU's TLB is at its last flush of the pair's partition (#984).
   - hv's root EPT adapter, which forwards the port for the root EPT's memories to hv-ept's root EPT, is trusted glue
     whose approved TRUSTED.md row assumes that hv-ept's contracts give the port's (#680, root-vmx); the root
     partition's half of T4 rests on it. hv-iommu's cache invariant after every table write, and the drain (#436,
@@ -264,8 +265,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     world-switch. Its refinement's first stages, on the map from a parked VP's record to the model's VP (#912): a
     refused DispatchVp changes no VP state (#943, #980), and what a run starts from (#980), world-switch.
 - **Open.**
-  - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, refused exactly when
-    the VP's state isn't one that the platform can enter (world-switch).
+  - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, and, once its other
+    checks pass, the refusal for the VP's state exactly when that state isn't one that the platform can enter
+    (`vp::state_valid`), world-switch.
   - The VP port's own PRs, not yet open: the port verifies with no trusted items on its staging branch, which the
     hookup (#749) merges (hypercall-core).
   - TranslateGva's result is left open in the model, so only the walker's proofs back it.
