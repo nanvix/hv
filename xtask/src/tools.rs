@@ -3,14 +3,15 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{self, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::workspace::Workspace;
 
 /// The directory that holds `tool`: `$HV_<TOOL>_DIR` if it's set, else
-/// `%LOCALAPPDATA%\hv\tools\<tool>\<version>\<subdir>`.
+/// `%LOCALAPPDATA%\hv\tools\<tool>\<version>\<subdir>`. It's absolute, because the tools run in
+/// other working directories.
 pub fn dir(workspace: &Workspace, tool: &str, subdir: Option<&str>) -> Result<PathBuf> {
     let var = format!("HV_{}_DIR", tool.to_uppercase());
     let dir = match env::var_os(&var) {
@@ -30,7 +31,7 @@ pub fn dir(workspace: &Workspace, tool: &str, subdir: Option<&str>) -> Result<Pa
         "{tool} isn't in {}: install it with tools/setup-windows.ps1, or set {var}",
         dir.display()
     );
-    Ok(dir)
+    path::absolute(&dir).with_context(|| format!("failed to make {} absolute", dir.display()))
 }
 
 /// The value that tools/versions.toml pins for `key`, written `<section>.<name>`.
