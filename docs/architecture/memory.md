@@ -33,6 +33,53 @@ flowchart LR
 - **A child** sees the guest-physical layout its VMM chose, backed by root RAM.
 - **Devices** are in the root's VT-d identity domain. Children have no device domains until device assignment.
 
+## hv's page tables
+
+hv builds its own 4-level tables at boot with `hv_paging::hv::build`, from a layout that it derives from the
+validated BootInfo and the linker's symbols:
+
+| Part | Where | Mapping |
+|---|---|---|
+| Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global |
+| Other segments | Fixed addresses, such as the AP trampoline at its identity address, and stacks between unmapped guard pages | As each segment says |
+| Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM without the image's frames, and the MMIO that hv drives | R W, not executable, not global; WB for RAM, UC for MMIO |
+
+Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
+direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
+go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
+and entry 3 UC.
+
+What's verified:
+- `check` accepts exactly the layouts that `build` can map, and that keep W^X across aliases:
+  - aligned segments in one half of the canonical addresses, outside the direct map, that don't overlap, with
+    frames below MAXPHYADDR;
+  - sorted, disjoint ranges below MAXPHYADDR and the direct map's end;
+  - no frame of an executable segment that another segment or the direct map maps writable.
+
+  hv isn't verified, so `build` checks its layout itself.
+- `build` returns tables whose view maps exactly the layout (`hv::spec::maps`), in frames that a verified
+  allocator hands out from an arena that hv sets aside at boot (`hv::frames_needed` sizes it; tested).
+- For any physical memory that holds the tables, hv-hwspec's walk of them, in 4-level paging with NXE, finds
+  the layout's translation at every canonical address, or none (`hv::proofs::lemma_hw`). So:
+  - every translation is supervisor-only, none is both writable and executable, and only hv's code is
+    executable (`lemma_protections`);
+  - no frame is executable at one address and writable at another (`lemma_no_writable_alias`).
+- The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
+  pointers ([trusted base](../TRUSTED.md)).
+
+## The root's EPT
+
+The root's EPT is an identity map, built at boot with `hv_ept::root::build` from runs of frames: every frame
+that the root may reach, each run with the EPT memory type that the host's physical-type map gives it. Each
+frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
+root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
+use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
+
+What's verified: `check` accepts exactly the runs that `build` can map (aligned, sorted, disjoint, below
+MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and `build` returns tables whose view maps
+exactly the runs' frames onto themselves (`hv_ept::root::spec::identity`). Through hv-hwspec's EPT walk,
+hardware translates as the view says (`hv_paging::ept::proofs::lemma_walk`).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
@@ -159,7 +206,7 @@ sequenceDiagram
 Why it's safe: a dispatch publishes which CPU runs the VP before it reads the partition's EPT generation, and an
 unmap bumps the generation before it looks for running CPUs. So either the unmap sees a CPU and kicks it, or that
 CPU sees the new generation and flushes before it enters the child. An idle CPU's stale entries are tagged with P's
-EPT root (its EP4TA) and can't be used outside P, and an EPT root is reused only after the retire protocol has
+EPT root (its EPTRTA) and can't be used outside P, and an EPT root is reused only after the retire protocol has
 invalidated it on every CPU (T4). The VPID doesn't keep partitions apart: all children share one
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 Process teardown follows the same path.
