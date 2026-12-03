@@ -243,6 +243,7 @@ pub open spec fn dispatch_return(
     exit: Exit,
     info: ExitInfo,
     child: Regs,
+    len: nat,
 ) -> Regs {
     crate::abi::dispatch_return(root, exit)
 }
@@ -337,13 +338,14 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), except after
-/// a yield, which keeps the state that the handled exit left, and a triple fault shuts the VP
-/// down. Entering the root, the CPU flushes the root's translations if its flushed generation is
-/// behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message, past the VMCALL whose length the CPU kept (§4.4, §4.6). hv
+/// saves the VP's state (`saved`), except after a yield, which keeps the state that the handled
+/// exit left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
+/// translations if its flushed generation is behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
+    let len = s.cpus[cpu].mode->vmcall_len;
     let activity = if exit is TripleFault {
         Activity::Shutdown
     } else {
@@ -357,7 +359,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
-        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs), ..s.vp(r) },
+        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs, len), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
