@@ -38,12 +38,18 @@ impl Screen {
 
     /// Whether the cell at `column` and `row` shows the glyph of `byte` at twice its size.
     fn shows(&self, column: usize, row: usize, byte: u8) -> bool {
+        self.shows_on(column, row, byte, 0)
+    }
+
+    /// Whether the cell at `column` and `row` shows the glyph of `byte` at twice its size, on
+    /// `background`.
+    fn shows_on(&self, column: usize, row: usize, byte: u8, background: u32) -> bool {
         let glyph = font::glyph(byte);
         (0..CELL).all(|y| {
             (0..CELL).all(|x| {
                 let lit = (glyph[y / SCALE] >> (x / SCALE)) & 1 != 0;
                 let pixel = self.pixels[(row * CELL + y) * self.stride + column * CELL + x];
-                pixel == if lit { COLOR } else { 0 }
+                pixel == if lit { COLOR } else { background }
             })
         })
     }
@@ -60,6 +66,26 @@ fn draws_each_glyph_at_twice_its_size_in_its_cell() {
     screen.gop.write(b"A");
     assert!(screen.shows(0, 0, b'A'));
     assert!(screen.shows(1, 0, b' '));
+    assert!(screen.guard_intact());
+}
+
+#[test]
+fn restarts_at_the_top_left_on_a_background_that_scrolling_keeps() {
+    const BACKGROUND: u32 = 0x00a0_0000;
+    let mut screen = Screen::new(2, 2);
+    screen.gop.write(b"AB\nCD");
+    screen.gop.restart(BACKGROUND);
+    let end = screen.pixels.len() - GUARD_PIXELS;
+    assert!(
+        screen.pixels[..end]
+            .iter()
+            .all(|&pixel| pixel == BACKGROUND)
+    );
+    screen.gop.write(b"E\nF\nG");
+    assert!(screen.shows_on(0, 0, b'F', BACKGROUND));
+    assert!(screen.shows_on(1, 0, b' ', BACKGROUND));
+    assert!(screen.shows_on(0, 1, b'G', BACKGROUND));
+    assert!(screen.shows_on(1, 1, b' ', BACKGROUND));
     assert!(screen.guard_intact());
 }
 
@@ -81,6 +107,20 @@ fn ends_a_full_line_at_a_line_feed_without_a_blank_line() {
     assert!(screen.shows(0, 0, b'A'));
     assert!(screen.shows(1, 0, b'B'));
     assert!(screen.shows(0, 1, b'C'));
+}
+
+#[test]
+fn clips_text_at_the_right_edge_without_wrapping_or_scrolling() {
+    let mut screen = Screen::new(2, 1);
+    screen.gop.write_clipped(b"ABC");
+    assert!(screen.shows(0, 0, b'A'));
+    assert!(screen.shows(1, 0, b'B'));
+    // A line feed ends the clipped text, and a full row takes nothing more.
+    screen.gop.write_clipped(b"\nD");
+    screen.gop.write_clipped(b"E");
+    assert!(screen.shows(0, 0, b'A'));
+    assert!(screen.shows(1, 0, b'B'));
+    assert!(screen.guard_intact());
 }
 
 #[test]
