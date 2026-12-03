@@ -7,7 +7,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::{Status, status};
 use hv_spec::abi::decode::Inputs;
-use hv_spec::abi::encode::output_page;
+use hv_spec::abi::encode::{failure_output_page, output_page};
 use hv_spec::hypercall::{Hypercall, Output};
 use hv_spec::state::State;
 
@@ -43,9 +43,10 @@ pub open spec fn simple_ran(
 }
 
 /// hv's output buffer `page` starts with hv-spec's encoding of output `out` of simple call `hc`,
-/// decoded from inputs `i` in state `s`, if it returned success `st`, within the `length` bytes
-/// that hv copies to the root's output page (`abi::encode::output_page`). The outputs that the
-/// model leaves open, LogRead's and Stats' among them, have no bytes there.
+/// decoded from inputs `i` in state `s`, if it returned success `st`, or with what its failure
+/// writes if it's malformed (`abi::encode::failure_output_page`), within the `length` bytes that hv
+/// copies to the root's output page (`abi::encode::output_page`). The outputs that the model leaves
+/// open, LogRead's and Stats' among them, have no bytes there.
 pub open spec fn simple_wrote(
     s: State,
     i: Inputs,
@@ -60,7 +61,11 @@ pub open spec fn simple_wrote(
             let bytes = output_page(s, i, call, out);
             bytes.len() <= length && page.take(bytes.len() as int) =~= bytes
         },
-        _ => true,
+        Hypercall::Malformed { start: _, code } => {
+            let bytes = failure_output_page(s, i, code);
+            bytes.len() <= length && page.take(bytes.len() as int) =~= bytes
+        },
+        Hypercall::Rep { .. } => true,
     }
 }
 
