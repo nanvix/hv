@@ -76,8 +76,13 @@ impl TableMem for VtdMem {
         // Units walk the tables while hv changes them, so each entry changes in one store.
         unsafe { slot.write_volatile(entry) };
         if self.flush {
-            // SAFETY: `slot` is mapped (see above).
-            unsafe { write_back(slot) };
+            // SAFETY: `slot` is mapped (see above), and CLFLUSH changes no memory and no flags. It
+            // writes the line back to memory and drops it from the CPU caches, ordered with respect
+            // to later writes, so the line reaches memory before hv's next register write tells a
+            // unit to look (SDM Vol. 2A, CLFLUSH).
+            unsafe {
+                core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags))
+            };
         }
     }
 
@@ -93,14 +98,3 @@ impl TableMem for VtdMem {
 }
 
 } // verus!
-/// Writes the cache line that holds `slot` back to memory and drops it from the CPU caches
-/// (CLFLUSH). CLFLUSH is ordered with respect to later writes, so the line reaches memory before
-/// hv's next register write tells a unit to look (SDM Vol. 2A, CLFLUSH).
-///
-/// # Safety
-///
-/// `slot` is mapped.
-unsafe fn write_back(slot: *mut u64) {
-    // SAFETY: the caller guarantees that `slot` is mapped; CLFLUSH changes no memory and no flags.
-    unsafe { core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags)) }
-}
