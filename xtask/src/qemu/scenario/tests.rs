@@ -56,6 +56,21 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
 }
 
 #[test]
+fn root_scenarios_cap_hvs_partitions_within_hvloaders_bounds() {
+    let root = "timeout-secs = 1\ndebug-exit = 0x72\n[root]\ndisk = \"target/images/root.raw\"\n\
+        boot = \"target/images/root-boot\"\n";
+    let partitions = |text: &str| {
+        Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.root.unwrap().partitions)
+    };
+    assert_eq!(partitions("").unwrap(), None);
+    assert_eq!(partitions("partitions = 16\n").unwrap(), Some(16));
+    for wrong in ["partitions = 0\n", "partitions = 16385\n"] {
+        let error = partitions(wrong).unwrap_err().to_string();
+        assert!(error.contains("from 1 to 16384"), "{error}");
+    }
+}
+
+#[test]
 fn kernel_scenarios_boot_without_an_esp() {
     let kernel = "timeout-secs = 1\ndebug-exit = 0x20\n[kernel]\npackage = \"payloads\"\n";
     assert!(Scenario::parse(kernel).is_ok());

@@ -112,6 +112,9 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+    /// The most partitions that hv holds, the root's included: hv.toml's `[hv] partitions`, from 1
+    /// to 16384, or hvloader's default (256).
+    pub partitions: Option<u32>,
 }
 
 /// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
@@ -215,6 +218,12 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        if let Some(partitions) = scenario.root.as_ref().and_then(|root| root.partitions) {
+            ensure!(
+                (1..=16384).contains(&partitions),
+                "[root] partitions is from 1 to 16384, as hvloader takes it"
+            );
+        }
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()

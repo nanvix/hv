@@ -354,7 +354,8 @@ fn esp_files(
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
-/// passes them the disk's command line and the scenario's arguments.
+/// passes them the disk's command line and the scenario's arguments, and caps hv's partitions as
+/// the scenario asks.
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
     let cmdline = [
@@ -362,22 +363,24 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
         root.cmdline.as_deref().unwrap_or_default(),
     ]
     .join(" ");
-    let toml = hv_toml(cmdline.trim())?;
+    let toml = hv_toml(cmdline.trim(), root.partitions)?;
     Ok(boot.files(toml))
 }
 
-/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
-/// keeps to the TOML subset that hvloader reads (hvloader-core's `toml`): single-line strings only.
-fn hv_toml(cmdline: &str) -> Result<String> {
+/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`, and
+/// with at most `partitions` partitions, if set. It keeps to the TOML subset that hvloader reads
+/// (hvloader-core's `toml`): single-line strings only.
+fn hv_toml(cmdline: &str, partitions: Option<u32>) -> Result<String> {
     ensure!(
         !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
         "the root's command line has a control character, which hv.toml can't hold"
     );
     let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    let partitions = partitions.map_or_else(String::new, |n| format!("partitions = {n}\n"));
     Ok(format!(
         r#"[hv]
 image = '\EFI\hv\hv.elf'
-
+{partitions}
 [root]
 kernel = '\EFI\hv\vmlinuz'
 initrd = '\EFI\hv\initramfs.img'

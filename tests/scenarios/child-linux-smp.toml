@@ -27,6 +27,8 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [root]
 disk = "target/images/root.raw"
 boot = "target/images/root-boot"
+# As in child-linux, until hv-vp's fix lands.
+partitions = 16
 # As in child-linux.
 cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux-smp'\""
 

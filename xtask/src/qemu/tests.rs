@@ -5,7 +5,7 @@ use super::{check_exit, check_markers, check_outcome, first_missing, hv_toml, pr
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
     // Both quotes would make a TOML serializer pick a multi-line string, which hvloader rejects.
     let cmdline = r#"root=PARTUUID=0f1e console=ttyS1,115200 hv.test="it's \b""#;
-    let config = hvloader_core::config::parse(&hv_toml(cmdline).unwrap()).unwrap();
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, None).unwrap()).unwrap();
     assert_eq!(config.hv.image, r"\EFI\hv\hv.elf");
     assert_eq!(config.root.kernel, r"\EFI\hv\vmlinuz");
     assert_eq!(
@@ -13,7 +13,18 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
         Some(r"\EFI\hv\initramfs.img")
     );
     assert_eq!(config.root.cmdline, cmdline);
-    assert!(hv_toml("console=ttyS1\nquiet").is_err());
+    assert!(hv_toml("console=ttyS1\nquiet", None).is_err());
+}
+
+#[test]
+fn hv_toml_caps_hvs_partitions_as_asked() {
+    let parse = |partitions| {
+        let toml = hv_toml("console=ttyS1", partitions).unwrap();
+        hvloader_core::config::parse(&toml).unwrap().hv.partitions
+    };
+    assert_eq!(parse(Some(16)), 16);
+    // Without a cap, hvloader's default.
+    assert_eq!(parse(None), 256);
 }
 
 #[test]

@@ -31,6 +31,11 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [root]
 disk = "target/images/root.raw"
 boot = "target/images/root-boot"
+# A cap for the run's time until hv-vp stops scanning every partition's VP slots for each frame
+# that hv maps (vp-calls-2's fix): with 16 partitions, hv maps the child's RAM at about 53 us a
+# frame, rather than 0.85 ms with the default 256. hv refuses a 16th child with NO_RESOURCES, which
+# `hvctl start` reports. Remove it once the fix lands.
+partitions = 16
 # systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
 # of its own. printk.devkmsg=on lets the driver relay every line of the child's console through the
 # kernel log, which /dev/kmsg's rate limit would thin out.
