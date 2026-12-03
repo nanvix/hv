@@ -43,6 +43,8 @@ pub struct Exit {
     pub idt_vectoring_info: u32,
     pub idt_vectoring_error_code: u32,
     pub guest_physical: u64,
+    /// The guest-linear address, where the exit qualification says that it's valid (§30.2.1).
+    pub guest_linear: u64,
 }
 
 /// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
@@ -320,6 +322,7 @@ fn read_exit() -> Result<Exit, VmFail> {
             idt_vectoring_info: vmx::vmread(field::IDT_VECTORING_INFO)? as u32,
             idt_vectoring_error_code: vmx::vmread(field::IDT_VECTORING_ERROR_CODE)? as u32,
             guest_physical: vmx::vmread(field::GUEST_PHYSICAL_ADDRESS)?,
+            guest_linear: vmx::vmread(field::GUEST_LINEAR_ADDRESS)?,
         },
     )
 }
