@@ -96,6 +96,11 @@ pub fn delay(microseconds: u64) {
     wait(microseconds, || false);
 }
 
+/// The TSC's frequency in Hz, or 0 before calibration.
+pub fn hz() -> u64 {
+    HZ.load(Ordering::Relaxed)
+}
+
 /// Waits for at least `seconds`, even before calibration, when it assumes the fastest TSC, so that
 /// it may wait longer.
 pub fn delay_seconds(seconds: u64) {

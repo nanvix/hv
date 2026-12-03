@@ -33,15 +33,19 @@ pub struct PartitionCounts {
 }
 
 /// `count`, plus `up`, minus `down`, saturating at the ends rather than wrapping.
-pub(super) fn adjust(count: u64, up: u64, down: u64) -> u64 {
+pub(super) fn adjust(count: u64, up: u64, down: u64) -> (r: u64)
+    ensures
+        count + up <= u64::MAX && down <= count + up ==> r == count + up - down,
+{
     count.saturating_add(up).saturating_sub(down)
 }
 
 /// The pool frames that hold metadata, which a child's table count follows across a change.
-/// Nothing specifies it, so the callers' proofs see no more of it.
-pub(super) fn used(frames: &Frames) -> u64
+pub(super) fn used(frames: &Frames) -> (n: u64)
     requires
         frames.wf(),
+    ensures
+        n == hv_mm::frames::spec::used(frames@).len(),
 {
     frames.used_len() as u64
 }
