@@ -27,6 +27,10 @@ impl RootDomain {
 }
 
 impl Iommu for RootDomain {
+    // Until hv-iommu takes the units' fault records (vtd-iommu/fault-drain), the adapter has none
+    // to give: boot's `vtd::log_faults` still logs those recorded before the root ran.
+    type Fault = core::convert::Infallible;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         if frame >= self.bound {
             return Ok(());
@@ -42,5 +46,9 @@ impl Iommu for RootDomain {
 
     fn drain(&mut self) -> Result<(), Timeout> {
         self.vtd.drain().map_err(|_| Timeout)
+    }
+
+    fn next_fault(&mut self) -> Option<Self::Fault> {
+        None
     }
 }
