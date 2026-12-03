@@ -24,6 +24,8 @@ use crate::page::{self, Page};
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -63,11 +65,15 @@ pub struct RepCall {
     pub start: u16,
 }
 
+/// What [`run`] returns: the reps completed, the status, the state after the reps, the reps'
+/// outputs, and the deadline's answers.
+pub type RunResult = (u16, Option<Status>, Ghost<State>, Ghost<Seq<Output>>, Ghost<Seq<bool>>);
+
 /// Runs reps `call.start` to `call.count` (excluded) on `h`, with their elements from `input` and
 /// their output elements into `output`, until one fails, all are done, or the deadline has passed
 /// after one rep at least. Returns the reps completed, counted from rep 0; the status if the call
 /// completes, success or the status of the rep that failed, and `None` if it continues; the state
-/// after the reps; and the reps' outputs.
+/// after the reps; the reps' outputs; and the deadline's answers, one per check (`spec::clocked`).
 pub fn run<H: MemoryCalls, C: Clock>(
     h: &mut H,
     clock: &mut C,
@@ -75,7 +81,7 @@ pub fn run<H: MemoryCalls, C: Clock>(
     call: RepCall,
     input: &Page,
     output: &mut Page,
-) -> (r: (u16, Option<Status>, Ghost<State>, Ghost<Seq<Output>>))
+) -> (r: RunResult)
     requires
         old(h).refines(pre@),
         inv(pre@),
@@ -84,6 +90,7 @@ pub fn run<H: MemoryCalls, C: Clock>(
     ensures
         final(h).refines(r.2@),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
+        spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
         r.1 is None ==> final(clock).passed(),
 {
     h.begin_reps(pre);
@@ -100,7 +107,7 @@ fn steps<H: MemoryCalls, C: Clock>(
     call: RepCall,
     input: &Page,
     output: &mut Page,
-) -> (r: (u16, Option<Status>, Ghost<State>, Ghost<Seq<Output>>))
+) -> (r: RunResult)
     requires
         old(h).refines_reps(pre@),
         inv(pre@),
@@ -110,11 +117,13 @@ fn steps<H: MemoryCalls, C: Clock>(
         final(h).refines_reps(r.2@),
         inv(r.2@),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
+        spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
         r.1 is None ==> final(clock).passed(),
 {
     let ghost (start, all) = (call.start as nat, spec::reps(call.reps, input@, call.count as nat));
     let mut cur = pre;
     let ghost mut outs = Seq::<Output>::empty();
+    let ghost mut answers = Seq::<bool>::empty();
     let mut i = call.start;
     proof {
         proofs::lemma_written_none(call.reps, output@, start);
@@ -130,6 +139,8 @@ fn steps<H: MemoryCalls, C: Clock>(
             h.refines_reps(cur@),
             inv(cur@),
             start + outs.len() == i,
+            answers.len() == outs.len(),
+            forall|k: int| 0 <= k < answers.len() ==> !#[trigger] answers[k],
             reps_succeed(pre@, all, outs, start, i as nat),
             pool_moves(after_reps(pre@, all, outs, start, i as nat), cur@),
             call.reps is Withdraw ==> cur@ == after_reps(pre@, all, outs, start, i as nat),
@@ -149,7 +160,7 @@ fn steps<H: MemoryCalls, C: Clock>(
                     let mid = after_reps(pre@, all, outs, start, i as nat);
                     proofs::lemma_failed(mid, cur@, next@, all[i as int], status);
                 }
-                return (i, Some(status), next, Ghost(outs));
+                return (i, Some(status), next, Ghost(outs), Ghost(answers));
             },
             Ok(element) => {
                 let ghost before = output@;
@@ -173,10 +184,14 @@ fn steps<H: MemoryCalls, C: Clock>(
                 cur = next;
                 i += 1;
                 if i == call.count {
-                    return (i, Some(status::SUCCESS), cur, Ghost(outs));
+                    return (i, Some(status::SUCCESS), cur, Ghost(outs), Ghost(answers));
                 }
-                if clock.expired() {
-                    return (i, None, cur, Ghost(outs));
+                let expired = clock.expired();
+                proof {
+                    answers = answers.push(expired);
+                }
+                if expired {
+                    return (i, None, cur, Ghost(outs), Ghost(answers));
                 }
             },
         }
