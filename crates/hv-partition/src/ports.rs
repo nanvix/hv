@@ -145,6 +145,16 @@ pub trait AddressSpace: Sized {
             self.large().is_empty(),
     ;
 
+    /// The EPT's last memory is the current one, which translates as the view does: a CPU that
+    /// walks the EPT now reads it.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().last() == self.view(),
+    ;
+
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
     fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
         requires
@@ -182,6 +192,7 @@ pub trait AddressSpace: Sized {
                 old(self).view(),
                 final(self).view(),
             ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -323,6 +334,7 @@ pub trait AddressSpace: Sized {
                 old(self).view(),
                 final(self).view(),
             ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
