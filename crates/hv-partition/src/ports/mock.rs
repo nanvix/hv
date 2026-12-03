@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the ports for host tests: an address space whose translations are a map, with a
-//! pool frame for its root and one for each run of 512 guest frames that it maps; and memory for
-//! the pool to zero frames in.
+//! Doubles of the ports for host tests: an address space whose translations are a map, with a pool
+//! frame for its root and one for each run of 512 guest frames that it maps, and CPUs that record
+//! the invalidations they're asked for; and memory for the pool to zero frames in.
 
 extern crate std;
 
@@ -11,6 +11,7 @@ use hv_paging::mem::DirectMem;
 use std::alloc::{Layout, alloc_zeroed};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::vec::Vec;
 
 use super::*;
 
@@ -93,5 +94,33 @@ impl AddressSpace for Space {
             frames.release(table, p).unwrap();
         }
         frames.release(self.root, p).unwrap();
+    }
+}
+
+/// An invalidation that the CPUs were asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flush {
+    Invalidate { partition: u16, generation: u64 },
+    Retire { partition: u16, generation: u64 },
+}
+
+#[derive(Default)]
+pub struct Cpus {
+    pub flushes: Vec<Flush>,
+}
+
+impl Shootdown for Cpus {
+    fn invalidate(&mut self, partition: u16, generation: u64) {
+        self.flushes.push(Flush::Invalidate {
+            partition,
+            generation,
+        });
+    }
+
+    fn retire(&mut self, partition: u16, generation: u64) {
+        self.flushes.push(Flush::Retire {
+            partition,
+            generation,
+        });
     }
 }

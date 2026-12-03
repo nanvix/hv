@@ -153,6 +153,17 @@ pub fn outside(source: &str, module: &[String], marked: bool) -> Result<Outside>
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let tokens: Vec<_> = tokens.into_iter().collect();
+    // A file that `#![cfg(test)]` makes tests holds nothing that the report reads, wherever the
+    // attribute sits among its inner ones, as `items` reads it, so its `#![path]` doesn't matter.
+    let mut j = 0;
+    while is_punct(&tokens, j, '#') && is_punct(&tokens, j + 1, '!') {
+        if let Some(TokenTree::Group(attribute)) = tokens.get(j + 2)
+            && cfg_test(attribute)
+        {
+            return Ok(Outside::default());
+        }
+        j += 3;
+    }
     // rustc reads a file's `#![path]` as the module's own `#[path]` once it has loaded the file, so
     // the submodules' files no longer sit in a directory named after it.
     let (file, conditional) = inner_path(&tokens);
@@ -190,6 +201,8 @@ pub fn outside(source: &str, module: &[String], marked: bool) -> Result<Outside>
 ///   shape too: a name after the `!`, then rules, or what the macro passes on, which neither an
 ///   invocation, with its group right after its `!`, nor a negation, such as
 ///   `$($x &&)* !done`, has;
+/// - the identifiers `assume` and `admit`, raw or not, anywhere: main has no call to either, and a
+///   macro given one, or a whole call, could make one where the inventory doesn't see it;
 /// - the keyword `mod` anywhere but among a module's items, such as in a function or a macro,
 ///   where the report can't follow a declaration to its file. The module's items are a file's, an
 ///   inline module's, and an outermost `verus!`'s among them, which the walk follows too.
@@ -238,6 +251,14 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                 TokenTree::Ident(ident) if unraw(&ident.to_string()) == "include" => {
                     add(found, format!("{ident}!"), line);
                 }
+                // `assume` or `admit`, raw or not, anywhere: main has no call to either, and a macro
+                // given the name, or a whole call, could make one, as `$op(false)` does with
+                // `assume`, where the inventory doesn't see it.
+                TokenTree::Ident(ident)
+                    if matches!(unraw(&ident.to_string()).as_str(), "assume" | "admit") =>
+                {
+                    add(found, ident.to_string(), line);
+                }
                 TokenTree::Ident(ident) if ident == "mod" && !items => {
                     add(found, named(&text(j + 1), &text(j + 2)), line);
                 }
@@ -266,7 +287,7 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                     let module_body =
                         j >= 2 && text(j - 2) == "mod" && group.delimiter() == Delimiter::Brace;
                     let verus_body = j >= 2
-                        && text(j - 2) == "verus"
+                        && unraw(&text(j - 2)) == "verus"
                         && text(j - 1) == "!"
                         && (j < 3 || text(j - 3) != ":");
                     let outermost_verus = items && verus_body && !verus;
@@ -283,11 +304,35 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
         }
     }
     // Whether what comes right before `tokens[bang]` is a metavariable, `$kw`, or a repetition,
-    // `$(...)*` with or without a separator, whose tokens a macro gets from its arguments.
+    // `$(...)*` with or without a separator, whose tokens a macro gets from its arguments, and
+    // that ends with a metavariable, which may give it `macro_rules`, as `$($kw)*` does, directly
+    // or through a repetition that ends it, as in `$($($kw)+)+`. One that ends otherwise, as
+    // `$($x &&)*` does, ends with what it holds.
     fn passed_on(tokens: &[TokenTree], bang: usize) -> bool {
+        fn names(held: &[TokenTree]) -> bool {
+            let n = held.len();
+            let operator = |o: usize| ['*', '+', '?'].iter().any(|&c| is_punct(held, o, c));
+            if n >= 2 && matches!(held[n - 1], TokenTree::Ident(_)) && is_punct(held, n - 2, '$') {
+                return true;
+            }
+            // A repetition at the end: `$(...)`, then a separator, if any, and its operator.
+            n >= 3
+                && operator(n - 1)
+                && [n - 2, n - 3].into_iter().any(|g| {
+                    g >= 1
+                        && is_punct(held, g - 1, '$')
+                        && matches!(&held[g], TokenTree::Group(inner) if inner.delimiter() == Delimiter::Parenthesis
+                            && names(&inner.stream().into_iter().collect::<Vec<_>>()))
+                })
+        }
         let at = |back: usize| bang.checked_sub(back).and_then(|j| tokens.get(j));
         let punct = |back: usize, chars: &[char]| matches!(at(back), Some(TokenTree::Punct(p)) if chars.contains(&p.as_char()));
-        let group = |back: usize| matches!(at(back), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
+        let group = |back: usize| match at(back) {
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
+                names(&g.stream().into_iter().collect::<Vec<_>>())
+            }
+            _ => false,
+        };
         let metavariable = matches!(at(1), Some(TokenTree::Ident(_))) && punct(2, &['$']);
         let repetition = punct(1, &['*', '+', '?'])
             && ((group(2) && punct(3, &['$'])) || (group(3) && punct(4, &['$'])));
