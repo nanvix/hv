@@ -253,7 +253,9 @@ kept byte if the ring overwrote it (`lost` says how many were lost), and a reade
 until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
 and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
 boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
-own, each marked as coming from the previous boot; so a reader finds them in this boot's log. `Stats`
+own, so a reader finds them in this boot's log. Each is marked as coming from the previous boot and holds only
+printable text: the region is untrusted, so hv replaces invalid UTF-8 and control characters, line breaks included,
+and no line can pass for a record of this boot. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).

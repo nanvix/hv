@@ -29,6 +29,8 @@ pub const PARTITION_BYTES: u64 = 21 << 10;
 
 pub const PERSISTENT_LOG_PAGES: u64 = 17;
 
+pub const DEFAULT_PANIC_SECONDS: u16 = 30;
+
 } // verus!
 
 const _: () = {
@@ -39,4 +41,5 @@ const _: () = {
     assert!(MAX_PARTITIONS == hv_abi::boot::MAX_PARTITIONS);
     assert!(PARTITION_BYTES == hv_abi::boot::PARTITION_BYTES);
     assert!(PERSISTENT_LOG_PAGES == hv_abi::boot::PERSISTENT_LOG_PAGES);
+    assert!(DEFAULT_PANIC_SECONDS == hv_abi::boot::DEFAULT_PANIC_SECONDS);
 };
