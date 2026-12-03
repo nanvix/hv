@@ -307,9 +307,13 @@ sequenceDiagram
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
 - Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or any other metadata, is
-  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
-  page that hv never used included (owner decision, 2026-12-02). hv zeroes or clears a page that the root deposited
-  only after the drain, because until then DMA through a stale IOTLB entry may still write it.
+  zeroed as it goes back on the pool's free list, and a withdrawal zeroes each page before the root gets it, so
+  every page that a withdrawal returns is zero, a deposited page that hv never used included (owner decision,
+  2026-12-02). A withdrawal comes long after the drain that ended the page's deposit, so no DMA still writes the
+  page. hv zeroes a frame with aligned 8-byte stores, so a CPU that walks a just-freed table through a stale
+  pointer reads each entry either as it was or as not present, never torn.
+- Taking a page from the pool doesn't zero it: a deposited page that hv never used still holds the root's old data.
+  So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
   sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
