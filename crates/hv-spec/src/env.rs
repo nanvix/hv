@@ -9,6 +9,8 @@ use vstd::prelude::*;
 use crate::prim::*;
 use crate::state::*;
 
+pub mod proofs;
+
 verus! {
 
 /// The VP that CPU `cpu` runs executes, changing its own state (and guest memory, which this
