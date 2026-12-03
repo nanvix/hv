@@ -230,8 +230,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     path writes every field the checks read, with the shadow's values, and then the predicate. Two review facts will
     remain: only that path executes VMWRITE, VMLAUNCH, and VMRESUME, and the field encodings match the SDM's.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
-    the hardware's. The owner approved this, and no real-CPU probe tests it yet. Under WHPX, an entry in the HLT
-    activity state fails although the model accepts it, so hv avoids that state under any hypervisor (#614).
+    the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
+    MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
+    rests on its trusted entry trampolines, and no real-CPU probe tests the assumption yet. Under WHPX, an entry in
+    the HLT activity state fails although the model accepts it, so hv avoids that state under any hypervisor
+    (#614).
   - That the INIT and SIPI states, and the states after the root's CR0 mode switches, pass the checks isn't proved.
     The check gate keeps T8 regardless, and root-smoke tests them (root-vmx).
   - VP-state validity, which DispatchVp requires, is still a placeholder in the model (world-switch).
@@ -281,14 +284,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
   hv-iommu's own register, capability, and descriptor specifications were approved too. The vLAPIC's models (M1,
   M2a, M2b, and M3) await approval.
-- **One-direction soundness** of the entry-check model (T8).
+- **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
 - **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features.
 - **Owner decisions that set the scope.** Children trust the root, so its devices may DMA into child RAM (T1, T3).
-  Children share one VPID (T4). ACPI is strict (T3). Hardware page walks may read their levels at different times,
-  and hv's EPT proofs account for that against the existing TLB model (T4). Every frame that returns to hv's pool is
-  zeroed, and so is every page that the root withdraws, including a deposited page that hv never used. The model
-  leaves memory contents out, so the zeroing is tested rather than proved, and it assumes that the EPTs' accessed
-  and dirty flags stay off.
+  Children share one VPID (T4). ACPI is strict (T3). Hardware page walks may read their levels at different times;
+  the existing TLB model covers that, and hv's EPT proofs against it are still open (O1 under T4). Every frame that
+  returns to hv's pool is zeroed, and so is every page that the root withdraws, including a deposited page that hv
+  never used. The model leaves memory contents out, so the zeroing is tested rather than proved, and it assumes
+  that the EPTs' accessed and dirty flags stay off.
 - **VT-d covers every device** (owner decision; its enforcement is in review, #795 and vtd-iommu's glue, and main
   doesn't check it yet). hv will refuse a platform with no DMAR, and one where no remapping unit is a catch-all,
   unless hv.toml sets an override that waives only the catch-all. With the override, a device that no unit lists
