@@ -53,10 +53,13 @@ pub fn root_choice() -> Choice {
 pub const NESTED: Raw = Raw {
     cpuid_1_ecx: 0xf7fa_3223,
     cpuid_7_ebx: 0x219c_27ab,
+    cpuid_7_edx: 0xac10_4410,
     cpuid_7_1_eax: 0x0000_0810,
     cpuid_80000001_edx: 0x2c10_0800,
     cpuid_80000008_eax: 0x0000_3028,
     tme_activate: 0,
+    // WHPX reports PSCHANGE_MC_NO; the MSR's other bits, which hv doesn't read, are left out.
+    arch_capabilities: 1 << 6,
     basic: 0x01d8_1000_0000_0001,
     controls: Controls {
         pinbased: 0x0000_003f_0000_0016,
