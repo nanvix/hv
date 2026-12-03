@@ -136,9 +136,9 @@ impl ports::RootEpt for RootSpace {
 
 /// Builds the root's identity EPT over the frames below the frame `table`'s limit, with the
 /// memory map's `regions`, and the root's MTRRs, which start out as this processor's. Returns the
-/// EPT and a copy of the MTRRs, or `None` if the processor lacks what hv needs from VMX, which
+/// EPT, which keeps the MTRRs, or `None` if the processor lacks what hv needs from VMX, which
 /// leaves hv no root to run, and stops hv if the boot pool can't hold the EPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootSpace, Mtrrs)> {
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
     let raw = hv_vmx::cpu::read_raw();
     if let Err(missing) = hv_vmx::caps::discover(&raw) {
         info!("root EPT: none, VMX lacks {missing:?}");
@@ -173,13 +173,12 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootSpace, Mt
                 runs.len(),
                 ept.root()
             );
-            let space = RootSpace {
+            Some(RootSpace {
                 ept,
                 mtrrs,
                 spans,
                 maxphyaddr,
-            };
-            Some((space, mtrrs))
+            })
         }
         Err(e) => stop::fatal(|| error!("hv refuses to start: the root's EPT: {e:?}")),
     }

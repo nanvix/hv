@@ -93,7 +93,8 @@ only to CPUs that must act *now*:
   flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
 - for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
   tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
-- for an MTRR update, every CPU, in a rendezvous ([below](#memory-types-and-mtrr-virtualization));
+- for an MTRR update, the CPUs that run the root, twice, as for a deposit
+  ([below](#memory-types-and-mtrr-virtualization));
 - for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
 These events are rare, and the invalidations among them are batched. Every other invalidation is lazy: each CPU
@@ -136,22 +137,28 @@ limitation.
   resources. RAM is WB and MMIO is UC, unless the MTRRs say otherwise.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
-- The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
-  A write that changes the shadow takes effect in a rendezvous of all CPUs, and an invalid one gets #GP:
+- The root's MTRR reads and writes go to one copy for the whole root, not one per vCPU, because Linux programs the
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The partition table keeps it with the
+  root's EPT, under its lock. The root sees at most 16 variable ranges. Each write retypes the root's memory in two
+  steps ([memory](memory.md#the-roots-ept)), each followed by an invalidation of the root's translations on every
+  CPU, as an unmap's is ([memory](memory.md#unmap-and-tlb-shootdown)): first the large pages that the new types cut
+  are split, then the types change. Every write takes both invalidations, even one that changes nothing. An invalid
+  write gets #GP, and so does one for which hv's memory can't hold the split tables; no type changes then:
 
 ```mermaid
 sequenceDiagram
     participant R as Root vCPU writing an MTRR
     participant H as hv on that CPU
-    participant O as hv on every other CPU
+    participant O as hv on every other CPU that runs the root
     R->>H: MTRR write exit
-    H->>O: rendezvous request (mailbox and NMI kick)
-    Note over H,O: every CPU waits in hv
-    Note over H: update the shadow MTRRs and the identity EPT's memory types
-    H->>O: release
-    Note over H,O: each CPU runs INVEPT before it resumes the root
-    H->>R: resume after the write
+    Note over H: take the partition table's lock
+    Note over H: split the large pages that the new types cut
+    H->>O: new root EPT generation, NMI kick
+    O->>H: INVEPT, ack
+    Note over H: rewrite the memory types
+    H->>O: new root EPT generation, NMI kick
+    O->>H: INVEPT, ack
+    H->>R: resume after the write, or #GP
 ```
 
 ## CPUID policy
