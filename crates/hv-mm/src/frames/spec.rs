@@ -94,11 +94,18 @@ pub open spec fn stable(before: Map<Frame, FrameState>, after: Map<Frame, FrameS
 }
 
 impl Frames {
-    /// The invariant: the frames are those below the table's limit, and the table and the pool
-    /// are well formed.
+    /// The invariant: the frames are those below the table's limit, the table and the pool are
+    /// well formed, and the memory that zeroes frames holds none between calls.
     pub open spec fn wf(&self) -> bool {
         &&& self@.dom() == Set::<Frame>::range(0, self.spec_frames())
         &&& self.inv()
+        &&& self.idle()
+    }
+
+    /// The memory that zeroes frames holds none of them.
+    pub open(super) spec fn idle(&self) -> bool {
+        &&& self.memory.inv()
+        &&& self.memory.contents() == Map::<u64, Seq<u64>>::empty()
     }
 
     /// The number of frames.

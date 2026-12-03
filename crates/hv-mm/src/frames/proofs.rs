@@ -170,4 +170,12 @@ pub(super) proof fn lemma_changed(before: Frames, after: Frames, frame: u64, to:
     assert(used(after@) =~= used(before@));
 }
 
+/// A frame's address is page aligned.
+pub(super) proof fn lemma_page(frame: u64)
+    ensures
+        (frame << 12u64) % 0x1000 == 0,
+{
+    assert((frame << 12u64) % 0x1000 == 0) by (bit_vector);
+}
+
 } // verus!
