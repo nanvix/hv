@@ -340,26 +340,15 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
         ),
         // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
-        // before, passes the VM-entry checks.
-        !(r matches Err(NotRun::Invalid)) ==> forall|prior: Map<u32, u64>|
-            hv_hwspec::vmx::entry::vm_entry_checks_pass(
-                caps@,
-                #[trigger] spec::entered(prior, *old(vmcs)),
-                old(vmcs).launched,
-                old(vmcs).launched,
-            ),
+        // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
+        spec::ran(caps@, *old(vmcs), r),
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
     }
     proof {
-        assert forall|prior: Map<u32, u64>|
-            hv_hwspec::vmx::entry::vm_entry_checks_pass(
-                caps@,
-                #[trigger] spec::entered(prior, *vmcs),
-                vmcs.launched,
-                vmcs.launched,
-            ) by {
+        assert forall|prior: Map<u32, u64>| #[trigger]
+            spec::passes(spec::entry(caps@, *vmcs, prior)) by {
             proofs::lemma_entered_passes(caps@, prior, *vmcs, vmcs.launched, vmcs.launched);
         }
     }
