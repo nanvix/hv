@@ -8,7 +8,7 @@ use std::{fs::File, io, ptr};
 use crate::{
     EBUSY, EINVAL, ENOENT, INVALID_PARTITION_STATE, Outcome, call, fails,
     hv_abi::{
-        diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope},
+        diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope, VpStats},
         hypercall::CallCode,
         partition::{GetPropertyInput, PartitionId, Property, PropertyOutput, SetPropertyInput},
         vp::VpIndex,
@@ -42,6 +42,19 @@ pub(crate) fn stats(file: &File) -> Result<HvStats, String> {
     let mut stats = HvStats::default();
     let (result, _) = hvcall(file, CallCode::STATS, &input, &mut stats);
     result.map_err(|e| format!("STATS: {e}"))?;
+    Ok(stats)
+}
+
+/// The counters of VP `vp` of one of the file's partitions.
+pub(crate) fn vp_stats(file: &File, partition: u64, vp: u32) -> Result<VpStats, String> {
+    let input = StatsInput {
+        partition: PartitionId(partition),
+        vp: VpIndex(vp),
+        scope: StatsScope::VP,
+    };
+    let mut stats = VpStats::default();
+    let (result, _) = hvcall(file, CallCode::STATS, &input, &mut stats);
+    result.map_err(|e| format!("STATS of a VP: {e}"))?;
     Ok(stats)
 }
 
