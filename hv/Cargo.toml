@@ -36,12 +36,12 @@ bench = false
 
 # Test hooks for the scenarios (tests/scenarios/): with test-ud or test-pf, once it has logged its
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
-# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-shootdown, the CPUs run hv's
-# side of the EPT invalidation protocol before the root runs; with test-root, a small real-mode
-# guest runs as the root and starts the root's APs; with test-crash, the first boot of a run that
-# has a persistent log region panics, and its fatal path resets the platform instead of ending the
-# run, so that the next boot reads the report back; with test-mce, hv runs its #MC handler through
-# `int 18` once it has logged its boot summary.
+# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-root, a small
+# real-mode guest runs as the root and starts the root's APs; with test-crash, the first boot of a
+# run that has a persistent log region panics, and its fatal path resets the platform instead of
+# ending the run, so that the next boot reads the report back; with test-mce, hv runs its #MC
+# handler through `int 18` once it has logged its boot summary; with test-shootdown, the CPUs run
+# hv's side of the EPT invalidation protocol before the root runs.
 [features]
 test-gp = []
 test-ud = []
