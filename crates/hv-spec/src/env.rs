@@ -1,0 +1,157 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Steps outside hv's hypercall and exit handlers: guest execution, TLB and IOTLB caching,
+//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes and the
+//! use of its pool. Also the relations that T7 allows after a hypercall step: pool moves, and
+//! the caches settling while the other CPUs run.
+use vstd::prelude::*;
+
+use crate::invariant::inv_tlbs;
+use crate::prim::*;
+use crate::state::*;
+
+pub mod proofs;
+
+verus! {
+
+/// The VP that CPU `cpu` runs executes, changing its own state (and guest memory, which this
+/// model leaves out).
+pub open spec fn run(pre: State, post: State, cpu: CpuId, regs: Regs) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.vp(v).activity is Active
+    &&& post == pre.with_vp(v, Vp { regs, ..pre.vp(v) })
+}
+
+/// CPU `cpu` caches a translation of the partition it runs.
+pub open spec fn tlb_fill(pre: State, post: State, cpu: CpuId, gfn: Gfn) -> bool {
+    let p = pre.running(cpu).partition;
+    let e = TlbEntry { partition: p, gfn, mapping: pre.aspace(p)[gfn] };
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.aspace(p).contains_key(gfn)
+    &&& post == State {
+        cpus: pre.cpus.insert(cpu, Cpu { tlb: pre.cpus[cpu].tlb.insert(e), ..pre.cpus[cpu] }),
+        ..pre
+    }
+}
+
+/// CPU `cpu` drops a cached translation.
+pub open spec fn tlb_evict(pre: State, post: State, cpu: CpuId, e: TlbEntry) -> bool {
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == State {
+        cpus: pre.cpus.insert(cpu, Cpu { tlb: pre.cpus[cpu].tlb.remove(e), ..pre.cpus[cpu] }),
+        ..pre
+    }
+}
+
+/// hv flushes the translations that CPU `cpu` caches under partition `p` ahead of time, as on an
+/// NMI kick.
+pub open spec fn flush(pre: State, post: State, cpu: CpuId, p: PartitionId) -> bool {
+    let generation = if pre.partitions.contains_key(p) {
+        pre.partitions[p].ept_gen
+    } else {
+        pre.last_gen
+    };
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == State { cpus: pre.cpus.insert(cpu, pre.cpus[cpu].flush(p, generation)), ..pre }
+}
+
+/// An IOMMU caches a translation of device domain `d`.
+pub open spec fn iotlb_fill(pre: State, post: State, d: DomainId, gfn: Gfn) -> bool {
+    let e = IotlbEntry { domain: d, gfn, mapping: pre.domains[d].map[gfn] };
+    &&& pre.domains.contains_key(d)
+    &&& pre.domains[d].map.contains_key(gfn)
+    &&& post == State { iotlb: pre.iotlb.insert(e), ..pre }
+}
+
+/// An IOMMU drops a cached translation.
+pub open spec fn iotlb_evict(pre: State, post: State, e: IotlbEntry) -> bool {
+    post == State { iotlb: pre.iotlb.remove(e), ..pre }
+}
+
+/// VP `v` gets pending event `e`.
+pub open spec fn pend(s: State, v: VpRef, e: Event) -> State {
+    s.with_vp(v, Vp { events: s.vp(v).events.insert(e), ..s.vp(v) })
+}
+
+/// A device raises an interrupt through route `r`: it becomes pending at the route's target.
+pub open spec fn device_interrupt(pre: State, post: State, r: IrqRoute) -> bool {
+    let e = Event { source: IrqSource::Device { device: r.device }, vector: r.vector };
+    &&& pre.routes.contains(r)
+    &&& pre.has_vp(r.target)
+    &&& post == pend(pre, r.target, e)
+}
+
+/// An NMI that no hv mailbox explains reaches CPU `cpu`: hv re-injects it into the CPU's root
+/// VP as a virtual NMI (§4.3).
+pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
+    let r = VpRef { partition: ROOT, index: cpu };
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == pend(pre, r, Event { source: IrqSource::Platform, vector: 2 })
+}
+
+/// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
+/// partition (stage B, §4.6).
+pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& target.partition == v.partition
+    &&& pre.has_vp(target)
+    &&& post == pend(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+}
+
+/// hv takes free pool frame `f` for metadata of partition `p`, as a hypercall on `p` needs it.
+pub open spec fn pool_take(pre: State, post: State, p: PartitionId, f: Frame) -> bool {
+    &&& pre.partitions.contains_key(p)
+    &&& pre.frames.contains_key(f)
+    &&& pre.frames[f] == (FrameState::HvPool { user: None })
+    &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: Some(p) }), ..pre }
+}
+
+/// hv returns metadata frame `f` to the free pool.
+pub open spec fn pool_release(pre: State, post: State, f: Frame) -> bool {
+    &&& pre.frames.contains_key(f)
+    &&& pre.frames[f] is HvPool
+    &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: None }), ..pre }
+}
+
+/// `post` is `pre` once hv has taken pool frames for metadata and returned some, as its handlers
+/// do while they run: only pool frames change, between free and holding the metadata of a live
+/// partition. Such moves are runs of `pool_take` and `pool_release` steps
+/// (`proofs::lemma_pool_moves_run`).
+pub open spec fn pool_moves(pre: State, post: State) -> bool {
+    &&& post == State { frames: post.frames, ..pre }
+    &&& post.frames.dom() == pre.frames.dom()
+    &&& forall|f: Frame| #[trigger]
+        post.frames.contains_key(f) && post.frames[f] != pre.frames[f] ==> {
+            &&& pre.frames[f] is HvPool
+            &&& match post.frames[f] {
+                FrameState::HvPool { user: Some(p) } => pre.partitions.contains_key(p),
+                FrameState::HvPool { user: None } => true,
+                _ => false,
+            }
+        }
+}
+
+/// The frames that pool moves from `pre` to `post` change.
+pub open spec fn moved(pre: State, post: State) -> Set<Frame> {
+    pre.frames.dom().filter(|f: Frame| post.frames[f] != pre.frames[f])
+}
+
+/// `post` is `pre` once the CPUs' and IOMMUs' caches have settled, as they do while a call runs
+/// on one CPU and the others keep running: they cache and drop translations, and they flush when
+/// hv kicks them or before they enter a partition whose generation they're behind on (§4.5).
+/// Only the TLBs, the flushed generations, and the IOTLBs change, every CPU keeps its mode, and
+/// the caches are as safe as the invariant requires (`inv_tlbs`, T4). hv's shootdown protocol
+/// proves that of the caches it returns with; the model's own effects are one such state
+/// (`proofs::lemma_caches_settle_refl`).
+pub open spec fn caches_settle(pre: State, post: State) -> bool {
+    &&& post == State { cpus: post.cpus, iotlb: post.iotlb, ..pre }
+    &&& post.cpus.dom() == pre.cpus.dom()
+    &&& forall|c: CpuId| #[trigger]
+        post.cpus.contains_key(c) ==> post.cpus[c].mode == pre.cpus[c].mode
+    &&& inv_tlbs(post)
+}
+
+} // verus!
