@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Guest memory (docs/hvdrv.md, "Memory"): `MAP_GPA` pins memory of the VMM's and maps it into a
-//! partition, as large pages wherever it can; the partition's teardown unmaps it, and unpins it
-//! once hv has.
+//! partition, as large pages wherever it can; `UNMAP_GPA` and the partition's teardown unmap it,
+//! and unpin it once hv has.
 
 use kernel::{alloc::kvec::PushError, bindings, page::PAGE_SIZE, prelude::*};
 
@@ -17,10 +17,15 @@ use crate::{
     partition::Partition,
 };
 
-/// How many pages hvdrv pins at a time, between checks for a fatal signal.
+/// How many pages hvdrv pins at a time, between checks for a fatal signal and chances to
+/// reschedule.
 const PIN_BATCH: usize = 4096;
 /// The guest pages in a large page.
 const LARGE: u64 = LARGE_PAGE_PAGES;
+/// The most large pages that one call maps or unmaps. hv's work in a call grows with the guest
+/// pages that it covers, whatever their size, and the root's CPU can't reschedule until the call
+/// returns: one large page covers about as many as a call of 4 KiB pages does.
+const LARGE_REPS: u16 = 1;
 
 /// A partition's guest memory: the regions that `MAP_GPA` mapped, in no order, and the pages of the
 /// calls that map and unmap them, which the partition keeps so that its teardown needs no memory.
@@ -58,6 +63,7 @@ impl Pinned {
     fn pin(address: usize, count: usize) -> Result<Self> {
         let mut pinned = Self(KVVec::with_capacity(count, GFP_KERNEL_ACCOUNT)?);
         while pinned.0.len() < count {
+            resched();
             if fatal_signal_pending() {
                 pinned.unpin();
                 return Err(EINTR);
@@ -128,13 +134,15 @@ impl Region {
         let count = self.pages.0.len();
         let mut index = 0;
         while index < count {
+            resched();
             if fatal_signal_pending() {
                 return Err(EINTR);
             }
             let large = self.large(index);
             let first = self.first + index as u64;
+            let most = if large { LARGE_REPS } else { MAP_GPA_MAX_REPS };
             let mut reps = 0;
-            while index < count && reps < MAP_GPA_MAX_REPS && self.large(index) == large {
+            while index < count && reps < most && self.large(index) == large {
                 let offset = size_of::<GpaPagesHeader>() + usize::from(reps) * size_of::<u64>();
                 call.write(offset, &self.pages.frame(index))?;
                 index += if large { LARGE as usize } else { 1 };
@@ -150,7 +158,7 @@ impl Region {
             let status = partition.deposits.call(&partition.deposited, || {
                 let result = call.rep(CallCode::MAP_GPA_PAGES, reps, start);
                 start = result.reps_completed();
-                result.status()
+                result
             });
             if status != Status::SUCCESS {
                 return Ok(status);
@@ -203,7 +211,8 @@ impl Region {
     }
 }
 
-/// Unmaps `reps` guest pages from `first`, or large pages, in calls of up to the most reps.
+/// Unmaps `reps` guest pages from `first`, or large pages, in calls of up to the most reps: of
+/// 4 KiB pages, the ABI's, and of large pages, [`LARGE_REPS`].
 fn unmap(
     partition: &Partition,
     call: &Pages,
@@ -211,14 +220,15 @@ fn unmap(
     reps: u64,
     large: bool,
 ) -> Result<Status> {
-    let (step, flags) = if large {
-        (LARGE, GpaPagesHeader::LARGE_PAGE)
+    let (step, flags, most) = if large {
+        (LARGE, GpaPagesHeader::LARGE_PAGE, LARGE_REPS)
     } else {
-        (1, 0)
+        (1, 0, Control::MAX_REPS)
     };
     let mut done = 0;
     while done < reps {
-        let count = (reps - done).min(Control::MAX_REPS.into());
+        resched();
+        let count = (reps - done).min(most.into());
         let header = GpaPagesHeader {
             partition: partition.id,
             first: first + done * step,
@@ -239,6 +249,14 @@ fn unmap(
 fn fatal_signal_pending() -> bool {
     // SAFETY: `fatal_signal_pending` only reads the current task's state.
     unsafe { helpers::hvdrv_fatal_signal_pending() }
+}
+
+/// Lets other work run on the CPU between two batches of a long call. The kernel only preempts
+/// where it's told to, so a call that pins, maps, or unmaps many pages would hold its CPU
+/// otherwise: under nested virtualization, mapping 256 MiB in 4 KiB pages takes about a minute.
+fn resched() {
+    // SAFETY: The callers run in process context and hold only mutexes, so they may sleep.
+    unsafe { helpers::hvdrv_cond_resched() }
 }
 
 impl Partition {
@@ -281,6 +299,34 @@ impl Partition {
                 result
             }
         }
+    }
+
+    /// `UNMAP_GPA`: unmaps the regions inside the `count` guest pages from `first`, and unpins
+    /// them. A region that sticks out of the range fails the call before it changes anything.
+    pub(crate) fn unmap(&self, first: u64, count: u64) -> Result<Status> {
+        let end = first + count;
+        let mut memory = self.memory.lock();
+        let GuestMemory { regions, call } = &mut *memory;
+        let inside = |region: &Region| region.first >= first && region.end() <= end;
+        if regions
+            .iter()
+            .any(|region| region.overlaps(first, count) && !inside(region))
+        {
+            return Err(EINVAL);
+        }
+        let mut index = 0;
+        while index < regions.len() {
+            if !regions[index].overlaps(first, count) {
+                index += 1;
+                continue;
+            }
+            let status = regions[index].unmap(self, call)?;
+            if status != Status::SUCCESS {
+                return Ok(status);
+            }
+            regions.remove(index)?.pages.unpin();
+        }
+        Ok(Status::SUCCESS)
     }
 
     /// Unmaps every region and unpins it, for the partition's teardown, with the partition's call

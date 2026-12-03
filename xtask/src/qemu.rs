@@ -2,7 +2,9 @@
 //! sections 7.4 and 8.2).
 
 mod scenario;
+mod screen;
 
+use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::iter::Peekable;
@@ -92,7 +94,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
-    command.args(["-display", "none", "-monitor", "none", "-no-reboot"]);
+    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
+    let mut screen = match &scenario.screen {
+        Some(screen) => Some(screen::Check::start(screen, &dir)?),
+        None => None,
+    };
+    let monitor = screen
+        .as_ref()
+        .map_or("none", |(_, monitor)| monitor.as_str());
+    command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
     command.args(&scenario.qemu_args);
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
@@ -100,12 +110,17 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
-    let exited = wait(child, Duration::from_secs(timeout))?.map(|status| status.code());
-    let outcome = check_outcome(exited, timeout, scenario.exit());
+    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+    let outcome = wait(child, Duration::from_secs(timeout), || {
+        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+    })
+    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
-    let outcome = outcome.and_then(|()| check_markers(&logs, &scenario.serial));
+    let outcome = outcome
+        .and_then(|()| check_markers(&logs, &scenario.serial))
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
@@ -186,8 +201,10 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
-/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
-/// if it's among the images, is built with the cargo features `hv_features`.
+/// Boots `kernel` with `-kernel` under QEMU's own firmware: a bare-metal package's image, which
+/// it enters through its PVH note, or a kernel image from the repository, which it boots through
+/// the Linux boot protocol. hv, if it's among the packages, is built with the cargo features
+/// `hv_features`.
 fn boot_kernel(
     command: &mut Command,
     workspace: &Workspace,
@@ -196,13 +213,21 @@ fn boot_kernel(
     release: bool,
     dir: &Path,
 ) -> Result<()> {
-    let images = build::build(workspace, release, hv_features)?;
+    let images = if kernel.package.is_some() || kernel.initrd.is_some() {
+        build::build(workspace, release, hv_features)?
+    } else {
+        BTreeMap::new()
+    };
     let image = |package: &str| {
         images
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))
     };
-    command.arg("-kernel").arg(image(&kernel.package)?);
+    match (&kernel.package, &kernel.image) {
+        (Some(package), _) => command.arg("-kernel").arg(image(package)?),
+        (None, Some(path)) => command.arg("-kernel").arg(built(workspace, path)?),
+        (None, None) => bail!("[kernel] needs package or image"),
+    };
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
     }
@@ -214,7 +239,21 @@ fn boot_kernel(
         fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
         command.args(["-initrd", "initrd.img"]);
     }
+    if let Some(path) = &kernel.initrd_image {
+        command.arg("-initrd").arg(built(workspace, path)?);
+    }
     Ok(())
+}
+
+/// The file at `path`, relative to the repository root, such as an image that `cargo xtask
+/// images` builds.
+fn built(workspace: &Workspace, path: &str) -> Result<PathBuf> {
+    let file = workspace.root.join(path);
+    ensure!(
+        file.is_file(),
+        "{path} doesn't exist: `cargo xtask images` builds the Linux images"
+    );
+    Ok(file)
 }
 
 /// Boots the scenario's ESP under OVMF, with a fresh copy of OVMF's variables in `dir`: from an
@@ -242,7 +281,8 @@ fn boot_esp(
             .root
             .as_ref()
             .context("a [usb] scenario needs a [root] disk")?;
-        image::write_usb(&dir.join("usb.raw"), &esp, &root_disk(workspace, root)?)?;
+        let disk = root_disk(workspace, root)?;
+        image::write_usb(&dir.join("usb.raw"), &esp, &disk, |_| Ok(()))?;
         command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
         match usb.bus {
             Bus::Usb => command.args([
@@ -346,12 +386,22 @@ cmdline = "{cmdline}"
     ))
 }
 
-/// Waits for `child` to exit. Once `timeout` passes, kills it and returns `None`.
-fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
+/// Waits for `child` to exit, calling `poll` every 100 ms while it runs. Once `timeout` passes,
+/// kills it and returns `None`.
+fn wait(
+    mut child: Child,
+    timeout: Duration,
+    mut poll: impl FnMut() -> Result<()>,
+) -> Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
+        }
+        if let Err(error) = poll() {
+            child.kill()?;
+            child.wait()?;
+            return Err(error);
         }
         thread::sleep(Duration::from_millis(100));
     }

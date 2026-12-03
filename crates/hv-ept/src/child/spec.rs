@@ -7,10 +7,12 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::root::GPA_END;
+use hv_hwspec::addr::frame_number;
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr};
 use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::MAX_PHYS;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::walk;
+use hv_paging::table::spec::{disciplined, walk};
 
 verus! {
 
@@ -133,6 +135,15 @@ pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
     }
 }
 
+/// The page that translation `t`, which a processor caches for `gpa`, maps `gpa`'s guest frame
+/// to: the host frame that holds `gpa`'s address in `t`'s page, with `t`'s permissions.
+pub open spec fn cached_page(t: EptTranslation, gpa: u64) -> Page {
+    Page {
+        frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+        rights: Rights { read: t.perms.read, write: t.perms.write, execute: t.perms.execute },
+    }
+}
+
 /// What memory `m` of a child's EPT translates each guest frame below `MAX_GFN` to, by a walk from
 /// `root`: what a processor that walks that memory may cache.
 pub open spec fn translations(m: Map<u64, Seq<u64>>, root: u64) -> Map<nat, Page> {
@@ -199,6 +210,28 @@ impl<M: TableMem> ChildEpt<M> {
     /// The end of the host frames that the address space may map.
     pub open(super) spec fn max_frame(&self) -> nat {
         self.table.spec_max_phys() as nat / 0x1000
+    }
+
+    /// The bound below which the tables and the pages lie.
+    pub open(super) spec fn spec_max_phys(&self) -> u64 {
+        self.table.spec_max_phys()
+    }
+
+    /// Whether the history extends `old`'s, and the memories that the tables went through since
+    /// `old`'s current one follow one another as hardware that walks the tables meanwhile needs
+    /// (T4's O1): see `hv_paging::table::spec::disciplined`.
+    pub open spec fn steps_from(&self, old: &Self) -> bool {
+        &&& old.history().len() <= self.history().len()
+        &&& forall|k: int|
+            0 <= k < old.history().len() ==> #[trigger] self.history()[k] == old.history()[k]
+        &&& disciplined::<Ept>(
+            self.history(),
+            old.history().len() - 1,
+            self.spec_root(),
+            4,
+            2,
+            self.spec_max_phys(),
+        )
     }
 
     /// Whether the child's PAT applies to its pages.

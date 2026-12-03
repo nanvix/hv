@@ -17,6 +17,7 @@ use std::slice;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use libhv::hv_abi::diag::{ExitStats, FrameStats};
 use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
@@ -52,6 +53,10 @@ struct State {
     /// What the CPU's CPUID reports, by leaf and subleaf, or zeros: `GET_SUPPORTED_CPUID` answers
     /// what hv makes of it.
     host_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
+    /// hv's VM exits by basic exit reason, which `STATS` reports for its exits scope.
+    exits: ExitStats,
+    /// hv's census of its frames, which `STATS` reports for its frames scope.
+    frames: FrameStats,
 }
 
 impl FakeHv {
@@ -75,6 +80,8 @@ impl FakeHv {
             log: Vec::new(),
             log_oldest: 0,
             host_cpuid: BTreeMap::new(),
+            exits: ExitStats::default(),
+            frames: FrameStats::default(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -128,6 +135,16 @@ impl FakeHv {
         let mut state = self.state();
         let end = state.log.len() as u64;
         state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
+    }
+
+    /// Makes hv report `exits` as the VM exits that it has taken.
+    pub fn set_exit_stats(&self, exits: ExitStats) {
+        self.state().exits = exits;
+    }
+
+    /// Makes hv report `frames` as the census of its frames.
+    pub fn set_frame_stats(&self, frames: FrameStats) {
+        self.state().frames = frames;
     }
 
     /// Makes the CPU report `registers` (EAX, EBX, ECX, EDX) for CPUID at the leaf and subleaf.

@@ -48,7 +48,7 @@ proof fn lemma_source(s: ShootdownProtocol::State, h: History, c: CpuId, e: TlbE
 /// current translations only.
 pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
     requires
-        s.invariant(),
+        protocol_ok(s),
         forall|p: nat| #[trigger] s.ops.contains_key(p) ==> s.ops[p] is Live || s.ops[p] is Free,
         st.last_gen == s.last,
         forall|p: PartitionId| #[trigger]
@@ -385,7 +385,7 @@ pub proof fn lemma_caches(
     reads: spec_fn(CpuId) -> Set<TlbEntry>,
 )
     requires
-        s.invariant(),
+        protocol_ok(s),
         forall|p: nat| #[trigger] s.ops.contains_key(p) ==> s.ops[p] is Live || s.ops[p] is Free,
         st.last_gen == s.last,
         forall|p: PartitionId| #[trigger]

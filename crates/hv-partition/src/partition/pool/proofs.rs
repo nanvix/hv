@@ -10,8 +10,6 @@ use hv_spec::prim::*;
 use hv_spec::state::{FrameState, State, root_identity};
 use vstd::prelude::*;
 
-use super::super::memory::proofs::{lemma_invalidated_state, lemma_pend};
-use super::super::memory::spec::others_flushed;
 use super::*;
 use crate::ports::spec::pool_of;
 
@@ -19,10 +17,10 @@ verus! {
 
 /// A rep that leaves what hv-spec sees as it was, such as one that hides a frame, fails, and
 /// reveals it again, leaves the table refining the same state: the root's maps still hide every
-/// pool frame.
-pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+/// pool frame, and the IOTLBs cache no more hidden frames than they did.
+pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -30,20 +28,19 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames.wf(),
         after.frames@ == before.frames@,
         after.children == before.children,
-        after.generation == before.generation,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.root.generation == before.root.generation,
+        after.vps == before.vps,
         after.root.drain == before.root.drain,
-        after.root.undrained == before.root.undrained,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view(),
         after.root.iommu.wf(),
         after.root.iommu.view() == before.root.iommu.view(),
-        after.root.iommu.iotlb() == before.root.iommu.iotlb(),
+        after.root.iommu.stale() <= before.root.iommu.stale(),
         forall|f: Frame|
             #![trigger before.frames@[f]]
             before.frames@.contains_key(f) && before.frames@[f] is HvPool ==> after.hides(f),
+        after.caches_safe(),
     ensures
         after.refines_reps(s),
 {
@@ -61,7 +58,9 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         <==> after.live(q)) by {
         assert(after.live(q) == before.live(q));
     }
-    assert(after.iotlb_view() =~= before.iotlb_view());
+    if !after.root.drain {
+        assert(after.root.iommu.stale() =~= Set::empty());
+    }
 }
 
 /// An identity map translates each of its guest frames to itself, so dropping a frame's
@@ -75,8 +74,8 @@ proof fn lemma_drop_identity(frames: Map<Frame, FrameState>, perms: Perms, f: Fr
 
 /// The root's EPT and identity domain translate root frame `f` to itself, as the identity maps
 /// that the invariant says the root's address space and identity domain are.
-pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     s: State,
     f: Frame,
 )
@@ -98,13 +97,13 @@ pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 }
 
 /// A deposit rep that hides root frame `f` in the root's EPT and identity domain, and puts it in
-/// the pool, refines hv-spec's deposit: the root has the next generation, the CPUs that run it
-/// flush once the pending invalidation is done, and the IOTLBs drop `f` once the pending drain
-/// is.
-pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+/// the pool, refines hv-spec's deposit: the root has the next generation, and the CPUs that run
+/// it flush once the pending invalidation is done. The IOTLBs may cache `f` until the pending
+/// drain.
+pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     f: Frame,
 )
@@ -113,38 +112,36 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         inv(pre),
         pre.frames.contains_key(f),
         pre.frames[f] is Root,
+        !pre.in_run_page(f),
         mid.frames.wf(),
         mid.frames@ == before.frames@.insert(f, FrameState::HvPool { user: None }),
         mid.children == before.children,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
-        mid.generation == before.generation + 1,
-        mid.root.generation == mid.generation,
+        mid.vps == before.vps,
         mid.root.drain,
-        mid.root.undrained@ == before.root.undrained@.insert(f),
         mid.root.ept.wf(),
         mid.root.ept.view() == before.root.ept.view().remove(f),
         mid.root.ept.hidden() == before.root.ept.hidden().insert(f),
         mid.root.iommu.wf(),
         mid.root.iommu.view() == before.root.iommu.view().remove(f),
         mid.root.iommu.hidden() == before.root.iommu.hidden().insert(f),
-        mid.root.iommu.iotlb() == before.root.iommu.iotlb(),
         after.frames == mid.frames,
         after.children == mid.children,
         after.root == mid.root,
-        after.generation == mid.generation,
-        after.pending == Some((0u16, mid.generation)),
-        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, 0u16),
+        after.pending == Some(0u16),
+        after.vps == mid.vps,
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(ROOT) == Some(after.cpus.last()),
+        forall|q: nat| q != ROOT ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == ROOT),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::Deposit { frame: f }, Output::None),
         after.refines_reps(deposit(pre, f)),
 {
     let post = deposit(pre, f);
     lemma_identity(before, pre, f);
-    lemma_pend(mid, after, 0u16, mid.generation);
-    lemma_invalidated_state(pre, ROOT);
-    assert(post.cpus == after.cpus_view());
-    assert(post.iotlb =~= after.iotlb_view());
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -173,9 +170,9 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
 /// A withdraw rep that returns free pool frame `f` to the root, and reveals it in the root's EPT
 /// and identity domain, refines hv-spec's withdraw: the root's address space and identity domain
 /// translate `f` again.
-pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     f: Frame,
 )
@@ -185,12 +182,10 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames.wf(),
         after.frames@ == before.frames@.insert(f, FrameState::Root),
         after.children == before.children,
-        after.generation == before.generation,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.root.generation == before.root.generation,
+        after.vps == before.vps,
         after.root.drain == before.root.drain,
-        after.root.undrained == before.root.undrained,
         after.root.ept.wf(),
         after.root.ept.view() == before.root.ept.view().insert(
             f,
@@ -203,12 +198,15 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
             Mapping { frame: f, perms: Perms::dma() },
         ),
         after.root.iommu.hidden() == before.root.iommu.hidden().remove(f),
-        after.root.iommu.iotlb() == before.root.iommu.iotlb(),
+        after.root.iommu.stale() == before.root.iommu.stale().remove(f),
+        after.caches_safe(),
     ensures
         after.refines_reps(withdraw(pre, f)),
 {
     let post = withdraw(pre, f);
-    assert(after.iotlb_view() =~= before.iotlb_view());
+    if !after.root.drain {
+        assert(after.root.iommu.stale() =~= Set::empty());
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
