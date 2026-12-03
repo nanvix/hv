@@ -3,11 +3,11 @@
 
 use hv_spec::hypercall::partition::{default_msrs, default_props};
 use hv_spec::prim::*;
-use hv_spec::state::{Partition, Policy, State};
+use hv_spec::state::{Cpu, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
-use crate::ports::spec::pool_of;
+use crate::ports::spec::{invalidated, pool_of};
 
 verus! {
 
@@ -46,7 +46,7 @@ pub open spec fn pool_moves(pre: State, post: State) -> bool {
         }
 }
 
-impl<A: AddressSpace> Partitions<A> {
+impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -90,9 +90,40 @@ impl<A: AddressSpace> Partitions<A> {
         }
     }
 
-    /// The table refines `s`: it's well formed, and its parts are `s`'s.
+    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
+    /// invalidation is pending.
     pub open spec fn refines(&self, s: State) -> bool {
-        self.wf() && self.represents(s)
+        &&& self.wf()
+        &&& self.represents(s)
+        &&& s.cpus == self.cpus_now()
+        &&& self.quiet()
+    }
+
+    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs are as they will
+    /// be once the invalidation that the reps left pending is done, which `end_reps` does before
+    /// the call returns.
+    pub open spec fn refines_reps(&self, s: State) -> bool {
+        &&& self.wf()
+        &&& self.represents(s)
+        &&& s.cpus == self.cpus_view()
+    }
+
+    /// The CPUs as they are.
+    pub open(super) spec fn cpus_now(&self) -> Map<CpuId, Cpu> {
+        self.cpus.cpus()
+    }
+
+    /// The CPUs once the pending invalidation is done.
+    pub open(super) spec fn cpus_view(&self) -> Map<CpuId, Cpu> {
+        match self.pending {
+            Some((p, generation)) => invalidated(self.cpus.cpus(), p as nat, generation as nat),
+            None => self.cpus.cpus(),
+        }
+    }
+
+    /// No invalidation is pending.
+    pub open(super) spec fn quiet(&self) -> bool {
+        self.pending is None
     }
 
     /// The table's frames, children, and last generation are `s`'s, and `s` has v0's shape. The
