@@ -43,9 +43,11 @@ pub proof fn lemma_handleable_msrs_distinct()
         0 <= i < s.len() && 0 <= j < s.len() && #[trigger] s[i] == #[trigger] s[j] implies i
         == j by {
         assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
-            == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15);
+            == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i
+            == 16);
         assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j
-            == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15);
+            == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15 || j
+            == 16);
     }
 }
 
@@ -58,6 +60,7 @@ pub proof fn lemma_create(s: State, id: PartitionId)
 {
     let t = create(s, id);
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId| #[trigger] s.cpus.contains_key(c) implies s.running(c).partition
         != id by {
         lemma_running(s, c);
@@ -78,6 +81,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
     assert(t.frames.dom() =~= s.frames.dom());
     lemma_root_identity_eq(s.frames, t.frames, Perms::all());
     lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_run_pages_kept(s, t);
     assert forall|g: Gfn| !#[trigger] s.aspace(p).contains_key(g) by {
         assert(!s.aspace(p).dom().contains(g));
     }
@@ -150,6 +154,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     let t = s.with_partition(p, part);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
 }
 
 } // verus!

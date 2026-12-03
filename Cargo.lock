@@ -346,6 +346,7 @@ dependencies = [
  "hv-hypercall",
  "hv-mm",
  "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]

@@ -7,23 +7,22 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
-#[cfg(verus_only)]
-use hv_spec::hypercall::supported_cpuid;
-#[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_allowed;
 use hv_spec::state::CpuidKey;
 use hv_virt::block::ControlBlock;
 
 use super::blocks::Blocks;
 #[cfg(verus_only)]
 use super::xsave::spec::features_ok;
+
+pub mod cpuid;
+
+pub use cpuid::{allowed, supported};
 
 verus! {
 
@@ -144,30 +143,6 @@ pub fn bits(ranges: &[(u32, u32)]) -> u64 {
         k += 1;
     }
     bits
-}
-
-/// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
-#[verifier::external_body]
-pub fn allowed(entry: CpuidEntry) -> (r: bool)
-    ensures
-        r == cpuid_allowed(entry@.0, entry@.1),
-{
-    (0x4000_0000 <= entry.leaf && entry.leaf <= 0x4fff_ffff) || entry.result == [0u32;4]
-}
-
-/// What hv can virtualize for CPUID leaf `leaf` and subleaf `subleaf`: EAX, EBX, ECX, and EDX.
-#[verifier::external_body]
-pub fn supported<B: ControlBlock, M: Blocks<B>>(leaf: u32, subleaf: u32) -> (r: [u32; 4])
-    ensures
-        supported_cpuid((leaf as nat, subleaf as nat)) == (
-            r[0] as nat,
-            r[1] as nat,
-            r[2] as nat,
-            r[3] as nat,
-        ),
-{
-    let _ = (leaf, subleaf);
-    [0;4]
 }
 
 } // verus!
