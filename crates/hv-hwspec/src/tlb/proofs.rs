@@ -240,4 +240,112 @@ pub proof fn lemma_invept_access_is_fresh(
     }
 }
 
+/// Whether `tlb` caches no mapping tagged with EPTRTA `rta`: no guest-physical mapping, and no
+/// combined mapping for any VPID. A processor may then cache mappings with `rta` only by
+/// walking the paging structures that `rta` locates.
+pub open spec fn eptrta_clean(tlb: TlbState, rta: PhysAddr) -> bool {
+    &&& forall|c: GuestPhysCached| #[trigger] tlb.guest_phys.contains(c) ==> c.eptrta != rta
+    &&& forall|c: CombinedCached| #[trigger] tlb.combined.contains(c) ==> c.eptrta != rta
+}
+
+/// Whether `tlb` caches no combined mapping tagged with VPID `vpid`, for any EPTRTA.
+pub open spec fn vpid_clean(tlb: TlbState, vpid: u16) -> bool {
+    forall|c: CombinedCached| #[trigger] tlb.combined.contains(c) ==> c.vpid != vpid
+}
+
+/// INVEPT cleans the EPTRTA of `eptp`, and the all-context type cleans every EPTRTA.
+pub proof fn lemma_invept_cleans(
+    pre: TlbState,
+    post: TlbState,
+    kind: InveptType,
+    eptp: u64,
+    rta: PhysAddr,
+)
+    requires
+        invept(pre, post, kind, eptp),
+        kind is AllContext || rta == eptrta(eptp),
+    ensures
+        eptrta_clean(post, rta),
+{
+}
+
+/// INVVPID of the single-context type cleans `vpid`, and the all-context type every VPID but
+/// 0000H.
+pub proof fn lemma_invvpid_cleans(
+    pre: TlbState,
+    post: TlbState,
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+    v: u16,
+)
+    requires
+        invvpid(pre, post, kind, vpid, la),
+        (kind is SingleContext && v == vpid) || (kind is AllContext && v != 0),
+    ensures
+        vpid_clean(post, v),
+{
+}
+
+/// With "enable VPID" 0, a VM entry or a VM exit cleans VPID 0000H.
+pub proof fn lemma_vmx_transition_cleans(pre: TlbState, post: TlbState)
+    requires
+        vmx_transition(pre, post, false),
+    ensures
+        vpid_clean(post, 0),
+{
+}
+
+/// A processor caches mappings only with its current tags, so filling its cache keeps every
+/// other tag clean.
+pub proof fn lemma_fill_keeps_clean(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+    rta: PhysAddr,
+    vpid: u16,
+)
+    requires
+        tlb_fill(mem, caps, ctx, pre, post),
+    ensures
+        eptrta_clean(pre, rta) && rta != eptrta(ctx.eptp) ==> eptrta_clean(post, rta),
+        vpid_clean(pre, vpid) && vpid != ctx.vpid ==> vpid_clean(post, vpid),
+{
+    if exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: GuestPhysCached| #[trigger]
+            ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == TlbState {
+                guest_phys: pre.guest_phys.insert(c),
+                ..pre
+            };
+        assert(c.eptrta == eptrta(ctx.eptp));
+    } else {
+        let c = choose|c: CombinedCached| #[trigger]
+            combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+                combined: pre.combined.insert(c),
+                ..pre
+            };
+        assert(combined_usable(c, ctx));
+    }
+}
+
+/// Evictions and invalidations only remove mappings, so they keep clean tags clean.
+pub proof fn lemma_eviction_keeps_clean(pre: TlbState, post: TlbState, rta: PhysAddr, vpid: u16)
+    requires
+        tlb_evicts(pre, post),
+    ensures
+        eptrta_clean(pre, rta) ==> eptrta_clean(post, rta),
+        vpid_clean(pre, vpid) ==> vpid_clean(post, vpid),
+{
+    assert(forall|c: GuestPhysCached| #[trigger]
+        post.guest_phys.contains(c) ==> pre.guest_phys.contains(c));
+    assert(forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> pre.combined.contains(c));
+}
+
 } // verus!
