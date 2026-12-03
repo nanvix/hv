@@ -34,6 +34,8 @@ use hv_paging::table::spec::agrees;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -212,7 +214,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
-    /// Either way, it keeps the tables.
+    /// Either way, it keeps the tables, and `written` accounts for each write to them.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -232,6 +234,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& final(self).hidden() == old(self).hidden()
                 &&& final(self).stale() == old(self).stale()
             },
+            old(self).written(final(self)),
     {
         let r = self.domain.hide(frame);
         if r.is_ok() {
@@ -242,7 +245,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
     /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
-    /// keeps the tables.
+    /// keeps the tables, and `written` accounts for its write to them.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -255,6 +258,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
+            old(self).written(final(self)),
     {
         self.domain.reveal(frame);
         self.stale = Ghost(self.stale@.remove(frame as nat));

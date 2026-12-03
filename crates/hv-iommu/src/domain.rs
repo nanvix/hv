@@ -21,7 +21,7 @@ use hv_hwspec::iotlb::{SsCached, ss_walk_reaches};
 #[cfg(verus_only)]
 use hv_hwspec::vtd::{VtdCaps, ss_walk_from};
 #[cfg(verus_only)]
-use hv_paging::table::spec::{agrees, keeps_tables, low, same_page};
+use hv_paging::table::spec::{agrees, keeps_tables, low, same_page, steps};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -99,6 +99,11 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     /// The memory of the tables.
     pub closed spec fn contents(&self) -> Map<u64, Seq<u64>> {
         self.table.contents()
+    }
+
+    /// What the memory of the tables held after each change so far, in order.
+    pub closed spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.table.history()
     }
 
     /// `new` has the same root and keeps every entry of the tables that references a table, on
@@ -266,7 +271,8 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     /// Hides frame `frame`, which it maps, from the domain: it splits the page that maps the
     /// frame down to 4 KiB pages, with tables from its allocator, and unmaps the frame's page.
     /// The units may still cache the frame's translation until an invalidation. If it runs out
-    /// of tables, it maps and hides what it did before. Either way, it keeps the tables.
+    /// of tables, it maps and hides what it did before. Either way, it keeps the tables, and
+    /// `written` accounts for each of its writes.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -284,6 +290,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 &&& final(self).mapped() == old(self).mapped()
                 &&& final(self).hidden() == old(self).hidden()
             },
+            old(self).written(final(self)),
     {
         let va = frame * 0x1000;
         proof {
@@ -304,13 +311,19 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             }
         }
         let ghost mid = *self;
+        proof {
+            if level != 3 {
+                old(self).lemma_written_same(&mid);
+            }
+        }
         if level >= 2 {
             let split = self.split(va, 2);
             proof {
+                let now = *self;
                 if level == 3 {
-                    let now = *self;
                     old(self).lemma_kept_trans(&mid, &now);
                 }
+                old(self).lemma_written_trans(&mid, &now);
             }
             if split.is_err() {
                 return Err(OutOfMemory);
@@ -320,8 +333,8 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.table.unmap(va, 1);
         self.hidden = Ghost(self.hidden@.insert(frame as nat));
         proof {
+            let now = *self;
             if level >= 2 {
-                let now = *self;
                 old(self).lemma_kept_trans(&pre, &now);
             }
             assert forall|f: nat| #[trigger]
@@ -341,12 +354,18 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                     assert(pre.hidden@.contains(f));
                 }
             }
+            assert(steps(pre.history(), now.history(), pre.contents(), now.contents())) by {
+                assert(now.history().subrange(0, pre.history().len() as int) =~= pre.history());
+            }
+            pre.lemma_written_steps(&now);
+            old(self).lemma_written_trans(&pre, &now);
         }
         Ok(())
     }
 
     /// Splits the page at `level`, 2 or 3, that maps `va` into pages one level down, which keep
-    /// its translations, and so the domain's view. It keeps the tables.
+    /// its translations, and so the domain's view. It keeps the tables, and `written` accounts
+    /// for each of its writes: those that fill the new table, then the one that links it.
     fn split(&mut self, va: u64, level: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -361,6 +380,11 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             r is Ok ==> (final(self).table@(va) matches Some(leaf) && leaf.level == level - 1),
+            old(self).written(final(self)),
+            r is Ok ==> {
+                &&& old(self).history().len() < final(self).history().len()
+                &&& final(self).history().last() == final(self).contents()
+            },
     {
         let ghost pre = self.table@;
         let r = self.table.split(&mut self.alloc, va, level);
@@ -395,6 +419,12 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 <= self.spec_max_phys() by {
                 assert(old(self).mapped().contains(f));
             }
+            let now = *self;
+            if r is Ok {
+                old(self).lemma_written_steps(&now);
+            } else {
+                old(self).lemma_written_same(&now);
+            }
         }
         match r {
             Ok(()) => Ok(()),
@@ -403,7 +433,8 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     }
 
     /// Reveals frame `frame`, which it hid, mapping it to itself again in the slot that hiding
-    /// left, which needs no memory. It keeps the tables.
+    /// left, which needs no memory. It keeps the tables, which it changes with one write that
+    /// `written` accounts for.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -415,6 +446,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
+            old(self).written(final(self)),
     {
         proof {
             proofs::lemma_frame_addr(frame as nat);
@@ -447,6 +479,11 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 assert(pre.hidden@.contains(f));
                 proofs::lemma_distinct(f, frame as nat);
             }
+            let now = *self;
+            assert(steps(pre.history(), now.history(), pre.contents(), now.contents())) by {
+                assert(now.history().subrange(0, pre.history().len() as int) =~= pre.history());
+            }
+            pre.lemma_written_steps(&now);
         }
     }
 

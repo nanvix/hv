@@ -8,7 +8,7 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::table::{level_shift, table_index};
 use hv_paging::format::{Entry, page_size};
 use hv_paging::mem::{FrameAlloc, TableMem};
-use hv_paging::table::spec::{keeps_tables, low, same_page, walk};
+use hv_paging::table::spec::{keeps_tables, low, same_page, steps, walk, walk_wf};
 use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
 use vstd::prelude::*;
 
@@ -32,6 +32,145 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             keeps_tables::<SecondStage>(self.contents(), c.contents(), self.spec_root(), 4, va) by {
             lemma_keeps_trans(self.contents(), b.contents(), c.contents(), self.spec_root(), 4, va);
         }
+    }
+
+    /// Memory `m`, which holds the tables' frames with their entries, keeps the tables on every
+    /// walk from the root.
+    pub(super) proof fn lemma_held(&self, m: Map<u64, Seq<u64>>)
+        requires
+            self.wf(),
+            self.contents().submap_of(m),
+        ensures
+            forall|va: u64| #[trigger]
+                keeps_tables::<SecondStage>(self.contents(), m, self.spec_root(), 4, va),
+    {
+        assert forall|va: u64| #[trigger]
+            keeps_tables::<SecondStage>(self.contents(), m, self.spec_root(), 4, va) by {
+            self.table.lemma_walk_wf(va);
+            lemma_keeps_held(
+                self.contents(),
+                m,
+                self.spec_root(),
+                4,
+                va,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            );
+        }
+    }
+
+    /// No change leaves nothing to account for.
+    pub(super) proof fn lemma_written_same(&self, new: &Self)
+        requires
+            new.history() == self.history(),
+        ensures
+            self.written(new),
+    {
+        assert(new.history().subrange(0, self.history().len() as int) =~= self.history());
+    }
+
+    /// Changes that hold this domain's tables in every memory but the last, which holds `new`'s
+    /// (hv-paging's `steps`), are each accounted for: by this domain before and after each but
+    /// the last, and by this domain and `new` for the last.
+    pub(super) proof fn lemma_written_steps(&self, new: &Self)
+        requires
+            self.wf(),
+            self.like(new),
+            self.kept_by(new),
+            steps(self.history(), new.history(), self.contents(), new.contents()),
+        ensures
+            self.written(new),
+    {
+        let n = self.history().len() as int;
+        let last = new.history().len() - 1;
+        self.lemma_held(self.contents());
+        assert(self.kept_by(self));
+        assert forall|k: int| n <= k < new.history().len() implies #[trigger] self.written_at(
+            new,
+            k,
+        ) by {
+            if k > n {
+                assert(self.contents().submap_of(new.history()[k - 1]));
+            }
+            if k < last {
+                assert(self.contents().submap_of(new.history()[k]));
+                assert(self.write_by(new, k, *self, *self));
+            } else {
+                assert(self.write_by(new, k, *self, *new));
+            }
+        }
+    }
+
+    /// Changes from this domain's tables to `b`'s, and then from `b`'s to `c`'s, are accounted
+    /// for from this domain's to `c`'s, if `b` is like this domain, maps only frames that it or
+    /// `c` maps, and holds the tables that the memory last held.
+    pub(super) proof fn lemma_written_trans(&self, b: &Self, c: &Self)
+        requires
+            self.written(b),
+            b.written(c),
+            self.like(b),
+            b.mapped() <= self.mapped() + c.mapped(),
+            self.history().len() < b.history().len() ==> b.history().last() == b.contents(),
+            self.history().len() == b.history().len() ==> b.contents() == self.contents(),
+        ensures
+            self.written(c),
+    {
+        let n = self.history().len() as int;
+        let m = b.history().len() as int;
+        assert forall|k: int| 0 <= k < m implies #[trigger] c.history()[k] == b.history()[k] by {
+            assert(c.history().subrange(0, m)[k] == c.history()[k]);
+        }
+        assert forall|k: int| 0 <= k < n implies #[trigger] b.history()[k] == self.history()[k] by {
+            assert(b.history().subrange(0, n)[k] == b.history()[k]);
+        }
+        assert(c.history().subrange(0, n) =~= self.history());
+        assert forall|k: int| n <= k < c.history().len() implies #[trigger] self.written_at(
+            c,
+            k,
+        ) by {
+            if k < m {
+                assert(self.written_at(b, k));
+                let (d, e) = choose|d: Self, e: Self| #[trigger] self.write_by(b, k, d, e);
+                if k > n {
+                    assert(c.history()[k - 1] == b.history()[k - 1]);
+                }
+                assert(c.history()[k] == b.history()[k]);
+                assert(self.write_by(c, k, d, e));
+            } else {
+                assert(b.written_at(c, k));
+                let (d, e) = choose|d: Self, e: Self| #[trigger] b.write_by(c, k, d, e);
+                if k == m && n < m {
+                    assert(c.history()[m - 1] == b.history()[m - 1]);
+                }
+                assert(self.write_by(c, k, d, e));
+            }
+        }
+    }
+}
+
+/// A walk of `va` that reads well-formed tables `mem` from the table at `table` at `level`
+/// reads the same entries in `m`, which holds `mem`'s frames with their entries: `m` keeps
+/// `mem`'s tables on it.
+pub proof fn lemma_keeps_held(
+    mem: Map<u64, Seq<u64>>,
+    m: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<SecondStage>(mem, table, level, va, max_leaf, max_phys),
+        mem.submap_of(m),
+    ensures
+        keeps_tables::<SecondStage>(mem, m, table, level, va),
+    decreases level,
+{
+    assert(mem.contains_key(table));
+    assert(m.contains_key(table) && m[table] == mem[table]);
+    if let Entry::Table { addr } = interp(mem[table][table_index(va, level) as int], level) {
+        lemma_keeps_held(mem, m, addr, (level - 1) as nat, va, max_leaf, max_phys);
     }
 }
 
