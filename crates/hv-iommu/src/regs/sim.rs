@@ -105,6 +105,7 @@ impl Bus for &Sim {
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
+            IQA => self.iqa.get(),
             QEMU_FRCD => self.frcd.get().0,
             o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),

@@ -42,6 +42,11 @@ pub enum Error {
     FaultRecords,
     /// The unit didn't finish a command in time.
     Timeout,
+    /// Firmware's invalidation queue stays on: the unit hasn't fetched every descriptor in time,
+    /// or it keeps the queue on anyway, as QEMU's does unless the last descriptor that it fetched
+    /// was a wait. `iqa` is IQA_REG, and `head` and `tail` are IQH_REG and IQT_REG, which locate
+    /// that descriptor.
+    FirmwareQueue { iqa: u64, head: u64, tail: u64 },
 }
 
 /// A unit that translates with hv's root table and invalidates through hv's queue.
@@ -148,11 +153,11 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         }
         if regs.status() & QIE != 0 {
             if !wait_fetched(&regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
             regs.clear_qie();
             if !wait_qie_off(&mut regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
         }
         // SAFETY: the caller vouches that `Status::new` set the word up for this unit's queue
@@ -334,6 +339,12 @@ fn is_invalidation(d: Descriptor) -> (b: bool)
         b == qi::spec::invalidation(d),
 {
     d.hi == 0 && (d.lo == 0x11 || d.lo & !0xc0u64 == 0x12 || d.lo & !0xffff_00c0u64 == 0x22)
+}
+
+/// Firmware's queue, which stays on, as its registers locate it.
+fn firmware_queue<B: Bus>(regs: &Regs<B>) -> Error {
+    let (head, tail) = regs.queue_ends();
+    Error::FirmwareQueue { iqa: regs.queue_address(), head, tail }
 }
 
 /// Waits until the unit has fetched every descriptor in firmware's queue.

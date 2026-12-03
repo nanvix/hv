@@ -15,6 +15,7 @@ use hv_iommu::drhd::{self, Drhd};
 use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
 use hv_iommu::regs::{Mmio, Status};
+use hv_iommu::unit;
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
@@ -45,6 +46,8 @@ pub struct Dmar {
     pub windows: Vec<(u64, u64)>,
     /// The memory that devices keep using for DMA (the RMRRs): bases and sizes in bytes.
     pub reserved: Vec<(u64, u64)>,
+    /// The end of the entry identity map, which reaches the units' registers.
+    pub identity_end: u64,
 }
 
 /// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' register
@@ -71,6 +74,7 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
         units: Vec::new(),
         windows: Vec::new(),
         reserved: Vec::new(),
+        identity_end,
     };
     for structure in table.structures() {
         match structure {
@@ -225,8 +229,47 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             );
             iommu
         }
+        Err(boot::Error::Unit(index, unit::Error::FirmwareQueue { iqa, head, tail })) => {
+            stop::fatal(|| firmware_queue(index, iqa, head, tail, dmar.identity_end))
+        }
         Err(error) => stop::fatal(|| error!("hv refuses to start: VT-d: {error:?}")),
     }
+}
+
+/// Logs why hv refuses to start when VT-d unit `index` keeps firmware's invalidation queue on,
+/// from the queue's IQA_REG `iqa`, IQH_REG `head`, and IQT_REG `tail`: the unit hasn't fetched
+/// every descriptor, or it keeps the queue on although it has, as QEMU's does unless the last
+/// descriptor was a wait. hv then names that descriptor's type, which it reads from the queue on
+/// the entry identity map, which ends at `identity_end`. hv doesn't add a wait of its own to
+/// firmware's queue (decision, 2026-12-03, provisional until the test machine).
+fn firmware_queue(index: usize, iqa: u64, head: u64, tail: u64, identity_end: u64) {
+    if head != tail {
+        error!(
+            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; it \
+             hasn't fetched the descriptors from {head:#x} up to {tail:#x}"
+        );
+        return;
+    }
+    // IQA_REG's DW (bit 11) sets 256-bit descriptors, and its QS (bits 2:0) a queue of 2^QS
+    // pages; IQH_REG holds the next descriptor's byte offset (VT-d §11.4.9).
+    let width = 16 << ((iqa >> 11) & 1);
+    let size = PAGE_SIZE << (iqa & 7);
+    let last = (iqa & !0xfff) + ((head & (size - 1) & !(width - 1)) + size - width) % size;
+    if last.checked_add(8).is_none_or(|end| end > identity_end) {
+        error!(
+            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its \
+             last descriptor, at {last:#x}, lies beyond the entry identity map"
+        );
+        return;
+    }
+    // SAFETY: the entry identity map reaches the descriptor, in memory that firmware gave the
+    // unit, and the unit fetched it already; hv only reads it.
+    let lo = unsafe { core::ptr::read_volatile(last as *const u64) };
+    error!(
+        "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its last \
+         descriptor, at {last:#x}, has type {:#x}, not a wait (0x5)",
+        (lo & 0xf) | (((lo >> 9) & 7) << 4)
+    );
 }
 
 /// Logs a report from the units' fault registers (`Iommu::next_fault`).

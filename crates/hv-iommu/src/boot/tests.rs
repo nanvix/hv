@@ -216,8 +216,27 @@ fn refuses_units_that_it_cannot_start() {
     }];
     assert_eq!(
         boot(&rwbf, &words, &mut queues, &mut frames, &[], 1 << 36).err(),
-        Some(Error::Unit(unit::Error::Unsupported(
-            Unsupported::WriteBufferFlush
-        )))
+        Some(Error::Unit(
+            0,
+            unit::Error::Unsupported(Unsupported::WriteBufferFlush)
+        ))
+    );
+    // The error names the unit that refused, by its index.
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(4);
+    let second = [
+        Sim::default(),
+        Sim {
+            extra_cap: Cell::new(1 << 4),
+            ..Sim::default()
+        },
+    ];
+    assert_eq!(
+        boot(&second, &words, &mut queues, &mut frames, &[], 1 << 36).err(),
+        Some(Error::Unit(
+            1,
+            unit::Error::Unsupported(Unsupported::WriteBufferFlush)
+        ))
     );
 }

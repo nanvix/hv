@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv brings VT-d up, then leaves each unit's queue ending in an IOTLB invalidation with no wait
+# after it, as firmware might, and takes the units over again (test-takeover). QEMU's unit keeps
+# such a queue on, so hv refuses to start, naming the unit and the last descriptor's type
+# (docs/architecture/boot.md, "VT-d first").
+timeout-secs = 120
+debug-exit = 0x11
+hv-features = ["test-queue-stays-on"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: VT-d: identity domain on every unit",
+    "hv: takeover probe: the unit at 0x",
+    "runs a queue that ends without a wait",
+    "hv: error: hv refuses to start: VT-d unit 0 keeps firmware's invalidation queue on; its last descriptor, at 0x",
+    "has type 0x2, not a wait (0x5)",
+]

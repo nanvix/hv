@@ -6,7 +6,11 @@
 //! would leave them (docs/architecture/boot.md, "VT-d first").
 
 use hv_boot::info::Frames;
+#[cfg(feature = "test-queue-stays-on")]
+use hv_iommu::descriptor;
 use hv_iommu::regs::{Bus, GSTS, Mmio, QIE, TE};
+#[cfg(feature = "test-queue-stays-on")]
+use hv_iommu::regs::{IQA, IQT};
 use hv_mm::table::FrameTable;
 
 use crate::log::info;
@@ -25,6 +29,27 @@ pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, pool: Frames) {
             status & TE != 0,
             status & QIE != 0
         );
+        #[cfg(feature = "test-queue-stays-on")]
+        end_without_a_wait(base);
     }
     *vtd = vtd::start(dmar, table, pool);
+}
+
+/// Submits a global IOTLB invalidation with no wait after it to the queue of the unit whose
+/// registers are at `base`, as firmware might leave its queue: QEMU's unit then keeps it on.
+#[cfg(feature = "test-queue-stays-on")]
+fn end_without_a_wait(base: u64) {
+    // SAFETY: test hook: as in `retake`. hv's queue is one page of 128-bit descriptors in the
+    // boot pool, on the entry identity map, and the unit has completed every descriptor in it.
+    let mmio = unsafe { Mmio::new(base as usize) };
+    let tail = mmio.read64(IQT);
+    let slot = (mmio.read64(IQA) & !0xfff) + tail;
+    let d = descriptor::iotlb_global();
+    // SAFETY: as above; the slot at the tail holds no descriptor that the unit may fetch.
+    unsafe {
+        core::ptr::write_volatile(slot as *mut u64, d.lo);
+        core::ptr::write_volatile((slot + 8) as *mut u64, d.hi);
+    }
+    mmio.write64(IQT, (tail + 16) & 0xff0);
+    info!("takeover probe: the unit at {base:#x} runs a queue that ends without a wait");
 }

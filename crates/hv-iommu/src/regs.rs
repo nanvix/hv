@@ -332,6 +332,13 @@ impl<B: Bus> Regs<B> {
         (self.bus.read64(IQH), self.bus.read64(IQT))
     }
 
+    /// Reads IQA_REG: the queue's base, descriptor width (DW, bit 11), and size (QS, bits 2:0),
+    /// as hv or firmware set them. It has no side effects.
+    #[verifier::external_body]
+    pub fn queue_address(&self) -> u64 {
+        self.bus.read64(IQA)
+    }
+
     /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and
     /// fetched every descriptor of firmware's (`queue_ends`). A unit may still keep its queue on
     /// unless the last descriptor that it fetched was a wait, as QEMU's does: GSTS_REG.QIES then
