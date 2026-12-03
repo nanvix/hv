@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use libhv::hv_abi::diag::{ExitCounts, ExitStats, HvStats};
+use libhv::hv_abi::diag::{ExitCounts, ExitStats, FrameStats, HvStats};
 use libhv::{Hv, LogChunk};
 
 /// How long `hvctl log --follow` waits at the log's end before it reads again.
@@ -97,6 +97,33 @@ pub fn room(hv: &Hv) -> Result<()> {
 /// `None` from an hv that doesn't report the limit.
 fn max_children(hv: &Hv) -> Result<Option<u32>> {
     Ok(hv.info()?.max_partitions.checked_sub(1))
+}
+
+/// Writes the census of hv's frames to `out`, a `name value` line each: the frames that hv's frame
+/// table covers, then each owner's, which add up to them.
+pub fn frame_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
+    let FrameStats {
+        frames,
+        hv: hv_frames,
+        root,
+        shared,
+        pool_free,
+        pool_used,
+        reserved,
+    } = hv.frame_stats()?;
+    let lines = [
+        ("frames", frames),
+        ("hv", hv_frames),
+        ("root", root),
+        ("shared", shared),
+        ("pool_free", pool_free),
+        ("pool_used", pool_used),
+        ("reserved", reserved),
+    ];
+    for (name, value) in lines {
+        writeln!(out, "{name:<14} {value}")?;
+    }
+    Ok(())
 }
 
 /// Writes hv's VM exits to `out`: a line for each basic exit reason that the root's or the
