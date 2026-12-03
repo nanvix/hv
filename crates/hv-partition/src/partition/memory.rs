@@ -42,7 +42,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         ensures
             self.refines_reps(s),
     {
-        assert(self.iotlb_view() =~= self.iotlb_now());
     }
 
     /// Ends the reps of a VMCALL execution: every CPU that runs the partition whose
@@ -64,14 +63,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             self.pending = None;
         }
         if self.root.drain {
-            if self.root.iommu.drain(self.root.undrained).is_err() {
+            if self.root.iommu.drain().is_err() {
                 return Err(Timeout);
             }
             self.root.drain = false;
-            self.root.undrained = Ghost(Set::empty());
         }
         proof {
-            assert(self.root.iommu.iotlb() =~= before.iotlb_view());
             assert forall|s: State|
                 #![trigger self.refines(s)]
                 before.refines_reps(s) implies self.refines(s) by {

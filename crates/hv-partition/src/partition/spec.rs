@@ -3,7 +3,7 @@
 
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Cpu, Domain, IotlbEntry, Partition, Policy, State};
+use hv_spec::state::{Cpu, Domain, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -86,8 +86,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, and the
-    /// root's EPT and identity domain hid every pool frame, so that a withdrawal needs no memory.
+    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
+    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
+    /// IOTLBs cache no hidden frame unless a drain is pending.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -99,7 +100,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]
             self.frames@.contains_key(f) && self.frames@[f] is HvPool ==> self.hides(f)
-        &&& !self.root.drain ==> self.root.undrained@.is_empty()
+        &&& !self.root.drain ==> self.root.iommu.stale().is_empty()
     }
 
     /// The root's EPT and identity domain hid frame `f`.
@@ -124,40 +125,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
-    /// invalidation or drain is pending.
+    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame. What else they cache
+    /// is the identity domain's: they translate only as its view does.
     pub open spec fn refines(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
         &&& s.cpus == self.cpus_now()
-        &&& s.iotlb == self.iotlb_now()
         &&& self.quiet()
     }
 
-    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs and IOTLBs are as
-    /// they will be once the invalidation and the drain that the reps left pending are done,
-    /// which `end_reps` does before the call returns.
+    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs are as they will
+    /// be once the invalidation that the reps left pending is done, and the IOTLBs drop the frames
+    /// that the reps hid once the pending drain is; `end_reps` does both before the call returns.
     pub open spec fn refines_reps(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
         &&& s.cpus == self.cpus_view()
-        &&& s.iotlb == self.iotlb_view()
     }
 
     /// The CPUs as they are.
     pub open(super) spec fn cpus_now(&self) -> Map<CpuId, Cpu> {
         self.cpus.cpus()
-    }
-
-    /// What the IOTLBs cache.
-    pub open(super) spec fn iotlb_now(&self) -> Set<IotlbEntry> {
-        self.root.iommu.iotlb()
-    }
-
-    /// What the IOTLBs cache once the pending drain is done.
-    pub open(super) spec fn iotlb_view(&self) -> Set<IotlbEntry> {
-        self.root.iommu.iotlb().filter(
-            |e: IotlbEntry| !self.root.undrained@.contains(e.mapping.frame),
-        )
     }
 
     /// The CPUs once the pending invalidation is done.

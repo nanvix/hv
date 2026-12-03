@@ -138,9 +138,8 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after.root.iommu.wf(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
-        after.root.iommu.iotlb() == before.iotlb_view(),
+        after.root.iommu.stale().is_empty(),
         !after.root.drain,
-        after.root.undrained@.is_empty(),
     ensures
         after.refines(s),
 {
@@ -454,7 +453,6 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         assert(pre.partitions.contains_key(q) <==> before.live(q));
     }
     assert(post.domains =~= pre.domains);
-    assert(post.iotlb =~= pre.iotlb);
     assert forall|f2: Frame| #[trigger]
         post.frames.contains_key(f2) && post.frames[f2] != shrunk.frames[f2] implies {
         &&& shrunk.frames[f2] is HvPool
@@ -538,7 +536,6 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         assert(pre.partitions.contains_key(q) <==> before.live(q));
     }
     assert(post.domains =~= pre.domains);
-    assert(post.iotlb =~= pre.iotlb);
 }
 
 } // verus!

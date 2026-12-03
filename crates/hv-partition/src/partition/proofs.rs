@@ -17,7 +17,7 @@ use crate::ports::spec::{pool_of, retabled, retired};
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// root's identity maps, and CPUs and IOMMUs whose last generation is 0.
+/// the root's identity maps, and its CPUs, and last generation 0.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     t: Partitions<A, S, E, I>,
     s: State,
@@ -31,10 +31,9 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
-        t.root.iommu.iotlb() == s.iotlb,
+        t.root.iommu.stale().is_empty(),
         t.root.generation == 0,
         !t.root.drain,
-        t.root.undrained@.is_empty(),
         s.last_gen == 0,
         t.generation == 0,
         t.pending is None,

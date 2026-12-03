@@ -108,7 +108,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.generation = next(self.generation);
         self.root.generation = self.generation;
         self.root.drain = true;
-        self.root.undrained = Ghost(self.root.undrained@.insert(frame as nat));
         let ghost mid = *self;
         self.pend(0, self.generation);
         proof {
