@@ -1,0 +1,17 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-linux scenario's partition (tests/scenarios/child-linux.toml; docs/hvctl.md): the
+# minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one VP. It checks that
+# its CPU is online, prints its marker, and powers off, which ends OpenVMM. A panic resets it,
+# which ends OpenVMM too, with status 3.
+name = "minimal"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.poweroff"

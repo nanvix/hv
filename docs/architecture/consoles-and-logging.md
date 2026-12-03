@@ -12,7 +12,7 @@ device at the same time.
 | COM1 (0x3F8), in QEMU | hv | No UART: the root's I/O bitmap blocks 0x3F8–0x3FF, so reads return 0xFF and writes are dropped. The root's console is on COM2 |
 | GOP framebuffer | hv until it starts the root, then the root | The framebuffer, described in the Linux boot parameters for efifb or simpledrm |
 | Log ring | hv, in its own memory | A read interface: the `LogRead` hypercall, which `hvctl log` uses |
-| Persistent log region | hv | A log that survives a warm reboot (`crash-diagnostics`) |
+| Persistent log region | hv | Nothing: the region is hv's memory. hv logs the previous boot's last lines after a warm reboot ([crash diagnostics](crash-diagnostics.md)) |
 
 QEMU gets two serial ports, each written to its own log file: hv's (COM1) and the root's (COM2).
 
@@ -93,8 +93,9 @@ ring leaves hv only through `LogRead`, which goes through the verified hypercall
 
 ## Open points
 
-- Where the persistent region lives, and what reads it after a reboot (`crash-diagnostics`).
-- The NMI-based hv watchdog and the machine-check policy (`crash-diagnostics`).
 - Serial consoles on the bare-metal test machine, and whether hv then owns a port there (bare-metal bring-up).
+
+The persistent log region, the panic screen, the watchdog, and the machine-check policy are on the
+[crash diagnostics](crash-diagnostics.md) page.
 
 Related: [boot](boot.md), [root partition](root-partition.md), [hypercall interface](hypercall-interface.md).
