@@ -328,7 +328,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.run_vp(VpIndex(arg.vp), &self.device.marks);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     fn hvcall(&self, user: UserSlice) -> Result {
