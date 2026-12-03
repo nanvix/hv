@@ -158,7 +158,7 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
-| `hv_intrinsics::cpu::clflush` | `crates/hv-intrinsics/src/cpu.rs` | Executes `clflush` on a linear address that the caller guarantees is mapped | Review against SDM Vol. 2A (CLFLUSH); boot-smoke runs it for every record once hv adopts the persistent log region |
+| `hv_intrinsics::cpu::clflush` | `crates/hv-intrinsics/src/cpu.rs` | Executes `clflush` on a linear address that the caller guarantees is mapped, on a processor whose CPUID the caller checked reports `clflush` | Review against SDM Vol. 2A (CLFLUSH); boot-smoke runs it for every record once hv adopts the persistent log region |
 | `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | The AP startup delays in smp-smoke |
 | `hv_intrinsics::cpu::read_tsc_ordered` | `crates/hv-intrinsics/src/cpu.rs` | Executes `lfence`, `rdtsc`, and `lfence` | TSC calibration against the PM timer and the HPET: boot-smoke logs the frequency under WHPX and TCG |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |

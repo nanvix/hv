@@ -30,6 +30,9 @@ pub const QEMU_FRCD: usize = 0x220;
 /// FSTS_REG.PPF.
 const PPF: u32 = 1 << 1;
 
+/// FECTL_REG.IP: a fault event is pending. Software can't write it.
+pub const IP: u32 = 1 << 30;
+
 #[derive(Default)]
 pub struct Sim {
     pub gsts: Cell<u32>,
@@ -104,7 +107,7 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
-            FECTL => self.fectl.set(value),
+            FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             o if o == QEMU_FRCD + 12 => {
                 assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
                 let (lo, hi) = self.frcd.get();
