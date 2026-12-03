@@ -1,0 +1,6 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvdrv: one module from its Rust crate, hvdrv_main.rs (docs/hvdrv.md).
+obj-m := hvdrv.o
+hvdrv-y := hvdrv_main.o
