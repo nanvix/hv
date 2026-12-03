@@ -18,16 +18,20 @@ mod tests;
 
 verus! {
 
-/// The access rights of a segment with attributes `a`: unusable if it isn't present.
+/// The access rights of a segment with attributes `a`: unusable if it isn't present, and with no
+/// bit above the unusable bit.
 pub fn access_rights(a: u64) -> (ar: u32)
     requires
         a <= 0xffff,
     ensures
         spec::attributes(ar) == a,
+        ar < 0x2_0000,
+        (ar & 0x1_0000 != 0) == (ar & 0x80 == 0),
 {
     let a = a as u32;
     if a & 0x80 == 0 {
-        assert((a | 0x1_0000) & 0x1_0000 != 0 && (a | 0x1_0000) & 0xff7f == a) by (bit_vector)
+        assert((a | 0x1_0000) & 0x1_0000 != 0 && (a | 0x1_0000) & 0xff7f == a && (a | 0x1_0000)
+            < 0x2_0000 && (a | 0x1_0000) & 0x80 == 0) by (bit_vector)
             requires
                 a <= 0xffff && a & 0x80 == 0,
         ;
@@ -88,6 +92,7 @@ pub fn activity_state(a: Activity) -> (state: u32)
 pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
     ensures
         spec::injection(f.0, f.1, f.2) == i,
+        i is None ==> f.0 & 0x8000_0000 == 0,
 {
     match i {
         None => {
@@ -147,19 +152,22 @@ pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
 }
 
 /// The interruptibility state `intr` with hv-virt's shadow `shadow` and NMI blocking
-/// `nmi_blocked`. A shadow keeps the kind of blocking that `intr` has; a new one is blocking by
-/// STI where RFLAGS.IF (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise.
+/// `nmi_blocked`. A shadow by MOV SS stays one; any other shadow is by STI where RFLAGS.IF
+/// (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise, which blocks at least as much.
+/// The kind is then a function of the shadow, IF, and the kind that the processor last saved.
+/// The other bits stay as they were.
 pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) -> (r: u32)
     ensures
         spec::shadow(r) == shadow,
         spec::nmi_blocked(r) == nmi_blocked,
+        r & !0xb == intr & !0xb,
+        shadow && !interrupts ==> r & 1 == 0,
+        r & 1 != 0 ==> interrupts,
+        r & 3 != 3,
 {
-    assert(intr & 3 <= 3) by (bit_vector);
     let kind: u32 = if !shadow {
         0
-    } else if intr & 3 != 0 {
-        intr & 3
-    } else if interrupts {
+    } else if intr & 2 == 0 && interrupts {
         1
     } else {
         2
@@ -170,9 +178,11 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
         0
     };
     assert((((intr & !0xb) | kind | nmi) & 3 != 0) == (kind != 0) && (((intr & !0xb) | kind | nmi)
-        & 8 != 0) == (nmi != 0)) by (bit_vector)
+        & 8 != 0) == (nmi != 0) && ((intr & !0xb) | kind | nmi) & !0xb == intr & !0xb && (kind != 1
+        ==> ((intr & !0xb) | kind | nmi) & 1 == 0) && ((intr & !0xb) | kind | nmi) & 3 != 3)
+        by (bit_vector)
         requires
-            kind <= 3,
+            kind <= 2,
             nmi == 0 || nmi == 8,
     ;
     (intr & !0xb) | kind | nmi
@@ -180,12 +190,15 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
 
 /// The pin-based, primary, and secondary processor-based controls `pin`, `proc1`, and `proc2`
 /// with the exits in `x` turned on and the others off (`spec::intercepts`). NMI exiting comes with
-/// virtual NMIs (pin-based bit 5), which need it; the window exits stay as they were.
+/// virtual NMIs (pin-based bit 5), which need it; the window exits stay as they were, and so do
+/// "activate secondary controls" (primary bit 31) and "unrestricted guest" (secondary bit 7).
 pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r: (u32, u32, u32))
     ensures
         spec::intercepts(r.0, r.1, r.2, x.exceptions) == x,
         spec::interrupt_window(r.1) == spec::interrupt_window(proc1),
         spec::nmi_window(r.1) == spec::nmi_window(proc1),
+        r.1 & 0x8000_0000 == proc1 & 0x8000_0000 && r.2 & 0x80 == proc2 & 0x80,
+        (r.0 & 0x20 != 0) == (r.0 & 8 != 0),
 {
     let e: u32 = if x.external_interrupt {
         1
@@ -235,7 +248,8 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     let pin_new = (pin & !0x29) | e | n;
     let proc1_new = (proc1 & !0x6018_0c80) | h | m | r | c8 | mo | p;
     let proc2_new = (proc2 & !0x40) | w;
-    assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0)) by (bit_vector)
+    assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0) && (pin_new & 0x20 != 0)
+        == (pin_new & 8 != 0)) by (bit_vector)
         requires
             pin_new == (pin & !0x29) | e | n,
             e == 0 || e == 1,
@@ -249,6 +263,7 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
         &&& (proc1_new & 0x2000_0000 != 0) == (mo != 0)
         &&& (proc1_new & 0x4000_0000 != 0) == (p != 0)
         &&& proc1_new & 4 == proc1 & 4 && proc1_new & 0x40_0000 == proc1 & 0x40_0000
+        &&& proc1_new & 0x8000_0000 == proc1 & 0x8000_0000
     }) by (bit_vector)
         requires
             proc1_new == (proc1 & !0x6018_0c80) | h | m | r | c8 | mo | p,
@@ -259,7 +274,7 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
             mo == 0 || mo == 0x2000_0000,
             p == 0 || p == 0x4000_0000,
     ;
-    assert((proc2_new & 0x40 != 0) == (w != 0)) by (bit_vector)
+    assert((proc2_new & 0x40 != 0) == (w != 0) && proc2_new & 0x80 == proc2 & 0x80) by (bit_vector)
         requires
             proc2_new == (proc2 & !0x40) | w,
             w == 0 || w == 0x40,
@@ -372,6 +387,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
         spec::interrupt_window(r) == interrupt_window,
         spec::nmi_window(r) == nmi_window,
         spec::intercepts(0, r, 0, 0) == spec::intercepts(0, proc1, 0, 0),
+        r & 0x8000_0000 == proc1 & 0x8000_0000,
 {
     let i: u32 = if interrupt_window {
         4
@@ -389,6 +405,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
         &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400 && r & 0x800 == proc1 & 0x800
         &&& r & 0x18_0000 == proc1 & 0x18_0000
         &&& r & 0x2000_0000 == proc1 & 0x2000_0000 && r & 0x4000_0000 == proc1 & 0x4000_0000
+        &&& r & 0x8000_0000 == proc1 & 0x8000_0000
     }) by (bit_vector)
         requires
             r == (proc1 & !0x40_0004) | i | n,
