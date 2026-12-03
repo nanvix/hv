@@ -44,8 +44,10 @@ libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
 arbitrary = { version = "=1.5.0", features = ["derive"] }
+hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
