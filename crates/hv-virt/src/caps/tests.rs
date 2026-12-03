@@ -14,7 +14,8 @@ const NONE: Intercepts = Intercepts {
     exceptions: 0,
 };
 
-/// What nested VMX under QEMU/WHPX reports (docs/nested-probe.md).
+/// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md). It has no halted entry: WHPX
+/// rejects VM entries in the HLT activity state, although it advertises that state.
 fn nested_vmx() -> Caps {
     let mut forced = NONE;
     (forced.hlt, forced.mwait, forced.monitor) = (true, true, true);
@@ -25,7 +26,7 @@ fn nested_vmx() -> Caps {
         forced,
         available,
         time_bound: TimeBound::ExternalInterrupt,
-        halt_state: true,
+        halt_state: false,
         native: Native {
             rdtscp: true,
             invpcid: true,
