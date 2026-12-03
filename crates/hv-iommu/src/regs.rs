@@ -285,15 +285,17 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
-    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed. A fence
-    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
-    /// before the write to IQT_REG.
+    /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
+    /// those it hasn't completed. A fence first orders hv's earlier writes to memory, queue and
+    /// tables alike, and their flushes, before the write to IQT_REG.
     ///
     /// # Safety
     ///
-    /// The unit reads what `queue` holds: it snoops, or `queue` flushed its writes from the CPU
-    /// caches, as `VtdMem` does with `flush`. Until the unit has completed the descriptors,
-    /// nothing changes their slots, and the frame stays the queue's.
+    /// These registers turned queued invalidation on themselves (`set_qie`), with the queue that
+    /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
+    /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
+    /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
+    /// descriptors, nothing changes their slots, and the frame stays the queue's.
     #[verifier::external_body]
     pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
@@ -302,6 +304,14 @@ impl<B: Bus> Regs<B> {
             tail < SLOTS,
             spec::holds_queue(queue, old(self).hw().iqa),
             spec::fits(old(self).hw(), tail),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[old(self).hw().iqa],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
         ensures
             final(self).hw() == (Hw {
                 tail,
