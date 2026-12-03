@@ -271,8 +271,8 @@ pub(crate) fn large_pages(file: &File) -> Outcome {
     let id = create(file)?;
     let (low, high) = (Memory::huge(4 * MIB)?, Memory::huge(4 * MIB)?);
     let free = DEPOSIT_PAGES - PARTITION_FRAMES;
-    // Past the fake hv's 16 MiB of guest pages, the second large rep fails after the first mapped
-    // a large page: hvdrv unmaps it, so its frames map again below.
+    // Past the fake hv's 16 MiB of guest pages, the second large page fails after the first
+    // mapped: hvdrv unmaps the first again, so its frames map again below.
     let (result, status) = map(file, id, 14 * MIB, low.address(), 4 * MIB);
     fails(result, EINVAL, "large pages past the guest pages")?;
     if status != Status::INVALID_PARAMETER.0 {

@@ -156,6 +156,26 @@ pub open spec fn ended(
     }
 }
 
+/// The deadline's answers, `answers`, in a run of reps from `start` that ended at `end` with
+/// `status`, of `count` reps in all. The run checks the deadline after every rep that it completes,
+/// but the call's last, and stops at the first check that finds it passed. So where a run stops is
+/// a function of the answers, which are timing, outside T6.
+pub open spec fn clocked(
+    start: nat,
+    end: nat,
+    count: nat,
+    status: Option<Status>,
+    answers: Seq<bool>,
+) -> bool {
+    &&& answers.len() == end - start - if end == count {
+        1int
+    } else {
+        0
+    }
+    &&& forall|k: int| 0 <= k < answers.len() - 1 ==> !#[trigger] answers[k]
+    &&& (status is None <==> (answers.len() > 0 && answers.last()))
+}
+
 /// The state that `call`'s reps from `call.start` to `end` (excluded), with outputs `outs`, reach
 /// from `pre` in hv-spec's model, before the pool moves that the components made.
 pub open spec fn reached(
