@@ -121,6 +121,7 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             old(table)@,
             final(table)@,
         ),
+        old(table).synced() ==> final(table).synced(),
 {
     let gpa = gfn * 0x1000;
     let ghost after = |x: u64|
@@ -142,6 +143,7 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             j <= 512,
             j == 0 ==> table.pruned(),
             j > 0 ==> table.pruned_but(gpa),
+            old(table).synced() ==> table.synced(),
             forall|x: u64|
                 x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
                     x,
@@ -259,6 +261,7 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             old(table)@,
             final(table)@,
         ),
+        old(table).synced() ==> final(table).synced(),
 {
     let gpa = gfn * 0x1000;
     let ghost after = |x: u64|
@@ -276,6 +279,7 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             table.pruned(),
             table.spec_levels() == 4,
             old(table).wf(),
+            old(table).synced() ==> table.synced(),
             gfn % 512 == 0,
             gfn + 512 <= MAX_GFN,
             gpa == gfn * 0x1000,
@@ -509,12 +513,19 @@ impl<M: TableMem> ChildEpt<M> {
             ).used(),
             final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
+            old(self).tables() <= final(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         if frame >= self.table.max_phys() / 0x1000 {
@@ -573,12 +584,19 @@ impl<M: TableMem> ChildEpt<M> {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            r is None ==> final(self).tables() == old(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         proof {
@@ -638,6 +656,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let gpa = gfn * 0x1000;
@@ -708,12 +732,19 @@ impl<M: TableMem> ChildEpt<M> {
                 alloc,
             ).used(),
             frame + 512 > old(self).max_frame() ==> r is Err,
+            old(self).tables() <= final(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let frames = self.table.max_phys() / 0x1000;
@@ -820,6 +851,7 @@ impl<M: TableMem> ChildEpt<M> {
                     &&& !old(self).large().contains(gfn as nat)
                     &&& final(self).view() == old(self).view()
                     &&& final(self).large() == old(self).large()
+                    &&& final(self).tables() == old(self).tables()
                 },
             },
             spec::old_or_new(
@@ -828,6 +860,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         proof {
@@ -919,6 +957,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let gpa = gfn * 0x1000;

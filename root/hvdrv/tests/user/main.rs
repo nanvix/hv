@@ -23,6 +23,7 @@ mod hv_abi;
 mod uapi;
 
 mod hvcall;
+mod memory;
 mod partitions;
 
 unsafe extern "C" {
@@ -32,6 +33,7 @@ unsafe extern "C" {
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const EBUSY: i32 = 16;
+const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
 const ENOSPC: i32 = 28;
@@ -47,7 +49,7 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     features: 0,
     max_vps: 8,
     gpa_width: 40,
-    reserved: 0,
+    max_partitions: 9,
     tsc_frequency: 1_000_000_000,
 };
 
@@ -58,7 +60,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 11] = [
+const CASES: [Case; 12] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -66,6 +68,7 @@ const CASES: [Case; 11] = [
     ("partition-ownership", partitions::ownership),
     ("deposits", partitions::deposits),
     ("partition-teardown", partitions::teardown),
+    ("memory", memory::lifecycle),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
