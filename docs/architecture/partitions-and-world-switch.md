@@ -154,6 +154,10 @@ stateDiagram-v2
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
+- A dispatch that fails changes nothing, as the ABI says of every failed call. The entry checks must see the
+  register-page fields that the VMM changed, so hv-vp's `inputs::take` writes them into the VP's state first, and
+  `inputs::restore` puts back what they replaced if the checks fail. Only a dispatch that runs the VP clears their
+  dirty bits and queues the run page's injection.
 - A VP that a triple fault shut down parks as `Shut`: a dispatch refuses it before anything in its state changes,
   and only a call holds it, as when the VMM writes its activity state to make it active again. So while a call holds
   the lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.

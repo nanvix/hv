@@ -25,6 +25,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{Recorded, Reflection, reflect, reflection};
 
+use crate::inputs::Inputs;
 use crate::record::Record;
 use crate::root::complete;
 
@@ -83,19 +84,15 @@ pub enum Handled {
 /// asked for, the CPU's translations of its partition, hv's cross-CPU requests, and the handlers
 /// of the exits that hv handles itself, which follow the partition's and the VP's policies.
 pub trait Host<B: ControlBlock> {
-    /// Takes the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
-    /// holds: the registers that the VMM changed, and the event that it asks hv to inject. False
-    /// if an input is invalid, and then nothing changes.
-    fn prepare(&mut self, rec: &mut Record<B>) -> (ok: bool)
-        requires
-            old(rec).wf(),
-        ensures
-            final(rec).wf(),
-            final(rec).block.placement() == old(rec).block.placement(),
-            final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
-            final(rec).keeps_areas(*old(rec)),
-            !ok ==> *final(rec) == *old(rec),
-    ;
+    /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
+    /// holds, from the VP's run page, once each: the register-page fields that the VMM changed,
+    /// which it returns, and the event that it asks hv to inject, which it keeps for `took`. None
+    /// if an input is invalid.
+    fn inputs(&mut self, rec: &Record<B>) -> Option<Inputs>;
+
+    /// The dispatch took the inputs that `inputs` returned into the VP's record, for a run: the
+    /// host clears the register page's dirty bits, and asserts the event.
+    fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
     /// saving the root's, before the VP's first entry of the dispatch.

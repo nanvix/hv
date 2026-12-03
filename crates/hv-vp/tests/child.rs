@@ -20,6 +20,7 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -108,14 +109,30 @@ struct Hv {
     widened: bool,
     /// The VMM's inputs for the dispatch are invalid.
     bad_inputs: bool,
+    /// The register-page fields that the VMM changed, by TLFS name.
+    fields: Vec<(u32, u128)>,
+    /// The times that a dispatch took the inputs.
+    took: u32,
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
 }
 
 impl Host<Block> for Hv {
-    fn prepare(&mut self, _: &mut Record<Block>) -> bool {
-        !self.bad_inputs
+    fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
+        if self.bad_inputs {
+            return None;
+        }
+        let mut fields = [(0, 0); MAX_FIELDS];
+        fields[..self.fields.len()].copy_from_slice(&self.fields);
+        Some(Inputs {
+            fields,
+            len: self.fields.len(),
+        })
+    }
+
+    fn took(&mut self) {
+        self.took += 1;
     }
 
     fn enter(&mut self, _: &Record<Block>) {
@@ -614,6 +631,63 @@ fn a_dispatch_takes_the_vmms_inputs_first_and_switches_state_around_the_run() {
         (hv.entered, hv.left),
         (1, 1),
         "once each, around the whole run"
+    );
+}
+
+/// RAX and RIP, by their TLFS names.
+const RAX: u32 = 0x2_0000;
+const RIP: u32 = 0x2_0010;
+
+#[test]
+fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
+    let dir = idle(|rec| {
+        rec.block.set_reg(Reg::Gpr(0), 1);
+        rec.block.set_blocking(true, false);
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let before = held(&dir, |rec| rec.block.reg(Reg::Rip));
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x8000_0000_0000)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Invalid), "a non-canonical RIP");
+    let kept = held(&dir, |rec| {
+        let b = &rec.block;
+        (
+            b.reg(Reg::Gpr(0)),
+            b.reg(Reg::Rip),
+            b.interruptibility().shadow,
+        )
+    });
+    assert_eq!(kept, (1, before, true), "a refused dispatch takes nothing");
+    assert_eq!(hv.took, 0, "the host keeps the dirty bits and the event");
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x1000)],
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    let taken = held(&dir, |rec| {
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip))
+    });
+    assert_eq!(
+        taken,
+        (0x42, 0x1001),
+        "the run starts from the VMM's fields"
+    );
+    assert_eq!(hv.took, 1);
+    let mut hv = Hv {
+        fields: vec![(0x4_0000, 0)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "CR0 isn't on the register page"
     );
 }
 

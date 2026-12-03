@@ -6,7 +6,10 @@
 //!
 //! A dispatch holds the VP through its slot while it takes the VMM's inputs and checks the VP,
 //! runs it only if they're valid and the checks pass, with hv's software-switched state switched to
-//! the VP's around the run, and parks it again once its control block is clear. So a control
+//! the VP's around the run, and parks it again once its control block is clear. A dispatch that
+//! fails changes nothing: the VMM's register-page fields go into the VP's record only for the
+//! entry checks, which see them, and come out again if the checks fail (`inputs`), and the host
+//! clears their dirty bits and asserts the VMM's event only for a run (`Host::took`). So a control
 //! block moves to another CPU only after its old CPU cleared it, and the next dispatch starts it
 //! with a launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses
 //! only the translations that it cached itself: a dispatch flushes the tag on its CPU unless that
@@ -23,6 +26,9 @@ use hv_virt::processor::Processor;
 use crate::child::{Host, Stop, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Observed, Slot};
+#[cfg(verus_only)]
+use crate::inputs::lemma_kept_idle;
+use crate::inputs::{restore, take};
 use crate::record::Record;
 
 #[cfg(test)]
@@ -45,7 +51,7 @@ pub struct Binding {
 pub enum Refusal {
     /// The slot has no idle VP: what it has instead.
     Slot(Observed),
-    /// The VMM's inputs for the dispatch are invalid (`Host::prepare`).
+    /// The VMM's inputs for the dispatch are invalid (`Host::inputs`, `inputs::take`).
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
@@ -73,14 +79,15 @@ impl Binding {
 /// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
 /// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
 /// VP while it takes the VMM's inputs for the dispatch and checks the VP: not shut down, and its
-/// control block passes the entry checks. A VP that a triple fault shut down is refused before
-/// anything in its record changes, and parked shut (`Slot::park_shut`), as is one that shuts
-/// down in the run, so that no dispatch takes it again until a partition call makes it active. It
-/// runs the VP only if the inputs are valid and the checks pass, with the state that hv switches
-/// in software switched to the VP's for the run, and either way parks it again with its control
-/// block clear, so that any CPU may load it next. It counts the runs in the slot. The directory
-/// keeps every parked record idle for CPUs with capabilities `caps`, with the areas that it
-/// reaches.
+/// control block, with the VMM's register-page fields in it, passes the entry checks. A VP that a
+/// triple fault shut down is refused before anything in its record changes, and parked shut
+/// (`Slot::park_shut`), as is one that shuts down in the run, so that no dispatch takes it again
+/// until a partition call makes it active. It runs the VP only if the inputs are valid and the
+/// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
+/// refuses the VP, every register of its record holds what it held before. Either way it parks the
+/// VP again with its control block clear, so that any CPU may load it next. It counts the runs in
+/// the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`, with
+/// the areas that it reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -121,14 +128,37 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             rec.block.set_tsc_offset(offset);
             if rec.event0 & 1 == 1 && rec.redo.is_some() {
                 Some(Refusal::Events)
-            } else if !host.prepare(rec) {
-                Some(Refusal::Inputs)
-            } else if !take_event(rec) {
-                Some(Refusal::Events)
-            } else if !cpu.check(&rec.block) {
-                Some(Refusal::Invalid)
             } else {
-                None
+                match host.inputs(rec) {
+                    None => Some(Refusal::Inputs),
+                    Some(inputs) => {
+                        let ghost before = *rec;
+                        match take::<P::Block, M>(rec, &inputs) {
+                            None => Some(Refusal::Inputs),
+                            Some(undo) => {
+                                proof {
+                                    lemma_kept_idle(before, *rec, caps);
+                                }
+                                let refused = if !cpu.check(&rec.block) {
+                                    Some(Refusal::Invalid)
+                                } else if !take_event(rec) {
+                                    Some(Refusal::Events)
+                                } else {
+                                    None
+                                };
+                                if refused.is_some() {
+                                    restore::<P::Block, M>(rec, &undo, Ghost(before));
+                                    proof {
+                                        lemma_kept_idle(before, *rec, caps);
+                                    }
+                                } else {
+                                    host.took();
+                                }
+                                refused
+                            },
+                        }
+                    },
+                }
             }
         }
     };
