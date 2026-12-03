@@ -41,9 +41,16 @@ pub const MAX_VPS: u32 = 256;
 /// child's TSC offset, which writing it sets, for all the child's VPs.
 pub const TSC: u32 = 0x0008_0000;
 
+/// RIP's register name (hv-abi's `RegisterName::RIP`).
+pub const RIP: u32 = 0x0002_0010;
+
 /// The interrupt state's register name (hv-abi's `RegisterName::INTERRUPT_STATE`). Its bit 0 is the
 /// STI or MOV SS interrupt shadow.
 pub const INTERRUPT_STATE: u32 = 0x0001_0003;
+
+/// The internal activity state's register name (hv-abi's
+/// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
+pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
