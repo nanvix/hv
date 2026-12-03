@@ -3,8 +3,8 @@
 
 use std::io::{self, Write};
 
-use libhv::Hv;
 use libhv::hv_abi::diag::LOG_READ_MAX;
+use libhv::{Hv, uapi};
 use libhv_fake::FakeHv;
 
 use super::{log, stats};
@@ -90,13 +90,20 @@ fn log_stops_quietly_at_a_closed_pipe() {
 fn stats_writes_hvs_counters() {
     let fake = FakeHv::new();
     fake.log("hv: started\n");
-    let hv = Hv::with_device(fake);
+    let hv = Hv::with_device(fake.clone());
     let _partition = hv.create_partition().unwrap();
     let mut out = Vec::new();
     stats(&hv, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
+    let counters = "pool_frames    0\npool_free      0\nlog_bytes      12\n";
     assert_eq!(
         text,
-        "partitions  1\npool_frames 0\npool_free   0\nlog_bytes   12\n"
+        format!("partitions     1\npartitions_max 255\n{counters}")
     );
+    // Without a partition limit from hv, there's no `partitions_max`.
+    fake.set_info(uapi::Info::default());
+    let mut out = Vec::new();
+    stats(&hv, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text, format!("partitions     1\n{counters}"));
 }
