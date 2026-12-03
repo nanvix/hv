@@ -17,14 +17,14 @@ const PIN_MODELED: u64 = 0x7f;
 
 const PROC1_MODELED: u64 = 0xffd9_fffe;
 
-const PROC2_MODELED: u64 = 0x4619_1cee;
+const PROC2_MODELED: u64 = 0x4619_9cee;
 
 const EXIT_MODELED: u64 = 0x0fff_efff;
 
 const ENTRY_MODELED: u64 = 0x2_d3ff;
 
 /// `VmcsControls::proc2_in_effect`: the secondary controls, if "activate secondary controls" is 1.
-fn proc2_in_effect(c: &VmcsControls) -> (r: u64)
+pub(crate) fn proc2_in_effect(c: &VmcsControls) -> (r: u64)
     ensures
         r == c.proc2_in_effect(),
 {

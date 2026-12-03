@@ -213,7 +213,8 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
 
     }
     let tracked mut words = words;
-    let mut s: Vec<Slot<R, M>> = Vec::new();
+    // hv's allocator never frees, so the vector takes its final size at once rather than grow.
+    let mut s: Vec<Slot<R, M>> = Vec::with_capacity(n as usize);
     let mut k: u64 = 0;
     while k < n
         invariant

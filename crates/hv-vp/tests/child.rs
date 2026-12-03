@@ -16,6 +16,7 @@ use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
+use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
@@ -59,6 +60,8 @@ fn caps() -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
@@ -93,6 +96,10 @@ struct Hv {
     closing: bool,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// The partition's TSC offset.
+    offset: u64,
+    /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
+    retsc: Option<u64>,
 }
 
 impl Host<Block> for Hv {
@@ -134,6 +141,10 @@ impl Host<Block> for Hv {
         !self.closing
     }
 
+    fn tsc_offset(&self) -> u64 {
+        self.offset
+    }
+
     fn nmi(&mut self) {
         self.nmis += 1;
     }
@@ -149,6 +160,9 @@ impl Host<Block> for Hv {
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
         match info.exit {
             Exit::Cpuid => {
+                if let Some(offset) = self.retsc.take() {
+                    self.offset = offset;
+                }
                 rec.block.set_reg(Reg::Gpr(0), 0x1f);
                 complete(&mut rec.block, info.insn_len);
                 Handled::Done
@@ -198,6 +212,40 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
         (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
         (0x1f, 2)
     );
+}
+
+/// The port write that ends the runs below.
+const IO: Exit = Exit::PortIo {
+    port: 0x3f8,
+    size: 1,
+    write: true,
+    string: false,
+    rep: false,
+};
+
+#[test]
+fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        offset: 0x1000,
+        retsc: Some(0x2000),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(rec.block.tsc_offset, 0x2000);
+}
+
+#[test]
+fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(IO, 1)]);
+    assert_eq!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_ne!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
 }
 
 #[test]
@@ -427,19 +475,21 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     dir
 }
 
-/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+/// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000.
 fn go(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
 ) -> Result<Stop, Refusal> {
-    let mut hv = Hv::default();
+    let mut hv = Hv {
+        offset: 0x1000,
+        ..Hv::default()
+    };
     dispatch(
         cpu,
         binding,
         dir.slot(0, 0),
         0,
-        0x1000,
         &mut hv,
         Ghost::assume_new(),
     )

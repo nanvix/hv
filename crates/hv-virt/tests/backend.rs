@@ -5,6 +5,8 @@
 
 mod mock;
 
+use std::collections::BTreeSet;
+
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::{Injection, plan};
@@ -62,6 +64,8 @@ fn caps(halt_state: bool) -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
@@ -110,18 +114,19 @@ enum Stop {
 
 /// A VP's events that wait in hv, across entries and dispatches: the delivery to redo first (one
 /// that an exit interrupted, or an exception that hv reflects; the ABI's pending-interruption
-/// register), a pending NMI, and the pending interrupt.
+/// register), a pending NMI, and the pending interrupts, a set of which hv injects the highest
+/// vector first (the ABI's `AssertInterrupt`).
 #[derive(Debug, Default, PartialEq)]
 struct Pending {
     redo: Option<Injection>,
     nmi: bool,
-    interrupt: Option<u8>,
+    interrupts: BTreeSet<u8>,
 }
 
 impl Pending {
     fn interrupt(vector: u8) -> Self {
         Self {
-            interrupt: Some(vector),
+            interrupts: BTreeSet::from([vector]),
             ..Self::default()
         }
     }
@@ -138,14 +143,14 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         let p = plan(
             pending.redo,
             pending.nmi,
-            pending.interrupt,
+            pending.interrupts.last().copied(),
             block.interruptibility(),
         );
-        match p.inject {
-            Some(Injection::Interrupt { .. }) if pending.redo.is_none() => pending.interrupt = None,
-            Some(Injection::Nmi) if pending.redo.is_none() => pending.nmi = false,
-            _ => {}
-        }
+        let fresh = if pending.redo.is_none() {
+            p.inject
+        } else {
+            None
+        };
         let held = if p.inject.is_none() {
             pending.redo
         } else {
@@ -159,9 +164,16 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             return Stop::Invalid;
         }
         let info = cpu.enter(block);
+        match fresh {
+            Some(Injection::Interrupt { vector }) => {
+                pending.interrupts.remove(&vector);
+            }
+            Some(Injection::Nmi) => pending.nmi = false,
+            _ => {}
+        }
         pending.redo = info.interrupted.or(held);
         match route(info.exit, root, false, false) {
-            Disposition::Deliver => {}
+            Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle if matches!(info.exit, Exit::Exception { .. }) => {
                 let Reflection::Inject {
                     now,
@@ -176,7 +188,9 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
                 pending.redo = Some(now);
                 match after.or(held) {
                     Some(Injection::Nmi) => pending.nmi = true,
-                    Some(Injection::Interrupt { vector }) => pending.interrupt = Some(vector),
+                    Some(Injection::Interrupt { vector }) => {
+                        pending.interrupts.insert(vector);
+                    }
                     _ => {}
                 }
                 if to_root {
@@ -186,6 +200,10 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             Disposition::Handle => complete(block, info),
             Disposition::ToRoot if info.exit == Exit::Gated => return Stop::Yield,
             Disposition::Nmi if info.exit == Exit::Gated => {}
+            Disposition::ToRoot if info.exit == Exit::Hlt => {
+                skip(block, info.insn_len);
+                return Stop::Exit(info);
+            }
             _ => return Stop::Exit(info),
         }
         handled += 1;
@@ -212,8 +230,11 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded) {
     block.set_reg(Reg::Cr2, r.cr2);
 }
 
-/// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, HLT halts
-/// the VP, and the VP continues after the instruction, out of any interrupt shadow.
+/// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, and HLT
+/// halts the VP, which then continues after the instruction. MSR, port, and CR accesses that the
+/// partition's policy gives hv only move the VP past them: their emulation (root-vmx,
+/// world-switch) is beyond this loop. The loop emulates no other exit, so it rejects them rather
+/// than skip them as if it had.
 fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
     match info.exit {
         Exit::Cpuid => {
@@ -222,10 +243,17 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
             }
         }
         Exit::Hlt => block.set_activity(Activity::Halted),
-        _ => {}
+        Exit::Msr { .. } | Exit::PortIo { .. } | Exit::CrAccess { .. } => {}
+        other => panic!("the test loop doesn't emulate {other:?}"),
     }
+    skip(block, info.insn_len);
+}
+
+/// Moves the VP past the instruction that exited, which also ends its interrupt shadow: hv
+/// completes a child's HLT so before the VMM gets it.
+fn skip<B: ControlBlock>(block: &mut B, insn_len: u8) {
     let rip = block.reg(Reg::Rip);
-    block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
+    block.set_reg(Reg::Rip, rip.wrapping_add(u64::from(insn_len)));
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
 }
@@ -348,6 +376,13 @@ fn hv_handles_cpuid_and_cr8_and_forwards_port_io() {
         stop(io, 1)
     );
     assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1006));
+    assert_eq!(
+        vp.injected,
+        [Injection::Exception {
+            vector: 17,
+            error_code: Some(0)
+        }]
+    );
 }
 
 #[test]
@@ -368,6 +403,11 @@ fn a_blocked_interrupt_waits_for_its_window() {
     );
     assert_eq!(pending, Pending::default());
     assert_eq!(vp.injected, [Injection::Interrupt { vector: 0x30 }]);
+    assert_eq!(
+        (vp.reg(Reg::Rip), vp.activity()),
+        (1, Activity::Active),
+        "hv completes a child's HLT before the VMM gets it"
+    );
 }
 
 #[test]
@@ -435,8 +475,7 @@ fn an_exception_that_a_delivery_raised_returns_the_child_to_the_root_and_goes_fi
         pending,
         Pending {
             redo: Some(ac),
-            nmi: false,
-            interrupt: Some(0x30)
+            ..Pending::interrupt(0x30)
         }
     );
     assert_eq!(cpu.left(), 2, "hv doesn't enter the child again itself");
@@ -446,6 +485,32 @@ fn an_exception_that_a_delivery_raised_returns_the_child_to_the_root_and_goes_fi
         stop(Exit::Hlt, 1)
     );
     assert_eq!(vp.injected, [interrupt, ac, interrupt]);
+}
+
+#[test]
+fn an_exception_keeps_the_interrupt_that_it_cut_short_beside_a_waiting_one() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut vp);
+    let redo = Injection::Interrupt { vector: 0x30 };
+    let mut raised = Run::exit(
+        Exit::Exception {
+            vector: 17,
+            error_code: Some(0),
+            payload: 0,
+            software: false,
+        },
+        0,
+    );
+    raised.exit.interrupted = Some(redo);
+    cpu.script([raised]);
+    let mut pending = Pending {
+        redo: Some(redo),
+        ..Pending::interrupt(0x40)
+    };
+    assert_eq!(run(&mut cpu, &mut vp, &mut pending, false), Stop::Yield);
+    assert_eq!(pending.interrupts, BTreeSet::from([0x30, 0x40]));
 }
 
 #[test]
@@ -530,14 +595,30 @@ fn flushes_drop_the_tags_they_name() {
 fn hv_enters_only_blocks_that_pass_the_check() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, IF | 2);
     vp.set_reg(Reg::Rip, 0x8000_0000_0000);
     cpu.load(&mut vp);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(
-        run(&mut cpu, &mut vp, &mut Pending::default(), false),
-        Stop::Invalid
-    );
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(run(&mut cpu, &mut vp, &mut pending, false), Stop::Invalid);
     assert_eq!((vp.launched, cpu.left()), (false, 1));
+    assert_eq!(
+        pending,
+        Pending::interrupt(0x30),
+        "an interrupt that no entry delivered still waits"
+    );
+}
+
+#[test]
+fn a_dropped_exit_resumes_the_guest() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = root_block(0x1000, caps(true));
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Init, 0), Run::exit(Exit::Hypercall, 3)]);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut Pending::default(), true),
+        stop(Exit::Hypercall, 3)
+    );
 }
 
 #[test]
@@ -561,4 +642,28 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
         Stop::Idle
     );
     assert_eq!(root.activity(), Activity::Halted);
+}
+
+#[test]
+fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
+    let mut cpu = Cpu::new(0, caps(false));
+    let mut root = root_block(0x1000, caps(false));
+    root.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut root);
+    let delivery = Injection::Interrupt { vector: 0x30 };
+    let mut hlt = Run {
+        writes: vec![(Reg::Rflags, 2)],
+        ..Run::exit(Exit::Hlt, 1)
+    };
+    hlt.exit.interrupted = Some(delivery);
+    cpu.script([hlt]);
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(run(&mut cpu, &mut root, &mut pending, true), Stop::Idle);
+    assert_eq!(
+        pending,
+        Pending {
+            redo: Some(delivery),
+            ..Pending::default()
+        }
+    );
 }

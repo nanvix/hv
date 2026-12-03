@@ -65,18 +65,17 @@ impl Binding {
     }
 }
 
-/// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
-/// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
-/// VP while it checks it: not shut down, and its control block passes the entry checks. It runs
-/// the VP only if the checks pass, and either way parks it again with its control block clear, so
-/// that any CPU may load it next. It counts the runs in the slot. The directory keeps every
-/// parked record idle for CPUs with capabilities `caps`.
+/// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, and runs
+/// it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives before
+/// each entry. It holds the VP while it checks it: not shut down, and its control block passes the
+/// entry checks. It runs the VP only if the checks pass, and either way parks it again with its
+/// control block clear, so that any CPU may load it next. It counts the runs in the slot. The
+/// directory keeps every parked record idle for CPUs with capabilities `caps`.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
     slot: &Slot<Record<P::Block>, M>,
     key: u64,
-    offset: u64,
     host: &mut H,
     Ghost(caps): Ghost<Caps>,
 ) -> (r: Result<Stop, Refusal>)
@@ -102,7 +101,6 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     };
     let refusal = {
         let rec = claim.get_mut();
-        rec.block.set_tsc_offset(offset);
         if let Activity::Shutdown = rec.block.activity() {
             Some(Refusal::Shutdown)
         } else if !cpu.check(&rec.block) {

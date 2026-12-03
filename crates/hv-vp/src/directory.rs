@@ -148,7 +148,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             d.cpus() == cpus,
     {
         let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
-        let mut entries: Vec<Entry> = Vec::new();
+        // hv's allocator never frees, so the vector takes its final size at once rather than grow.
+        let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
         let mut p: u64 = 0;
         while p < n
             invariant
