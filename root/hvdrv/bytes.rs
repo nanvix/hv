@@ -27,6 +27,7 @@ plain!(
     uapi::Info,
     uapi::CreatePartition,
     uapi::Partition,
+    uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
 );
