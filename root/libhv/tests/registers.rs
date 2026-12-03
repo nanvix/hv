@@ -52,17 +52,24 @@ fn refuses_more_registers_than_a_call_takes() {
 fn sets_and_gets_state() {
     let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     let vp = partition.create_vp(0).unwrap();
-    assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), 0);
-    let xsave: Vec<u8> = (0..5000).map(|i| i as u8).collect();
+    // A new VP's XSAVE state already has its size, which its CPUID gives it.
+    let size = vp.state_size(StateType::XSAVE).unwrap();
+    assert!(size > 4096);
+    let mut buffer = vec![0xa5; size];
+    assert_eq!(vp.get_state(StateType::XSAVE, &mut buffer).unwrap(), size);
+    assert!(buffer.iter().all(|&byte| byte == 0));
+    let xsave: Vec<u8> = (0..size).map(|i| i as u8).collect();
     vp.set_state(StateType::XSAVE, &xsave).unwrap();
-    assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), xsave.len());
-    let mut buffer = vec![0; 2 * 4096];
-    let size = vp.get_state(StateType::XSAVE, &mut buffer).unwrap();
-    assert_eq!(buffer[..size], xsave);
-    // A buffer a page short, and one a byte short, which whole pages would hold: neither gets
-    // any of the state.
+    assert_eq!(vp.get_state(StateType::XSAVE, &mut buffer).unwrap(), size);
+    assert_eq!(buffer, xsave);
+    // A restore can't change the state's size.
+    let error = vp.set_state(StateType::XSAVE, &xsave[1..]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    assert_eq!(vp.state_size(StateType::XSAVE).unwrap(), size);
+    // A buffer of a page, and one a byte short, which whole pages would hold: neither gets any
+    // of the state.
     buffer.fill(0xa5);
-    for short in [4096, 4999] {
+    for short in [4096, size - 1] {
         let error = vp
             .get_state(StateType::XSAVE, &mut buffer[..short])
             .unwrap_err();
@@ -99,10 +106,9 @@ fn needs_an_idle_vp_for_its_registers_and_state() {
 
 #[test]
 fn reports_why_the_states_size_is_unknown() {
-    let fake = FakeHv::new();
-    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     let vp = partition.create_vp(0).unwrap();
-    fake.fail_next(io::ErrorKind::Unsupported, Status::FEATURE_UNAVAILABLE);
+    // v0's APIC state needs hv's APIC.
     let error = vp.state_size(StateType::APIC).unwrap_err();
     assert_eq!(error.request(), "GET_VP_STATE");
     assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
