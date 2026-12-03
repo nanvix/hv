@@ -619,13 +619,17 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
 }
 
 /// Sets part `p` of segment register `s` of `g` to `v`, which fits it, and changes nothing else
-/// that hv-virt sees. Hidden state that was clear stays clear.
+/// that hv-virt sees. The frame names the other segment registers and the rest of `g` directly,
+/// so `assigned`'s callers needn't unfold a replacement of `s` for every register they frame.
+/// Hidden state that was clear stays clear.
 fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
         p == Part::Limit ==> v <= 0xffff_ffff,
     ensures
-        spec::with_descriptor(*final(g), s, spec::descriptor(*old(g), s)) == *old(g),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|t: Segment|
+            t != s ==> #[trigger] spec::descriptor(*final(g), t) == spec::descriptor(*old(g), t),
         spec::part(spec::descriptor(*final(g), s), p) == v,
         forall|q: Part|
             q != p ==> spec::part(spec::descriptor(*final(g), s), q) == spec::part(
