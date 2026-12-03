@@ -18,6 +18,10 @@ fn a_scenario_passes_through_debug_exit_or_shutdown() {
     assert!(error("shutdown = false\n", markers).contains("needs debug-exit"));
     assert!(error("shutdown = true\n", "").contains("needs serial markers"));
     assert!(error("shutdown = true\n", "[serial]\ncom1 = []\n").contains("needs serial markers"));
+    let empty = "[serial]\ncom1 = [\"\"]\ncom2 = [\"\"]\n";
+    assert!(error("shutdown = true\n", empty).contains("needs serial markers"));
+    let one = "[serial]\ncom1 = [\"\"]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(parse("shutdown = true\n", one).unwrap(), Exit::Shutdown);
     assert!(error("debug-exit = 0\n", "").contains("0x01..=0x7f"));
 }
 

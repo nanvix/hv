@@ -127,11 +127,16 @@ impl Scenario {
                 "debug-exit must be in 0x01..=0x7f"
             ),
             // A guest that dies early ends QEMU with status 0 too: only its markers show that the
-            // run got where it should.
+            // run got where it should. An empty marker is in every log, so it shows nothing.
             (None, true) => ensure!(
-                !(scenario.serial.com1.is_empty() && scenario.serial.com2.is_empty()),
-                "a shutdown scenario needs serial markers, which tell its power-off or reset from a \
-                 guest that died"
+                scenario
+                    .serial
+                    .com1
+                    .iter()
+                    .chain(&scenario.serial.com2)
+                    .any(|marker| !marker.is_empty()),
+                "a shutdown scenario needs serial markers, one of them not empty: they tell its \
+                 power-off or reset from a guest that died"
             ),
             (Some(_), true) => bail!("a scenario passes through debug-exit or shutdown, not both"),
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
