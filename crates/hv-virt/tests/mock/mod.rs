@@ -223,6 +223,10 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
@@ -233,6 +237,10 @@ impl ControlBlock for Block {
 
     fn set_tsc_offset(&mut self, offset: u64) {
         self.tsc_offset = offset;
+    }
+
+    fn nested_root(&self) -> u64 {
+        self.nested_root
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -380,7 +388,8 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        block.injected.extend(block.injection.take());
+        let injected = block.injection.take();
+        block.injected.extend(injected);
         block.activity = Activity::Active;
         let owned = [
             (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
@@ -395,6 +404,14 @@ impl Processor for Cpu {
                 v & mask,
                 "a run that changes owned bits"
             );
+        }
+        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
+        // blocking when an exit cut the delivery short.
+        if injected == Some(Injection::Nmi) {
+            block.nmi_blocked = true;
+        }
+        if run.exit.interrupted == Some(Injection::Nmi) {
+            block.nmi_blocked = false;
         }
         assert!(block.valid(), "a run that leaves the block invalid");
         assert!(well_formed(&run.exit), "a malformed exit");
