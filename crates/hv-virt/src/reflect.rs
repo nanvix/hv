@@ -22,6 +22,11 @@ verus! {
 /// 1, and BLD (bit 11) and RTM (bit 16), which are active low.
 pub const DR6_ACTIVE_LOW: u64 = 0xffff_0ff0;
 
+/// The DR6 bits that every #DB sets unless it reports their condition: `DR6_ACTIVE_LOW` but BLD,
+/// which other debug exceptions leave as it was, so that a bus lock's report stays until software
+/// sets the bit again (SDM Vol. 3B, "Debug Status Register (DR6)").
+pub const DR6_SET: u64 = 0xffff_07f0;
+
 /// The conditions that a #DB's payload can report, active high: B0 to B3 (bits 3:0), BLD (11),
 /// BD (13), BS (14), BT (15), and RTM (16).
 pub const DEBUG_CONDITIONS: u64 = 0x1_e80f;
@@ -42,10 +47,11 @@ pub struct Recorded {
 }
 
 /// DR6 once the CPU delivers a #DB with conditions `payload` to a guest whose DR6 is `dr6`: B0 to
-/// B3 report this #DB's breakpoints only, the other conditions accumulate, and the bits that no
-/// condition sets read as fixed (bit 12 as 0).
+/// B3 report this #DB's breakpoints only, BLD stays as it was unless this #DB reports a bus lock,
+/// the other conditions accumulate, and the bits that no condition sets read as fixed (bit 12 as
+/// 0).
 pub open spec fn spec_debug_status(dr6: u64, payload: u64) -> u64 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 #[verifier::when_used_as_spec(spec_debug_status)]
@@ -53,7 +59,7 @@ pub fn debug_status(dr6: u64, payload: u64) -> (r: u64)
     ensures
         r == debug_status(dr6, payload),
 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 /// Delivering exception `vector` sets RF in the RFLAGS image that it pushes: every fault does,
