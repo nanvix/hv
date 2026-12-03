@@ -150,14 +150,14 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
 /// handed one over. If the region's header checks out, hv first logs the last lines of the previous
 /// boot's log there. Then it starts the region over for this boot, copies the records logged so
 /// far, and mirrors every later record there. The bootstrap processor calls this before it starts
-/// the other CPUs.
-pub fn start_persistent(frames: Frames) {
+/// the other CPUs. Returns this boot's number in the region, if there's one.
+pub fn start_persistent(frames: Frames) -> Option<u64> {
     if frames.start == frames.end {
         write(
             LogLevel::INFO,
             format_args!("persistent log: none, so the log stays in memory only"),
         );
-        return;
+        return None;
     }
     let phys = frames.start * PAGE_SIZE;
     // SAFETY: validation made the region hv's RAM, which `virt` maps, and found it large enough;
@@ -221,7 +221,8 @@ pub fn start_persistent(frames: Frames) {
         let base = mapped::<u8>(phys) as u64;
         if line != 0 {
             for offset in (0..size_of::<Region>() as u64).step_by(line as usize) {
-                // SAFETY: the offset lies within the region, which `virt` maps.
+                // SAFETY: the offset lies within the region, which `virt` maps, and `line` is
+                // nonzero only if CPUID reports `clflush`.
                 unsafe { cpu::clflush(base + offset) };
             }
         }
@@ -229,6 +230,7 @@ pub fn start_persistent(frames: Frames) {
         release(me);
     }
     record.unlock();
+    Some(boot)
 }
 
 /// Logs the last lines of the previous boot's log, which `region` holds, as records of this boot.
@@ -294,7 +296,8 @@ fn flush(phys: u64, start: u64) {
     while position < end {
         let index = position % capacity;
         let offset = persist::BYTES as u64 + index;
-        // SAFETY: the offset lies within the region, which `virt` maps.
+        // SAFETY: the offset lies within the region, which `virt` maps, and `FLUSH_LINE` is
+        // nonzero only if CPUID reports `clflush`.
         unsafe { cpu::clflush(base + offset) };
         // On to the next line, but not past the ring's end, where its bytes wrap around.
         position = position.saturating_add((line - offset % line).min(capacity - index));
