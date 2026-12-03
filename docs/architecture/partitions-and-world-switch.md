@@ -36,11 +36,11 @@ root is trusted by its children anyway.
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Configuring: create
-    Configuring --> Configuring: properties, memory, VPs, policies
-    Configuring --> Finalized: finalize
+    [*] --> Setup: create
+    Setup --> Setup: properties, memory, VPs, policies
+    Setup --> Finalized: finalize
     Finalized --> Finalized: dispatch VPs, change mappings, delete VPs
-    Configuring --> [*]: delete, once it has no mappings and no VPs
+    Setup --> [*]: delete, once it has no mappings and no VPs
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
@@ -48,7 +48,8 @@ A partition is deleted only once it's empty: `DeletePartition` fails with `OBJEC
 has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
 deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
 to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
-is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state, and a call
+that the partition's state doesn't allow fails with `INVALID_PARTITION_STATE` ([ABI](../abi.md#calls)).
 
 ## The run loop
 
@@ -212,20 +213,21 @@ stateDiagram-v2
 - Launch state (VMLAUNCH versus VMRESUME) is tracked per VMCS. A VMCS may only be loaded on a new CPU after the
   old CPU acknowledges its VMCLEAR: the old CPU parks the VP, making it idle again, only after its VMCLEAR, and the
   next owner takes it from there.
-- All children's VPs share one VPID, apart from the root's. It never passes to another owner, so T4's rule for
-  reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the translations that
-  it cached itself, so hv keeps each CPU's translations under that VPID to one VP instead: a dispatch invalidates
-  the VPID on its CPU (INVVPID) unless the VP was the last child to run on this CPU and, since then, hasn't run
-  elsewhere nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for
-  example) without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate
-  either. So no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and
-  created again counts as a new one. The proofs keep, for each CPU, the VP that its translations under the
-  children's VPID belong to, and show that a dispatch to any other VP, or to one whose translations went stale,
-  invalidates them first.
-- Partitions don't rely on the VPID to stay apart: every guest-physical and combined translation that a CPU caches
-  is also tagged with its partition's EPT root (the EP4TA), and an EPT root is reused only after the retire protocol
-  has invalidated it on every CPU (T4). So a bug in the VPID's flush rule could only confuse one partition's VPs,
-  never let one partition use another's translations.
+- All children's VPs share one VPID, apart from the root's (owner decision). It never passes to another owner, so
+  T4's rule for reusing a tag only after every CPU has invalidated it never applies to it. A CPU uses only the
+  translations that it cached itself, so hv keeps each CPU's combined translations under that VPID to one VP: a
+  dispatch invalidates the VPID on its CPU (INVVPID, which drops combined translations and needn't touch
+  guest-physical ones) unless the VP was the last child to run on this CPU and, since then, hasn't run elsewhere
+  nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for example)
+  without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate either. So
+  no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and created again
+  counts as a new one. The proofs keep, for each CPU, the VP that its translations under the children's VPID
+  belong to, and show that a dispatch to any other VP, or to one whose translations went stale, invalidates them
+  first.
+- Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
+  EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
+  only after the retire protocol has invalidated it on every CPU (T4). So a bug in the VPID's flush rule could
+  only confuse one partition's VPs, never let one partition use another's translations.
 - Later, `perf-hardening` replaces the VMCLEAR on every return with a lazy cross-CPU VMCLEAR, requested through
   the old CPU's mailbox; the acknowledgment rule stays the same. It may also give VPs their own VPIDs, which T4's
   reuse rule then covers.
@@ -241,7 +243,6 @@ The root's VMCS on each CPU never moves.
 
 ## Open points
 
-- Which partition calls are valid in which lifecycle state (`hv-abi-v0`).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).

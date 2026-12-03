@@ -21,14 +21,19 @@ const MEASUREMENT_US: u64 = 10_000;
 /// few seconds at the TSC rates of current processors.
 const MEASUREMENT_LIMIT_TICKS: u64 = 1 << 34;
 
+/// How many times a sample reads the reference timer.
+const SAMPLE_READS: usize = 8;
+
 /// The HPET's registers (HPET specification §2.3): the general capabilities, whose upper half is
 /// the counter's period in femtoseconds and whose bit 13 says that the counter has 64 bits; the
-/// general configuration, whose bit 0 enables the counter; and the main counter.
+/// general configuration, whose bit 0 enables the counter; and the main counter, the last register
+/// that calibration touches.
 const HPET_CAPABILITIES: u64 = 0x00;
 const HPET_COUNTER_64: u64 = 1 << 13;
 const HPET_CONFIGURATION: u64 = 0x10;
 const HPET_ENABLE: u64 = 1 << 0;
 const HPET_COUNTER: u64 = 0xf0;
+const HPET_END: u64 = HPET_COUNTER + 8;
 
 /// Where a TSC frequency comes from.
 #[derive(Clone, Copy, Debug)]
@@ -42,13 +47,21 @@ pub enum Source {
 static HZ: AtomicU64 = AtomicU64::new(0);
 
 /// The TSC's frequency in Hz, from CPUID or measured against the PM timer that `fadt` describes or
-/// the HPET that `hpet` describes, and where it came from. [`wait`] and [`delay`] use it from then
-/// on.
-pub fn calibrate(fadt: Option<&Fadt>, hpet: Option<&Hpet>) -> Option<(u64, Source)> {
+/// the HPET that `hpet` describes, and where it came from. The HPET's registers must lie on the
+/// entry identity map, which ends at `identity_end`. [`wait`] and [`delay`] use the frequency from
+/// then on.
+pub fn calibrate(
+    fadt: Option<&Fadt>,
+    hpet: Option<&Hpet>,
+    identity_end: u64,
+) -> Option<(u64, Source)> {
     let (hz, source) = cpuid()
         .map(|hz| (hz, Source::Cpuid))
         .or_else(|| Some((measure_pm_timer(pm_timer(fadt?)?)?, Source::PmTimer)))
-        .or_else(|| Some((measure_hpet(hpet?)?, Source::Hpet)))?;
+        .or_else(|| {
+            let registers = hpet_registers(hpet?, identity_end)?;
+            Some((measure_hpet(registers)?, Source::Hpet))
+        })?;
     HZ.store(hz, Ordering::Relaxed);
     Some((hz, source))
 }
@@ -116,31 +129,30 @@ fn pm_timer(fadt: &Fadt) -> Option<(u16, bool)> {
 /// Measures the TSC against the PM timer at `port`, whose counter has 32 bits if `extended`.
 fn measure_pm_timer((port, extended): (u16, bool)) -> Option<u64> {
     // SAFETY: the FADT names the port as the PM timer's, whose reads have no side effect.
-    let read = || unsafe { port::read_u32(port) };
-    let target = PM_TIMER_HZ * MEASUREMENT_US / 1_000_000;
-    let (start, tsc_start) = (read(), cpu::read_tsc());
-    loop {
-        let (now, tsc_now) = (read(), cpu::read_tsc());
-        let elapsed = u64::from(pm_timer_elapsed(start, now, extended));
-        let tsc_ticks = tsc_now.wrapping_sub(tsc_start);
-        if elapsed >= target {
-            return from_reference(tsc_ticks, elapsed, PM_TIMER_HZ);
-        }
-        if tsc_ticks > MEASUREMENT_LIMIT_TICKS {
-            return None;
-        }
-    }
+    let read = || u64::from(unsafe { port::read_u32(port) });
+    let elapsed =
+        |start: u64, now: u64| u64::from(pm_timer_elapsed(start as u32, now as u32, extended));
+    measure(read, elapsed, PM_TIMER_HZ)
 }
 
-/// Measures the TSC against the HPET that `hpet` describes, enabling its counter if needed.
-fn measure_hpet(hpet: &Hpet) -> Option<u64> {
+/// The address of the HPET's registers that `hpet` describes, if they're in memory, 64-bit
+/// aligned, and on the entry identity map, which ends at `identity_end`.
+fn hpet_registers(hpet: &Hpet, identity_end: u64) -> Option<u64> {
     let base = hpet.base_address;
-    if base.space_id != gas::SYSTEM_MEMORY || base.address == 0 {
-        return None;
-    }
-    // SAFETY: the HPET table names the registers, which the entry identity map covers, and only
-    // calibration uses them while hv boots.
-    let register = |offset| unsafe { ptr::read_volatile((base.address + offset) as *const u64) };
+    let end = base.address.checked_add(HPET_END)?;
+    (base.space_id == gas::SYSTEM_MEMORY
+        && base.address != 0
+        && base.address.is_multiple_of(8)
+        && end <= identity_end)
+        .then_some(base.address)
+}
+
+/// Measures the TSC against the HPET whose registers are at `base`, enabling its counter if
+/// needed.
+fn measure_hpet(base: u64) -> Option<u64> {
+    // SAFETY: the HPET table names the registers, which are aligned and on the entry identity map,
+    // and only calibration uses them while hv boots.
+    let register = |offset| unsafe { ptr::read_volatile((base + offset) as *const u64) };
     let capabilities = register(HPET_CAPABILITIES);
     let hz = hpet_hz((capabilities >> 32) as u32)?;
     let mask = if capabilities & HPET_COUNTER_64 != 0 {
@@ -153,22 +165,42 @@ fn measure_hpet(hpet: &Hpet) -> Option<u64> {
         // SAFETY: as above; enabling the main counter only starts it.
         unsafe {
             ptr::write_volatile(
-                (base.address + HPET_CONFIGURATION) as *mut u64,
+                (base + HPET_CONFIGURATION) as *mut u64,
                 configuration | HPET_ENABLE,
             )
         };
     }
+    let elapsed = |start: u64, now: u64| now.wrapping_sub(start) & mask;
+    measure(|| register(HPET_COUNTER), elapsed, hz)
+}
+
+/// Measures the TSC against a reference timer that `read` reads and that counts `hz` ticks a
+/// second, where `elapsed(start, now)` is how far it advanced from `start` to `now`.
+fn measure(read: impl Fn() -> u64, elapsed: impl Fn(u64, u64) -> u64, hz: u64) -> Option<u64> {
     let target = hz * MEASUREMENT_US / 1_000_000;
-    let (start, tsc_start) = (register(HPET_COUNTER), cpu::read_tsc());
-    loop {
-        let (now, tsc_now) = (register(HPET_COUNTER), cpu::read_tsc());
-        let elapsed = now.wrapping_sub(start) & mask;
-        let tsc_ticks = tsc_now.wrapping_sub(tsc_start);
-        if elapsed >= target {
-            return from_reference(tsc_ticks, elapsed, hz);
-        }
-        if tsc_ticks > MEASUREMENT_LIMIT_TICKS {
+    let (start, tsc_start) = sample(&read);
+    while elapsed(start, read()) < target {
+        if cpu::read_tsc_ordered().wrapping_sub(tsc_start) > MEASUREMENT_LIMIT_TICKS {
             return None;
         }
     }
+    let (end, tsc_end) = sample(&read);
+    from_reference(tsc_end.wrapping_sub(tsc_start), elapsed(start, end), hz)
+}
+
+/// A reading of the timer that `read` reads, with the TSC at that moment. Of [`SAMPLE_READS`]
+/// timer reads, each between two TSC reads in program order, the one with the closest pair counts,
+/// and the TSC is the middle of that pair: one slow read, such as a VM exit that the host
+/// delays, doesn't skew the measurement.
+fn sample(read: impl Fn() -> u64) -> (u64, u64) {
+    let mut best = (0, 0, u64::MAX);
+    for _ in 0..SAMPLE_READS {
+        let before = cpu::read_tsc_ordered();
+        let count = read();
+        let width = cpu::read_tsc_ordered().wrapping_sub(before);
+        if width < best.2 {
+            best = (count, before.wrapping_add(width / 2), width);
+        }
+    }
+    (best.0, best.1)
 }
