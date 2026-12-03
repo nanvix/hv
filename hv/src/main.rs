@@ -3,6 +3,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod acpi;
 mod ap;
 mod apic;
@@ -15,6 +17,7 @@ mod idt;
 mod log;
 mod memory;
 mod nmi;
+mod paging;
 mod percpu;
 mod smp;
 mod stop;
@@ -41,8 +44,9 @@ const CR4_MCE: u64 = 1 << 6;
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks
-/// reach every CPU, and then stops.
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, starts the other
+/// CPUs, moves to its own page tables, logs a summary of the BootInfo, checks that NMI kicks reach
+/// every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -70,17 +74,50 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     memory::init(layout.pool);
+    let regions = validation::regions(&boot);
+    // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
+    // tables replace: nothing that points into the tables outlives this block.
+    {
+        let memory = acpi::Memory::new(&boot);
+        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+            Ok(tables) => tables,
+            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+        };
+        survey(&tables, boot.entry.identity_end);
+    }
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    cpu.online.store(true, Ordering::Release);
+    // The trampoline runs on the entry page tables, which identity-map its page, and the APs stay
+    // on them: hv starts the APs before it moves onto its own page tables.
+    start_aps(&boot);
+    paging::enter(paging::build(&boot, &layout, &regions));
+    info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
-    // The first address past the entry identity map is mapped nowhere.
+    // The first address past the entry identity map is mapped nowhere, on the entry page tables
+    // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    let memory = acpi::Memory::new(&boot);
-    let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
-        Ok(tables) => tables,
-        Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
-    };
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    {
+        smp::send(cpu, smp::kind::PING);
+        info!(
+            "NMI kick round trip on CPU {}, x2APIC ID {}",
+            cpu.index, cpu.apic_id
+        );
+    }
+    stop::done()
+}
+
+/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -115,11 +152,9 @@ extern "C" fn main(boot_info: u64) -> ! {
         cpus.len(),
         siblings.count()
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(
-        tables.fadt.as_ref(),
-        tables.hpet.as_ref(),
-        boot.entry.identity_end,
-    ) else {
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
@@ -127,19 +162,6 @@ extern "C" fn main(boot_info: u64) -> ! {
         tsc_hz / 1_000_000,
         tsc_hz / 1_000 % 1_000
     );
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
-    }
-    cpu.online.store(true, Ordering::Release);
-    start_aps(&boot);
-    for cpu in cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)) {
-        smp::send(cpu, smp::kind::PING);
-        info!(
-            "NMI kick round trip on CPU {}, x2APIC ID {}",
-            cpu.index, cpu.apic_id
-        );
-    }
-    stop::done()
 }
 
 /// Starts the APs through the trampoline, and logs which ones came online.

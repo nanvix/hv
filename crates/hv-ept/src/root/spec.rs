@@ -6,9 +6,11 @@
 use vstd::prelude::*;
 
 use super::*;
-use hv_paging::ept::Attrs;
-use hv_paging::table::Leaf;
+use hv_paging::ept::{Attrs, Ept};
+use hv_paging::format::page_size;
+use hv_paging::mem::TableMem;
 use hv_paging::table::spec::{low, translates};
+use hv_paging::table::{Leaf, PageTable};
 
 verus! {
 
@@ -122,6 +124,103 @@ pub open spec fn mapped(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run
             attrs(runs[c].memtype),
         )
     &&& forall|x: u64| #![trigger view(x)] !covered(runs, k, x) ==> view(x) is None
+}
+
+/// The frame that holds `gpa`.
+pub open spec fn page(gpa: u64) -> u64 {
+    (gpa - gpa % 0x1000) as u64
+}
+
+/// The memory types of the frames of `runs`, by frame.
+pub open spec fn run_types(runs: Seq<Run>) -> IMap<u64, u8> {
+    IMap::new(
+        |f: u64|
+            f % 0x1000 == 0 && exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f),
+        |f: u64| runs[choose|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f)].memtype,
+    )
+}
+
+/// Whether `leaf`, the page that maps `gpa` in the root's EPT, is what the root's frames say: the
+/// identity with the frame's memory type if the root reaches the frame (it's in `types` and not
+/// `hidden`), and nothing otherwise.
+pub open spec fn reaches(
+    leaf: Option<Leaf<Attrs>>,
+    types: IMap<u64, u8>,
+    hidden: Set<u64>,
+    gpa: u64,
+) -> bool {
+    let f = page(gpa);
+    if types.contains_key(f) && !hidden.contains(f) {
+        translates(leaf, gpa, gpa as int, attrs(types[f]))
+    } else {
+        leaf is None
+    }
+}
+
+/// `types` with the memory type of `run` for its frames below `upto`: what retyping `run` has
+/// done when it reaches `upto`.
+pub open spec fn retyped(types: IMap<u64, u8>, run: Run, upto: u64) -> IMap<u64, u8> {
+    IMap::new(
+        |f: u64| types.contains_key(f),
+        |f: u64|
+            if run.start <= f < upto {
+                run.memtype
+            } else {
+                types[f]
+            },
+    )
+}
+
+/// Whether no page of `view` contains both `b - 1` and `b`: a boundary that pages may end at
+/// but not cross.
+pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> bool {
+    forall|v: u64|
+        #![trigger view(v)]
+        v < GPA_END && view(v) is Some ==> !(view(v)->0.addr < b < view(v)->0.addr + page_size(
+            view(v)->0.level as nat,
+        ))
+}
+
+impl<M: TableMem> RootEpt<M> {
+    /// The frames that the root's EPT maps or hid, by address, with their memory types.
+    pub open(super) spec fn types(&self) -> IMap<u64, u8> {
+        self.types@
+    }
+
+    /// The frames that it hid: the deposited ones, which the root can't reach.
+    pub open(super) spec fn hidden(&self) -> Set<u64> {
+        self.hidden@
+    }
+
+    /// The frames that hold its tables.
+    pub open(super) spec fn frames(&self) -> Set<u64> {
+        self.table.frames()
+    }
+
+    /// The tables.
+    pub open(super) spec fn table(&self) -> PageTable<Ept, M> {
+        self.table
+    }
+
+    /// The invariant: the tables are a well-formed 4-level EPT whose every address below
+    /// `GPA_END` `reaches` what the frames say, and every hidden frame keeps its slot, so that it
+    /// comes back without memory.
+    pub open(super) spec fn wf(&self) -> bool {
+        &&& self.table.wf()
+        &&& self.table.spec_levels() == 4
+        &&& 1 <= self.table.spec_max_leaf() <= 3
+        &&& self.table.spec_max_phys() <= GPA_END
+        &&& forall|f: u64| #[trigger]
+            self.types@.contains_key(f) ==> {
+                &&& f % 0x1000 == 0
+                &&& f + 0x1000 <= self.table.spec_max_phys()
+                &&& memtype_ok(self.types@[f])
+            }
+        &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.types@.contains_key(f)
+        &&& forall|gpa: u64|
+            gpa < GPA_END ==> reaches(#[trigger] self.table@(gpa), self.types@, self.hidden@, gpa)
+        &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.table.slot(f, 1)
+    }
 }
 
 /// An address is 4 KiB aligned when its low 12 bits are clear.
