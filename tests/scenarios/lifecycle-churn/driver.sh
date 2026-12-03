@@ -33,7 +33,7 @@ say() {
 finish() {
     # QEMU exits as soon as it gets the value: let the console catch up first.
     sleep 2
-    printf "\\x$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
+    printf '%b' "\\x$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
     sleep 60
     exit 1
 }
@@ -57,8 +57,8 @@ retry() {
 # state: the partition's state, as `hvctl list` shows it, such as "running" or "stopped"; nothing
 # once it's gone. The root image has no awk.
 state() {
-    local partition vmm state rest
-    while read -r partition vmm state rest; do
+    local partition state
+    while read -r partition _ state _; do
         if [[ $partition == "$name" ]]; then
             echo "$state"
         fi
