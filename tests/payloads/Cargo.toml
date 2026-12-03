@@ -16,6 +16,9 @@ name = "payloads"
 test = false
 bench = false
 
+[dependencies]
+hv-abi = { path = "../../crates/hv-abi" }
+
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
 target = "x86_64-unknown-none"
