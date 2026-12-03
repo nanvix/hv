@@ -23,10 +23,12 @@ impl View for Phase {
 }
 
 /// What v0 has of the components that no partition or memory call creates: device domains
-/// only of the root, and no interrupt routes.
+/// only of the root, no interrupt routes, and no run pages of the root's VPs.
 pub open spec fn v0(s: State) -> bool {
     &&& forall|d: DomainId| #[trigger] s.domains.contains_key(d) ==> s.domains[d].owner == ROOT
     &&& s.routes.is_empty()
+    &&& s.partitions.contains_key(ROOT) ==> forall|i: VpIndex| #[trigger]
+        s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
