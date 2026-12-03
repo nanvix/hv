@@ -138,11 +138,12 @@ pub open spec fn hypervisor_leaf(leaf: nat) -> bool {
     0x4000_0000 <= leaf < 0x5000_0000
 }
 
-/// hv's discovery leaves (§4.8): its vendor signature, version, features, and privileges, and the
-/// TSC's frequency, which hv calibrated at boot. hv-abi-v0 defines them.
+/// hv's discovery leaves (§4.8): its vendor signature, version, features, and privileges, and
+/// values of the platform that hv set up at boot, such as the TSC's frequency and the partition
+/// cap. hv-abi-v0 defines them.
 #[verifier::opaque]
-pub open spec fn discovery(tsc_frequency: nat, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
-    arbitrary::<spec_fn(nat, nat, nat) -> (nat, nat, nat, nat)>()(tsc_frequency, leaf, subleaf)
+pub open spec fn discovery(platform: Platform, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
+    arbitrary::<spec_fn(Platform, nat, nat) -> (nat, nat, nat, nat)>()(platform, leaf, subleaf)
 }
 
 /// What CPUID reports to the root VP on `cpu` outside the hypervisor range (§4.3): the CPU's own
@@ -183,7 +184,7 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
     let any = CpuidKey { leaf, subleaf: None };
     let base = if v.partition == ROOT {
         if hypervisor_leaf(leaf) {
-            discovery(s.platform.tsc_frequency, leaf, subleaf)
+            discovery(s.platform, leaf, subleaf)
         } else {
             root_cpuid(v.index, leaf, subleaf)
         }
@@ -362,17 +363,37 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
 }
 
-/// hv injects a pending event into the VP that CPU `cpu` runs, once the VP can take it, as hv
-/// enters the VP or at an interrupt or NMI window (§4.6).
+/// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
+/// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
+/// first in hv's order (`first`). The others stay pending.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
     &&& pre.vp(v).events.contains(e)
     &&& can_take(pre.vp(v).regs, pre.vp(v).activity, e)
+    &&& first(pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
         Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
     )
+}
+
+/// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:
+/// an NMI (vector 2) first, then the fixed interrupts by vector, the highest first. The model
+/// doesn't bound vectors, so the NMI test comes before any vectors are compared: no vector
+/// outranks an NMI.
+pub open spec fn outranks(f: Event, e: Event) -> bool {
+    if e.vector == 2 {
+        false
+    } else {
+        f.vector == 2 || f.vector > e.vector
+    }
+}
+
+/// No event pending at VP `vp` that it can take now outranks `e`.
+pub open spec fn first(vp: Vp, e: Event) -> bool {
+    forall|f: Event| #[trigger]
+        vp.events.contains(f) && can_take(vp.regs, vp.activity, f) ==> !outranks(f, e)
 }
 
 } // verus!
