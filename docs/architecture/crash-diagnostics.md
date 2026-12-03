@@ -171,8 +171,8 @@ errors to the root is to be revisited on the bare-metal test machine.
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Counters of exits by reason are to join them,
-as an addition to `Stats`.
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
+VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
 
 ## Trust
 
@@ -191,7 +191,6 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 ## Open points
 
-- The layout of the exit counters in `Stats` (`crash-diagnostics`, `hypercall-core`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
