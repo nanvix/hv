@@ -17,41 +17,25 @@ impl View for Rights {
     }
 }
 
-/// The partition that a CPU in state `cpu` runs.
-pub open spec fn running(cpu: Cpu) -> PartitionId {
-    match cpu.mode {
-        CpuMode::Root => ROOT,
-        CpuMode::Child { vp, .. } => vp.partition,
-    }
-}
-
-/// `cpus` once every CPU that runs partition `p` has flushed it, recording `generation`.
-pub open spec fn invalidated(cpus: Map<CpuId, Cpu>, p: PartitionId, generation: nat) -> Map<
-    CpuId,
-    Cpu,
-> {
-    Map::new(
-        cpus.dom(),
-        |c: CpuId|
-            if running(cpus[c]) == p {
-                cpus[c].flush(p, generation)
-            } else {
-                cpus[c]
-            },
-    )
-}
-
-/// `cpus` once every CPU has flushed partition `p`, recording `generation`.
-pub open spec fn retired(cpus: Map<CpuId, Cpu>, p: PartitionId, generation: nat) -> Map<
-    CpuId,
-    Cpu,
-> {
-    Map::new(cpus.dom(), |c: CpuId| cpus[c].flush(p, generation))
-}
-
 /// The pool frames of `m` that hold metadata of partition `p`.
 pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame> {
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
+}
+
+/// The first guest frame of the large page that holds guest frame `g`.
+pub open spec fn large_base(g: Gfn) -> Gfn {
+    (g - g % (LARGE_PAGE as nat)) as nat
+}
+
+/// The guest frames of the large page that starts at guest frame `base`.
+pub open spec fn large_range(base: Gfn) -> Set<Gfn> {
+    Set::range(base, base + LARGE_PAGE as nat)
+}
+
+/// The translations of a large page that maps guest frames from `base` on to frames from `frame`
+/// on, with rights `perms`.
+pub open spec fn large_pages(base: Gfn, frame: Frame, perms: Perms) -> Map<Gfn, Mapping> {
+    Map::new(large_range(base), |g: Gfn| Mapping { frame: (frame + g - base) as nat, perms })
 }
 
 /// `after` is `before` once partition `p`'s tables change from `from` to `to`: the frames that
