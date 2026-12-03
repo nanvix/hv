@@ -388,7 +388,8 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        block.injected.extend(block.injection.take());
+        let injected = block.injection.take();
+        block.injected.extend(injected);
         block.activity = Activity::Active;
         let owned = [
             (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
@@ -403,6 +404,14 @@ impl Processor for Cpu {
                 v & mask,
                 "a run that changes owned bits"
             );
+        }
+        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
+        // blocking when an exit cut the delivery short.
+        if injected == Some(Injection::Nmi) {
+            block.nmi_blocked = true;
+        }
+        if run.exit.interrupted == Some(Injection::Nmi) {
+            block.nmi_blocked = false;
         }
         assert!(block.valid(), "a run that leaves the block invalid");
         assert!(well_formed(&run.exit), "a malformed exit");
