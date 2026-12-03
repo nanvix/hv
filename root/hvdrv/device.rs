@@ -146,23 +146,30 @@ impl MiscDevice for HvFile {
     fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
         // An ioctl's status stays zero unless one of its hypercalls fails (`uapi`), even when
         // hvdrv fails before it writes the argument back.
-        if let Some(offset) = status_offset(cmd) {
-            let status = UserPtr::from_addr(arg.wrapping_add(offset));
-            UserSlice::new(status, size_of::<u16>())
-                .writer()
-                .write(&0u16)?;
-        }
+        write_status(cmd, arg, Status::SUCCESS)?;
         let user = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
+        // An argument with no output but its status gets a failed call's status alone, which
+        // reaches a caller whose argument is partly read-only: a call that took effect, or failed,
+        // ends the same way for it.
+        let status_only = |result: Result<Status>| -> Result {
+            match result? {
+                Status::SUCCESS => Ok(()),
+                status => {
+                    write_status(cmd, arg, status)?;
+                    Err(hypercall::errno(status))
+                }
+            }
+        };
         match cmd {
             uapi::GET_INFO => me.info(user.writer()),
             uapi::CREATE_PARTITION => me.create_partition(user),
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
-            uapi::FINALIZE_PARTITION => me.finalize_partition(user),
-            uapi::MAP_GPA => me.map_gpa(user),
-            uapi::UNMAP_GPA => me.unmap_gpa(user),
+            uapi::FINALIZE_PARTITION => status_only(me.finalize_partition(user.reader())),
+            uapi::MAP_GPA => status_only(me.map_gpa(user.reader())),
+            uapi::UNMAP_GPA => status_only(me.unmap_gpa(user.reader())),
             uapi::CREATE_VP => me.create_vp(user),
-            uapi::DELETE_VP => me.delete_vp(user),
-            uapi::HVCALL => me.hvcall(user),
+            uapi::DELETE_VP => status_only(me.delete_vp(user.reader())),
+            uapi::HVCALL => status_only(me.hvcall(user.reader())),
             _ => Err(ENOTTY),
         }?;
         Ok(0)
@@ -243,21 +250,18 @@ impl HvFile {
         Ok(())
     }
 
-    fn finalize_partition(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::Partition = reader.read()?;
+    fn finalize_partition(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Partition = reader.read()?;
         if arg.reserved != [0; 3] {
             return Err(EINVAL);
         }
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
-        arg.status = status.0;
-        reply_status(writer, &arg, Ok(status))
+        Ok(status)
     }
 
-    fn map_gpa(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::MapGpa = reader.read()?;
+    fn map_gpa(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::MapGpa = reader.read()?;
         let (first, count) = pages(arg.guest_address, arg.size)?;
         let access = Access(arg.access.into());
         let address = usize::try_from(arg.user_address)?;
@@ -267,22 +271,17 @@ impl HvFile {
             return Err(EINVAL);
         }
         let partition = self.partition(arg.partition)?;
-        let result = partition.map(first, address, count, access);
-        arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply_status(writer, &arg, result)
+        partition.map(first, address, count, access)
     }
 
-    fn unmap_gpa(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::UnmapGpa = reader.read()?;
+    fn unmap_gpa(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::UnmapGpa = reader.read()?;
         let (first, count) = pages(arg.guest_address, arg.size)?;
         if arg.reserved != [0; 3] {
             return Err(EINVAL);
         }
         let partition = self.partition(arg.partition)?;
-        let result = partition.unmap(first, count as u64);
-        arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply_status(writer, &arg, result)
+        partition.unmap(first, count as u64)
     }
 
     fn create_vp(&self, user: UserSlice) -> Result {
@@ -303,21 +302,17 @@ impl HvFile {
         reply(writer, &arg, result)
     }
 
-    fn delete_vp(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::Vp = reader.read()?;
+    fn delete_vp(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Vp = reader.read()?;
         if arg.reserved != 0 {
             return Err(EINVAL);
         }
         let partition = self.partition(arg.partition)?;
-        let result = partition.delete_vp(VpIndex(arg.vp));
-        arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply_status(writer, &arg, result)
+        partition.delete_vp(VpIndex(arg.vp))
     }
 
-    fn hvcall(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::Hvcall = reader.read()?;
+    fn hvcall(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Hvcall = reader.read()?;
         let code = CallCode(arg.code);
         let names = passthrough::names(code).ok_or(EINVAL)?;
         let (input_size, output_size) = (arg.input_size as usize, arg.output_size as usize);
@@ -347,12 +342,11 @@ impl HvFile {
             }
             None => pages.simple(code),
         };
-        arg.status = status.0;
         if status == Status::SUCCESS {
             let output = UserSlice::new(UserPtr::from_addr(output), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;
         }
-        reply_status(writer, &arg, Ok(status))
+        Ok(status)
     }
 
     /// One of the file's partitions, which the caller holds until its call returns.
@@ -391,22 +385,25 @@ fn status_offset(cmd: u32) -> Option<usize> {
     })
 }
 
-/// Writes an ioctl's argument back, and fails as `result` does: with the errno of the status of the
-/// hypercall that failed, or with the error that stopped the ioctl first.
+/// Writes `status` to the status field of ioctl `cmd`'s argument at `arg`, if it has one: that
+/// field alone.
+fn write_status(cmd: u32, arg: usize, status: Status) -> Result {
+    let Some(offset) = status_offset(cmd) else {
+        return Ok(());
+    };
+    let field = UserPtr::from_addr(arg.wrapping_add(offset));
+    UserSlice::new(field, size_of::<u16>())
+        .writer()
+        .write(&status.0)
+}
+
+/// Writes back the argument of an ioctl that has outputs, and fails as `result` does: with the
+/// errno of the status of the hypercall that failed, or with the error that stopped the ioctl
+/// first.
 fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, result: Result<Status>) -> Result {
     writer.write(arg)?;
     match result? {
         Status::SUCCESS => Ok(()),
         status => Err(hypercall::errno(status)),
-    }
-}
-
-/// [`reply`] for an ioctl whose argument has no output but `status`, which `ioctl` zeroed: it
-/// writes the argument back only when a hypercall failed, so that a call that took effect can't
-/// fail for an argument in read-only memory.
-fn reply_status<T: AsBytes>(writer: UserSliceWriter, arg: &T, result: Result<Status>) -> Result {
-    match result? {
-        Status::SUCCESS => Ok(()),
-        status => reply(writer, arg, Ok(status)),
     }
 }
