@@ -480,7 +480,7 @@ pub proof fn lemma_interruption_wf(value: int)
 }
 
 /// `lemma_valid_fits` for the names below the XMM registers': the activity state, the pending
-/// events, the interrupt state, and the general registers.
+/// events and debug exceptions, the interrupt state, and the general registers.
 proof fn lemma_fits_events(t: Table, n: nat, value: int)
     requires
         known_register(n),
@@ -682,7 +682,7 @@ pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
 }
 
 /// `lemma_reset_record` for the names below the XMM registers': the activity state, the pending
-/// events, the interrupt state, and the general registers.
+/// events and debug exceptions, the interrupt state, and the general registers.
 proof fn lemma_reset_events<B: ControlBlock>(r: Record<B>, n: nat)
     requires
         reset_record(r),
@@ -692,7 +692,7 @@ proof fn lemma_reset_events<B: ControlBlock>(r: Record<B>, n: nat)
         value(r, n) == reset_value(n),
 {
     assert(0u64 | 0u64 == 0u64) by (bit_vector);
-    assert(resettable(Reg::Rip) && resettable(Reg::Rflags));
+    assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::PendingDebug));
     if name::RAX.0 <= n <= name::R15.0 {
         assert(resettable(Reg::Gpr((n - name::RAX.0) as u8)));
     }
