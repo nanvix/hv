@@ -125,6 +125,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.pend(0);
         proof {
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, 0, *self);
+            super::coverage::lemma_covers_kept(before, *self);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
