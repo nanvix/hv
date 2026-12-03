@@ -4,8 +4,8 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml; docs/PLAN.md section 9.4,
 # `linux-child`). The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp,
-# as a unit of its own. Once the root has booted, the driver checks that hvdrv found hv (/dev/hv)
-# and that the root has hvctl and OpenVMM, then creates and starts the scenario's child through
+# as a unit of its own. Once the root has booted, the driver checks that the root has hvctl and
+# OpenVMM and that hvdrv found hv (/dev/hv), then creates and starts the scenario's child through
 # hvctl, whose service runs OpenVMM with hv's backend. It relays the child's console, as `hvctl
 # console` follows it, to the root's console through the kernel log, a line at a time, after the
 # partition's name, as "<name>: <line>". It ends the run through isa-debug-exit: "r" (0x72) once
@@ -48,6 +48,11 @@ esac
 state=$(systemctl is-system-running --wait)
 say "the root booted ($state)"
 
+# What the root image must hold, before what hv and hvdrv must do.
+command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
+[[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
+say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
+
 # hvdrv creates /dev/hv once it has found hv, whose calls it needs.
 for _ in {1..60}; do
     [[ -c /dev/hv ]] && break
@@ -61,9 +66,6 @@ if [[ ! -c /dev/hv ]]; then
     fail "no /dev/hv after 60 s: hvdrv isn't loaded (${hvdrv:-it logged nothing})"
 fi
 say "/dev/hv is there"
-command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
-[[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
-say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
 
 hvctl create "$esp/$name.toml" || fail "hvctl create $name.toml failed"
 hvctl start "$name" || fail "hvctl start $name failed"
