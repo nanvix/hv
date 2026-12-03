@@ -228,12 +228,14 @@ impl<B: Bus> Regs<B> {
     }
 }
 
-} // verus!
 /// The registers of a unit through memory-mapped I/O.
 pub struct Mmio {
     base: usize,
 }
 
+/// Its constructor and its offset check, which Verus skips, as it does the accesses below
+/// (docs/TRUSTED.md).
+#[verifier::external]
 impl Mmio {
     /// # Safety
     ///
@@ -258,8 +260,12 @@ impl Mmio {
     }
 }
 
-impl sealed::Sealed for Mmio {}
+impl sealed::Sealed for Mmio {
 
+}
+
+/// Volatile accesses to the unit's registers, which Verus can't model (docs/TRUSTED.md).
+#[verifier::external]
 impl Bus for Mmio {
     fn read32(&self, offset: usize) -> u32 {
         // SAFETY: `register` checked that the register is aligned and lies in the bytes that
@@ -282,3 +288,5 @@ impl Bus for Mmio {
         unsafe { core::ptr::write_volatile(self.register(offset, 8) as *mut u64, value) }
     }
 }
+
+} // verus!

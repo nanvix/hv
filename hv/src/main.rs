@@ -11,7 +11,7 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
-#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
 mod hooks;
 mod idt;
 mod log;
@@ -20,6 +20,7 @@ mod nmi;
 mod paging;
 mod percpu;
 mod smp;
+mod stacks;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -88,7 +89,12 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
     }
-    paging::enter(paging::build(&boot, &layout, &regions));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
@@ -113,6 +119,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
+    #[cfg(feature = "test-gp")]
+    hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     // SAFETY: this is the bootstrap processor.

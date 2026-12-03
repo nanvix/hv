@@ -48,6 +48,30 @@ fn new_gives_each_frame_its_region_kind() {
 }
 
 #[test]
+fn reserved_regions_take_no_codes() {
+    // A reserved range just below the limit, like the HyperTransport hole that QEMU reserves for
+    // AMD CPU models.
+    let mut regions = regions().to_vec();
+    regions.push(region(LIMIT - 0x30_0000, 0x30_0000, RegionKind::Reserved));
+    let table = FrameTable::new(&regions, LIMIT);
+    assert_eq!(table.owner(0x7_ffff), Owner::Root);
+    assert_eq!(table.owner(LIMIT - 0x30_0001), Owner::Reserved);
+    assert_eq!(table.owner(LIMIT - 1), Owner::Reserved);
+    // The codes still end at 4 GiB, so MMIO above it can't be kept.
+    let high = Range {
+        start: LOW_FRAMES,
+        pages: 1,
+    };
+    assert_eq!(
+        FrameTable::boot(&regions, LIMIT, &[], &[], &[high]).err(),
+        Some(Refusal::KeptAboveSpan {
+            range: high,
+            span: LOW_FRAMES
+        })
+    );
+}
+
+#[test]
 fn reserve_takes_ram_and_firmware_frames_but_not_hv_frames() {
     let mut table = table();
     assert_eq!(table.reserve(0x9f, 2), Ok(()));
