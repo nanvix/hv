@@ -31,10 +31,12 @@ impl CallCode {
     /// memory can't supply).
     pub const DEPOSIT_MEMORY: Self = Self(0x0101);
     /// Rep: [`WithdrawHeader`]; the output holds one root page number per rep. Returns free pool
-    /// frames, of hv's choosing, to the root. Fails with `INVALID_PARAMETER` (reserved bits) or
-    /// `NO_RESOURCES` (no free pool frame is left). It never needs memory: a pool frame stays out
-    /// of the root's mappings through the tables that its deposit split, so returning it takes
-    /// none, and hvdrv never deposits in order to withdraw.
+    /// frames, of hv's choosing, to the root, and every page that it returns is zero: hv zeroes
+    /// each frame that returns to its pool before it reuses the frame or the root withdraws it.
+    /// Fails with `INVALID_PARAMETER` (reserved bits) or `NO_RESOURCES` (no free pool frame is
+    /// left). It never needs memory: a pool frame stays out of the root's mappings through the
+    /// tables that its deposit split, so returning it takes none, and hvdrv never deposits in
+    /// order to withdraw.
     pub const WITHDRAW_MEMORY: Self = Self(0x0102);
     /// Rep: [`GpaPagesHeader`] with the [`Access`] rights, then one root page number per rep. Rep
     /// `i` maps the child's guest page `first + i` to the root frame of element `i`; with
