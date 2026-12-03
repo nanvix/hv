@@ -39,15 +39,10 @@ fn sees_a_write_to_an_unmapped_page_and_puts_its_contents_back() {
     assert_eq!(window.changed(page, SENTINEL_TAG | 7), Some(500));
     window.restore(page, &saved);
     // SAFETY: As above.
-    assert_eq!(
-        unsafe { window.page(page).wrapping_add(9).read_volatile() },
-        42
-    );
+    let kept = unsafe { window.page(page).wrapping_add(9).read_volatile() };
     // SAFETY: As above.
-    assert_eq!(
-        unsafe { window.page(page).wrapping_add(500).read_volatile() },
-        0
-    );
+    let cleared = unsafe { window.page(page).wrapping_add(500).read_volatile() };
+    assert_eq!((kept, cleared), (42, 0));
     window.remap(&partition, page).unwrap();
     assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES);
 }
