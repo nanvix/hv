@@ -16,6 +16,9 @@ anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 libhv = { path = "../libhv" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 libhv-fake = { path = "../libhv/fake" }
 

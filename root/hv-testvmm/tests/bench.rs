@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! `hv-testvmm --bench` on libhv's fake device: the bench devices' completions, and the lines that
-//! report their round trips.
+//! `hv-testvmm --bench` and `--bench-map` on libhv's fake device: the bench devices' completions,
+//! the maps and unmaps, and the lines that report their round trips.
 
-use hv_testvmm::{BENCH_MMIO, BENCH_PORT, PAYLOAD, TestVm, report};
+use hv_testvmm::{BENCH_MMIO, BENCH_PORT, MAP_ROUNDS, PAYLOAD, TestVm, bench_map, report};
 use libhv::Hv;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
@@ -124,4 +124,39 @@ fn reports_the_median_and_the_99th_percentile() {
     report(&mut out, "run-vp-mmio", &mut []).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert_eq!(out, "perf: run-vp-pio n=3 median=20 p99=30 unit=tsc\n");
+}
+
+#[test]
+fn maps_and_unmaps_each_kind_of_memory_and_reports_the_round_trips() {
+    let fake = FakeHv::new();
+    let mut out = Vec::new();
+    bench_map(&Hv::with_device(fake.clone()), 4, &mut out).unwrap();
+    // Each kind's partition is gone.
+    assert_eq!(fake.partitions(), []);
+    let out = String::from_utf8(out).unwrap();
+    let lines: Vec<_> = out
+        .lines()
+        .map(|line| line.split(' ').take(3).collect::<Vec<_>>())
+        .collect();
+    let (maps, unmaps) = (format!("n={}", MAP_ROUNDS - 1), format!("n={MAP_ROUNDS}"));
+    let expected = [
+        ["perf:", "map-size", "mib=4"],
+        ["perf:", "map-large-first", "n=1"],
+        ["perf:", "map-large", &maps],
+        ["perf:", "unmap-large", &unmaps],
+        ["perf:", "map-small-first", "n=1"],
+        ["perf:", "map-small", &maps],
+        ["perf:", "unmap-small", &unmaps],
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn refuses_to_map_odd_or_out_of_range_sizes() {
+    let fake = FakeHv::new();
+    for mib in [0, 3, 4098] {
+        let error = bench_map(&Hv::with_device(fake.clone()), mib, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("even number of MiB"), "{error}");
+    }
+    assert_eq!(fake.partitions(), []);
 }

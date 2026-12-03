@@ -7,6 +7,7 @@
 //! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4.
 
 mod bench;
+mod map_bench;
 mod setup;
 
 use std::alloc::{self, Layout};
@@ -19,6 +20,7 @@ use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
 pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
+pub use map_bench::{MAP_ROUNDS, bench_map};
 pub use setup::PAYLOAD;
 
 /// The console port: the payload prints the bytes that it writes to it.

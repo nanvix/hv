@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use hv_testvmm::{TestVm, report};
+use hv_testvmm::{TestVm, bench_map, report};
 use libhv::Hv;
 
 /// Runs a flat test payload in a child partition of hv's: the payload runs from its first byte,
@@ -26,8 +26,13 @@ struct Cli {
     /// too, and print the TSC's frequency and the RUN_VP round trips of their exits
     #[arg(long)]
     bench: bool,
+    /// Instead of running a payload, map and unmap this many MiB, with huge pages and with 4 KiB
+    /// pages, and print the TSC's frequency and the MAP_GPA and UNMAP_GPA round trips
+    #[arg(long, value_name = "MIB", conflicts_with_all = ["bench", "payload"])]
+    bench_map: Option<u64>,
     /// The payload's flat image
-    payload: PathBuf,
+    #[arg(required_unless_present = "bench_map")]
+    payload: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -41,12 +46,21 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<u8> {
-    let payload = &cli.payload;
+    let hv = Hv::open()?;
+    let stdout = &mut io::stdout().lock();
+    if let Some(mib) = cli.bench_map {
+        writeln!(
+            stdout,
+            "perf: tsc-frequency hz={}",
+            hv.info()?.tsc_frequency
+        )?;
+        bench_map(&hv, mib, stdout)?;
+        return Ok(0);
+    }
+    let payload = cli.payload.as_ref().context("no payload to run")?;
     let image =
         fs::read(payload).with_context(|| format!("failed to read {}", payload.display()))?;
-    let hv = Hv::open()?;
     let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
-    let stdout = &mut io::stdout().lock();
     if !cli.bench {
         return vm.run(stdout);
     }
