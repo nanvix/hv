@@ -56,6 +56,14 @@ fn every_pair_must_be_valid_even_one_that_a_later_pair_replaces() {
 }
 
 #[test]
+fn every_taken_field_must_be_valid() {
+    let d = directory();
+    assert!(taken_ok(&d, 1, 0, &[(RAX, 1), (RDX, 3)], Some(2)));
+    assert!(!taken_ok(&d, 1, 0, &[(RAX, 1), (RDX, INVALID)], None));
+    assert!(!taken_ok(&d, 1, 0, &[(RAX, 1)], Some(INVALID)));
+}
+
+#[test]
 fn the_interrupt_state_that_a_dirty_rip_takes_goes_below_the_input() {
     let mut d = directory();
     // The call handles the TSC itself.
