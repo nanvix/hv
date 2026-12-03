@@ -27,18 +27,11 @@ pub open spec fn descriptor(g: VmcsGuest, s: Segment) -> Descriptor {
     }
 }
 
-/// Guest state `g` with segment register `s` replaced by `d`.
-pub open spec fn with_descriptor(g: VmcsGuest, s: Segment, d: Descriptor) -> VmcsGuest {
-    match s {
-        Segment::Es => VmcsGuest { es: d, ..g },
-        Segment::Cs => VmcsGuest { cs: d, ..g },
-        Segment::Ss => VmcsGuest { ss: d, ..g },
-        Segment::Ds => VmcsGuest { ds: d, ..g },
-        Segment::Fs => VmcsGuest { fs: d, ..g },
-        Segment::Gs => VmcsGuest { gs: d, ..g },
-        Segment::Ldtr => VmcsGuest { ldtr: d, ..g },
-        Segment::Tr => VmcsGuest { tr: d, ..g },
-    }
+/// Guest state `g` with its segment registers zeroed: what a write to a segment register leaves
+/// as it was.
+pub open spec fn without_segments(g: VmcsGuest) -> VmcsGuest {
+    let z = Descriptor { selector: 0, base: 0, limit: 0, access_rights: 0 };
+    VmcsGuest { es: z, cs: z, ss: z, ds: z, fs: z, gs: z, ldtr: z, tr: z, ..g }
 }
 
 /// What hv-virt sees of part `p` of segment register `d`.
