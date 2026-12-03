@@ -682,18 +682,23 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
 /// Where the body of a `match` arm that starts at `body` in `tokens`, the arms, ends: after the
 /// last braces of an expression with a block, as [`block_end`] reads it, which needs no comma
 /// after it, as in `0 => if c { ... } else { ... } _ => ...`, unless a method call or a `?` goes on
-/// from them, as in `{ x }.wrapping_add(1)`; or else at the next comma between arms. A range's
-/// `..` after them starts the next arm's pattern, as in `..=5`, and an `async` block or a macro
-/// invocation in braces needs its comma.
+/// from them ([`postfix`]), as in `{ x }.wrapping_add(1)`; or else at the next comma between arms.
+/// A range's `..` after them starts the next arm's pattern, as in `..=5`, and an `async` block or a
+/// macro invocation in braces needs its comma.
 fn arm_end(tokens: &[TokenTree], body: usize) -> usize {
-    let postfix = |end: usize| {
-        is_punct(tokens, end, '?')
-            || matches!(tokens.get(end), Some(TokenTree::Punct(dot)) if dot.as_char() == '.' && dot.spacing() == Spacing::Alone)
-    };
     block_end(tokens, body)
-        .filter(|&end| !postfix(end))
+        .filter(|&end| !postfix(tokens, end))
         .or_else(|| list_comma(tokens, body))
         .unwrap_or(tokens.len())
+}
+
+/// Whether the token at `j` in `tokens`, after an expression with a block or a macro invocation in
+/// braces, goes on with it, as rustc reads a statement or an arm: a method call's or a field's `.`,
+/// but not a range's `..`, or a `?`. Any other token starts the next statement or arm, as `- 1`
+/// does after `{ 1 }`.
+fn postfix(tokens: &[TokenTree], j: usize) -> bool {
+    is_punct(tokens, j, '?')
+        || matches!(tokens.get(j), Some(TokenTree::Punct(dot)) if dot.as_char() == '.' && dot.spacing() == Spacing::Alone)
 }
 
 /// Where the expression with a block that starts at `k` in `tokens` ends, if one does: after a
@@ -736,16 +741,17 @@ fn block_end(tokens: &[TokenTree], k: usize) -> Option<usize> {
 }
 
 /// Where the braces of the body after the condition, the scrutinee, or the iterator that starts at
-/// `from` in `tokens` are: the first ones after an operand's end, outside generic arguments, as
-/// [`outside_generics`] reads them, as no struct expression can be there. Braces where an
-/// expression starts, such as a block's or an `async` block's, a macro's arguments, and those
-/// after `!` or `-`, are an operand, and so is an expression with a block, as in
-/// `match match x { ... } { ... }`. A `let`'s pattern goes up to its `=`, as in
-/// `if let S { x } = s { ... }`. After a range's `..` or the `>` that closes generic arguments, as
-/// in `S::<u8> { ... }`, braces are the body.
+/// `from` in `tokens` are: the first ones after an operand's end, outside generic arguments, which
+/// open as [`opens`] says, as no struct expression can be there. Braces where an expression
+/// starts, such as a block's or an `async` block's, a macro's arguments, and those after `!` or
+/// `-`, are an operand, and so is an expression with a block, as in `match match x { ... } { ... }`.
+/// A `let`'s pattern goes up to its `=`, as in `if let S { x } = s { ... }`. After a range's `..` or
+/// the `>` that closes generic arguments, as in `S::<u8> { ... }` and `x as Word<0> { ... }`, braces
+/// are the body. Generic arguments that never close were a comparison's `<`, which the scan reads
+/// again as one.
 fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
-    // The depth of generic arguments, and where they last closed.
-    let (mut depth, mut closed) = (0usize, None);
+    // The depth of generic arguments, where they last closed, and where the outermost opened.
+    let (mut depth, mut closed, mut opened) = (0usize, None, from);
     let mut j = from;
     while j < tokens.len() {
         let range = j >= 2 && is_punct(tokens, j - 1, '.') && is_punct(tokens, j - 2, '.');
@@ -763,8 +769,11 @@ fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
         }
         match &tokens[j] {
             TokenTree::Punct(punct)
-                if punct.as_char() == '<' && (depth > 0 || expression_start(tokens, j)) =>
+                if punct.as_char() == '<' && opens(tokens, j, depth, closed) =>
             {
+                if depth == 0 {
+                    opened = j;
+                }
                 depth += 1;
             }
             TokenTree::Punct(punct)
@@ -782,33 +791,83 @@ fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
         }
         j += 1;
     }
-    None
+    if depth > 0 {
+        body_after(tokens, opened + 1)
+    } else {
+        None
+    }
 }
 
 /// The first position from `start` on in `tokens` where `wanted` holds, outside the generic
-/// arguments of a path, whose commas and `>`s belong to the path. They open with a `<` that
-/// follows an operator, a keyword, or nothing, as in `Result::<(), fn()>` and the qualified path
-/// `<Result<u8, u8>>::Ok`, and take any `<` and `>` until they close, apart from the `>` of a
-/// `->`. A comparison's `<` follows an operand, so it opens nothing, and so does a shift's second
-/// `<`, joint with its first. An operand ends with a postfix `?`, as in `probe()? < 0`, too.
+/// arguments of a path, whose commas and `>`s belong to the path. They open with a `<` as
+/// [`opens`] says, and take any `<` and `>` until they close, apart from the `>` of a `->`. A
+/// comparison's `<` follows an operand, so it opens nothing, and so does a shift's second `<`,
+/// joint with its first. An operand ends with a postfix `?`, as in `probe()? < 0`, too. Generic
+/// arguments that never close were a comparison's `<`, which the scan reads again as one.
 fn outside_generics(
     tokens: &[TokenTree],
     start: usize,
     wanted: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let mut depth = 0usize;
+    // The depth of generic arguments, where they last closed, and where the outermost opened.
+    let (mut depth, mut closed, mut opened) = (0usize, None, start);
     for j in start..tokens.len() {
-        if is_punct(tokens, j, '<') && (depth > 0 || expression_start(tokens, j)) {
+        if is_punct(tokens, j, '<') && opens(tokens, j, depth, closed) {
+            if depth == 0 {
+                opened = j;
+            }
             depth += 1;
         } else if is_punct(tokens, j, '>') && depth > 0 {
             if !(j >= 1 && is_punct(tokens, j - 1, '-')) {
                 depth -= 1;
+                closed = (depth == 0).then_some(j).or(closed);
             }
         } else if depth == 0 && wanted(j) {
             return Some(j);
         }
     }
-    None
+    if depth > 0 {
+        outside_generics(tokens, opened + 1, wanted)
+    } else {
+        None
+    }
+}
+
+/// Whether the `<` at `j` in `tokens` opens generic arguments, with `depth` of them open, and the
+/// last ones at depth 0 closed at `closed`: inside others; where an expression starts, as in
+/// `Result::<(), fn()>` and the qualified path `<Result<u8, u8>>::Ok`, unless generic arguments
+/// close right before it, as in `None::<u8> < x`, where it compares; or after the type that an
+/// `as` casts to ([`cast`]), as in `0 as Word<0>`, where rustc never reads it as a comparison.
+fn opens(tokens: &[TokenTree], j: usize, depth: usize, closed: Option<usize>) -> bool {
+    depth > 0
+        || (expression_start(tokens, j) && (j == 0 || closed != Some(j - 1)))
+        || cast(tokens, j)
+}
+
+/// Whether the token at `j` in `tokens` follows the path of the type that an `as` casts to, as the
+/// `<` does in `0 as Word<0>` and `p as *const Wrapping<u8>`: identifiers separated by `::`, after
+/// a reference's or a pointer's prefix.
+fn cast(tokens: &[TokenTree], j: usize) -> bool {
+    let mut p = j;
+    while p > 0 && matches!(&tokens[p - 1], TokenTree::Ident(ident) if ident != "as") {
+        p -= 1;
+        if p >= 2 && is_punct(tokens, p - 1, ':') && is_punct(tokens, p - 2, ':') {
+            p -= 2;
+        } else {
+            break;
+        }
+    }
+    let prefix = |p: usize| {
+        is_punct(tokens, p, '&')
+            || is_punct(tokens, p, '*')
+            || ["mut", "const", "dyn"]
+                .iter()
+                .any(|word| is_ident(tokens, p, word))
+    };
+    while p < j && p > 0 && prefix(p - 1) {
+        p -= 1;
+    }
+    p < j && p > 0 && is_ident(tokens, p - 1, "as")
 }
 
 /// Whether an expression may start at `j` in `tokens`: at their start, or after an operator, a
@@ -859,8 +918,12 @@ fn list_comma(tokens: &[TokenTree], start: usize) -> Option<usize> {
             return Some(at);
         }
         // A closure's parameters end at the next `|`, and its return type, a type, where every `<`
-        // opens generic arguments, at the braces of the body that follows it.
-        let bar = (at + 1..tokens.len()).find(|&bar| is_punct(tokens, bar, '|'))?;
+        // opens generic arguments, at the braces of the body that follows it. A `|` that no other
+        // closes was an or.
+        let Some(bar) = (at + 1..tokens.len()).find(|&bar| is_punct(tokens, bar, '|')) else {
+            from = at + 1;
+            continue;
+        };
         from = if is_punct(tokens, bar + 1, '-') && is_punct(tokens, bar + 2, '>') {
             outside_type_generics(tokens, bar + 3, |b| {
                 matches!(&tokens[b], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
@@ -905,117 +968,35 @@ fn goes_on(tokens: &[TokenTree], j: usize) -> bool {
     }
 }
 
-/// Where the test-only statement that starts at `start` in a block ends, at the earliest: after
-/// its `;`, unless it's an expression with a block. That ends after the braces of its body, unless
-/// a token that can't start a statement follows them, which goes on with it: an `else`, or a
-/// binary operator that isn't a prefix one too. Before a `-`, a group, or another token that may
-/// start the next statement, it ends, and what follows is scanned as code. Braces that are an
-/// [`operand`], as a block condition's are in `if { c } { ... }`, aren't the body, and nor are a
-/// pattern's, `let`'s up to its `=` or `for`'s up to its `in`, as in `if let S { x } = s { ... }`.
+/// Where the test-only statement that starts at `start` in a block ends, at the earliest, so that
+/// it never exempts the next one: after the braces of a macro invocation in braces, as in
+/// `m! { ... }`, or after the last braces of an expression with a block, as [`block_end`] reads it,
+/// past those of its condition, scrutinee, or iterator, as in `if let S { x } = s { ... }` and
+/// `match match x { ... } { ... }`, and past each `else`. A method call or a `?` that goes on from
+/// them ([`postfix`]) takes the statement on to its `;`, where any other statement ends. Braces that
+/// [`block_end`] can't place end it at the first ones.
 fn test_end(tokens: &[TokenTree], start: usize) -> usize {
-    if !with_block(tokens, start) {
-        return end(tokens, start, true, false);
-    }
-    // The depth of generic arguments, as `outside_generics` reads them, and where they last closed.
-    let (mut depth, mut closed) = (0usize, None);
-    let mut j = start;
-    while j < tokens.len() {
-        let pattern_end = if depth > 0 {
-            None
-        } else if is_ident(tokens, j, "let") {
-            outside_generics(tokens, j + 1, |e| binding(tokens, e))
-        } else if is_ident(tokens, j, "for") {
-            outside_generics(tokens, j + 1, |e| is_ident(tokens, e, "in"))
-        } else {
-            None
-        };
-        if let Some(pattern_end) = pattern_end {
-            j = pattern_end;
-            continue;
-        }
-        match &tokens[j] {
-            TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
-            TokenTree::Punct(punct)
-                if punct.as_char() == '<' && (depth > 0 || expression_start(tokens, j)) =>
-            {
-                depth += 1;
-            }
-            TokenTree::Punct(punct)
-                if punct.as_char() == '>' && depth > 0 && !is_punct(tokens, j - 1, '-') =>
-            {
-                depth -= 1;
-                closed = (depth == 0).then_some(j).or(closed);
-            }
-            TokenTree::Group(group)
-                if group.delimiter() == Delimiter::Brace
-                    && depth == 0
-                    && !operand(tokens, start, j, closed)
-                    && !continues(tokens, j + 1) =>
-            {
-                return j + 1 + usize::from(is_punct(tokens, j + 1, ';'));
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    tokens.len()
-}
-
-/// Whether the braces at `j` in `tokens`, in the statement that starts at `start`, are an operand
-/// in its expression rather than the body that ends it: they follow an operator, or the keyword
-/// before a condition, a scrutinee, or an iterator (`if`, `while`, `match`, or `in`), as in
-/// `if { c } { ... }` and `if a == { b } { ... }`. A body follows the end of an operand instead: a
-/// name, a literal, a group, a `?`, a range's `..`, a macro's `!`, a label's `:`, or the `>` that
-/// closes generic arguments (`closed`), as in `S::<u8> { ... }`.
-fn operand(tokens: &[TokenTree], start: usize, j: usize, closed: Option<usize>) -> bool {
-    let Some(p) = j.checked_sub(1).filter(|&p| p >= start) else {
-        return false;
-    };
-    match &tokens[p] {
-        TokenTree::Punct(punct) => match punct.as_char() {
-            '?' => false,
-            '.' => !(p > start && is_punct(tokens, p - 1, '.')),
-            '!' => {
-                !matches!(p.checked_sub(1).map(|n| &tokens[n]), Some(TokenTree::Ident(name)) if !KEYWORDS.contains(&name.to_string().as_str()))
-            }
-            ':' => !(p >= 2 && is_punct(tokens, p - 2, '\'')),
-            '>' => closed != Some(p),
-            _ => true,
-        },
-        TokenTree::Ident(ident) => {
-            matches!(ident.to_string().as_str(), "if" | "while" | "match" | "in")
-        }
-        _ => false,
-    }
-}
-
-/// Whether the statement at `k` in a block is an expression with a block, which ends at braces
-/// rather than at a `;`: an `if`, a `match`, a loop, an inline `const` block, a block, a labeled
-/// one, or a macro invocation in braces. A qualifier, such as `unsafe`, comes before `k`.
-fn with_block(tokens: &[TokenTree], k: usize) -> bool {
     let braces = |j: usize| matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
-    let bang = tokens[k..]
-        .iter()
-        .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '!'));
-    braces(k)
-        || is_punct(tokens, k, '\'')
-        || matches!(tokens.get(k), Some(TokenTree::Ident(ident)) if matches!(ident.to_string().as_str(), "if" | "match" | "while" | "for" | "loop" | "const" | "try"))
-        || (invocation(&tokens[k..]).is_some() && bang.is_some_and(|bang| braces(k + bang + 1)))
-}
-
-/// Whether the token at `j` in `tokens`, after braces, can only go on with the expression that
-/// they're in, and never start a statement: `as`, `else`, or `in`, or punctuation such as `=`, a
-/// method call's `.` (but not a range's `..`), `?`, or a binary operator that isn't a prefix one.
-fn continues(tokens: &[TokenTree], j: usize) -> bool {
-    match tokens.get(j) {
-        Some(TokenTree::Punct(punct)) => {
-            matches!(
-                punct.as_char(),
-                '=' | '?' | '+' | '/' | '%' | '^' | '>' | ','
-            ) || (punct.as_char() == '.' && punct.spacing() == Spacing::Alone)
+    let past = |closing: usize| {
+        if postfix(tokens, closing) {
+            end(tokens, closing, true, false)
+        } else {
+            closing + usize::from(is_punct(tokens, closing, ';'))
         }
-        Some(TokenTree::Ident(ident)) => matches!(ident.to_string().as_str(), "as" | "else" | "in"),
-        _ => false,
+    };
+    if invocation(&tokens[start..]).is_some()
+        && let Some(bang) = (start..tokens.len()).find(|&bang| is_punct(tokens, bang, '!'))
+        && braces(bang + 1)
+    {
+        return past(bang + 2);
+    }
+    let with_block = braces(start)
+        || is_punct(tokens, start, '\'')
+        || matches!(tokens.get(start), Some(TokenTree::Ident(ident)) if matches!(ident.to_string().as_str(), "if" | "match" | "while" | "for" | "loop" | "const" | "try"));
+    match block_end(tokens, start) {
+        Some(closing) => past(closing),
+        None if with_block => end(tokens, start, false, false),
+        None => end(tokens, start, true, false),
     }
 }
 
@@ -1038,15 +1019,18 @@ fn is_ident(tokens: &[TokenTree], j: usize, name: &str) -> bool {
 /// Whether the `|` at `bar` in `tokens` starts a closure: it sits where an expression starts,
 /// rather than after an operand, as the `|` of a bitwise or a logical or does. An expression starts
 /// after an operator or a separator, as in `= ||` and the range `..||`, but not after a `?`, which
-/// ends one, or after a `|` that this one joins into `||`. It also starts after a keyword, and
-/// after a label, as in `break 'done || ()`.
+/// ends one, after a `|` that this one joins into `||`, or after a `>` that closes generic
+/// arguments or a cast's type, as in `0 as Word<0> | 1`, rather than a `=>`'s. It also starts
+/// after a keyword, and after a label, as in `break 'done || ()`.
 fn closure(tokens: &[TokenTree], bar: usize) -> bool {
     match bar.checked_sub(1).map(|before| &tokens[before]) {
         None => true,
-        Some(TokenTree::Punct(punct)) => {
-            !(punct.as_char() == '?'
-                || (punct.as_char() == '|' && punct.spacing() == Spacing::Joint))
-        }
+        Some(TokenTree::Punct(punct)) => match punct.as_char() {
+            '?' => false,
+            '|' => punct.spacing() != Spacing::Joint,
+            '>' => bar >= 2 && is_punct(tokens, bar - 2, '='),
+            _ => true,
+        },
         Some(TokenTree::Ident(ident)) => {
             KEYWORDS.contains(&ident.to_string().as_str())
                 || (bar >= 2 && is_punct(tokens, bar - 2, '\''))

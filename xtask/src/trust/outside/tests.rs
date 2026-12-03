@@ -266,6 +266,14 @@ const WITH_BLOCKS: () = match 1 {
     _ => const {}
 };
 const RETURNS: [fn() -> Result<(), u8>; 1] = [#[cfg(test)] || -> Result<(), u8> { fn returns_test() {} Ok(()) }, || -> Result<(), u8> { fn returns() {} Ok(()) }];
+const _: () = {
+    #[cfg(test)] match match 0 { _ => 0 } { _ => { fn nested_scrutinee_test() {} } } fn after_nested_scrutinee() {}
+    #[cfg(test)] if matches! { 0, 0 } { fn macro_condition_test() {} } fn after_macro_condition() {}
+    #[cfg(test)] match x as Word<0> { _ => { fn cast_test() {} } } fn after_cast_scrutinee() {}
+    #[cfg(test)] if a {} else {}.max({ fn method_test() {} 0 }); fn after_method() {}
+};
+const COMPARED: [fn() -> bool; 2] = [#[cfg(test)] || None::<u8> < Some(0), || { fn compared() {} false }];
+const CAST: S = S { #[cfg(test)] t: 0 as Word<0> | 1, live: { fn after_cast_field() {} after_cast_field } };
 "#;
     // A field's or a parameter's type is a type, where every `<` opens generic arguments, so their
     // commas don't end a test-only one. An `if` ends at its last braces, past a struct pattern's,
@@ -278,7 +286,10 @@ const RETURNS: [fn() -> Result<(), u8>; 1] = [#[cfg(test)] || -> Result<(), u8> 
     // its guard and its body with it, which ends at its comma or after the last braces of an
     // expression with a block, past those of its condition or scrutinee, unless a method call goes
     // on from them. A `match`'s arms are its arms whatever its scrutinee holds, another `match`'s
-    // arms included.
+    // arms included. A test-only statement ends after an expression with a block in the same way,
+    // and a macro's braces in its condition are an operand. A `<` right after closed generic
+    // arguments compares, and a `|` after them or after a cast's type is an or, while a `<` after a
+    // cast's type opens generic arguments.
     let expected = [
         "hv_x::named",
         "hv_x::tuple",
@@ -303,6 +314,13 @@ const RETURNS: [fn() -> Result<(), u8>; 1] = [#[cfg(test)] || -> Result<(), u8> 
         "hv_x::after_arms",
         "hv_x::{closure}",
         "hv_x::returns",
+        "hv_x::after_nested_scrutinee",
+        "hv_x::after_macro_condition",
+        "hv_x::after_cast_scrutinee",
+        "hv_x::after_method",
+        "hv_x::{closure}",
+        "hv_x::compared",
+        "hv_x::after_cast_field",
     ];
     assert_eq!(unverified(source), expected);
 }

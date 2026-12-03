@@ -14,7 +14,10 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   are fine. The report knows `verus!`, the state machines, and those standard macros only by their bare names, so
   `other::verus!` counts as code outside, and no macro or import of the crate may take those names. It can't follow
   a module's `#[path]` under `#[cfg_attr]`, so it rejects one. Code that can't be verified goes inside `verus!` with
-  `#[verifier::external_body]` and an entry here, or into an unverified crate.
+  `#[verifier::external_body]` and an entry here, or into an unverified crate. The report reads tokens rather than
+  parsing Rust, so where it can't tell exactly where a test-only element, field, statement, or arm ends, as in rare
+  syntax, it ends the exemption early and counts the rest as code. If it flags test code that way, move the code into
+  a `#[cfg(test)]` item or module.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.
