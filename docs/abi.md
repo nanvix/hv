@@ -226,8 +226,11 @@ leaf's, else zeros, and then sets the bits that follow the VP's registers, as th
 follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
 (EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry that sets a feature that
 hv doesn't support fails.
-The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
-MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
+The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
+hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
+the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
+CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. A new child's policy holds all of them, and
+`SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
