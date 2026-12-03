@@ -16,8 +16,10 @@
 
 extern crate alloc;
 
-// The specs and proofs use hv-hwspec, and plain builds erase them.
+// The specs and proofs use hv-hwspec, hv-paging, and hv-shootdown, and plain builds erase them.
 use hv_hwspec as _;
+use hv_paging as _;
+use hv_shootdown as _;
 
 pub mod partition;
 pub mod ports;
