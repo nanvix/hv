@@ -178,8 +178,8 @@ pub proof fn lemma_next_t4_tag_reuse(pre: State, post: State, step: Step)
     ensures
         t4_tag_reuse(pre, post),
 {
-    if let Step::Hypercall { cpu, call, outcome } = step {
-        crate::hypercall::proofs::lemma_hypercall(pre, post, cpu, call, outcome);
+    if let Step::Hypercall { cpu, call, outcome, len } = step {
+        crate::hypercall::proofs::lemma_hypercall(pre, post, cpu, call, outcome, len);
     } else {
         assert(post.partitions.dom() <= pre.partitions.dom());
     }

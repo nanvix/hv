@@ -147,6 +147,7 @@ impl MiscDevice for HvFile {
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => status_only(me.finalize_partition(user.reader())),
             uapi::MAP_GPA => status_only(me.map_gpa(user.reader())),
+            uapi::UNMAP_GPA => status_only(me.unmap_gpa(user.reader())),
             uapi::HVCALL => status_only(me.hvcall(user.reader())),
             _ => Err(ENOTTY),
         }?;
@@ -250,6 +251,16 @@ impl HvFile {
         partition.map(first, address, count, access)
     }
 
+    fn unmap_gpa(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::UnmapGpa = reader.read()?;
+        let (first, count) = pages(arg.guest_address, arg.size)?;
+        if arg.reserved != [0; 3] {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        partition.unmap(first, count as u64)
+    }
+
     fn hvcall(&self, mut reader: UserSliceReader) -> Result<Status> {
         let arg: uapi::Hvcall = reader.read()?;
         let code = CallCode(arg.code);
@@ -316,6 +327,7 @@ fn status_offset(cmd: u32) -> Option<usize> {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
         uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
         uapi::MAP_GPA => offset_of!(uapi::MapGpa, status),
+        uapi::UNMAP_GPA => offset_of!(uapi::UnmapGpa, status),
         uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
