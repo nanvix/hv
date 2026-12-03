@@ -63,11 +63,15 @@ pub trait Processor {
     spec fn controls_ok(&self, block: &Self::Block) -> bool;
 
     /// A canonical block with no injection passes the entry checks exactly when its controls do
-    /// and its guest state does.
+    /// and its guest state does, where NMI exits come with the NMI window (VMX: the window needs
+    /// virtual NMIs, which follow NMI exits) and the guest doesn't page in 32-bit PAE mode
+    /// (`GuestState::pae`), whose page-directory pointers the view leaves out.
     proof fn lemma_valid_splits(&self, block: &Self::Block)
         requires
             block.canonical(),
             block.guest().injection is None,
+            block.guest().nmi_window ==> block.guest().intercepts.nmi,
+            !block.guest().state().pae(),
         ensures
             self.valid(block) == (self.controls_ok(block) && Self::accepts(
                 self.entry_caps(),

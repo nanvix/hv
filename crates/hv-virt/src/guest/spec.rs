@@ -49,6 +49,18 @@ pub struct GuestState {
     pub nmi_blocked: bool,
 }
 
+impl GuestState {
+    /// The guest pages in 32-bit PAE mode: CR0.PG and CR4.PAE set, outside IA-32e mode
+    /// (IA32_EFER.LMA clear). The entry checks then also read the page-directory pointers that
+    /// the processor holds beside the registers (VMX: the PDPTEs), so hv refuses such a VP state
+    /// in v0 rather than accept it by its registers alone.
+    pub open spec fn pae(self) -> bool {
+        &&& (self.reg)(Reg::Cr0) & 0x8000_0000 != 0
+        &&& (self.reg)(Reg::Cr4) & 0x20 != 0
+        &&& (self.reg)(Reg::Efer) & 0x400 == 0
+    }
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {
