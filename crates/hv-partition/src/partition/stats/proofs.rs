@@ -28,6 +28,10 @@ pub(in crate::partition) proof fn lemma_counted<
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.vps == before.vps,
+        after.quarantine == before.quarantine,
+        after.history == before.history,
+        after.from == before.from,
+        after.root_flushed == before.root_flushed,
         after.children@.len() == before.children@.len(),
         forall|q: int|
             0 <= q < before.children@.len() ==> (#[trigger] after.children@[q] is Some
@@ -88,6 +92,7 @@ pub(in crate::partition) proof fn lemma_counted<
         assert(before.live(q));
         assert(s.partitions[q] == before.child_view(q));
     }
+    crate::partition::proofs::lemma_caches_kept(before, after);
 }
 
 } // verus!
