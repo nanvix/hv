@@ -9,10 +9,11 @@ the backend does, from creating a child to running its VPs. [OpenVMM integration
 the contracts down at the ABI level, and [root-side software](root-software.md) places the VMM among the root's
 other components.
 
-The backend lands in steps. It creates partitions and their VPs, with their CPUID, and reaches VP state; the memory
-map, the run loop with its kicks, and plain port I/O come next, and then the instruction emulator, the user-mode
-APIC, MSRs, hypercalls, and the Hyper-V interface. The sections below describe the design. Until a handler lands,
-its exit ends the run with an error that names it.
+The backend lands in steps. On the fork's `hv/main`, OpenVMM selects it, and it creates partitions and their VPs,
+with their CPUID, reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, and
+answers MSR exits. The instruction emulator and the user-mode APIC are in review, and the Hyper-V interface comes
+after them. The sections below describe the design. Until a handler lands, its exit ends the run with an error that
+names it.
 
 ## Components
 
@@ -51,6 +52,9 @@ flowchart LR
   interface, so syncs with upstream, which are merges, don't conflict. hv pins the fork as a submodule. The fork
   takes `libhv`, and its in-memory fake of `hvdrv` and hv, from hv's repository at a reviewed commit. The spike's
   skeleton stays on the fork's `hv/virt-hv-spike` branch, as a reference.
+- **Selecting it:** OpenVMM picks the backend with `--hypervisor hv`, or finds it by opening `/dev/hv`. Its probe
+  comes first among Linux's, since hv's root has `/dev/hv` but neither KVM's device nor MSHV's. A build feature
+  outside OpenVMM's defaults registers the backend, and the `openvmm-hv` package builds with it.
 - **Checks:** GitHub runs neither upstream's workflows nor the fork's own for pull requests to `hv/main`. So hv's
   on-demand `virt-hv` workflow checks a fork commit: OpenVMM's formatting and house rules on what the commit
   changes, then lints, documentation, and `virt_hv`'s tests, which run against `libhv`'s fake, without hv. Each
@@ -102,8 +106,10 @@ sequenceDiagram
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so v0 refuses OpenVMM's device regions, such as a
-  framebuffer, ROM or VFIO BARs, and virtio shared memory, whose mappings change while they're mapped. `hvdrv` maps
-  each 2 MiB that's aligned in both address spaces and backed by a huge page as a large page.
+  framebuffer, ROM or VFIO BARs, and virtio shared memory, whose mappings change while they're mapped.
+- **Large pages:** OpenVMM's guest RAM is a memfd that it advises for huge pages, at addresses that agree with the
+  guest-physical ones modulo 2 MiB, and the root's tools let shared memory take huge pages. So each 2 MiB of guest RAM
+  is one huge page in the root, which `hvdrv` maps into the child as one large page rather than 512 small ones.
 - **VP state:** registers go through hv's register calls, by the names that the Hyper-V interface gives them; a
   write of one VP's TSC sets the partition's TSC offset, which its VPs share, as in Hyper-V. The XSAVE state goes
   through hv's VP-state calls, in the compacted format, at the size that hv reports. CET reads as zero, since hv
@@ -141,7 +147,11 @@ flowchart TB
     emulator, which reaches the devices or the APIC. It walks the child's page tables in user mode, starting from
     the translation in hv's message when it has one, and it raises the exceptions that it finds through hv's
     pending-event register;
-  - MSRs go to the user-mode APIC or `hv1`'s emulator, or get #GP, and VMCALLs go to `hv1`'s hypercall dispatcher;
+  - MSRs: the backend answers the MSRs that Linux reads at boot, as OpenVMM answers its guests elsewhere. The MTRRs
+    go to hv's MTRR registers, and the others, such as the feature-control and machine-check MSRs, read as a
+    processor without VMX or machine-check banks would. Every other MSR gets #GP, raised through hv's pending-event
+    register, with RIP left on the instruction, until the user-mode APIC and `hv1` take theirs. VMCALLs go to
+    `hv1`'s hypercall dispatcher;
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
@@ -207,8 +217,9 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 ## Open points
 
-- Making OpenVMM allocate child RAM 2 MiB-aligned in both address spaces and backed by huge pages, so that `hvdrv`
-  maps it as large pages (`openvmm-virt-hv`).
+- Whether `hvdrv` may pin memory for reading only, so that a range that the guest may not write needn't be copied.
+  The recommendation allows it only for memory that the VMM could make writable, so that a child never writes memory
+  that its VMM couldn't (an owner question).
 
 Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).
