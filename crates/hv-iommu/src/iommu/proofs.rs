@@ -385,7 +385,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 post,
                 IotlbInvalidation::Domain { did: ROOT_DID },
             ),
-            new.units()[i].spec_caps() == self.units()[i].spec_caps(),
+            new.units()[i].spec_caps()@ == self.units()[i].spec_caps()@,
             new.spec_root() == self.spec_root(),
         ensures
             new.dma_ok(pm, i, post),
