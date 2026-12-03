@@ -34,7 +34,8 @@ bench = false
 # test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-root, a small
 # real-mode guest runs as the root and starts the root's APs; with test-crash, the first boot of a
 # run that has a persistent log region panics, and its fatal path resets the platform instead of
-# ending the run, so that the next boot reads the report back.
+# ending the run, so that the next boot reads the report back; with test-mce, hv runs its #MC
+# handler through `int 18` once it has logged its boot summary.
 [features]
 test-gp = []
 test-ud = []
@@ -42,6 +43,7 @@ test-pf = []
 test-vmx = []
 test-root = []
 test-crash = []
+test-mce = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
