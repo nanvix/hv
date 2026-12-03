@@ -26,13 +26,14 @@ stateDiagram-v2
     HvConsole --> PanicScreen: hv hits a fatal error
     RootOwned --> PanicScreen: hv hits a fatal error
     PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
-    HvConsole --> [*]: another fatal error while hv reports or draws, so no full screen and no delay
-    RootOwned --> [*]: another fatal error while hv reports or draws, so no full screen and no delay
+    HvConsole --> [*]: the reporting CPU hits another fatal error while it reports or draws, so no full screen and no delay
+    RootOwned --> [*]: the reporting CPU hits another fatal error while it reports or draws, so no full screen and no delay
 ```
 
 After the hand-over, hv draws only after a fatal error. Once the report of one is complete, hv draws the panic screen
-if it has a GOP console. If writing the report, or drawing the screen, hits another fatal error, hv skips the rest
-of the screen, and the delay: the screen is missing or partial. Then it stops the platform explicitly. When CPUID
+if it has a GOP console. If the CPU that reports the error hits another fatal error while it writes the report or
+draws the screen, hv skips the rest of the screen, and the delay: the screen is missing or partial. A fatal error on
+any other CPU meanwhile stops only that CPU, and the report goes on. Then hv stops the platform explicitly. When CPUID
 reports a hypervisor, as in test runs, it writes QEMU's `isa-debug-exit`
 device, which ends a QEMU run at once; a test that exercises the reset, such as the warm-reboot test, has hv skip
 that write. If the run goes on, as on bare metal, in a VM without that device, or in such a test, hv waits the
