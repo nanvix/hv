@@ -31,7 +31,6 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_boot::regions::Region as MapRegion;
 use hv_mm::table::FrameTable;
-use hv_paging::mem::DirectMem;
 use hv_partition::root::cr::{CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
