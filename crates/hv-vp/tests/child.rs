@@ -239,6 +239,22 @@ fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
 }
 
 #[test]
+fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    // RFLAGS.IF and TF.
+    rec.block.set_reg(Reg::Rflags, 0x302);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        rec.block.reg(Reg::PendingDebug),
+        0x10,
+        "the VMM's next dispatch delivers the trap"
+    );
+}
+
+#[test]
 fn physical_interrupts_and_nmis_return_to_the_root() {
     let script = [
         Run::exit(Exit::ExternalInterrupt, 0),
