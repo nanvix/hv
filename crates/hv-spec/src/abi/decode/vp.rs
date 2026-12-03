@@ -324,6 +324,56 @@ pub open spec fn vp_taken(s: State, i: Inputs, v: VpRef) -> Regs {
     }
 }
 
+/// The registers in `regs` whose values VP `v` can't hold (`abi::value_valid`).
+pub open spec fn invalid_in(v: Vp, regs: Regs) -> Set<RegId> {
+    regs.dom().filter(|id: RegId| !crate::abi::value_valid(v, id, regs[id]))
+}
+
+/// The registers that a call that sets VP `v`'s state writes: its own values, `high`, over what
+/// it takes from the register page, `low`, except that a register keeps a value of `low`'s that
+/// `v` can't hold. hv checks the dirty fields as `SET_VP_REGISTERS` checks its values, before it
+/// writes any, so an invalid dirty field fails the call even if the call sets that register: the
+/// map's values are all valid exactly when both `low`'s and `high`'s are (`lemma_merged`).
+pub open spec fn merged(v: Vp, low: Regs, high: Regs) -> Regs {
+    low.union_prefer_right(high.remove_keys(invalid_in(v, low)))
+}
+
+/// A call's merged registers hold valid values exactly when both the dirty fields that it takes
+/// and its own values do, and then they're its own values over the dirty fields.
+pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
+    ensures
+        crate::hypercall::vp::values_valid(v, merged(v, low, high)) <==> (
+        crate::hypercall::vp::values_valid(v, low) && crate::hypercall::vp::values_valid(v, high)),
+        crate::hypercall::vp::values_valid(v, low) ==> merged(v, low, high)
+            == low.union_prefer_right(high),
+{
+    reveal(crate::hypercall::vp::values_valid);
+    let m = merged(v, low, high);
+    if crate::hypercall::vp::values_valid(v, low) {
+        assert(invalid_in(v, low) =~= Set::empty());
+        assert(high.remove_keys(invalid_in(v, low)) =~= high);
+    }
+    if crate::hypercall::vp::values_valid(v, m) {
+        assert forall|id: RegId| #[trigger] low.contains_key(id) implies crate::abi::value_valid(
+            v,
+            id,
+            low[id],
+        ) by {
+            if !crate::abi::value_valid(v, id, low[id]) {
+                assert(invalid_in(v, low).contains(id));
+                assert(m.contains_key(id) && m[id] == low[id]);
+            }
+        }
+        assert forall|id: RegId| #[trigger] high.contains_key(id) implies crate::abi::value_valid(
+            v,
+            id,
+            high[id],
+        ) by {
+            assert(m.contains_key(id) && m[id] == high[id]);
+        }
+    }
+}
+
 /// `DISPATCH_VP`, with the run page's inputs if the VP exists.
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
@@ -374,9 +424,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
         } else {
             s.vp(v).activity
         };
-        simple(
-            Call::SetVpState { vp: v, regs: vp_taken(s, i, v).union_prefer_right(regs), activity },
-        )
+        simple(Call::SetVpState { vp: v, regs: merged(s.vp(v), vp_taken(s, i, v), regs), activity })
     }
 }
 
@@ -403,12 +451,16 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
         invalid(i)
     } else if code(i.rcx) == value(GET_VP_STATE) {
         simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        // hv holds the VP before it reads the state, so any other VP fails as the call's validity
+        // says, whatever the pages hold.
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
     } else {
         match xsave_regs(s.vp(v), i.state) {
             Some(regs) => simple(
                 Call::SetVpState {
                     vp: v,
-                    regs: vp_taken(s, i, v).union_prefer_right(regs),
+                    regs: merged(s.vp(v), vp_taken(s, i, v), regs),
                     activity: s.vp(v).activity,
                 },
             ),
