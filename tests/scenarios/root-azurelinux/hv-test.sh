@@ -6,18 +6,22 @@
 # hv's ESP carries this script, and the root's command line has systemd start it, as a unit of its
 # own, once the root boots. It reports each check to the kernel log, which the root's console on
 # COM2 shows, and ends a run through QEMU's isa-debug-exit: "r" (0x72) when every check passes,
-# "f" (0x66) when one fails.
+# "f" (0x66) when one fails. A power-off ends the poweroff mode's run instead.
 #
-# Usage: hv-test.sh azurelinux
+# Usage: hv-test.sh azurelinux|poweroff|reboot
 #   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
 #               ACPI checksum; the virtio and e1000e devices working; hv's memory reserved; CPU
 #               offline and online
+#   poweroff    boot, then power off (S5), which ends QEMU
+#   reboot      boot, then reboot; after the reset, which boots hv again, boot again and end the run
 set -u
 
 # The root's free RAM that the memory check writes, in quarters of MemAvailable.
 FILL_QUARTERS=3
 # hv's boot pool, which hv.toml's reserve_mib sets: 256 MiB by default.
 HV_POOL_MIB=256
+# The file that marks the reboot mode's second boot. The root disk keeps its writes until QEMU exits.
+REBOOTED=/var/lib/hv-test-rebooted
 
 log() { echo "hv-test: $*" >/dev/kmsg; }
 
@@ -134,7 +138,23 @@ azurelinux)
     log "passed"
     finish r
     ;;
+poweroff)
+    booted
+    log "powering off"
+    systemctl poweroff
+    ;;
+reboot)
+    if [ -e "$REBOOTED" ]; then
+        booted
+        log "back after the reboot"
+        finish r
+    fi
+    booted
+    touch "$REBOOTED" && sync || fail "can't mark the reboot"
+    log "rebooting"
+    systemctl reboot
+    ;;
 *)
-    fail "usage: hv-test.sh azurelinux"
+    fail "usage: hv-test.sh azurelinux|poweroff|reboot"
     ;;
 esac
