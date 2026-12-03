@@ -321,6 +321,7 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-mm",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
