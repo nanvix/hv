@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! The guest state that a control block holds: registers, activity, and what blocks events.
-//! INIT and SIPI are hv-level signals on every platform, so hv never enters a VP that waits for
-//! a SIPI: it parks the CPU instead, and never depends on the CPU's wait-for-SIPI activity
-//! state, which nested VMX lacks (docs/nested-probe.md).
+//! INIT and SIPI are hv-level signals on every platform (`signal::ApSignal`), so hv never enters
+//! a VP that waits for a SIPI: it parks the CPU instead, and never depends on the CPU's
+//! wait-for-SIPI activity state, which nested VMX lacks (docs/nested-probe.md).
 
 use vstd::prelude::*;
 
 use crate::caps::Caps;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -109,6 +111,16 @@ impl Reg {
             _ => true,
         }
     }
+}
+
+/// The bits of CR0 or CR4 that hv owns (`mask`), and what the guest reads for them (`shadow`).
+/// The guest can't change owned bits: its writes that would change what it reads for them exit,
+/// and its other writes leave them (VMX: the guest/host mask and the read shadow; SVM: the
+/// register's read and write intercepts, with hv emulating the reads).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owned {
+    pub mask: u64,
+    pub shadow: u64,
 }
 
 /// A VP's activity state.
