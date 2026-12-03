@@ -212,7 +212,8 @@ asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size
 table, which the VMM set. A new VP's CPUID table is empty and reports no features, so a VMM sets a VP's CPUID before
 its registers: until then, a value that needs a feature, such as CR4.OSXSAVE, EFER.LME, or an XCR0 component beyond
 x87 and SSE, fails with `INVALID_REGISTER_VALUE`. A `SetVpCpuid` that changes the XSAVE components that the table
-enables resets the VP's XSAVE state, but XMM0 to XMM15, to its reset value.
+enables resets the VP's XCR0 and XSAVE state, but XMM0 to XMM15, to their reset values. XCR0's is 1, x87 alone,
+which every table allows, so the VP's XCR0 never enables a component that its table doesn't.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
@@ -294,7 +295,8 @@ fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each regi
 FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
 features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
 table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
-component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; the MTRRs are zero without the MTRR feature. The
+component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
+processors reserve; the MTRRs are zero without the MTRR feature. The
 table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
 the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
 are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay

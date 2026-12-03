@@ -17,10 +17,12 @@ use vstd::prelude::*;
 
 #[cfg(test)]
 pub mod mock;
+pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod vps;
 
+pub use ram::HostRam;
 pub use vps::Vps;
 
 verus! {
