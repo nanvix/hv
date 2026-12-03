@@ -16,6 +16,7 @@ hv-abi-verus = { path = "../hv-abi-verus" }
 hv-guest = { path = "../hv-guest" }
 hv-hwspec = { path = "../hv-hwspec" }
 hv-hypercall = { path = "../hv-hypercall" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 hv-mm = { path = "../hv-mm" }
 hv-partition = { path = "../hv-partition" }
 hv-spec = { path = "../hv-spec" }
