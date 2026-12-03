@@ -65,6 +65,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.cpus.bump(0);
         self.cpus.wait(0);
         proof {
+            super::proofs::lemma_caches_kept(before, *self);
             proofs::lemma_retyped(before, *self, pre);
         }
         (r, Ghost(retyped(pre)))
