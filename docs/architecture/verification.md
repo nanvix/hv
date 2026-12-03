@@ -173,6 +173,11 @@ The protocol's ghost TLB refines hv-spec's CPUs: each of its pairs, a partition 
 had flushed for it, stands for every translation that the partition's EPT held from that generation to its current
 one, so with no unmap or retirement in progress, the protocol's invariant gives hv-spec's invariant for the CPUs'
 caches.
+A pair covers all that the CPU may really read as long as the memory that is current when a generation comes, and
+every one that hv writes after it, holds only translations of that generation or later ones. That holds when the
+current memory translates as the address space does, each change goes through memories that translate every address
+as before or as after it, a map keeps its generation, and an unmap or a change of rights takes a new generation
+only once its writes are done.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
