@@ -56,7 +56,9 @@ impl Gop {
     /// and writable, and that only the console accesses while it draws on them. Its owner may hand
     /// the screen to someone else, as hv hands it to the root's kernel: the console then draws
     /// nothing until [`Self::restart`] takes the screen back, and that other user must have kept
-    /// the framebuffer's mode.
+    /// the framebuffer's mode. From then on, as at hv's panic, the other user may still write the
+    /// framebuffer too, which only garbles the picture: it's device memory outside RAM, which no
+    /// reference covers, and the console only reads it back to scroll.
     pub unsafe fn new(
         base: *mut u32,
         size: usize,
@@ -92,12 +94,14 @@ impl Gop {
     /// Clears the whole screen to the pixel value `background`, which the text is drawn on from
     /// now on, and starts over at the top left: the panic screen. It also takes the screen back
     /// after the console's owner handed it over (see [`Self::new`]): it repaints every pixel, over
-    /// whatever the other user drew, so the console draws on a screen of its own again.
+    /// whatever the other user drew. If that user still draws, its pixels may show over the
+    /// console's.
     pub fn restart(&mut self, background: u32) {
         for offset in 0..self.pixels {
             // SAFETY: the screen's `stride * height` pixels lie within the framebuffer, which `new`
             // checked, and the console's owner draws again only from here, once it has taken the
-            // screen back.
+            // screen back; another user that may still write it can only garble the picture
+            // (`new`).
             unsafe { self.base.add(offset).write_volatile(background) };
         }
         self.background = background;

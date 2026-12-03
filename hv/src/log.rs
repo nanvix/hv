@@ -139,9 +139,12 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
         return None;
     }
     // SAFETY: BootInfo validation checked that the framebuffer holds no memory that may become
-    // RAM, and the entry page tables identity-map it; after ExitBootServices, only hv uses it,
-    // through the log, until `hand_over_screen` gives it to the root; after that, hv draws on it
-    // only once a fatal error's panic screen has taken it back (`Gop::restart`).
+    // RAM, and its base is 4-byte aligned (checked above). The entry page tables identity-map it,
+    // and so do hv's own (paging.rs's segments), so it stays mapped while the log draws on it. Only
+    // hv uses it until `hand_over_screen` gives it to the root, and the GOP console stops then
+    // (PLAN.md section 4.7). After that, only a fatal error's panic screen draws on it, once
+    // `Gop::restart` has taken it back, and the root may still write it then: it's device memory
+    // outside RAM, so that only garbles the picture.
     unsafe {
         Gop::new(
             fb.memory.base as *mut u32,
@@ -388,8 +391,10 @@ pub fn hand_over_screen() {
 /// Shows the panic screen on the GOP console, if there's one: the end of the log, whose last
 /// records report the fatal error, on a red background, and then when hv resets the platform. Only
 /// the CPU that took the consoles over calls it. If hv handed the screen to the root, this takes it
-/// back: it repaints every pixel, over whatever the root drew. Returns how long hv shows the screen
-/// before the reset, in seconds, if there's one.
+/// back: it repaints every pixel, over whatever the root drew. The fatal path doesn't stop the
+/// other CPUs, so until the reset the root's vCPUs may still draw over the panic screen; the serial
+/// console and the persistent log region have the report regardless. Returns how long hv shows the
+/// screen before the reset, in seconds, if there's one.
 pub fn panic_screen() -> Option<u16> {
     let (ring, gop) = (&raw const RING, &raw mut GOP);
     // SAFETY: the calling CPU took the GOP console over for good.
