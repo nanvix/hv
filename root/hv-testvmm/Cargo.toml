@@ -1,0 +1,23 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-testvmm"
+description = "A tiny VMM for hv's bring-up tests: it runs flat payloads with a port-I/O console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.100"
+clap = { version = "4.6.0", features = ["derive"] }
+libhv = { path = "../libhv" }
+
+[dev-dependencies]
+libhv-fake = { path = "../libhv/fake" }
+
+[lints]
+workspace = true
