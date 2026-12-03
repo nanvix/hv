@@ -21,7 +21,7 @@ use hv_abi::hypercall::{CallCode, CallResult, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::{AccessType, IoPortIntercept, MessageType};
 use hv_abi::register::RegisterName;
-use hv_abi::run_page::{ControlPage, RegisterPage};
+use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
 
 use crate::harness::Harness;
@@ -342,6 +342,30 @@ fn exit_to_vmm(h: &mut Harness, child: u64) {
             && io.rax & 0xff == BYTE
             && io.header.rip == OUT_IP
             && io.header.instruction_length_and_cr8 & 0xf == 2,
+    );
+    let registers = registers();
+    // SAFETY: as in `control`.
+    let (version, valid, dirty, rax, rip, segments) = unsafe {
+        (
+            (&raw const (*registers).version).read_volatile(),
+            (&raw const (*registers).is_valid).read_volatile(),
+            (&raw const (*registers).dirty).read_volatile(),
+            (&raw const (*registers).gp).read_volatile()[0],
+            (&raw const (*registers).rip).read_volatile(),
+            (&raw const (*registers).segments).read_volatile(),
+        )
+    };
+    // The segments are ES, CS, SS, DS, FS, and GS, CS still the reset state's.
+    let (cs, ds) = (segments[1], segments[3]);
+    h.check(
+        "the register page holds the VP's registers at the exit, with no field dirty",
+        version == REGISTER_PAGE_VERSION
+            && valid == 1
+            && dirty == 0
+            && rax & 0xff == BYTE
+            && rip == OUT_IP
+            && (cs.selector, cs.base) == (0xf000, 0xffff_0000)
+            && (ds.selector, ds.limit) == (0, 0xffff),
     );
 }
 
