@@ -357,15 +357,28 @@ fn writes_are_all_or_none() {
 #[test]
 fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     let mut t = vp();
-    // Only the values that a call leaves in the registers must be valid.
-    let pairs = [(RAX, INVALID), (RAX, 1), (XMM0, 4)];
+    // Every pair must be valid, and so must every register page field that the call takes, even
+    // one that a pair sets.
+    let pairs = [(RAX, 7), (RAX, 1), (XMM0, 4)];
     assert_eq!(
-        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, INVALID), (RCX, 3)]),
+        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, 9), (RCX, 3)]),
         Ok(())
     );
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &[RAX, RCX, XMM0], &[]),
         Ok([1, 3, 4].to_vec())
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, INVALID), (RAX, 2)], &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(XMM0, 5)], &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, XMM0], &[]),
+        Ok([1, 4].to_vec())
     );
 }
 

@@ -6,7 +6,8 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::boot::{
-    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PhysRange, pixel_format,
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PERSISTENT_LOG_PAGES,
+    PhysRange, pixel_format,
 };
 
 use super::{
@@ -76,6 +77,12 @@ pub open spec fn hv_range(range: PhysRange, limit: nat) -> bool {
     &&& placed(range.base, range.size as nat, limit)
 }
 
+/// The persistent log region `range` is empty, or [`PERSISTENT_LOG_PAGES`] pages that are one of
+/// hv's ranges.
+pub open spec fn log_range(range: PhysRange, limit: nat) -> bool {
+    range.size == 0 || (range.size == PERSISTENT_LOG_PAGES * PAGE_SIZE && hv_range(range, limit))
+}
+
 /// The layout that `boot`, at the address `boot_info`, describes. The command line's range
 /// includes its NUL.
 pub open spec fn layout(boot: BootInfo, boot_info: u64) -> Layout {
@@ -83,6 +90,7 @@ pub open spec fn layout(boot: BootInfo, boot_info: u64) -> Layout {
         image: frames(boot.hv.image.base, boot.hv.image.size as nat),
         pool: frames(boot.hv.pool.base, boot.hv.pool.size as nat),
         trampoline: frames(boot.hv.ap_trampoline.base, boot.hv.ap_trampoline.size as nat),
+        persistent_log: frames(boot.hv.persistent_log.base, boot.hv.persistent_log.size as nat),
         page_tables: frames(boot.entry.page_tables.base, boot.entry.page_tables.size as nat),
         stack: frames(boot.entry.stack.base, boot.entry.stack.size as nat),
         boot_info: covering(boot_info, BOOT_INFO_SIZE as nat),
@@ -100,6 +108,7 @@ impl Layout {
             self.image,
             self.pool,
             self.trampoline,
+            self.persistent_log,
             self.page_tables,
             self.stack,
             self.boot_info,
@@ -113,7 +122,7 @@ impl Layout {
     /// The ranges that hv keeps for good: its own, and the memory that hvloader hands over with
     /// them, so that nothing hv may still read becomes the root's RAM.
     pub open spec fn hv(self) -> Seq<Frames> {
-        self.ranges().take(7)
+        self.ranges().take(8)
     }
 }
 
@@ -203,6 +212,7 @@ pub open spec fn valid(
     &&& crate::map::spec::valid(map, size, boot.memory_map.descriptor_version, limit)
     &&& hv_range(boot.hv.image, limit) && hv_range(boot.hv.pool, limit)
     &&& hv_range(boot.hv.ap_trampoline, limit) && hv_range(boot.entry.page_tables, limit)
+    &&& log_range(boot.hv.persistent_log, limit)
     &&& hv_range(boot.entry.stack, limit)
     &&& within(boot_info, BOOT_INFO_SIZE as nat, limit)
     &&& within(boot.memory_map.base, boot.memory_map.size as nat, limit)
@@ -223,9 +233,9 @@ pub open spec fn valid(
     &&& cmdline.last() == 0
     &&& forall|i: int, j: int|
         #![trigger layout.ranges()[i], layout.ranges()[j]]
-        0 <= i < j < 10 ==> layout.ranges()[i].disjoint(layout.ranges()[j])
+        0 <= i < j < 11 ==> layout.ranges()[i].disjoint(layout.ranges()[j])
     &&& forall|i: int|
-        0 <= i < 10 && !(#[trigger] layout.ranges()[i]).is_empty() ==> in_ram(
+        0 <= i < 11 && !(#[trigger] layout.ranges()[i]).is_empty() ==> in_ram(
             map,
             size,
             layout.ranges()[i],
