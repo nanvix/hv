@@ -344,8 +344,8 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
     }
 }
 
-/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
-/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers and MXCSR
+/// are in their initial configuration, zeros and 1F80h, and this writes them so (`spec::sse_held`).
 fn hold_sse(area: &mut XsaveArea)
     ensures
         sse_held(old(area)@, final(area)@),
@@ -365,6 +365,10 @@ fn hold_sse(area: &mut XsaveArea)
             area[j] = 0;
             j += 1;
         }
+        area[24] = 0x80;
+        area[25] = 0x1f;
+        area[26] = 0;
+        area[27] = 0;
         let bv = area[512];
         area[512] = bv | 2;
         proof {
@@ -384,6 +388,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     ensures
         moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
 {
+    let ghost old_rec = *rec;
     let ghost before = area(*rec);
     let area: &mut XsaveArea = ptr_mut_ref(
         M::exec_page::<XsaveArea>(rec.xsave),
@@ -397,6 +402,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     write_u64(area, off + 8, (value >> 64u128) as u64);
     proof {
         lemma_xmm_written(before, cleared, mid, area@, k as int, value);
+        lemma_xmm_moved(old_rec, *rec, k, value);
     }
 }
 

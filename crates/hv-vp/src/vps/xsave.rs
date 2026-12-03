@@ -60,7 +60,7 @@ use crate::switch::CHILD_XSTATE;
 #[cfg(verus_only)]
 use spec::{
     features_ok, key_of, keys_distinct, lemma_features_ok, lemma_table_kept, lemma_table_ok,
-    pkru_of, reset_bytes, table_ok,
+    mxcsr_loaded, pkru_of, reset_bytes, table_ok,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -371,7 +371,8 @@ fn xmm_value(
 /// Writes the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`,
 /// with the registers `dirty`, by name and value, in place of its own, to the start of root page
 /// `page`, by page number: hv-spec's `xsave_state`. It returns the bytes that it wrote: the area's,
-/// with each XMM register's value, SSE's state in XSTATE_BV, and XCOMP_BV for `features`.
+/// with each XMM register's value, SSE's state in XSTATE_BV, and XCOMP_BV for `features`. Where the
+/// area leaves SSE's state out, MXCSR's bytes are those of 1F80h, the value that XRSTORS loads then.
 ///
 /// # Safety
 ///
@@ -443,6 +444,12 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         }
         x += 1;
     }
+    if !sse {
+        out[24] = 0x80;
+        out[25] = 0x1f;
+        out[26] = 0;
+        out[27] = 0;
+    }
     let b = out[512];
     out[512] = b | 2;
     let ghost xmms = out@;
@@ -459,8 +466,11 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         assert forall|i: int| 520 <= i < 528 implies #[trigger] out@[i] == page_le_bytes(xcomp)[i
             - 520] by {}
         assert forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !(520 <= i
+            0 <= i < 4096 && !(24 <= i < 28) && !(160 <= i < 416) && i != 512 && !(520 <= i
                 < 528) implies #[trigger] out@[i] == src@[i] by {
+            assert(out@[i] == xmms[i]);
+        }
+        assert forall|i: int| 24 <= i < 28 implies #[trigger] out@[i] == mxcsr_loaded(src@, i) by {
             assert(out@[i] == xmms[i]);
         }
         assert forall|i: int| 160 <= i < 416 implies #[trigger] out@[i] == le_bytes(
@@ -668,27 +678,9 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             }
         }
         assert(layout::rest(e, after) == layout::rest(e, state@)) by {
-            assert(Seq::new(
-                layout::area_size(e),
-                |j: int|
-                    if layout::xmm_byte(j) || layout::xcomp_byte(j) {
-                        0
-                    } else if j == 512 {
-                        after[j] & 0xfd
-                    } else {
-                        after[j]
-                    },
-            ) =~= Seq::new(
-                layout::area_size(e),
-                |j: int|
-                    if layout::xmm_byte(j) || layout::xcomp_byte(j) {
-                        0
-                    } else if j == 512 {
-                        state@[j] & 0xfd
-                    } else {
-                        state@[j]
-                    },
-            ));
+            assert forall|j: int| 24 <= j < 28 implies #[trigger] mxcsr_loaded(after, j)
+                == mxcsr_loaded(state@, j) by {}
+            proofs::lemma_rest_kept(e, after, state@);
         }
         lemma_agrees(vp2, features, *rec);
         if table_ok(vp.cpuid, before) {
@@ -806,9 +798,12 @@ fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
                 },
         );
         lemma_le_u64_frame(r, after, 520);
+        lemma_le_u64_frame(r, after, 512);
         assert(reset_bytes(e, r));
         if 26 <= layout::area_size(e) <= 4096 {
             proofs::lemma_reset_rest_any(e, r);
+            assert forall|j: int| 24 <= j < 28 implies #[trigger] mxcsr_loaded(after, j)
+                == mxcsr_loaded(r, j) by {}
             proofs::lemma_rest_kept(e, after, r);
         }
     }
