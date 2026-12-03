@@ -61,12 +61,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             r is Ok ==> forall|v: u64|
                 !(low(va) <= #[trigger] low(v) < low(va) + pages * 0x1000) ==> final(self)@(v)
                     == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
     {
         let mut done: u64 = 0;
         while done < pages
             invariant
                 self.wf(),
                 self.same_shape(old(self)),
+                old(self).synced() ==> self.synced(),
                 alloc.inv(),
                 self.frames() <= alloc.used(),
                 alloc.used().difference(self.frames()) == old(alloc).used().difference(

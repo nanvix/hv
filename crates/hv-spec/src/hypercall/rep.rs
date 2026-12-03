@@ -48,11 +48,13 @@ pub open spec fn rep_ok(s: State, r: Rep, out: Output) -> bool {
     }
 }
 
-/// The reps that may need hv metadata. Unmapping and protecting never do, so unmapping whole
-/// mappings never fails, as OpenVMM requires: hv never splits a large page, since a 4 KiB unmap
-/// or protect inside one fails.
+/// The reps that may need hv metadata. Withdrawing never does: the root-EPT and identity-domain
+/// tables that the frame's deposit split stay, so returning it allocates nothing, and the root
+/// never deposits frames in order to withdraw some. Unmapping and protecting never do either, so
+/// unmapping whole mappings never fails, as OpenVMM requires: hv never splits a large page, since
+/// a 4 KiB unmap or protect inside one fails.
 pub open spec fn rep_needs_memory(r: Rep) -> bool {
-    r is Deposit || r is Withdraw || r is MapGpa
+    r is Deposit || r is MapGpa
 }
 
 /// The effect of rep `r` on `s`, where it succeeded with output `out`.
@@ -140,12 +142,13 @@ pub open spec fn after_reps(
     }
 }
 
-/// An execution of rep call `reps` from rep `start` on, by the root VP on `cpu`. hv completes the
-/// reps up to `outcome.reps`, one after the other, with the outputs in `outcome.out`. Then it
-/// either stops early, after at least one rep so that the root's re-executions make progress, or
-/// it completes the call: with `Success` once no rep is left, or with the status of the next rep,
-/// `Invalid` exactly when that rep isn't valid, and otherwise possibly `InsufficientMemory` if it
-/// needs hv metadata. A failed rep has no effect, and the reps before it keep theirs.
+/// An execution of rep call `reps` from rep `start` on, by the root VP on `cpu` with a VMCALL
+/// `len` bytes long. hv completes the reps up to `outcome.reps`, one after the other, with the
+/// outputs in `outcome.out`. Then it either stops early, after at least one rep so that the root's
+/// re-executions make progress, or it completes the call: with `Success` once no rep is left, or
+/// with the status of the next rep, `Invalid` exactly when that rep isn't valid, and otherwise
+/// possibly `InsufficientMemory` if it needs hv metadata. A failed rep has no effect, and the reps
+/// before it keep theirs.
 pub open spec fn rep_call(
     pre: State,
     post: State,
@@ -153,12 +156,13 @@ pub open spec fn rep_call(
     reps: Seq<Rep>,
     start: nat,
     outcome: Outcome,
+    len: nat,
 ) -> bool {
     let end = outcome.reps;
     let mid = after_reps(pre, reps, outcome.out, start, end);
     &&& start + outcome.out.len() == end
     &&& reps_succeed(pre, reps, outcome.out, start, end)
-    &&& post == returned(mid, cpu, outcome)
+    &&& post == returned(mid, cpu, outcome, len)
     &&& match outcome.status {
         None => start < end < reps.len(),
         Some(Status::Success) => end == reps.len(),

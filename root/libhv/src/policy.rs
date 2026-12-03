@@ -15,8 +15,10 @@ use crate::hvcall::{Plain, bytes, bytes_mut, hvcall};
 use crate::{Error, Hv, Partition, Result, Vp};
 
 impl Hv {
-    /// What hv can virtualize for a child at each query's leaf and subleaf, with the features
-    /// that it supports set, and the others clear.
+    /// What hv can virtualize for a child at each query's leaf and subleaf: the CPU's features
+    /// that hv offers a child, leaf 0Dh's XSAVE layout, and leaf 8000_0008h's address widths
+    /// (docs/abi.md, "Policy"). It isn't the CPU's CPUID: every other field is zero, for the VMM
+    /// to set, such as the vendor, the highest leaves, the signature, the topology, and the caches.
     pub fn supported_cpuid(&self, queries: &[CpuidQuery]) -> Result<Vec<CpuidResult>> {
         const MAX: usize = SUPPORTED_CPUID_MAX as usize;
         #[repr(C)]
