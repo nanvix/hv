@@ -21,7 +21,7 @@ use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, tsc, vmx};
+use crate::{apic, idt, paging, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -48,8 +48,8 @@ const NONE: u32 = u32::MAX;
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after it listed the CPUs and set itself up, and the
-/// page tables that the trampoline gives the APs stay in place, mapping what they map now, for as
-/// long as any AP runs on them: the APs keep that CR3 for good.
+/// startup page tables that the trampoline gives the APs stay in place, mapping what they map
+/// now, until every AP has moved onto hv's page tables or got INIT.
 pub unsafe fn start(trampoline: &Trampoline) {
     let stacks = &raw mut STACKS;
     for cpu in percpu::cpus().iter().skip(1) {
@@ -84,21 +84,24 @@ fn settle(index: u32) -> bool {
         .is_ok()
 }
 
-/// An AP's entry from the trampoline: it claims its start, sets itself up, comes online, and
-/// parks.
-extern "C" fn ap_main(cpu: &'static PerCpu) -> ! {
+/// An AP's entry from the trampoline: it claims its start, moves onto hv's page tables, whose root
+/// is `root`, sets itself up, comes online, and parks. Until it moves, the startup page tables map
+/// only hv's image and the direct map.
+extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     if !settle(cpu.index) {
         // The bootstrap processor gave up on this AP, and its INIT is on the way.
         park();
     }
+    paging::enter(root);
     // SAFETY: the bootstrap processor listed `cpu` for this AP, which starts only once.
     unsafe { percpu::install(cpu) };
     // SAFETY: the bootstrap processor built the IDT, and `install` loaded this CPU's TSS.
     unsafe { idt::load() };
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
-        // SAFETY: this is the CPU's own data, it isn't online yet, it keeps the entry page tables,
-        // and the bootstrap processor recorded where hv's image is before it started the APs.
+        // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
+        // tables, which it keeps, and the bootstrap processor recorded where hv's image is before
+        // it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data.
