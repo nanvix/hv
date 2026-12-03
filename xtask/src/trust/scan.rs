@@ -55,9 +55,17 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
         let mut found = |kind, item| findings.push(Finding { kind, item, line });
         match token {
             TokenTree::Group(group) => {
-                let attribute = group.delimiter() == Delimiter::Bracket
+                let in_macro = path.iter().any(|scope| scope.ends_with('!'));
+                let introduced = group.delimiter() == Delimiter::Bracket
                     && (previous(1) == "#" || (previous(1) == "!" && previous(2) == "#"));
-                if attribute {
+                // In a macro's body, the brackets of a `verifier`, `verus_verify`, or `cfg_attr`
+                // attribute count whatever comes before them: the macro may be given the `#` that
+                // introduces them, as in `$hash[verifier::external_body]`.
+                let forwarded = !introduced
+                    && in_macro
+                    && group.delimiter() == Delimiter::Bracket
+                    && verus_attribute(&attribute_path(&group.stream()));
+                if introduced || forwarded {
                     if let Some(kind) = trusting(group.stream()) {
                         // An outer attribute annotates the item after it, and an inner one,
                         // `#![...]`, the module or function around it.
@@ -65,9 +73,7 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                             .then(|| annotated(&tokens[i + 1..]))
                             .flatten();
                         found(kind, item(path, target));
-                    } else if path.iter().any(|scope| scope.ends_with('!'))
-                        && generated(group.stream())
-                    {
+                    } else if in_macro && generated(group.stream()) {
                         // In a macro's body, it's the macro's, like any annotation there.
                         found(GENERATED, item(path, None));
                     }
@@ -325,19 +331,30 @@ fn generated(attribute: TokenStream) -> bool {
         })
     }
     // The path: identifiers, `::`s, and `$`s, up to the arguments or the `=`.
-    let path: Vec<_> = (attribute.clone().into_iter())
+    let path = attribute_path(&attribute);
+    let built = (path.iter())
+        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'));
+    built || (verus_attribute(&path) && metavariable(attribute))
+}
+
+/// The path that `attribute`, the tokens in `#[...]`'s brackets, starts with: identifiers, `::`s,
+/// and `$`s, up to its arguments or its `=`.
+fn attribute_path(attribute: &TokenStream) -> Vec<TokenTree> {
+    (attribute.clone().into_iter())
         .take_while(|token| match token {
             TokenTree::Ident(_) => true,
             TokenTree::Punct(punct) => matches!(punct.as_char(), ':' | '$'),
             _ => false,
         })
-        .collect();
-    let built = (path.iter())
-        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'));
-    let verus = (path.iter()).any(|token| {
+        .collect()
+}
+
+/// Whether a segment of `path`, an attribute's, bare or qualified, raw or not, is `verifier`,
+/// `verus_verify`, or `cfg_attr`, which may hold a trusting attribute.
+fn verus_attribute(path: &[TokenTree]) -> bool {
+    path.iter().any(|token| {
         matches!(token, TokenTree::Ident(name) if matches!(unraw(&name.to_string()).as_str(), "verifier" | "verus_verify" | "cfg_attr"))
-    });
-    built || (verus && metavariable(attribute))
+    })
 }
 
 /// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait

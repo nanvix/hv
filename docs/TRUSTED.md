@@ -30,7 +30,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   an entry here too, and so does an attribute there that the macro builds from what it's given, which may be any of
   them: one whose path a metavariable gives (`#[$attr]`), or that one gives whole (`# $attr`), or a `verifier`,
   `verus_verify`, or `cfg_attr` attribute, by its bare name or a qualified path, raw or not, that holds one
-  (`#[verifier::$kind]`, `#[verus_builtin_macros::verus_verify($kind)]`). In these packages and in the verified
+  (`#[verifier::$kind]`, `#[verus_builtin_macros::verus_verify($kind)]`). Such an attribute counts even when the
+  macro is given its `#` (`$hash[verifier::external_body]`). In these packages and in the verified
   crates, no `macro_rules!` or
   `use ... as` may take a name that the report trusts, or a name that a macro generates (`macro_rules! $name`), and
   no `use` may rename `verus_verify`, whose trusting arguments would hide behind the new name. The
@@ -43,7 +44,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   report reads nothing else. A macro can't make up those identifiers and keywords, so it can't assemble what they build
   from its arguments either. The report reads tokens without expanding macros, though, so a macro that assembles an
   import only from keywords passed to it, `use` and `as` among them, is for review to reject: other code needs those
-  keywords too often to reject them the same way.
+  keywords too often to reject them the same way. So is a macro that assembles an attribute wholly from tokens passed
+  to it, its `#` and its brackets' contents both (`$hash $attr`), which reads like any other code.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.

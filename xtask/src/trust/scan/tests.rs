@@ -238,6 +238,15 @@ macro_rules! token {
 macro_rules! raw {
     ($kind:ident) => { #[verus_builtin_macros::r#verus_verify($kind)] pub fn unchecked() {} };
 }
+macro_rules! introduced {
+    ($hash:tt) => { $hash[verifier::external_body] pub fn unchecked() {} };
+}
+macro_rules! introduced_kind {
+    ($hash:tt $kind:ident) => { $hash[verifier::$kind] pub fn unchecked() {} };
+}
+macro_rules! index {
+    ($a:expr, $i:expr) => { $a[$i] + $a[0] };
+}
 macro_rules! documented {
     ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
 }
@@ -264,6 +273,8 @@ trusted!(first);
         ("generated attribute", "hv_x::qualified!"),
         ("generated attribute", "hv_x::token!"),
         ("generated attribute", "hv_x::raw!"),
+        ("external_body", "hv_x::introduced!"),
+        ("generated attribute", "hv_x::introduced_kind!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }
