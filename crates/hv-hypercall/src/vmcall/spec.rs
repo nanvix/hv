@@ -245,7 +245,7 @@ pub open spec fn simple_outcome(s: hv_abi_verus::hypercall::Status, out: Output)
 }
 
 /// What the decoding of the VMCALL with registers `regs` and input page `page` reads, with no
-/// other page: the calls that the dispatcher decodes itself read no other.
+/// other page and no guest memory: the calls that the dispatcher decodes itself read neither.
 pub open spec fn inputs(regs: VmcallRegs, page: Seq<u8>) -> abi::decode::Inputs {
     abi::decode::Inputs {
         rcx: regs.rcx as nat,
@@ -255,6 +255,7 @@ pub open spec fn inputs(regs: VmcallRegs, page: Seq<u8>) -> abi::decode::Inputs 
         state: Seq::empty(),
         control: Seq::empty(),
         registers: Seq::empty(),
+        guest: Map::empty(),
     }
 }
 
