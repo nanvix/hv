@@ -102,7 +102,8 @@ hvctl resume "$name"
 say resumed
 retry "the payload's exit" ended
 is stopped || fail "the VMM failed"
-printed "child-payload: done" || fail "the payload didn't finish"
+# The journal may take in the VMM's last line after the unit has stopped.
+retry "the payload's last line" printed "child-payload: done"
 say exited
 
 # hvctl console follows the latest run until timeout stops it.
