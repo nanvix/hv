@@ -3,8 +3,9 @@
 
 //! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
 //! and result, how hv decodes a call from them and its input (`decode`), what CPL the root calls
-//! hv at, and hv's discovery leaves. hv-abi defines the encoding, and the definitions here use its
-//! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
+//! hv at, hv's discovery leaves, and the CPUID bits that follow a VP's registers (`cpuid`). hv-abi
+//! defines the encoding, and the definitions here use its values through hv-abi-verus, whose
+//! constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
 //! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format. A
@@ -27,9 +28,11 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod registers;
 pub mod xsave;
 
 verus! {
@@ -265,13 +268,13 @@ pub proof fn lemma_max_gfn()
 
 /// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
 /// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
-/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 to 9), 8000_0001h, 8000_0007h, and
-/// 8000_0008h, and that every CPU reads. It holds the fields that hv's CPUs agree on, their
-/// features and XSAVE layout: the fields that identify a CPU or its topology (leaf 1's EAX and EBX,
-/// and 8000_0008h's ECX) are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
-/// IA32_XSS. It leaves out the instructions that hv's CPUs can't let a child run natively (RDTSCP
-/// and RDPID, INVPCID, and XSAVES and XRSTORS, as their VM-execution controls allow). Every other
-/// leaf is zeros.
+/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
+/// `xsave::layout`), 8000_0001h, 8000_0007h, and 8000_0008h, and that every CPU reads. It holds
+/// the fields that hv's CPUs agree on, their features and XSAVE layout: the fields that identify
+/// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
+/// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
+/// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
+/// as their VM-execution controls allow). Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
@@ -318,7 +321,7 @@ pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
 /// child. Leaf 0Dh keeps the CPU's XSAVE layout for the components that a child may enable
 /// (`xsave::CHILD_XSTATE`): subleaf 0 reports those components, and the most bytes that XSAVE
 /// needs, subleaf 1 the CPU's XSAVE instructions but XFD and no supervisor component, the
-/// subleaves of those components their sizes, offsets, and alignment, and every other subleaf
+/// subleaves of those components the CPU's layout (`xsave::layout`), and every other subleaf
 /// zeros (`xsave::leaf_0d_supported`). Leaf 8000_0008h reports its address widths
 /// (`leaf_supported`). Every other leaf reports the feature bits that hv offers
 /// (`child_features`) and zeros elsewhere: the signature, the topology, the caches, and the rest
@@ -334,7 +337,7 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
         } else if subleaf == 1 {
             ((a & 0xf) as nat, 0, 0, 0)
         } else if subleaf <= xsave::LAST_COMPONENT && xsave::has(xsave::CHILD_XSTATE, subleaf) {
-            (a as nat, b as nat, c as nat, d as nat)
+            xsave::layout(subleaf)
         } else {
             (0, 0, 0, 0)
         }
@@ -491,21 +494,17 @@ pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
     }
 }
 
-/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it sets
-/// no reserved bit, and only features that the table reports. The checks that tie registers
-/// together wait for DispatchVp (`hypercall::vp::state_valid`). world-switch defines it, against
-/// hv-hwspec and the platform's fixed bits.
+/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it fits
+/// the register's format, sets no reserved bit, and uses only features that the table reports
+/// (`registers::valid`). The checks that tie registers together wait for DispatchVp
+/// (`hypercall::vp::state_valid`).
 #[verifier::opaque]
 pub open spec fn register_value_valid(
     cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
     id: RegId,
     value: int,
 ) -> bool {
-    arbitrary::<spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, RegId, int) -> bool>()(
-        cpuid,
-        id,
-        value,
-    )
+    registers::valid(cpuid, id, value)
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,

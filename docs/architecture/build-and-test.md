@@ -1,6 +1,7 @@
 # Build and test
 
-Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, and `ci-pipeline` entries in §9.4.
+Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, `ci-pipeline`, `azurelinux-images`,
+`linux-child`, and `baremetal-laptop` entries in §9.4.
 Setup steps are in `docs/dev-setup.md`, CI details in `docs/ci.md`, and the test inventory in [testing.md](../testing.md).
 
 hv is developed on Windows 11. Everything that targets Windows or bare metal builds natively there, and everything
@@ -107,6 +108,61 @@ A scenario passes when its markers appear in the serial logs and QEMU exits with
 timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
 `(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
 definition runs under WHPX on the development host, or under TCG when the scenario doesn't need VT-x.
+
+## Disk layouts and images
+
+```mermaid
+flowchart LR
+    subgraph OUT["Build outputs"]
+        HVB["hvloader and hv"]
+        RB["The root's kernel,<br/>initramfs, and command line"]
+        RD["Root disk: Azure Linux 4,<br/>with its own ESP"]
+        CD["Azure Linux child disk"]
+        MC["Minimal child:<br/>kernel and initramfs"]
+    end
+    subgraph RL["QEMU, root layout"]
+        ESP["hv's ESP, built per run:<br/>hv, the root's boot files, hv.toml,<br/>and the scenario's own files"]
+        RDQ["The root disk, as a snapshot"]
+        CDQ["A child's disk, as a snapshot"]
+    end
+    USB["USB image: the root disk,<br/>with hv's ESP in place of its own"]
+    QU["QEMU's usb-boot: a disk with the<br/>same layout, as a USB stick"]
+    BM["A USB stick for the<br/>bare-metal test machine"]
+    HVB --> ESP
+    RB --> ESP
+    MC --> ESP
+    RD --> RDQ
+    CD --> CDQ
+    HVB --> USB
+    RB --> USB
+    RD --> USB
+    USB -. "same layout,<br/>QEMU's hv.toml" .- QU
+    USB --> BM
+```
+
+- **The root layout,** which most scenarios use: xtask builds hv's ESP for each run, with hvloader, hv, the root's
+  kernel and initramfs, an `hv.toml` that boots them with the root disk's own command line, and the files that the
+  scenario adds. QEMU attaches the root disk as a snapshot, so a run's writes are discarded. The root can read hv's
+  ESP, which is how a scenario hands files to the root, such as a child and the script that drives it.
+- **The USB layout** is the bare-metal medium. `cargo xtask image usb` makes one disk: the root disk, with an ESP that
+  boots hv in place of its own. That ESP holds hvloader, both as the loader that firmware starts from removable media
+  and for a firmware boot entry, hv, the root's kernel and initramfs, and an `hv.toml` with no development-only
+  setting. Every partition keeps its GUID, because the root's command line and file systems name them. The
+  `usb-boot` scenario checks the layout before a stick is written: it builds a disk laid out the same way, from the
+  root disk and the scenario's ESP with QEMU's `hv.toml`, and boots it as a USB stick in QEMU
+  ([bare metal](../bare-metal.md)).
+- **Children:** the minimal child is a kernel and initramfs that a VMM boots directly, for fast tests, and the Azure
+  Linux child is a disk that boots through UEFI and VMBus, with the UEFI firmware from the `openvmm-hv` package
+  ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
+  plain QEMU, without hv.
+- **Child scenarios** (`linux-child`), which are being added: `child-linux`, `child-linux-smp`, and
+  `child-azurelinux` run under WHPX only, since a child needs hv and hv needs VT-x. The root's command line starts
+  the scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts the child
+  through `hvctl`, whose service for the partition runs OpenVMM
+  ([partitions as services](root-software.md#partitions-as-services)). The script relays the child's console to the
+  root's, and ends the run through the exit device: after the child's marker, or with a line that says what failed.
+  The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one more disk, which the root's
+  OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and the child.
 
 ## CI topology
 
