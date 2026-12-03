@@ -209,3 +209,24 @@ fn runs_follow_the_fixed_ranges() {
         [(0, 0x1_0000_0000, UC)]
     );
 }
+
+/// The address bits of IA32_MTRR_PHYSMASKn with MAXPHYADDR 39: the `field` that `boundary` takes.
+const FIELD: u64 = 0x7f_ffff_f000;
+
+#[test]
+fn a_small_range_cuts_runs_only_at_its_edges() {
+    let variable = [(0x20_0000 | u64::from(UC), FIELD | V)];
+    let m = mtrrs(E | u64::from(WB), &variable);
+    assert_eq!(boundary(&m, FIELD, 0x10_0000), 0x20_0000);
+    assert_eq!(boundary(&m, FIELD, 0x20_0000), 0x20_1000);
+    assert_eq!(boundary(&m, FIELD, 0x1_0000_0000), 0x80_0000_0000);
+    assert_eq!(
+        runs(&m, 0x1_0000_0000, 0x1_4000_0000, Kind::Ram),
+        [(0x1_0000_0000, 0x1_4000_0000, WB)]
+    );
+    // A mask with a hole maps the 4 KiB at 2 MiB and again 1 GiB above it, so runs stop at the end
+    // of every block that the mask's lowest bit selects.
+    let holed = [(0x20_0000 | u64::from(UC), (FIELD & !(1 << 30)) | V)];
+    let m = mtrrs(E | u64::from(WB), &holed);
+    assert_eq!(boundary(&m, FIELD, 0x1_0000_0000), 0x1_0000_1000);
+}
