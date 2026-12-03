@@ -77,11 +77,40 @@ pub enum Handled {
     Vmm,
 }
 
-/// What a child's run needs from hv besides the processor: the VP's asserted events and the
-/// windows that its VMM asked for, the CPU's translations of its partition, hv's cross-CPU
-/// requests, and the handlers of the exits that hv handles itself, which follow the partition's
-/// and the VP's policies.
+/// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
+/// state that hv switches in software, the VP's asserted events and the windows that its VMM
+/// asked for, the CPU's translations of its partition, hv's cross-CPU requests, and the handlers
+/// of the exits that hv handles itself, which follow the partition's and the VP's policies.
 pub trait Host<B: ControlBlock> {
+    /// Takes the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
+    /// holds: the registers that the VMM changed, and the event that it asks hv to inject. False
+    /// if an input is invalid, and then nothing changes.
+    fn prepare(&mut self, rec: &mut Record<B>) -> (ok: bool)
+        requires
+            old(rec).wf(),
+        ensures
+            final(rec).wf(),
+            final(rec).block.placement() == old(rec).block.placement(),
+            final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+            final(rec).keeps_areas(*old(rec)),
+            !ok ==> *final(rec) == *old(rec),
+    ;
+
+    /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
+    /// saving the root's, before the VP's first entry of the dispatch.
+    fn enter(&mut self, rec: &Record<B>);
+
+    /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
+    /// CPU back to the root's, after the VP's last exit of the dispatch.
+    fn leave(&mut self, rec: &mut Record<B>)
+        ensures
+            final(rec).block == old(rec).block,
+            final(rec).redo == old(rec).redo,
+            final(rec).cr8 == old(rec).cr8,
+            final(rec).last_cpu == old(rec).last_cpu,
+            final(rec).keeps_areas(*old(rec)),
+    ;
+
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
 
