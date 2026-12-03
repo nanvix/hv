@@ -55,7 +55,8 @@ fn write(out: &mut impl Write, chunk: &LogChunk, line_start: bool) -> io::Result
     out.flush()
 }
 
-/// Writes hv's counters to `out`, a `name value` line each.
+/// Writes hv's counters to `out`, a `name value` line each. When hv reports its partition limit,
+/// which counts the root, `partitions_max` follows `partitions`: the most children that hv holds.
 pub fn stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
     let HvStats {
         partitions,
@@ -63,10 +64,18 @@ pub fn stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
         pool_free,
         log_bytes,
     } = hv.stats()?;
-    writeln!(out, "partitions  {partitions}")?;
-    writeln!(out, "pool_frames {pool_frames}")?;
-    writeln!(out, "pool_free   {pool_free}")?;
-    writeln!(out, "log_bytes   {log_bytes}")?;
+    let mut lines = vec![("partitions", partitions)];
+    if let Some(children) = hv.info()?.max_partitions.checked_sub(1) {
+        lines.push(("partitions_max", children.into()));
+    }
+    lines.extend([
+        ("pool_frames", pool_frames),
+        ("pool_free", pool_free),
+        ("log_bytes", log_bytes),
+    ]);
+    for (name, value) in lines {
+        writeln!(out, "{name:<14} {value}")?;
+    }
     Ok(())
 }
 
