@@ -37,13 +37,15 @@ jobs:
     # targets, each one's minute at least outgrows those 20 minutes: raise the timeout then.
     timeout-minutes: 45
     env:
-      HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
       FUZZ_MINUTES: ${{ inputs.minutes || '20' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
+      # The cache volume's host directory: a job's env can't name the runner's temporary directory.
+      - name: Place the cache volume
+        run: echo "HV_CACHE_DIR=$RUNNER_TEMP/hv-cache" >>"$GITHUB_ENV"
 
       # Two caches. The nightly toolchain, cargo-fuzz, and the build depend only on [fuzz]'s pins and
       # fuzz/Cargo.lock, so their entry changes with those alone. The corpora can't be rebuilt, so
