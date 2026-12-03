@@ -83,6 +83,7 @@ pub open spec fn intercepts(pin: u32, proc1: u32, proc2: u32, exceptions: u32) -
         pause: proc1 & 0x4000_0000 != 0,
         wbinvd: proc2 & 0x40 != 0,
         rdpmc: proc1 & 0x800 != 0,
+        cr8: proc1 & 0x18_0000 == 0x18_0000,
         exceptions,
     }
 }

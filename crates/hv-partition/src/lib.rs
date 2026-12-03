@@ -3,14 +3,16 @@
 
 //! hv's partitions and their policies (docs/PLAN.md §5).
 //!
-//! The root partition's policies (`root`) say what the root sees and what hv does when the root
-//! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
-//! hv's exit handlers call.
-//!
 //! The partition table (`partition`) holds the children that the root creates, and carries out
 //! the partition and memory hypercalls on them. Each call refines its hv-spec transition: the
 //! table, hv-mm's frame table, and the components behind the `ports` refine hv-spec's state, and
-//! a call takes them from a state to the state after the call's transition.
+//! a call takes them from a state to the state after the call's transition. hv's dispatcher hands
+//! the calls over through its interfaces (`dispatch`), which report each failure with its ABI
+//! status.
+//!
+//! The root partition's policies (`root`) say what the root sees and what hv does when the root
+//! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
+//! hv's exit handlers call.
 
 #![no_std]
 
@@ -21,6 +23,7 @@ use hv_hwspec as _;
 use hv_paging as _;
 use hv_shootdown as _;
 
+pub mod dispatch;
 pub mod partition;
 pub mod ports;
 pub mod root;
