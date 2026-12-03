@@ -50,7 +50,11 @@ zero.
 ## Calling convention
 
 Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits
-to its VMM.
+to its VMM. The caller decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a
+TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share
+numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without
+confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V
+support and never issues a TLFS hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -151,7 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -276,7 +280,12 @@ a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's 
 interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
 below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
 children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
-CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
+counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
+lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
+(root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
+frames above the RAM).
 
 ## Registers
 
@@ -385,6 +394,17 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+
+A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
+convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:
+- the status and the reps completed in RAX (EDX:EAX in the 32-bit form);
+- a fast call's outputs in RDX, R8, and XMM0 to XMM5;
+- RIP past the VMCALL, by the header's instruction length.
+
+A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in the control word, as hv's
+own calls do: in RCX, or in EDX:EAX in the 32-bit form.
+hv enforces none of the TLFS's hypercall rules: the #UD for a call from CPL above 0, or before the guest enables its
+hypercall page, is the VMM's to inject, as pending event 0.
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
 interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
