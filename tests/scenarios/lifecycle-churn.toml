@@ -6,13 +6,15 @@
 # lifecycle-churn/driver.sh from hv's ESP once the root has booted. The driver takes a flat test
 # partition, hv-testvmm running child-payload, through 20 create, start, stop, and destroy cycles
 # with hvctl: half of them stop the payload once it ticks, and half let it run to its exit. After
-# each cycle, hv must hold as many children, and as many pool frames that hold metadata, as before
-# the first cycle (`hvctl stats`). The driver ends the run through isa-debug-exit with 0x30, or 0x31
-# after a line that says what failed.
+# each cycle, hv must hold as many children as before the first cycle (`hvctl stats`), and its
+# frame census must be back where it was (`hvctl stats --frames`): as many frames in each class, so
+# none leaked, and none shared with a child. The driver ends the run through isa-debug-exit with
+# 0x30, or 0x31 after a line that says what failed.
 #
-# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
-# `hvdrv-module`), and the root image's hv-tools; child-payload's flat image comes on hv's ESP, built
-# from this tree. Until the root boots, the run ends without the driver's exit value.
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls, with Stats' frame census, and
+# hvdrv (`hypercall-core`, `hvdrv-module`), and the root image's hv-tools; child-payload's flat image
+# comes on hv's ESP, built from this tree. Until the root boots, the run ends without the driver's
+# exit value.
 timeout-secs = 900
 debug-exit = 0x30
 vmx = true
