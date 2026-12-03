@@ -207,8 +207,8 @@ impl Vp {
         // SAFETY: hvdrv writes up to the buffer's size, and reading state changes none.
         let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
         Error::check("GET_VP_STATE", result, arg.status)?;
-        // hvdrv lends hv whole pages, so hv takes a buffer that falls short of the state by less
-        // than a page, and hvdrv then copies only what the buffer holds.
+        // hvdrv refuses a buffer that the state doesn't fit; a size above the buffer's would mean
+        // that only part of the state was copied, which this mustn't return as the whole.
         if arg.size > buffer.len() as u64 {
             let short = Err(io::ErrorKind::StorageFull.into());
             Error::check("GET_VP_STATE", short, Status::INSUFFICIENT_BUFFER.0)?;
