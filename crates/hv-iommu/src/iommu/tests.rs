@@ -27,7 +27,7 @@ fn drains_every_unit_after_a_hide() {
         let mut queue = host_mem();
         queue.adopt(frame);
         let root = iommu.root();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: the test builds no waits of its own, and its memories flush every write.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
         assert_eq!(sim.rta.get(), root);
@@ -113,7 +113,7 @@ fn reports_a_unit_that_doesnt_drain() {
     let mut queue = host_mem();
     queue.adopt(frame);
     let root = iommu.root();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: the test builds no waits of its own, and its memories flush every write.
     let unit = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
     iommu.add(unit.unwrap());
     sim.stuck.set(true);
