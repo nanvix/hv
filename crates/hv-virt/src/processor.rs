@@ -122,13 +122,15 @@ pub trait Processor {
             old(block).guest().allows_exit(info.exit),
     ;
 
-    /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes).
+    /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes). Every
+    /// block that passed the entry checks still passes them: a flush changes no entry condition.
     fn flush(&mut self, f: Flush)
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 }
 
