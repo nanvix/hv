@@ -51,7 +51,7 @@ use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
 use crate::ports::space::Space;
-use crate::root::{RootSpace, UD};
+use crate::root::RootSpace;
 use crate::shootdown::{self, Generations};
 use crate::{log, memory, stop, tsc, vtd, world};
 
@@ -205,7 +205,7 @@ pub fn vmcall<T: Table>(
     }
     components.release();
     match ret {
-        Return::Ud => return Some(UD),
+        Return::Ud => return Some(exits::raise_ud(block)),
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {

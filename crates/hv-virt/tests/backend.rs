@@ -132,9 +132,9 @@ impl Pending {
 
 /// hv's loop on `cpu` for the VP of `block`, which is current there, with the VP's waiting events
 /// `pending`: it plans the VP's events, checks the block, enters it, and handles the exits that
-/// hv handles itself, reflecting the exceptions that it intercepts, until an exit needs more. It
-/// returns a child's CPU to the root after an exception that interrupted a delivery, and after
-/// `HANDLED_LIMIT` exits in a row that it handled.
+/// hv handles itself, reflecting the exceptions that it intercepts and the root's machine checks,
+/// until an exit needs more. It returns a child's CPU to the root after an exception that
+/// interrupted a delivery, and after `HANDLED_LIMIT` exits in a row that it handled.
 fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, root: bool) -> Stop {
     let mut handled = 0;
     loop {
@@ -172,7 +172,9 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         pending.redo = info.interrupted.or(held);
         match route(info.exit, root, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
-            Disposition::Handle if matches!(info.exit, Exit::Exception { .. }) => {
+            Disposition::Handle
+                if matches!(info.exit, Exit::Exception { .. } | Exit::MachineCheck) =>
+            {
                 let Reflection::Inject {
                     now,
                     after,
@@ -701,4 +703,38 @@ fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
             ..Pending::default()
         }
     );
+}
+
+#[test]
+fn the_root_takes_its_machine_check_and_a_childs_leaves_the_loop() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = root_block(0x1000, caps(true));
+    root.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut root);
+    // A machine check during the entry that injected an interrupt: #MC goes first.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let mut entry = Run::exit(Exit::MachineCheck, 0);
+    entry.exit.interrupted = Some(interrupt);
+    cpu.script([entry, Run::exit(Exit::Hypercall, 3)]);
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut pending, true),
+        stop(Exit::Hypercall, 3)
+    );
+    let mc = Injection::Exception {
+        vector: 18,
+        error_code: None,
+    };
+    assert_eq!(root.injected, [interrupt, mc]);
+    assert_eq!(pending, Pending::interrupt(0x30));
+
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    cpu.script([Run::exit(Exit::MachineCheck, 0)]);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut Pending::default(), false),
+        stop(Exit::MachineCheck, 0)
+    );
+    assert!(vp.injected.is_empty(), "hv never reflects a child's #MC");
 }

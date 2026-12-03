@@ -206,6 +206,12 @@ runs the root has flushed, and no memory of the root's EPT from where that gener
 translates to such a frame; no IOTLB caches one either. So a call takes pool frames for metadata only once the
 root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
 for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
+
+The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
+that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
+the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
+holds, and what each CPU really caches is within what hv-spec's CPU caches.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
