@@ -48,7 +48,8 @@ const NONE: u32 = u32::MAX;
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after it listed the CPUs and set itself up, and the
-/// trampoline's page tables stay in place until it returns.
+/// startup page tables that the trampoline gives the APs stay in place, mapping what they map
+/// now, until every AP has moved onto hv's page tables or got INIT.
 pub unsafe fn start(trampoline: &Trampoline) {
     let stacks = &raw mut STACKS;
     for cpu in percpu::cpus().iter().skip(1) {

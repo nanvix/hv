@@ -14,6 +14,7 @@ use hv_abi_verus::vp::call_code::*;
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES, state_type};
 
 use super::*;
+use crate::hypercall::vp::idle_child_vp;
 
 verus! {
 
@@ -87,25 +88,32 @@ pub open spec fn assoc_reserved_zero(p: Seq<u8>, off: int) -> bool {
     le_u32(p, off + 4) == 0 && le_u32(p, off + 8) == 0 && le_u32(p, off + 12) == 0
 }
 
-/// The model's names of the XSAVE components that VP `v`'s CPUID table enables, in XCR0 or
-/// `IA32_XSS`. world-switch defines them.
+/// The model's names of VP `v`'s XSAVE state (`abi::xsave`): XMM0 to XMM15, which the register
+/// calls reach too, and `XSAVE_REST`, everything else of the area of the components that `v`'s
+/// CPUID table enables.
 #[verifier::opaque]
 pub open spec fn xsave_ids(v: Vp) -> Set<RegId> {
-    arbitrary::<spec_fn(Vp) -> Set<RegId>>()(v)
+    Set::<nat>::range(xmm(0), xmm(16)).insert(xsave::XSAVE_REST)
 }
 
-/// The size, in bytes, of VP `v`'s XSAVE state in the compacted format, as CPUID leaf 0Dh sizes
-/// it. world-switch defines it.
+/// The size, in bytes, of VP `v`'s XSAVE state: the compacted area of the components that `v`'s
+/// CPUID table enables, with the CPU's sizes and alignments for them (`abi::xsave`).
 #[verifier::opaque]
 pub open spec fn xsave_size(v: Vp) -> nat {
-    arbitrary::<spec_fn(Vp) -> nat>()(v)
+    xsave::area_size(xsave::features(v.cpuid))
 }
 
-/// The components that XSAVE state `state` gives VP `v`, or `None` if it is malformed or enables
-/// a feature that `v`'s CPUID table doesn't. world-switch defines it.
+/// The registers that XSAVE state `state` gives VP `v`, or `None` if XRSTORS wouldn't take it as
+/// an area of the components that `v`'s CPUID table enables (`abi::xsave`): its XMM registers,
+/// and `XSAVE_REST`, the rest of it.
 #[verifier::opaque]
 pub open spec fn xsave_regs(v: Vp, state: Seq<u8>) -> Option<Regs> {
-    arbitrary::<spec_fn(Vp, Seq<u8>) -> Option<Regs>>()(v, state)
+    let e = xsave::features(v.cpuid);
+    if xsave::area_valid(e, state) {
+        Some(xsave::xmms(state).insert(xsave::XSAVE_REST, xsave::rest(e, state) as int))
+    } else {
+        None
+    }
 }
 
 /// The model's name for XMM register `n`.
@@ -289,6 +297,9 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
 }
 
 /// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC.
+/// For an idle VP of a child, pages that can't hold its state fail with `INSUFFICIENT_BUFFER`, and
+/// `GET_VP_STATE` still reports the size then, so a VMM asks for it with no pages (docs/abi.md).
+/// hv checks the size once it holds the VP, so any other VP fails as the call's validity says.
 pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -302,7 +313,7 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     } else if exists|k: int|
         0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
         malformed(i.rcx, status::ACCESS_DENIED)
-    } else if s.has_vp(v) && pages * 4096 < xsave_size(s.vp(v)) {
+    } else if idle_child_vp(s, v) && pages * 4096 < xsave_size(s.vp(v)) {
         malformed(i.rcx, status::INSUFFICIENT_BUFFER)
     } else if s.has_vp(v) && !dirty_wf(i.registers) {
         invalid(i)

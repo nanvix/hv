@@ -26,6 +26,7 @@ use crate::state::{CpuidKey, Vp};
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod xsave;
 
 verus! {
 
@@ -90,6 +91,8 @@ pub open spec fn reset_value(id: RegId) -> int {
         segment(0, 0xFFFF, 0, 0x8B)
     } else if id == reg(register_name::GDTR) || id == reg(register_name::IDTR) {
         table(0, 0xFFFF)
+    } else if id == xsave::XSAVE_REST {
+        (0x1F80 * 0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000) as int
     } else {
         0
     }
@@ -233,7 +236,8 @@ pub proof fn lemma_max_gfn()
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
 /// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// hypercall-core defines it, against hv-hwspec.
+/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros
+/// (`xsave::leaf_0d_supported`). hypercall-core defines it, against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
@@ -242,29 +246,53 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
 /// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// hypercall-core defines it, since which bits are features depends on the leaf.
+/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    if key.leaf == 0xd {
+        xsave::leaf_0d_supported(key, result)
+    } else {
+        leaf_supported(key, result)
+    }
+}
+
+/// `features_supported` for a leaf other than 0Dh: the feature bits that `result` sets are among
+/// `hypercall::supported_cpuid`'s for `key`, and its other fields are free. hypercall-core defines
+/// it, since which bits are features depends on the leaf.
+#[verifier::opaque]
+pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
 }
 
 /// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
 /// internal activity state, the TSC deadline, and pending event 1 hold only zero; every other
-/// register takes the values that `register_value_valid` allows.
+/// register takes the values that `register_value_valid` allows for the VP's CPUID table. Nothing
+/// else of the VP matters, so a call that checks all its values before it writes any gets the
+/// same answers whatever it writes first.
 pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
     if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE)
         || id == reg(register_name::PENDING_EVENT1) {
         value == 0
     } else {
-        register_value_valid(v, id, value)
+        register_value_valid(v.cpuid, id, value)
     }
 }
 
-/// Whether register `id` of VP `v` may hold `value` on its own: it sets no reserved bit, and only
-/// features that the VP's CPUID table reports. world-switch defines it, against hv-hwspec.
+/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it sets
+/// no reserved bit, and only features that the table reports. The checks that tie registers
+/// together wait for DispatchVp (`hypercall::vp::state_valid`). world-switch defines it, against
+/// hv-hwspec and the platform's fixed bits.
 #[verifier::opaque]
-pub open spec fn register_value_valid(v: Vp, id: RegId, value: int) -> bool {
-    arbitrary::<spec_fn(Vp, RegId, int) -> bool>()(v, id, value)
+pub open spec fn register_value_valid(
+    cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+    id: RegId,
+    value: int,
+) -> bool {
+    arbitrary::<spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, RegId, int) -> bool>()(
+        cpuid,
+        id,
+        value,
+    )
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,

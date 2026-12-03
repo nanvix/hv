@@ -203,8 +203,10 @@ impl Trampoline {
     ///
     /// # Safety
     ///
-    /// Nothing else uses the pages or the frames, which `memory::virt` reaches, and the page tables
-    /// at `root` are hv's, which map hv's image in their upper half, and stay in place.
+    /// Nothing else uses the pages or the frames, which `memory::virt` reaches, and they stay in
+    /// place, mapping what they map now, until every AP has moved onto hv's page tables or got
+    /// INIT. The page tables at `root` are hv's, which map hv's image in their upper half, and
+    /// stay in place for good: the APs keep them.
     pub unsafe fn install(pages: PhysRange, tables: u64, root: u64) -> Result<Self, Error> {
         let base = pages.base;
         let end = base.checked_add(2 * PAGE_SIZE);

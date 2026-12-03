@@ -3,16 +3,17 @@
 
 //! Encoding (docs/abi.md): the bytes that hv writes for a successful call's outputs, in the layouts
 //! of hv-abi's output types. A simple call writes its output page, and `GET_VP_STATE` the pages
-//! that its input lists too. A rep writes its 8-byte element of its call's output page. The
-//! outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s, and `Stats`') are as their
-//! handlers produce them.
+//! that its input lists too. A rep writes its 8-byte element of its call's output page. Of the
+//! failed calls, only a `GET_VP_STATE` whose pages are too small writes an output: the state's
+//! size. The outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s, and `Stats`') are
+//! as their handlers produce them.
 use vstd::prelude::*;
 
 use hv_abi_verus::memory::access;
 use hv_abi_verus::vp::call_code::GET_VP_STATE;
 
 use super::decode::vp::xsave_size;
-use super::decode::{Inputs, le_u32, value};
+use super::decode::{Inputs, header_vp, le_u32, value};
 use super::*;
 use crate::hypercall::{Call, Output};
 use crate::state::State;
@@ -67,11 +68,11 @@ pub open spec fn cpuid_results(results: Seq<(nat, nat, nat, nat)>) -> Seq<u8>
 }
 
 /// The XSAVE state, in the compacted format, that holds the components `regs` of VP `v`: what
-/// `GET_VP_STATE` writes into the pages that its input lists. world-switch defines it, as the
-/// inverse of `decode::vp::xsave_regs`.
+/// `GET_VP_STATE` writes into the pages that its input lists, the inverse of
+/// `decode::vp::xsave_regs` (`abi::xsave`).
 #[verifier::opaque]
 pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
-    arbitrary::<spec_fn(Vp, Regs) -> Seq<u8>>()(v, regs)
+    super::xsave::area(super::xsave::features(v.cpuid), regs)
 }
 
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
@@ -90,6 +91,19 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
         },
         (Call::GetSupportedCpuid { .. }, Output::Cpuid { results }) => cpuid_results(results),
         _ => Seq::empty(),
+    }
+}
+
+/// The bytes that the VMCALL with inputs `i` writes at the start of its output page when decoding
+/// it in `s` finds that it fails with ABI status `failure` (`Hypercall::Malformed`): the state's
+/// size for a `GET_VP_STATE` whose pages are too small (`INSUFFICIENT_BUFFER`), which decoding
+/// reports only for an idle VP of a child, so that a VMM can ask for the size with no pages; and
+/// nothing for every other failure.
+pub open spec fn failure_output_page(s: State, i: Inputs, failure: nat) -> Seq<u8> {
+    if code(i.rcx) == value(GET_VP_STATE) && failure == status::INSUFFICIENT_BUFFER.0 as nat {
+        le_bytes(xsave_size(s.vp(header_vp(i.page))), 8)
+    } else {
+        Seq::empty()
     }
 }
 
