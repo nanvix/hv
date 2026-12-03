@@ -49,7 +49,7 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
-| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children, and as many pool frames that hold metadata, as before the first (`hvctl stats`). The driver runs from hv's ESP, as `child-linux`'s does |
+| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
 
@@ -86,8 +86,9 @@ run.
 - hv-partition's port doubles (`crates/hv-partition/doubles/`) are the targets' too: its host tests and `fuzz/` compile
   the same files, so a port change that updates them keeps both building. The doubles name hv-partition as
   `hv_partition`, use only its public items, and import every other name themselves, never through `super`, so what
-  builds in one builds in the other. Only the root's identity maps, whose failures a run turns on and off, have
-  doubles of their own, in `fuzz/src/ports.rs`.
+  builds in one builds in the other. The doubles of the root's identity maps keep their failures and what they hid in
+  shared switches and sets, which a test or a fuzz run turns on and off and reads while the partition table owns the
+  maps.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
