@@ -8,15 +8,23 @@
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
 
+#[cfg(verus_only)]
+use hv_hwspec::addr::frame_number;
+#[cfg(verus_only)]
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
 use hv_paging::ept::Ept;
 #[cfg(verus_only)]
-use hv_paging::table::spec::disciplined;
+use hv_paging::ept::cache::translated;
 #[cfg(verus_only)]
-use hv_shootdown::refinement::old_or_new;
+use hv_paging::format::MAX_PHYS;
+#[cfg(verus_only)]
+use hv_paging::table::spec::{disciplined, walk_wf};
+#[cfg(verus_only)]
+use hv_shootdown::refinement::{holds, old_or_new};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
@@ -161,6 +169,43 @@ pub trait AddressSpace: Sized {
         ensures
             0 < self.memories().len(),
             self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
     ;
 
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
@@ -593,6 +638,43 @@ pub trait RootEpt: Sized {
         ensures
             0 < self.memories().len(),
             self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
     ;
 
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
