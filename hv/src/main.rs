@@ -20,6 +20,7 @@ mod nmi;
 mod paging;
 mod percpu;
 mod smp;
+mod stacks;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -46,10 +47,10 @@ const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
-/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
-/// page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach
-/// every CPU, and then stops.
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
+/// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
+/// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
+/// other CPUs, checks that NMI kicks reach every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -76,6 +77,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
+    log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -88,7 +90,12 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
     }
-    paging::enter(paging::build(&boot, &layout, &regions));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
@@ -241,6 +248,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         ("memory map", layout.memory_map),
         ("kernel", layout.kernel),
         ("initrd", layout.initrd),
+        ("persistent log", layout.persistent_log),
     ];
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);

@@ -10,11 +10,14 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::{Caps, GPA_END, RootEpt, Run};
-use hv_paging::ept::Attrs;
+use crate::child::MAX_GFN;
+use crate::child::proofs::lemma_gpa;
+use crate::child::spec::{old_or_new_pages, page_of, translations};
+use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{low, same_page, translates};
+use hv_paging::table::spec::{low, same_page, steps, translates, walk};
 
 verus! {
 
@@ -869,6 +872,202 @@ pub proof fn lemma_retype_hidden<M: TableMem>(
         post.types()[f],
     ) by {
         assert(pre.types().contains_key(f));
+    }
+}
+
+/// In a leaf that maps guest frame `g`'s address onto itself, the frame of `g` is `g`.
+proof fn lemma_identity_frame(g: nat, leaf: Leaf<Attrs>)
+    requires
+        g < MAX_GFN,
+        1 <= leaf.level <= 3,
+        leaf.addr + (g * 0x1000) % page_size(leaf.level as nat) == g * 0x1000,
+    ensures
+        page_of(leaf, g).frame == g,
+{
+    let x = g * 0x1000;
+    if leaf.level == 2 {
+        let (q, r) = (g / 512, g % 512);
+        assert(x == 0x20_0000 * q + 0x1000 * r);
+        assert(x % 0x20_0000 == 0x1000 * r);
+    } else if leaf.level == 3 {
+        let (q, r) = (g / 0x4_0000, g % 0x4_0000);
+        assert(x == 0x4000_0000 * q + 0x1000 * r);
+        assert(x % 0x4000_0000 == 0x1000 * r);
+    }
+}
+
+/// A memory that holds the tables of a well-formed root's EPT, whatever other frames it holds,
+/// translates each guest frame as the root's pages say.
+pub proof fn lemma_translations<M: TableMem>(ept: RootEpt<M>, m: Map<u64, Seq<u64>>)
+    requires
+        ept.wf(),
+        ept.table().contents().submap_of(m),
+    ensures
+        translations(m, ept.table().spec_root()) == ept.pages(),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let t = ept.table();
+    let root = t.spec_root();
+    t.lemma_walk_supermap(m);
+    let tr = translations(m, root);
+    assert forall|g: nat| #[trigger] tr.contains_key(g) == ept.pages().contains_key(g) by {
+        if g < MAX_GFN {
+            lemma_gpa(g as u64);
+            let x = (g * 0x1000) as u64;
+            assert(walk::<Ept>(m, root, 4, x) == t@(x));
+            assert(reaches(t@(x), ept.types(), ept.hidden(), x));
+        }
+    }
+    assert forall|g: nat| #[trigger] tr.contains_key(g) implies tr[g] == ept.pages()[g] by {
+        lemma_gpa(g as u64);
+        let x = (g * 0x1000) as u64;
+        assert(walk::<Ept>(m, root, 4, x) == t@(x));
+        assert(reaches(t@(x), ept.types(), ept.hidden(), x));
+        t.lemma_leaf(x);
+        lemma_identity_frame(g, t@(x)->0);
+    }
+    assert(tr =~= ept.pages());
+}
+
+/// A root's EPT whose history went through memories that each translate as its pages did before
+/// or do after goes from old to new, guest frame by guest frame.
+pub proof fn lemma_old_or_new_pages<M: TableMem>(old: RootEpt<M>, new: RootEpt<M>)
+    requires
+        new.table().spec_root() == old.table().spec_root(),
+        old.history().len() <= new.history().len(),
+        forall|k: int|
+            0 <= k < old.history().len() ==> #[trigger] new.history()[k] == old.history()[k],
+        forall|k: int|
+            old.history().len() <= k < new.history().len() ==> translations(
+                #[trigger] new.history()[k],
+                old.table().spec_root(),
+            ) == old.pages() || translations(new.history()[k], old.table().spec_root())
+                == new.pages(),
+    ensures
+        old_or_new_pages(old.memories(), new.memories(), old.pages(), new.pages()),
+{
+    assert forall|k: int| 0 <= k < old.memories().len() implies #[trigger] new.memories()[k]
+        == old.memories()[k] by {
+        assert(new.history()[k] == old.history()[k]);
+    }
+    assert forall|k: int, g: nat|
+        old.memories().len() <= k < new.memories().len()
+            && #[trigger] new.memories()[k].contains_key(g) implies (old.pages().contains_key(g)
+        && new.memories()[k][g] == old.pages()[g]) || (new.pages().contains_key(g)
+        && new.memories()[k][g] == new.pages()[g]) by {
+        assert(new.memories()[k] == translations(new.history()[k], new.table().spec_root()));
+    }
+}
+
+/// The history's last memory is the current one, which translates each guest frame as the root's
+/// pages say.
+pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        0 < ept.memories().len(),
+        ept.memories().last() == ept.pages(),
+{
+    lemma_translations(ept, ept.table().contents());
+    assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
+}
+
+/// Retyping frames keeps the root's pages: only memory types change.
+pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
+    requires
+        post.hidden() == pre.hidden(),
+        forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
+    ensures
+        post.pages() == pre.pages(),
+{
+    assert(post.pages() =~= pre.pages());
+}
+
+/// A split of the root's tables adds memories that each hold its tables before, but for the last,
+/// which holds them after: all translate as the root's pages, which the split keeps. So a run of
+/// changes from `orig` whose memories all translate as `orig`'s pages keeps doing so.
+pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, orig: RootEpt<M>)
+    requires
+        pre.wf(),
+        post.wf(),
+        pre.pages() == orig.pages(),
+        post.pages() == orig.pages(),
+        pre.table().spec_root() == orig.table().spec_root(),
+        post.table().spec_root() == orig.table().spec_root(),
+        orig.history().len() <= pre.history().len(),
+        forall|k: int|
+            0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
+        forall|k: int|
+            orig.history().len() <= k < pre.history().len() ==> translations(
+                #[trigger] pre.history()[k],
+                orig.table().spec_root(),
+            ) == orig.pages(),
+        steps(pre.history(), post.history(), pre.table().contents(), post.table().contents()),
+    ensures
+        orig.history().len() <= post.history().len(),
+        forall|k: int|
+            0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
+        forall|k: int|
+            orig.history().len() <= k < post.history().len() ==> translations(
+                #[trigger] post.history()[k],
+                orig.table().spec_root(),
+            ) == orig.pages(),
+{
+    let n = pre.history().len();
+    assert forall|k: int| 0 <= k < n implies #[trigger] post.history()[k] == pre.history()[k] by {
+        assert(post.history().subrange(0, n as int)[k] == post.history()[k]);
+    }
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
+        #[trigger] post.history()[k],
+        orig.table().spec_root(),
+    ) == orig.pages() by {
+        if k < n {
+            assert(post.history()[k] == pre.history()[k]);
+        } else if k < post.history().len() - 1 {
+            lemma_translations(pre, post.history()[k]);
+        } else {
+            lemma_translations(post, post.history()[k]);
+        }
+    }
+}
+
+/// A change that writes the root's tables once adds one memory, which holds the tables after it, so
+/// it translates as the root's pages after the change.
+pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, orig: RootEpt<M>)
+    requires
+        post.wf(),
+        post.table().spec_root() == orig.table().spec_root(),
+        orig.history().len() <= pre.history().len(),
+        forall|k: int|
+            0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
+        forall|k: int|
+            orig.history().len() <= k < pre.history().len() ==> translations(
+                #[trigger] pre.history()[k],
+                orig.table().spec_root(),
+            ) == orig.pages(),
+        post.history() == pre.history().push(post.table().contents()),
+    ensures
+        orig.history().len() <= post.history().len(),
+        forall|k: int|
+            0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
+        forall|k: int|
+            orig.history().len() <= k < post.history().len() ==> translations(
+                #[trigger] post.history()[k],
+                orig.table().spec_root(),
+            ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
+                == post.pages(),
+{
+    lemma_translations(post, post.table().contents());
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
+        #[trigger] post.history()[k],
+        orig.table().spec_root(),
+    ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
+        == post.pages() by {
+        if k < pre.history().len() {
+            assert(post.history()[k] == pre.history()[k]);
+        }
     }
 }
 
