@@ -4,11 +4,34 @@
 
 # init of the minimal direct-boot child: reports the kernel and the online
 # CPUs, prints the shell marker that test scenarios wait for, and runs a shell
-# on the console.
+# on the console. Words on the kernel command line change that:
+#   hv_minimal.cpus=N    the marker needs N CPUs online; otherwise init prints
+#                        HV_MINIMAL_FAIL and the reason instead
+#   hv_minimal.poweroff  power off after the marker, or the failure, instead
+#                        of running a shell, so that the VMM exits
 /bin/busybox --install -s /bin
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-echo "hv-minimal: kernel $(uname -r), cpus $(cat /sys/devices/system/cpu/online)"
-echo HV_MINIMAL_SHELL_READY
+online=$(cat /sys/devices/system/cpu/online)
+echo "hv-minimal: kernel $(uname -r), cpus $online"
+
+cpus=
+poweroff=
+for word in $(cat /proc/cmdline); do
+    case $word in
+    hv_minimal.cpus=*) cpus=${word#*=} ;;
+    hv_minimal.poweroff) poweroff=1 ;;
+    esac
+done
+
+count=$(grep -c '^processor' /proc/cpuinfo)
+if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
+    echo "HV_MINIMAL_FAIL: $count CPUs online ($online), expected $cpus"
+else
+    echo HV_MINIMAL_SHELL_READY
+fi
+if [ -n "$poweroff" ]; then
+    poweroff -f
+fi
 exec setsid cttyhack sh
