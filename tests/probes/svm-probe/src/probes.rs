@@ -59,7 +59,7 @@ impl Exit {
     fn port_80(self, input: bool) -> bool {
         self.code == EXIT_IOIO
             && self.info1 >> 16 == 0x80
-            && self.info1 & 0x1d == 0x10 | input as u64
+            && self.info1 & 0x7d == 0x10 | input as u64
     }
 }
 
