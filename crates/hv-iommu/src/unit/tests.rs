@@ -36,11 +36,13 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let word = Word::alloc();
@@ -65,6 +67,21 @@ fn waits_for_firmwares_queue() {
     let word = Word::alloc();
     assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn stops_when_firmwares_queue_stays_on() {
+    // Firmware's last descriptor wasn't a wait, so the unit keeps its queue on.
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(9),
+        tail: Cell::new(9),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    assert_eq!(*sim.commands.borrow(), [0]);
+    assert_eq!(sim.gsts.get(), QIE);
 }
 
 #[test]
