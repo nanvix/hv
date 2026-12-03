@@ -115,7 +115,8 @@ debug trap, is reflected, and hv re-enters the child at once.
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
 which an unmap holds while it waits for other CPUs, so a verified, atomic state machine decides who owns a VP's
 state. Each VP has a word in a directory that hv allocates at boot and never frees, with an entry per partition
-identifier, and `DispatchVp` reads it without the lock:
+identifier, and `DispatchVp` reads it without the lock. The partition calls keep each entry's phase in step with
+the partition table, under the lock, and a VP of a child in setup never runs:
 
 ```mermaid
 stateDiagram-v2
