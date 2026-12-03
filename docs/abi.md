@@ -396,7 +396,8 @@ convention, its 32-bit form's included. The VMM completes it through the registe
 - a fast call's outputs in RDX, R8, and XMM0 to XMM5;
 - RIP past the VMCALL, by the header's instruction length.
 
-A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in RCX, as hv's own calls do.
+A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in the control word, as hv's
+own calls do: in RCX, or in EDX:EAX in the 32-bit form.
 hv enforces none of the TLFS's hypercall rules: the #UD for a call from CPL above 0, or before the guest enables its
 hypercall page, is the VMM's to inject, as pending event 0.
 
