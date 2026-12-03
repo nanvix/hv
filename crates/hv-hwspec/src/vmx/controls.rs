@@ -63,6 +63,11 @@ impl VmcsControls {
         bit(self.proc1 as u64, 22)
     }
 
+    /// "Unconditional I/O exiting": primary bit 24.
+    pub open spec fn unconditional_io_exiting(self) -> bool {
+        bit(self.proc1 as u64, 24)
+    }
+
     /// "Use I/O bitmaps": primary bit 25.
     pub open spec fn io_bitmaps(self) -> bool {
         bit(self.proc1 as u64, 25)
@@ -108,9 +113,24 @@ impl VmcsControls {
         bit(self.proc2_in_effect(), 25)
     }
 
+    /// "Save debug controls": VM-exit bit 2.
+    pub open spec fn save_debug_controls(self) -> bool {
+        bit(self.exit as u64, 2)
+    }
+
     /// "Host address-space size": VM-exit bit 9.
     pub open spec fn host_64(self) -> bool {
         bit(self.exit as u64, 9)
+    }
+
+    /// "Save IA32_PAT": VM-exit bit 18.
+    pub open spec fn save_pat(self) -> bool {
+        bit(self.exit as u64, 18)
+    }
+
+    /// "Save IA32_EFER": VM-exit bit 20.
+    pub open spec fn save_efer(self) -> bool {
+        bit(self.exit as u64, 20)
     }
 
     /// "Load IA32_PAT": VM-exit bit 19.
@@ -126,6 +146,21 @@ impl VmcsControls {
     /// "Save VMX-preemption timer value": VM-exit bit 22.
     pub open spec fn save_preemption_timer(self) -> bool {
         bit(self.exit as u64, 22)
+    }
+
+    /// "Clear IA32_BNDCFGS": VM-exit bit 23.
+    pub open spec fn clear_bndcfgs(self) -> bool {
+        bit(self.exit as u64, 23)
+    }
+
+    /// "Clear IA32_RTIT_CTL": VM-exit bit 25.
+    pub open spec fn clear_rtit_ctl(self) -> bool {
+        bit(self.exit as u64, 25)
+    }
+
+    /// "Clear IA32_LBR_CTL": VM-exit bit 26.
+    pub open spec fn clear_lbr_ctl(self) -> bool {
+        bit(self.exit as u64, 26)
     }
 
     /// "Load debug controls": VM-entry bit 2.
