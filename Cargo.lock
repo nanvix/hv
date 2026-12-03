@@ -391,6 +391,8 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -414,6 +416,7 @@ dependencies = [
  "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
+ "hv-intrinsics",
  "hv-mm",
  "hv-partition",
  "hv-shootdown",
