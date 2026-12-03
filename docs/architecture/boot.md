@@ -173,8 +173,10 @@ record is invalid, hv logs why and stops. Only then does it start the GOP consol
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
 hv draw over its own memory.
 
-Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
-the registers, then stops as after a panic. A fault while it reports one stops it at once.
+Until hv runs partitions, every exception is fatal, but a #GP at one of the few instructions whose fault hv expects:
+a WRMSR that hv issues for the root, which the processor may refuse. hv lists those instructions in a fixup table
+and resumes after them, reporting the refusal. Otherwise hv logs the exception, its error code, where it happened,
+and the registers, then stops as after a panic. A fault while it reports one stops it at once.
 
 ## Starting hv's CPUs
 
@@ -183,26 +185,29 @@ vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT
 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
 sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the bootstrap processor
 runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. For now, hv runs on at
-most 64 CPUs. The bootstrap processor lists the CPUs, calibrates the TSC, and starts the APs before it moves onto its
-own page tables: until then, the entry page tables' identity map reaches the ACPI tables, the HPET's registers, and
-the trampoline's page.
+most 64 CPUs. The bootstrap processor lists the CPUs, and calibrates the TSC, before it moves onto its own page
+tables: until then, the entry page tables' identity map reaches the ACPI tables and the HPET's registers.
 
-hv then starts each AP in turn, following the SDM's MP initialization sequence: INIT, 10 ms, a start-up IPI,
-200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that hvloader reserved for the
-trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR3, CR4, and EFER, and the AP's
-stack and entry point. The trampoline goes from real mode through protected mode into 64-bit mode, on the entry page
-tables, which identity-map the page. It loads CR3 in 32-bit mode, so those tables must lie below 4 GiB. The APs stay
-on them, so hv keeps them in place.
+hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
+10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that
+hvloader reserved for the trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR4, and
+EFER, and the AP's stack and entry point. In the second page, hv builds the PML4 that the APs start on. Through
+three tables from the boot pool, it maps the trampoline at its own address, executable and read-only. Its upper
+half is that of hv's page tables: hv's image and the direct map. The trampoline goes from real mode through
+protected mode into 64-bit mode on these startup tables, and loads their PML4 into CR3 in 32-bit mode, which the
+page's place below 1 MiB allows.
 
 The AP then:
+- moves onto hv's page tables, with the protections that their entries assume, before it touches anything
+  outside hv's image;
 - loads its own GDT, TSS, and IDT, with CR4.MCE already set;
 - switches its local APIC to x2APIC mode;
 - marks itself online.
 
 An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
 which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets another
-second to come online. hv logs every AP that isn't online by then, and goes on. Every AP, siblings included, then
-parks in hv, where NMI kicks reach it.
+second to come online; the startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't
+online by then, and goes on. Every AP, siblings included, then parks in hv, where NMI kicks reach it.
 
 ## Root construction
 

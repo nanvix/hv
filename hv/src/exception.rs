@@ -1,23 +1,28 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The exception stubs and handler. Every exception is fatal in hv for now: the handler logs a
-//! diagnostic and stops hv. NMIs aren't exceptions in this sense: vector 2's entry is the NMI
-//! handler, which returns (`nmi`).
+//! The exception stubs and handler. Every exception is fatal in hv, with one exception: a #GP at
+//! an instruction that hv's fixup table lists (`.hv_fixup`, which `hv_intrinsics::msr::try_write`
+//! adds its WRMSR to) resumes at the address that the table gives for it. Otherwise the handler
+//! logs a diagnostic and stops hv. NMIs aren't exceptions in this sense: vector 2's entry is the
+//! NMI handler, which returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
-//! with the frame that they form.
+//! with the frame that they form. If the handler returns, the stub restores the registers from
+//! the frame and returns from the exception.
 
 use core::arch::global_asm;
+use core::slice;
 
 use hv_intrinsics::cr;
 
 use crate::log::error;
-use crate::stop;
+use crate::{gdt, stop};
 
 /// The exception vectors.
 pub const VECTORS: usize = 32;
+const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 
 /// The vectors' mnemonics (SDM Vol. 3A §7.15; #HV, #VC, and #SX are AMD's).
@@ -74,7 +79,9 @@ global_asm!(
     ".endr",
     // The common stub saves the general-purpose registers and calls `handle` with the frame. The
     // processor aligned the stack to 16 bytes before it pushed its frame, so with the error code,
-    // the vector, and the registers, 22 quadwords in all, it's aligned again at the call.
+    // the vector, and the registers, 22 quadwords in all, it's aligned again at the call. If
+    // `handle` returns, the stub restores the registers, drops the vector and the error code, and
+    // returns to the frame's RIP.
     "exception_common:",
     ".irp register, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15",
     "push \\register",
@@ -82,7 +89,11 @@ global_asm!(
     "mov rdi, rsp",
     "cld",
     "call {handle}",
-    "ud2",
+    ".irp register, r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax",
+    "pop \\register",
+    ".endr",
+    "add rsp, 16",
+    "iretq",
     ".pushsection .rodata.hv_exception_stubs, \"a\"",
     ".balign 8",
     ".global hv_exception_stubs",
@@ -98,6 +109,10 @@ global_asm!(
 unsafe extern "C" {
     /// The address of each vector's entry.
     static hv_exception_stubs: [u64; VECTORS];
+    /// The fixup table, from the linker script: pairs of the address of an instruction whose #GP
+    /// hv recovers from and the address where hv then resumes.
+    static __hv_fixup_start: [u64; 2];
+    static __hv_fixup_end: [u64; 2];
 }
 
 /// The address of each vector's entry: its stub, or for NMIs, the NMI handler's.
@@ -106,8 +121,32 @@ pub fn stubs() -> [u64; VECTORS] {
     unsafe { hv_exception_stubs }
 }
 
-extern "C" fn handle(frame: &Frame) -> ! {
-    stop::fatal(|| report(frame))
+/// Resumes after a #GP that hv recovers from, at the address that the fixup table gives for the
+/// faulting instruction; stops hv at any other exception.
+extern "C" fn handle(frame: &mut Frame) {
+    match fixup(frame) {
+        Some(resume) => frame.rip = resume,
+        None => stop::fatal(|| report(frame)),
+    }
+}
+
+/// Where hv resumes after the exception of `frame`: only a #GP in hv's own code (its code
+/// selector) at an instruction that the fixup table lists exactly.
+fn fixup(frame: &Frame) -> Option<u64> {
+    if frame.vector != GENERAL_PROTECTION || frame.cs != u64::from(gdt::CODE_SELECTOR) {
+        return None;
+    }
+    let start = &raw const __hv_fixup_start;
+    let end = &raw const __hv_fixup_end;
+    // The symbols are distinct statics, so the length comes from their addresses.
+    let len = (end as usize - start as usize) / size_of::<[u64; 2]>();
+    // SAFETY: the linker script places the table between the two symbols, in hv's read-only
+    // data, as whole pairs of 8-byte-aligned quadwords, which nothing writes.
+    let table = unsafe { slice::from_raw_parts(start, len) };
+    table
+        .iter()
+        .find(|&&[fault, _]| fault == frame.rip)
+        .map(|&[_, resume]| resume)
 }
 
 fn report(f: &Frame) {
