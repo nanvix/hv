@@ -67,6 +67,7 @@ use spec::{distinct, frame_set, unclaimed, with_frames};
 use xsave::spec::{features_ok, lemma_limits_features};
 
 pub mod blocks;
+pub mod page;
 pub mod policy;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -1356,6 +1357,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         if let Some(e) = &self.entries[key(p, i)] {
             M::read_root(e.run_page[1], page);
         }
+    }
+
+    fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let rec = self.record(p, i);
+        // SAFETY: CreateVp checked that the VP's run page is the root's RAM, and the partition
+        // table keeps it the root's while the VP exists (`in_run_page`).
+        let r = unsafe { page::rewrite::<B, M>(rec) };
+        proof {
+            let vp = self.vps_of(p as nat)[i as nat];
+            lemma_agrees(vp, self.entry(p as nat, i as nat).limits.features, *rec);
+            page::lemma_shows_view(r@, *rec, vp.regs);
+        }
+        r
     }
 
     fn get(&self, p: u16, i: u32, n: u32) -> (value: u128) {

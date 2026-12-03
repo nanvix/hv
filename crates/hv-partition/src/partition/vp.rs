@@ -61,7 +61,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// root then deposits more and calls again. The VP keeps `p`'s EPT root, which the table reads
     /// here, under the lock, for the VP's dispatches, which don't take it. hv-abi fixes the most
     /// VPs a child can have, which hv-spec's ABI module relates to `MAX_VPS`, and the decoding
-    /// refuses a run page whose two frames are one.
+    /// refuses a run page whose two frames are one. The new VP's register page shows its reset
+    /// state, with no field dirty: the page is valid from CreateVp on.
     pub fn create_vp(&mut self, p: u64, index: u32, run_page: [u64; 2], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -144,6 +145,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         match self.vps.create(&mut self.frames, i as u16, index, ept, run_page) {
             Ok(()) => {
+                self.vps.rewrite_page(i as u16, index);
                 proof {
                     proofs::lemma_created(before, *self, pre@, v, pages);
                 }
@@ -477,8 +479,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// pair's register, even when a later pair replaces it, and every field that the call takes
     /// from the register page, even one that a pair sets. Writing the TSC sets the child's TSC
     /// offset, which all its VPs share, so that the VP's TSC reads as the value now; writing the
-    /// internal activity state makes the VP active. The call holds a finalized child's VP while it
-    /// works. It takes effect in `lin`, `r.2`, where the VP is as the hold found it, with output
+    /// internal activity state makes the VP active. When it succeeds, the call rewrites the VP's
+    /// register page from the VP's state, with no field dirty. The call holds a finalized child's
+    /// VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the hold found it,
+    /// with output
     /// `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU other than `me`,
     /// the caller's, the call fails in a state `r.2` where the VP runs, and the view stays `pre`.
     pub fn set_vp_registers(
@@ -686,6 +690,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 out = (Some(offset), Output::Value { value: offset as int });
             }
         }
+        self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }

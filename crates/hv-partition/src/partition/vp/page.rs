@@ -3,7 +3,8 @@
 
 //! A VP's register page (docs/abi.md, "Page 1, registers"): the fields that the VMM changed there,
 //! by their dirty bits. The calls on a VP's registers copy the page while the VP is still, and act
-//! on the copy alone.
+//! on the copy alone. The calls that change a VP's state rewrite the page from it when they
+//! succeed, with no field dirty (`shows`).
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -15,7 +16,9 @@ use hv_spec::abi::decode::vp::{dirty, dirty_wf, page_regs};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{le_u64, le_u128};
 #[cfg(verus_only)]
-use hv_spec::prim::RegId;
+use hv_spec::abi::reg_value;
+#[cfg(verus_only)]
+use hv_spec::prim::{RegId, Regs};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -36,6 +39,84 @@ pub open spec fn dirty_name(n: nat) -> bool {
     ||| name::RAX.0 <= n <= name::RFLAGS.0
     ||| name::XMM0.0 <= n < name::XMM0.0 + 6
     ||| name::ES.0 <= n < name::ES.0 + 6
+}
+
+/// The bytes of a register page that hv writes: its fields, to the end of its emulation hints.
+pub const WRITTEN: usize = 424;
+
+/// The 8-byte words of a register page that hv writes.
+pub const WORDS: usize = 53;
+
+/// The first word of a register page that hv writes: version 1 (`REGISTER_PAGE_VERSION`), valid,
+/// VTL 0, and no field dirty.
+pub const HEADER: u64 = 0x1_0001;
+
+/// Word `j` of register page `p`: the little-endian `u64` at byte `8 * j`.
+pub open spec fn word(p: Seq<u8>, j: int) -> u64 {
+    le_u64(p, 8 * j)
+}
+
+/// Half `k` of the 128-bit value `v`: its low 64 bits if `k` is 0, else its high ones.
+pub open spec fn half(v: int, k: int) -> u64 {
+    if k == 0 {
+        v as u128 as u64
+    } else {
+        (v as u128 >> 64u128) as u64
+    }
+}
+
+/// Word `j` of a register page that shows registers `value`, by name, with no field dirty: the
+/// header, then `RegisterPage`'s fields in order, each register's value in the TLFS format, an
+/// XMM or segment register in two words, the low one first, and the reserved fields zero.
+pub open spec fn page_word(value: spec_fn(nat) -> int, j: int) -> u64 {
+    if j == 0 {
+        HEADER
+    } else if j <= 16 {
+        value((name::RAX.0 + j - 1) as nat) as u64
+    } else if j == 17 {
+        value(name::RIP.0 as nat) as u64
+    } else if j == 18 {
+        value(name::RFLAGS.0 as nat) as u64
+    } else if j == 19 {
+        0
+    } else if j < 32 {
+        half(value((name::XMM0.0 + (j - 20) / 2) as nat), (j - 20) % 2)
+    } else if j < 44 {
+        half(value((name::ES.0 + (j - 32) / 2) as nat), (j - 32) % 2)
+    } else if j == 44 {
+        value(name::CR0.0 as nat) as u64
+    } else if j == 45 {
+        value(name::CR3.0 as nat) as u64
+    } else if j == 46 {
+        value(name::CR4.0 as nat) as u64
+    } else if j == 47 {
+        value(name::CR8.0 as nat) as u64
+    } else if j == 48 {
+        value(name::EFER.0 as nat) as u64
+    } else if j == 49 {
+        value(name::DR7.0 as nat) as u64
+    } else if j == 50 {
+        value(name::PENDING_INTERRUPTION.0 as nat) as u64
+    } else if j == 51 {
+        value(name::INTERRUPT_STATE.0 as nat) as u64
+    } else {
+        0
+    }
+}
+
+/// Register page `p`, the bytes of it that hv writes, shows registers `value`, by name, with no
+/// field dirty, as hv rewrites a VP's register page from its state (docs/abi.md, "Page 1,
+/// registers"): a group that the VMM then marks dirty without changing it sets nothing new
+/// (`proofs::lemma_shows`).
+pub open spec fn shows(p: Seq<u8>, value: spec_fn(nat) -> int) -> bool {
+    &&& p.len() == WRITTEN
+    &&& forall|j: int| 0 <= j < WORDS ==> #[trigger] word(p, j) == page_word(value, j)
+}
+
+/// The registers of a VP whose view holds `regs`, by name, as GetVpRegisters reads them: a
+/// register that the view doesn't hold reads as its reset value.
+pub open spec fn reads(regs: Regs) -> spec_fn(nat) -> int {
+    |n: nat| reg_value(regs, n)
 }
 
 /// The little-endian `u128` at `page[off..off + 16]`.
