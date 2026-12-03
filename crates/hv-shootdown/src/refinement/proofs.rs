@@ -236,6 +236,41 @@ pub proof fn lemma_covered_shrink(
     }
 }
 
+/// Two calls in a row, from address space `a` through `b` to `c`, go from old to new as one when
+/// every translation of `b` is one of `a` or every one is one of `c`: as when a run of unmaps
+/// only shrinks the address space, or a run of maps only grows it.
+pub proof fn lemma_old_or_new_chain(
+    m0: Memories,
+    m1: Memories,
+    m2: Memories,
+    a: Map<Gfn, Mapping>,
+    b: Map<Gfn, Mapping>,
+    c: Map<Gfn, Mapping>,
+)
+    requires
+        old_or_new(m0, m1, a, b),
+        old_or_new(m1, m2, b, c),
+        b.submap_of(a) || b.submap_of(c),
+    ensures
+        old_or_new(m0, m2, a, c),
+{
+    reveal(old_or_new);
+    assert forall|k: int, g: Gfn|
+        m0.len() <= k < m2.len() && #[trigger] m2[k].contains_key(g) implies holds(a, g, m2[k][g])
+        || holds(c, g, m2[k][g]) by {
+        if k < m1.len() {
+            assert(m2[k] == m1[k]);
+        }
+        if holds(b, g, m2[k][g]) {
+            if b.submap_of(a) {
+                assert(a.contains_key(g));
+            } else {
+                assert(c.contains_key(g));
+            }
+        }
+    }
+}
+
 /// Changing another partition's history keeps the memories of `q` covered.
 pub proof fn lemma_covered_other(
     mems: Memories,
