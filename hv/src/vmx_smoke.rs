@@ -6,8 +6,8 @@
 //! VMCALL (VMRESUME). The CPUs share the guest's code page, an EPT that maps only that page, at a
 //! low guest-physical address, and empty I/O and MSR bitmaps, all in hv's image, and each CPU has a
 //! VMCS of its own, with the host state that the CPU took as it entered VMX operation. The
-//! bootstrap processor builds the shared pages before it starts the APs, which run the guest as
-//! they start, one at a time, and runs the guest itself once it's on hv's page tables.
+//! bootstrap processor builds the shared pages and runs the guest itself, on hv's page tables,
+//! before it starts the APs, which run the guest as they start, one at a time.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
