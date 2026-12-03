@@ -34,6 +34,9 @@ mod hypercall;
 mod memory;
 mod partition;
 mod passthrough;
+mod run;
+mod state;
+mod vp;
 
 module! {
     type: HvDrv,
