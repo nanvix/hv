@@ -12,8 +12,9 @@ use crate::regs::{IM, SRTP, TE};
 /// table at 0x7000.
 fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own, and the simulated unit reads the pages
-    // themselves, only while the test submits, so dropping them frees nothing it may fetch.
+    // SAFETY: each test gives a fresh `word` to one unit and builds no waits of its own. The
+    // simulated unit reads the pages themselves, only while the test submits, so dropping them
+    // frees nothing it may fetch.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
