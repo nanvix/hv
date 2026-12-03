@@ -44,6 +44,8 @@ use spec::{
 #[cfg(verus_keep_ghost)]
 mod coverage;
 pub mod memory;
+#[cfg(verus_keep_ghost)]
+mod o1;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
