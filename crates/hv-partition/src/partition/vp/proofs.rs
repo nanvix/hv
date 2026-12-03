@@ -729,6 +729,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             assert(after.child(q) == before.child(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
