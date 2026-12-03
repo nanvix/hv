@@ -88,7 +88,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Create { manifest, start } => create(dir, &manifest, start),
         Cmd::Start { name } => {
             Manifest::load(dir, &name)?;
-            service(&name, "start")
+            start_service(&name)
         }
         Cmd::Stop { name } => service(&name, "stop"),
         Cmd::Pause { name } => service(&name, "freeze"),
@@ -155,9 +155,23 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
         systemctl(&["enable", &unit(name)])?;
     }
     if start {
-        systemctl(&["start", &unit(name)])?;
+        start_service(name)?;
     }
     Ok(())
+}
+
+/// Starts the partition `name`'s service. Once it's stopped or failed, its VMM will create a new
+/// partition, so hv must hold fewer children than the most it can: hvctl says so here, rather than
+/// start a VMM that fails.
+fn start_service(name: &str) -> Result<()> {
+    let states = systemd::states(&[name.to_owned()])?;
+    if states
+        .iter()
+        .all(|state| matches!(state.state, "stopped" | "failed"))
+    {
+        diag::room(&Hv::open()?)?;
+    }
+    systemctl(&["start", &unit(name)])
 }
 
 /// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
