@@ -12,6 +12,7 @@ use std::collections::btree_map::Entry;
 use super::*;
 
 pub struct Space {
+    /// The frame of the root table, which `root` gives the address of.
     pub root: u64,
     pub translations: BTreeMap<u64, (u64, Rights)>,
     /// The table frame of each run of 512 guest frames that has translations.
@@ -29,7 +30,7 @@ impl AddressSpace for Space {
     }
 
     fn root(&self) -> u64 {
-        self.root
+        self.root << 12
     }
 
     fn is_empty(&self) -> bool {
