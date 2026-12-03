@@ -1,0 +1,48 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! How the protocol stands for hv-spec's CPUs (T4). A pair of partition `p` and generation `t` in
+//! a CPU's TLB stands for every translation that the CPU may have read from p's EPT since it
+//! flushed `p` at `t`: those that p's address space held in generation `t` or any later one, up
+//! to p's current generation. An address space only grows within a generation, since unmapping
+//! and narrowing rights take a new one, so the translations of p's current generation are
+//! current. With no unmap or retirement in progress, the protocol's invariant then gives hv-spec's
+//! invariant for the CPUs' caches (`inv_tlbs`).
+
+pub mod proofs;
+
+use vstd::prelude::*;
+
+use hv_spec::prim::{CpuId, Gfn, Mapping, PartitionId};
+use hv_spec::state::{Cpu, CpuMode, TlbEntry};
+
+use crate::protocol::ShootdownProtocol;
+
+verus! {
+
+/// The address spaces' history: at `(p, t)`, the translations that partition `p`'s EPT held
+/// during generation `t`.
+pub type History = Map<(PartitionId, nat), Map<Gfn, Mapping>>;
+
+/// The translations of partition `p` that its EPT held in generation `t`.
+pub open spec fn held(h: History, p: PartitionId, t: nat) -> Set<TlbEntry> {
+    h[(p, t)].dom().map(|g: Gfn| TlbEntry { partition: p, gfn: g, mapping: h[(p, t)][g] })
+}
+
+/// The translations that a CPU may cache under the pair `(p, t)`: those that p's EPT held from
+/// generation `t` to `g`, p's current one.
+pub open spec fn since(h: History, p: PartitionId, t: nat, g: nat) -> Set<TlbEntry> {
+    Set::<nat>::range(t, g + 1).map(|u: nat| held(h, p, u)).flatten()
+}
+
+/// The translations that CPU `c` may cache, by the pairs in its TLB.
+pub open spec fn abs_tlb(s: ShootdownProtocol::State, h: History, c: CpuId) -> Set<TlbEntry> {
+    s.local[c].tlb.map(|e: (nat, nat)| since(h, e.0, e.1, s.gens[e.0])).flatten()
+}
+
+/// CPU `c`, in `mode`, as hv-spec sees it.
+pub open spec fn abs_cpu(s: ShootdownProtocol::State, h: History, c: CpuId, mode: CpuMode) -> Cpu {
+    Cpu { mode, flushed: s.local[c].flushed, tlb: abs_tlb(s, h, c) }
+}
+
+} // verus!

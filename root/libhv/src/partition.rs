@@ -19,8 +19,8 @@ use crate::{Device, Error, Ioctl, Result, Vp};
 /// CPUID and MSR policy, memory, and VPs, until [`Partition::finalize`]. hvdrv tears it down when
 /// it's dropped, or when the device closes.
 pub struct Partition {
-    device: Arc<dyn Device>,
-    id: PartitionId,
+    pub(crate) device: Arc<dyn Device>,
+    pub(crate) id: PartitionId,
 }
 
 /// The guest's rights to a range of its memory, which it can always read.

@@ -1,0 +1,350 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! VMX capability discovery: what the processor's VMX implementation offers (the capability MSRs,
+//! SDM Vol. 3D Appendix A, and the CPUID facts that VM-entry checks depend on), and whether hv can
+//! run on it.
+//!
+//! hv requires what its VMCSs use and treats every other feature as optional. It accepts a
+//! processor that forces controls on, as long as hv's VMCSs can carry them. Nested VMX under
+//! QEMU/WHPX (docs/nested-probe.md) passes: it forces HLT, MWAIT, and MONITOR exiting on, and it has
+//! no VMX-preemption timer, no wait-for-SIPI activity state, no APIC virtualization, VMCS
+//! shadowing, PML, or WBINVD exiting, and only write-back EPT paging structures. A processor
+//! without the TRUE capability MSRs (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on,
+//! which hv doesn't handle, so hv refuses it.
+//!
+//! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
+//! machine check when a guest executes from a page whose size the paging structures change. On a
+//! processor that isn't, hv backs a child's large pages with 4 KiB EPT entries instead of 2 MiB
+//! ones (owner decision, 2026-12-02).
+
+use hv_hwspec::vmx::caps::VmxCaps;
+use vstd::prelude::*;
+
+use crate::bits::bit;
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// What discovery reads: the VMX capability MSRs, and the CPUID registers whose bits VM-entry
+/// checks depend on. An MSR that the processor doesn't enumerate reads as 0 here, as does a CPUID
+/// leaf above the processor's maximum.
+#[derive(Clone, Copy, Debug)]
+pub struct Raw {
+    /// CPUID.01H:ECX, whose bit 5 enumerates VMX.
+    pub cpuid_1_ecx: u32,
+    /// CPUID.(EAX=07H,ECX=0):EBX, whose bit 2 enumerates SGX and bit 11 RTM.
+    pub cpuid_7_ebx: u32,
+    /// CPUID.(EAX=07H,ECX=0):EDX, whose bit 29 enumerates IA32_ARCH_CAPABILITIES.
+    pub cpuid_7_edx: u32,
+    /// CPUID.(EAX=07H,ECX=1):EAX, whose bit 26 enumerates linear-address masking.
+    pub cpuid_7_1_eax: u32,
+    /// CPUID.80000001H:EDX, whose bit 20 enumerates execute-disable (IA32_EFER.NXE).
+    pub cpuid_80000001_edx: u32,
+    /// CPUID.80000008H:EAX: MAXPHYADDR in bits 7:0, and the linear-address width in bits 15:8.
+    pub cpuid_80000008_eax: u32,
+    /// IA32_TME_ACTIVATE, where CPUID.(EAX=07H,ECX=0):ECX[13] enumerates TME.
+    pub tme_activate: u64,
+    /// IA32_ARCH_CAPABILITIES (10AH), where CPUID.(EAX=07H,ECX=0):EDX[29] enumerates it. Its bit 6
+    /// is PSCHANGE_MC_NO.
+    pub arch_capabilities: u64,
+    /// IA32_VMX_BASIC.
+    pub basic: u64,
+    /// IA32_VMX_PINBASED_CTLS, IA32_VMX_PROCBASED_CTLS, IA32_VMX_EXIT_CTLS, and
+    /// IA32_VMX_ENTRY_CTLS.
+    pub controls: Controls,
+    /// Their TRUE variants (IA32_VMX_TRUE_PINBASED_CTLS and so on), where IA32_VMX_BASIC[55] is 1.
+    pub true_controls: Controls,
+    /// IA32_VMX_PROCBASED_CTLS2, where the primary controls allow "activate secondary controls".
+    pub procbased2: u64,
+    /// IA32_VMX_EPT_VPID_CAP, where the secondary controls allow "enable EPT" or "enable VPID".
+    pub ept_vpid_cap: u64,
+    /// IA32_VMX_MISC.
+    pub misc: u64,
+    /// IA32_VMX_CR0_FIXED0, IA32_VMX_CR0_FIXED1, IA32_VMX_CR4_FIXED0, and IA32_VMX_CR4_FIXED1.
+    pub cr0_fixed0: u64,
+    pub cr0_fixed1: u64,
+    pub cr4_fixed0: u64,
+    pub cr4_fixed1: u64,
+}
+
+/// The capability MSRs of the pin-based, primary processor-based, VM-exit, and VM-entry controls.
+#[derive(Clone, Copy, Debug)]
+pub struct Controls {
+    pub pinbased: u64,
+    pub procbased: u64,
+    pub exit: u64,
+    pub entry: u64,
+}
+
+/// The pin-based VM-execution controls that hv's VMCSs may set (Table 27-5): external-interrupt
+/// exiting (bit 0), NMI exiting (3), and virtual NMIs (5).
+pub const PIN_USED: u64 = 0x29;
+
+/// The pin-based controls that a processor may force on: the ones hv may set, and the reserved
+/// bits 1, 2, and 4, which are 1 by default (A.2).
+pub const PIN_FORCEABLE: u64 = 0x3f;
+
+/// The primary processor-based VM-execution controls that hv's VMCSs may set (Table 27-6):
+/// interrupt-window exiting (bit 2), HLT exiting (7), MWAIT exiting (10), NMI-window exiting
+/// (22), use I/O bitmaps (25), use MSR bitmaps (28), MONITOR exiting (29), and activate secondary
+/// controls (31).
+pub const PROC_USED: u64 = 0xb240_0484;
+
+/// The primary controls that a processor may force on: the reserved bits 1, 4 to 6, 8, 13, 14,
+/// and 26, which are 1 by default; the exits that hv handles in every VMCS (HLT, MWAIT, MONITOR,
+/// and PAUSE exiting, bit 30); and the bitmaps and secondary controls, which hv always sets. The
+/// window exits aren't: hv turns them on only while an event waits.
+pub const PROC_FORCEABLE: u64 = 0xf600_65f2;
+
+/// The secondary processor-based VM-execution controls that hv's VMCSs set (Table 27-7): enable
+/// EPT (bit 1), enable VPID (5), and unrestricted guest (7). A processor may force only these on.
+pub const PROC2_USED: u64 = 0xa2;
+
+/// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
+/// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
+/// 21).
+pub const EXIT_USED: u64 = 0x3c_0204;
+
+/// The VM-exit controls that a processor may force on: the ones hv sets, and the reserved bits 0,
+/// 1, 3 to 8, 10, 11, 13, 14, 16, and 17, which are 1 by default (A.2). Acknowledge interrupt on
+/// exit (bit 15) isn't: physical interrupts stay pending at the CPU, for the root to take.
+pub const EXIT_FORCEABLE: u64 = 0x3f_6fff;
+
+/// The VM-entry controls that hv's VMCSs may set (Table 27-17): load debug controls (bit 2),
+/// IA-32e mode guest (9), load IA32_PAT (14), and load IA32_EFER (15).
+pub const ENTRY_USED: u64 = 0xc204;
+
+/// The VM-entry controls that a processor may force on: the ones hv always sets, and the reserved
+/// bits 0, 1, 3 to 8, and 12, which are 1 by default (A.2). IA-32e mode guest isn't: hv also enters
+/// guests outside IA-32e mode, such as an AP at its SIPI vector.
+pub const ENTRY_FORCEABLE: u64 = 0xd1ff;
+
+/// The EPT and VPID capabilities that hv uses (A.10): a page-walk length of 4 (bit 6), write-back
+/// paging structures (14), INVEPT (20) with its single-context (25) and all-context (26) types,
+/// and INVVPID (32) with its single-context (41) and all-context (42) types.
+pub const EPT_VPID_USED: u64 = 0x0601_0610_4040;
+
+/// The IA32_DEBUGCTL bits that hv counts as supported: LBR (bit 0) and BTF (bit 1), which every
+/// processor with VMX supports (SDM Vol. 3B §20.4.1). The real set is model-specific and may be
+/// larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits.
+pub const DEBUGCTL_SUPPORTED: u64 = 0x3;
+
+/// What a processor lacks that hv needs from VMX.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// CPUID doesn't enumerate VMX.
+    Vmx,
+    /// IA32_VMX_BASIC reports VMCS regions that hv can't use: larger than a 4-KByte frame,
+    /// limited to 32-bit physical addresses, or not write-back.
+    Vmcs,
+    /// A control that hv sets isn't allowed, or the processor forces one on that hv's VMCSs can't
+    /// carry: in the pin-based, the primary or secondary processor-based, the VM-exit, or the
+    /// VM-entry controls.
+    PinControls,
+    ProcControls,
+    SecondaryControls,
+    ExitControls,
+    EntryControls,
+    /// An EPT or VPID capability in `EPT_VPID_USED`.
+    EptVpid,
+    /// VM exits don't save IA32_EFER.LMA in the "IA-32e mode guest" VM-entry control
+    /// (IA32_VMX_MISC[5]).
+    Misc,
+    /// CPUID reports a linear-address width other than 48 or 57 bits, or a MAXPHYADDR above 52
+    /// bits or not above the TME key-ID bits.
+    AddressWidths,
+}
+
+/// The VMX capabilities of a processor that has everything hv needs (`spec::requirements_met`):
+/// `discover` makes them.
+pub struct Caps {
+    pub(crate) vmx: VmxCaps,
+    pub(crate) pschange_mc_no: bool,
+}
+
+impl Caps {
+    /// The capabilities that VM-entry checks depend on.
+    pub fn vmx(&self) -> (vmx: &VmxCaps)
+        ensures
+            *vmx == self@,
+    {
+        &self.vmx
+    }
+
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
+    /// cause a machine check by executing from a page whose size the paging structures change, so
+    /// 2 MiB EPT leaves are safe for children (iTLB multihit, CVE-2018-12207).
+    pub fn pschange_mc_no(&self) -> (r: bool)
+        ensures
+            r == self.spec_pschange_mc_no(),
+    {
+        self.pschange_mc_no
+    }
+
+    /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
+    /// VMCS start with (A.1).
+    pub fn revision(&self) -> (r: u32)
+        ensures
+            r as u64 == self@.basic & 0x7fff_ffff,
+    {
+        proof {
+            proofs::lemma_revision(self.vmx.basic);
+        }
+        (self.vmx.basic & 0x7fff_ffff) as u32
+    }
+}
+
+/// Whether children's large pages may be single 2 MiB EPT leaves, given the CPUs that hv adds:
+/// only if every one of them enumerates PSCHANGE_MC_NO (`Caps::pschange_mc_no`, iTLB multihit).
+/// hv adds every CPU in VMX operation, as it meets their offers (`offer::meet`), and publishes
+/// `allowed`.
+pub struct LargeLeaves {
+    pub(crate) all: bool,
+    // Ghost state: plain builds erase every read of it.
+    #[allow(dead_code)]
+    pub(crate) seen: Ghost<Seq<bool>>,
+}
+
+impl LargeLeaves {
+    /// No CPU yet.
+    pub fn start() -> (r: LargeLeaves)
+        ensures
+            r.seen() == Seq::<bool>::empty(),
+    {
+        LargeLeaves { all: true, seen: Ghost(Seq::empty()) }
+    }
+
+    /// Adds `cpu`'s capabilities.
+    pub fn add(&mut self, cpu: &Caps)
+        ensures
+            final(self).seen() == old(self).seen().push(cpu.spec_pschange_mc_no()),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let b = cpu.pschange_mc_no();
+        let ghost s = self.seen@;
+        proof {
+            proofs::lemma_every_push(s, b);
+        }
+        *self = LargeLeaves { all: self.all && b, seen: Ghost(s.push(b)) };
+    }
+
+    /// Whether every CPU added enumerates PSCHANGE_MC_NO: none was added, or all were.
+    pub fn allowed(&self) -> (r: bool)
+        ensures
+            r == spec::every(self.seen()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.all
+    }
+}
+
+/// Fills hwspec's `VmxCaps` from `raw` (`spec::vmx_caps`).
+fn vmx_caps(raw: &Raw) -> (vmx: VmxCaps)
+    ensures
+        vmx == spec::vmx_caps(*raw),
+{
+    let controls = if bit(raw.basic, 55) {
+        raw.true_controls
+    } else {
+        raw.controls
+    };
+    let tme_keyid_bits = if bit(raw.tme_activate, 0) {
+        (raw.tme_activate >> 36) & 0xf
+    } else {
+        0
+    };
+    let widths = raw.cpuid_80000008_eax as u64;
+    VmxCaps {
+        basic: raw.basic,
+        pinbased: controls.pinbased,
+        procbased: controls.procbased,
+        procbased2: raw.procbased2,
+        exit: controls.exit,
+        entry: controls.entry,
+        misc: raw.misc,
+        cr0_fixed0: raw.cr0_fixed0,
+        cr0_fixed1: raw.cr0_fixed1,
+        cr4_fixed0: raw.cr4_fixed0,
+        cr4_fixed1: raw.cr4_fixed1,
+        ept_vpid_cap: raw.ept_vpid_cap,
+        maxphyaddr: widths & 0xff,
+        tme_keyid_bits,
+        linear_width: (widths >> 8) & 0xff,
+        nx: bit(raw.cpuid_80000001_edx as u64, 20),
+        lam: bit(raw.cpuid_7_1_eax as u64, 26),
+        sgx: bit(raw.cpuid_7_ebx as u64, 2),
+        rtm: bit(raw.cpuid_7_ebx as u64, 11),
+        debugctl_supported: DEBUGCTL_SUPPORTED,
+    }
+}
+
+/// `spec::controls_ok`.
+fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
+    ensures
+        r == spec::controls_ok(msr, used, forceable),
+{
+    let forced = msr & 0xffff_ffff;
+    let allowed = msr >> 32;
+    used & !allowed == 0 && forced & !allowed == 0 && forced & !forceable == 0
+}
+
+/// Discovers the VMX capabilities of the processor that `raw` was read on, or what it lacks that hv
+/// needs.
+pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
+    ensures
+        r is Ok <==> spec::supported(*raw),
+        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
+            == spec::pschange_mc_no(*raw),
+{
+    let vmx = vmx_caps(raw);
+    if !bit(raw.cpuid_1_ecx as u64, 5) {
+        return Err(Missing::Vmx);
+    }
+    if (vmx.basic >> 32) & 0x1fff > 0x1000 || bit(vmx.basic, 48) || (vmx.basic >> 50) & 0xf != 6 {
+        return Err(Missing::Vmcs);
+    }
+    if !controls_ok(vmx.pinbased, PIN_USED, PIN_FORCEABLE) {
+        return Err(Missing::PinControls);
+    }
+    if !controls_ok(vmx.procbased, PROC_USED, PROC_FORCEABLE) {
+        return Err(Missing::ProcControls);
+    }
+    if !controls_ok(vmx.procbased2, PROC2_USED, PROC2_USED) {
+        return Err(Missing::SecondaryControls);
+    }
+    if !controls_ok(vmx.exit, EXIT_USED, EXIT_FORCEABLE) {
+        return Err(Missing::ExitControls);
+    }
+    if !controls_ok(vmx.entry, ENTRY_USED, ENTRY_FORCEABLE) {
+        return Err(Missing::EntryControls);
+    }
+    if vmx.ept_vpid_cap & EPT_VPID_USED != EPT_VPID_USED {
+        return Err(Missing::EptVpid);
+    }
+    if !bit(vmx.misc, 5) {
+        return Err(Missing::Misc);
+    }
+    if !(vmx.tme_keyid_bits < vmx.maxphyaddr && vmx.maxphyaddr <= 52 && (vmx.linear_width == 48
+        || vmx.linear_width == 57)) {
+        return Err(Missing::AddressWidths);
+    }
+    Ok(
+        Caps {
+            vmx,
+            pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
+        },
+    )
+}
+
+} // verus!
