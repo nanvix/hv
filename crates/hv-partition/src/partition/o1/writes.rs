@@ -66,14 +66,15 @@ pub open spec fn guests_wrote(
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Every table of the root's EPT is in one of hv's frames. The root's EPT takes its tables
-    /// from hv's own memory, but its port doesn't name them yet, so this is a hypothesis.
+    /// Every table of the root's EPT is in a frame of hv's own memory, as the root table is
+    /// (#1023). The root's EPT takes its tables from hv's own memory, but its port doesn't name
+    /// them yet, so this is a hypothesis.
     pub open(super) spec fn root_tables_hv(&self) -> bool {
         forall|a: u64| #[trigger]
             self.root.ept.history().last().contains_key(a) ==> {
                 &&& a % 4096 == 0
                 &&& self.frames@.contains_key((a / 4096) as nat)
-                &&& self.frames@[(a / 4096) as nat].is_hv()
+                &&& self.frames@[(a / 4096) as nat] is Hv
             }
     }
 
