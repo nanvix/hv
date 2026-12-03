@@ -515,7 +515,7 @@ fn refuses_partition_calls_with_the_status_of_their_reason() {
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
     assert_eq!(
         PartitionCalls::create_partition(&mut t, pre()).0,
-        Err(code::INSUFFICIENT_MEMORY)
+        Err(code::NO_RESOURCES)
     );
     assert_eq!(
         PartitionCalls::delete_partition(&mut t, pre(), 2).0,
