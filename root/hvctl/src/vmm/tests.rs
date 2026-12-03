@@ -1,8 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{OPENVMM, TESTVMM, command};
+use super::{OPENVMM, TESTVMM, command, pipe, stdin};
 use crate::manifest::Manifest;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::fd::AsRawFd;
 
 /// The program that runs the manifest's partition, and its arguments, joined by spaces.
 fn run(manifest: &str) -> (&'static str, String) {
@@ -46,7 +49,8 @@ read_only = true
 backend = "consomme"
 "#;
     // The disk and the NIC are VMBus devices, which need `--hv`.
-    let args = "--hypervisor hv --processors 2 --memory 2048MB --com1 stderr \
+    let args = "--hypervisor hv --processors 2 --memory 2048MB --guest-shutdown-action exit \
+        --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr \
         --kernel /images/vmlinuz --initrd /images/initramfs.img --cmdline console=ttyS0 --hv \
         --disk file:/images/disk.raw,ro --net consomme";
     assert_eq!(run(manifest), (OPENVMM, args.to_owned()));
@@ -65,4 +69,22 @@ fn boots_uefi_on_openvmm() {
         args.ends_with("--com1 stderr --uefi firmware=/images/msvm.fd"),
         "{args}"
     );
+}
+
+#[test]
+fn openvmms_stdin_never_ends() {
+    // The pipe's write end survives exec, so the VMM that replaces hvctl holds it.
+    let (_read, write) = pipe().unwrap();
+    // SAFETY: `write` is an open descriptor.
+    let flags = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_GETFD) };
+    assert_eq!(flags & libc::FD_CLOEXEC, 0);
+    // With the write end held, a read of standard input finds no data, never the end.
+    let read = stdin().unwrap();
+    // SAFETY: `read` is an open descriptor.
+    let flags = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: as above.
+    let set = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(set, 0);
+    let error = File::from(read).read(&mut [0; 1]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
 }
