@@ -331,6 +331,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vp"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hvctl"
 version = "0.1.0"
 dependencies = [
