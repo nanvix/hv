@@ -86,8 +86,9 @@ run.
 - hv-partition's port doubles (`crates/hv-partition/doubles/`) are the targets' too: its host tests and `fuzz/` compile
   the same files, so a port change that updates them keeps both building. The doubles name hv-partition as
   `hv_partition`, use only its public items, and import every other name themselves, never through `super`, so what
-  builds in one builds in the other. Only the root's identity maps, whose failures a run turns on and off, have
-  doubles of their own, in `fuzz/src/ports.rs`.
+  builds in one builds in the other. The doubles of the root's identity maps keep their failures and what they hid in
+  shared switches and sets, which a test or a fuzz run turns on and off and reads while the partition table owns the
+  maps.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
