@@ -4,13 +4,13 @@
 //! The partition table (§4.5, §4.8): the children that the root creates, and the partition calls
 //! on them.
 //!
-//! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
-//! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
-//! table refines hv-spec's state together with hv-mm's frame table, the root's EPT and identity
-//! device domain, and the CPUs and IOMMUs, and each call refines its hv-spec transition.
-//! Identifiers and EPT roots are the tags under which CPUs cache a child's translations, so
-//! DeletePartition has every CPU drop what it caches of the child before either can be reused
-//! (T4).
+//! A child's identifier is its slot in the table, whose capacity is hv's partition cap, the root's
+//! slot included. Its metadata, its address space's tables for now, comes from hv's pool, which
+//! the root fills with deposits. The table refines hv-spec's state together with hv-mm's frame
+//! table, the root's EPT and identity device domain, and the CPUs and IOMMUs, and each call
+//! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
+//! child's translations, so DeletePartition has every CPU drop what it caches of the child before
+//! either can be reused (T4).
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
@@ -70,7 +70,8 @@ pub enum Reason {
     InUse,
     /// The frame isn't the root's RAM.
     Access,
-    /// The pool has no free frame to withdraw.
+    /// The pool has no free frame to withdraw, or the table no free slot for a child: hv holds as
+    /// many partitions as its cap, the root's included.
     NoResources,
 }
 
@@ -79,8 +80,8 @@ pub enum Reason {
 pub enum Error {
     /// The call isn't valid in the current state (hv-spec's `Invalid`).
     Invalid(Reason),
-    /// The call is valid, but hv has no free pool frame for the metadata it needs, or no free slot
-    /// for a child (hv-spec's `InsufficientMemory`).
+    /// The call is valid, but hv has no free pool frame for the metadata it needs (hv-spec's
+    /// `InsufficientMemory`).
     InsufficientMemory,
 }
 
@@ -124,11 +125,11 @@ pub struct Partitions<A, S, E, I> {
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
-    /// The table at boot, with slots for `capacity` identifiers, the root's included; the root's
-    /// EPT and identity domain: identity maps over the frames that the root may access, which hid
-    /// the pool's frames, with no IOTLB caching a hidden frame; and the generations, where only
-    /// the root has one. It refines every initial state of hv-spec with hv's frames and those
-    /// generations.
+    /// The table at boot, with slots for `capacity` identifiers, the root's included, which is the
+    /// platform's partition cap; the root's EPT and identity domain: identity maps over the frames
+    /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
+    /// frame; and the generations, where only the root has one. It refines every initial state of
+    /// hv-spec with hv's frames, that cap, and those generations.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
         requires
             frames.wf(),
@@ -147,8 +148,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.last_gen == cpus.last()
-                    && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0 ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
+                    == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
+                    ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -164,10 +166,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.last_gen == table.cpus.last()
-                    && s.partitions[ROOT].ept_gen == table.cpus.generation(
-                    ROOT,
-                )->0 implies table.refines(s) by {
+                init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
+                    && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
+                    == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }
@@ -187,6 +188,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     {
         let i = self.slot(p)?;
         Some(self.child_at(i).space.root())
+    }
+
+    /// Takes one DMA fault that the root's IOMMUs recorded, if any, and clears its record, for
+    /// the diagnostic calls to log. Nothing that hv-spec sees changes, so the table still refines
+    /// the states that it refined, between calls or between the reps of a VMCALL execution.
+    pub fn next_fault(&mut self) -> (fault: Option<I::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            forall|s: State|
+                #![trigger final(self).refines(s)]
+                old(self).refines(s) ==> final(self).refines(s),
+            forall|s: State|
+                #![trigger final(self).refines_reps(s)]
+                old(self).refines_reps(s) ==> final(self).refines_reps(s),
+    {
+        let ghost before = *self;
+        let fault = self.root.iommu.next_fault();
+        proof {
+            proofs::lemma_faults_taken(before, *self);
+        }
+        fault
     }
 
     /// The slot of child `p`, if it's a child.
@@ -242,7 +266,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// CreatePartition: a child in setup, with the next generation and an address space that maps
-    /// nothing, whose root table comes from hv's pool.
+    /// nothing, whose root table comes from hv's pool. Once every slot is live, hv holds as many
+    /// partitions as its cap, and the call is invalid: a deposit can't help.
     pub fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Error>, Ghost<State>))
         requires
             old(self).refines(pre@),
@@ -251,16 +276,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             final(self).refines(r.1@),
             match r.0 {
                 Ok(id) => {
+                    &&& valid(pre@, Call::CreatePartition)
                     &&& output(pre@, Call::CreatePartition, Output::Partition { id: id as nat })
                     &&& pool_moves(create(pre@, id as nat), r.1@)
                 },
-                Err(e) => e == Error::InsufficientMemory && r.1@ == pre@,
+                Err(e) => {
+                    &&& r.1@ == pre@
+                    &&& match e {
+                        Error::InsufficientMemory => valid(pre@, Call::CreatePartition),
+                        Error::Invalid(Reason::NoResources) => !valid(pre@, Call::CreatePartition),
+                        _ => false,
+                    }
+                },
             },
     {
         let id = match self.free_slot() {
             Some(id) => id,
-            None => return (Err(Error::InsufficientMemory), pre),
+            None => {
+                proof {
+                    proofs::lemma_full(*self, pre@);
+                }
+                return (Err(Error::Invalid(Reason::NoResources)), pre);
+            },
         };
+        proof {
+            proofs::lemma_room(*self, pre@, id as nat);
+        }
         let ghost before = *self;
         let space = match A::new(&mut self.frames, id as u16) {
             Ok(space) => space,

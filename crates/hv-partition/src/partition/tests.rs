@@ -62,8 +62,11 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
-    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    // The table holds its cap of partitions, the root's included: a deposit wouldn't help.
+    assert_eq!(create(&mut t), Err(Error::Invalid(Reason::NoResources)));
     assert_eq!(t.cpus.last, 3);
+    assert_eq!(delete(&mut t, 2), Ok(()));
+    assert_eq!(create(&mut t), Ok(2));
 }
 
 #[test]
