@@ -25,6 +25,8 @@ pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
     pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
     pub records: BTreeMap<(u16, u32), Record>,
+    /// The VPs that a dispatch runs, and their CPUs.
+    pub running: BTreeMap<(u16, u32), u32>,
 }
 
 impl Vps for Directory {
@@ -77,6 +79,20 @@ impl Vps for Directory {
         }
         self.run_pages.insert((p, i), run_page);
         self.records.insert((p, i), Record { frames: taken, ept });
+        Ok(())
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+        if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            return Err(Running { cpu });
+        }
+        assert!(self.run_pages.remove(&(p, i)).is_some());
+        if let Some(record) = self.records.remove(&(p, i)) {
+            for frame in record.frames {
+                frames.release(frame, p).unwrap();
+            }
+        }
         Ok(())
     }
 }

@@ -129,6 +129,69 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
+    /// DeleteVp: VP `index` of child `p`, which is idle, goes away, and its records return to the
+    /// pool; its run page is the root's alone again. A VP that a dispatch runs can't be deleted:
+    /// the call then fails, and the lock holder's view, where every VP is idle, stays as it was,
+    /// while the state in which the call takes effect has the VP running.
+    pub fn delete_vp(&mut self, p: u64, index: u32, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let call = Call::DeleteVp { vp: v };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& pool_moves(model::delete(pre@, v), r.1@)
+                    },
+                    Err(e) => {
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
+                                && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
+                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(i as u16, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+        }
+        let ghost before = *self;
+        match self.vps.delete(&mut self.frames, i as u16, index) {
+            Ok(()) => {
+                proof {
+                    proofs::lemma_deleted(before, *self, pre@, v);
+                }
+                (Ok(()), Ghost(State { frames: self.frames@, ..model::delete(pre@, v) }))
+            },
+            Err(_) => {
+                proof {
+                    proofs::lemma_kept(before, *self, pre@);
+                }
+                (Err(Error::Invalid(Reason::VpState)), pre)
+            },
+        }
+    }
+
     /// Whether root frame `frame` can be in a new VP's run page: the root's RAM, not shared, and no
     /// VP's run page.
     fn run_page_frame(&self, frame: u64) -> (r: Result<(), Reason>)
