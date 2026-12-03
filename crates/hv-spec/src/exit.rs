@@ -233,9 +233,9 @@ pub open spec fn injected(regs: Regs, e: Event) -> Regs {
 }
 
 /// The root VP's state as DispatchVp returns: its own state plus the exit message of child VP
-/// `vp`, from `exit` and what the VMCS reports about it, `info`. The message names the VP, and may
-/// carry its state `child`, since the root is the VMM (§4.3, §4.6). hv-abi-v0 defines the message
-/// and the run page.
+/// `vp`, from `exit` and what the VMCS reports about it, `info`, with RIP past its VMCALL, `len`
+/// bytes long. The message names the VP, and may carry its state `child`, since the root is the
+/// VMM (§4.3, §4.6). hv-abi-v0 defines the message and the run page.
 #[verifier::opaque]
 pub open spec fn dispatch_return(
     root: Regs,
@@ -243,8 +243,16 @@ pub open spec fn dispatch_return(
     exit: Exit,
     info: ExitInfo,
     child: Regs,
+    len: nat,
 ) -> Regs {
-    arbitrary::<spec_fn(Regs, VpRef, Exit, ExitInfo, Regs) -> Regs>()(root, vp, exit, info, child)
+    arbitrary::<spec_fn(Regs, VpRef, Exit, ExitInfo, Regs, nat) -> Regs>()(
+        root,
+        vp,
+        exit,
+        info,
+        child,
+        len,
+    )
 }
 
 /// The VP that CPU `cpu` runs takes `exit`, which the VMCS reports with `info`.
@@ -337,13 +345,14 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), except after
-/// a yield, which keeps the state that the handled exit left, and a triple fault shuts the VP
-/// down. Entering the root, the CPU flushes the root's translations if its flushed generation is
-/// behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message, past the VMCALL whose length the CPU kept (§4.4, §4.6). hv
+/// saves the VP's state (`saved`), except after a yield, which keeps the state that the handled
+/// exit left, and a triple fault shuts the VP down. Entering the root, the CPU flushes the root's
+/// translations if its flushed generation is behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
+    let len = s.cpus[cpu].mode->vmcall_len;
     let activity = if exit is TripleFault {
         Activity::Shutdown
     } else {
@@ -357,7 +366,7 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
-        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs), ..s.vp(r) },
+        Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs, len), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
