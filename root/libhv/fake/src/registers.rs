@@ -135,6 +135,16 @@ impl Vp {
         }
     }
 
+    /// The register page's XMM0 to XMM5, while they're dirty.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn dirty_xmm(&self) -> Option<[u128; 6]> {
+        // SAFETY: As for `read`.
+        let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
+        (page.dirty & RegisterPage::DIRTY_XMM != 0).then_some(page.xmm)
+    }
+
     /// Fails a call that sees or takes the register page's dirty fields, or a run, with
     /// `INVALID_PARAMETER` while the page has a reserved dirty bit, before it changes anything.
     ///

@@ -64,13 +64,36 @@ const XSAVE_SIZE: usize = 5096;
 /// Where the XSAVE state holds XMM0, in its legacy region as FXSAVE lays it out. XMM1 to XMM15
 /// follow it.
 const XSAVE_XMM0: usize = 160;
+/// The byte of the XSAVE header's `XSTATE_BV` with the SSE bit, which says whether the state holds
+/// the XMM registers. Clear, they're in their initial configuration, zeros, whatever the legacy
+/// region holds.
+const XSTATE_BV: usize = 512;
+const XSTATE_SSE: u8 = 1 << 1;
 
-/// Where the XSAVE state holds register `name`, if it's XMM0 to XMM15.
-fn xsave_offset(name: u32) -> Option<usize> {
+/// The index of register `name`, if it's XMM0 to XMM15.
+fn xmm_index(name: u32) -> Option<usize> {
     let index = name
         .checked_sub(RegisterName::XMM0.0)
         .filter(|&index| index < 16)?;
-    Some(XSAVE_XMM0 + 16 * index as usize)
+    Some(index as usize)
+}
+
+/// XMM register `index` in XSAVE state `xsave`.
+fn read_xmm(xsave: &[u8], index: usize) -> u128 {
+    if xsave[XSTATE_BV] & XSTATE_SSE == 0 {
+        return 0;
+    }
+    u128::from_le_bytes(*xsave[XSAVE_XMM0 + 16 * index..].first_chunk().unwrap())
+}
+
+/// Writes XMM register `index` into XSAVE state `xsave`, which then holds the XMM registers: if
+/// it didn't, the others keep their initial zeros.
+fn write_xmm(xsave: &mut [u8], index: usize, value: u128) {
+    if xsave[XSTATE_BV] & XSTATE_SSE == 0 {
+        xsave[XSAVE_XMM0..][..16 * 16].fill(0);
+        xsave[XSTATE_BV] |= XSTATE_SSE;
+    }
+    xsave[XSAVE_XMM0 + 16 * index..][..16].copy_from_slice(&value.to_le_bytes());
 }
 
 /// Fails a state request for a type other than XSAVE: v0's APIC state needs hv's APIC.
@@ -107,16 +130,16 @@ impl Vp {
 
     /// Register `name` in hv's copy, or zero.
     pub(crate) fn register(&self, name: u32) -> u128 {
-        match xsave_offset(name) {
-            Some(offset) => u128::from_le_bytes(*self.xsave[offset..].first_chunk().unwrap()),
+        match xmm_index(name) {
+            Some(index) => read_xmm(&self.xsave, index),
             None => self.registers.get(&name).copied().unwrap_or(0),
         }
     }
 
     /// Sets register `name` in hv's copy.
     pub(crate) fn set_register(&mut self, name: u32, value: u128) {
-        match xsave_offset(name) {
-            Some(offset) => self.xsave[offset..][..16].copy_from_slice(&value.to_le_bytes()),
+        match xmm_index(name) {
+            Some(index) => write_xmm(&mut self.xsave, index, value),
             None => {
                 self.registers.insert(name, value);
             }
@@ -137,11 +160,11 @@ impl Vp {
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
         let mut xsave = self.xsave.clone();
-        for name in (0..6).map(|index| RegisterName::XMM0.0 + index) {
-            let offset = xsave_offset(name).unwrap();
-            // SAFETY: As the caller vouches.
-            let value = unsafe { self.read(name) };
-            xsave[offset..][..16].copy_from_slice(&value.to_le_bytes());
+        // SAFETY: As the caller vouches.
+        if let Some(xmm) = unsafe { self.dirty_xmm() } {
+            for (index, value) in xmm.into_iter().enumerate() {
+                write_xmm(&mut xsave, index, value);
+            }
         }
         let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
         // SAFETY: libhv passes a buffer that's valid for writes of its size.

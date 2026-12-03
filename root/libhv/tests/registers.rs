@@ -112,17 +112,16 @@ fn keeps_xmm0_to_xmm5_in_the_xsave_state_and_the_page() {
     let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
     let mut vp = partition.create_vp(0).unwrap();
     let mut xsave = vec![0; vp.state_size(StateType::XSAVE).unwrap()];
-    // The XSAVE state's legacy region holds XMM0 from byte 160.
+    // The legacy region holds XMM0 from byte 160, and bit 1 of XSTATE_BV, at byte 512, says
+    // whether the state holds the XMM registers, or leaves them in their initial zeros.
     let xmm0 = |xsave: &[u8]| u128::from_le_bytes(xsave[160..176].try_into().unwrap());
-    vp.set_registers(&[RegisterName::XMM0], &[1]).unwrap();
-    vp.get_state(StateType::XSAVE, &mut xsave).unwrap();
-    assert_eq!(xmm0(&xsave), 1);
+    let sse = |xsave: &[u8]| xsave[512] & 1 << 1 != 0;
     // A read of the state sees a dirty XMM0, and a restore goes over it.
     let registers = &mut vp.run_page().registers;
     registers.xmm[0] = 2;
     registers.dirty |= RegisterPage::DIRTY_XMM;
     vp.get_state(StateType::XSAVE, &mut xsave).unwrap();
-    assert_eq!(xmm0(&xsave), 2);
+    assert_eq!((xmm0(&xsave), sse(&xsave)), (2, true));
     xsave[160..176].copy_from_slice(&3u128.to_le_bytes());
     vp.set_state(StateType::XSAVE, &xsave).unwrap();
     let mut value = [0];
@@ -130,6 +129,15 @@ fn keeps_xmm0_to_xmm5_in_the_xsave_state_and_the_page() {
     assert_eq!(value, [3]);
     let registers = &vp.run_page().registers;
     assert_eq!((registers.xmm[0], registers.dirty), (3, 0));
+    // A state without the XMM registers zeroes them, and a register write puts them back in it.
+    xsave[512] &= !(1 << 1);
+    vp.set_state(StateType::XSAVE, &xsave).unwrap();
+    vp.get_registers(&[RegisterName::XMM0], &mut value).unwrap();
+    assert_eq!((value[0], vp.run_page().registers.xmm[0]), (0, 0));
+    let xmm1 = RegisterName(RegisterName::XMM0.0 + 1);
+    vp.set_registers(&[xmm1], &[1]).unwrap();
+    vp.get_state(StateType::XSAVE, &mut xsave).unwrap();
+    assert_eq!((xmm0(&xsave), sse(&xsave)), (0, true));
 }
 
 #[test]
