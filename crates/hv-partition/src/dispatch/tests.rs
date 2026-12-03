@@ -13,7 +13,7 @@ use hv_mm::table::FrameTable;
 
 use super::*;
 use crate::partition::TSC_OFFSET;
-use crate::ports::mock::{Cpus, Domain, RootMap, Space};
+use crate::ports::mock::{Cpus, Domain, RootMap, Space, ram};
 use crate::ports::vps::MAX_VPS;
 use crate::ports::vps::mock::{Directory, HIDDEN_LEAF};
 
@@ -34,7 +34,7 @@ fn table(capacity: usize) -> Table {
             kind: RegionKind::Hv,
         },
     ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
     let deposits = 0x80..0x84;
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
