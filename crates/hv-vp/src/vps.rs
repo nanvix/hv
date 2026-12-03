@@ -52,7 +52,7 @@ use hv_virt::block::ControlBlock;
 
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
-use crate::directory::slot::{Claim, Observed, Slot};
+use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
 #[cfg(verus_only)]
 use crate::directory::spec::key as slot_key;
 use crate::directory::{self, Directory, MAX_VPS, Records};
@@ -60,7 +60,7 @@ use crate::record::{CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
 use policy::spec::{lemma_limits_reset, limits_ok};
 #[cfg(verus_only)]
-use regs::spec::{lemma_agrees_events, lemma_refreshed, refreshed, reset_vp};
+use regs::spec::{lemma_agrees, lemma_agrees_events, lemma_refreshed, refreshed, reset_vp};
 #[cfg(verus_only)]
 use spec::{distinct, frame_set, unclaimed, with_frames};
 #[cfg(verus_only)]
@@ -88,13 +88,19 @@ pub const VP_FRAMES: u64 = 4;
 
 /// A VP that exists: its slot in the directory, the pool frames of its records, by page number
 /// (`VP_FRAMES`' order), its run page, the limits that its CPUID table sets, and the claim on its
-/// record while the port owns it: in setup, and while the lock holder holds the VP.
+/// record while the port owns it: in setup, and while the lock holder holds the VP. A VP that a
+/// triple fault shut down parks shut, and its entry keeps the slot's token for the parked record
+/// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
+/// parked the record: the port hasn't seen the run that shut the VP down.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
     run_page: [u64; 2],
     limits: Limits,
     claim: Option<Claim<Record<B>, M>>,
+    shut: bool,
+    stale: bool,
+    token: Tracked<Option<ShutRecord<Record<B>, M>>>,
 }
 
 /// The port.
@@ -525,6 +531,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     closed spec fn wf(&self) -> bool {
         self.inv()
+    }
+
+    type Shut = Claim<Record<B>, M>;
+
+    closed spec fn shut_claim(&self, p: nat, i: nat, c: Claim<Record<B>, M>) -> bool {
+        &&& self.present(p, i)
+        &&& self.entry(p, i).slot.owns(c)
+        &&& M::parked(c.record())
     }
 
     proof fn lemma_abi() {
@@ -1012,6 +1026,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             run_page,
                             limits: policy::RESET_LIMITS,
                             claim: Some(claim),
+                            shut: false,
+                            stale: false,
+                            token: Tracked(None),
                         },
                     ),
                 );
@@ -1077,54 +1094,81 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
         let k = key(p, i);
-        let mut e = match self.entries[k].take() {
+        let e = match self.entries[k].take() {
             Some(e) => e,
             None => unreached(),
         };
-        let claim = match e.claim.take() {
+        let Entry {
+            slot: s,
+            frames: owned,
+            run_page: rp,
+            limits: lim,
+            claim: cl,
+            shut: sh,
+            stale: st,
+            token: tok,
+        } = e;
+        let claim = match cl {
             Some(c) => c,
-            None => match e.slot.hold(me as u64) {
-                Ok(c) => c,
-                Err(Observed::Running { cpu }) => {
-                    self.entries.set(k, Some(e));
-                    proof {
-                        assert(self.entries@ =~= before.entries@);
-                        Self::lemma_unchanged(before, *self);
-                    }
-                    return Err(Running { cpu: cpu as u32 });
-                },
-                Err(_) => {
-                    stop();
-                    unreached()
-                },
+            None => if sh {
+                let Tracked(opt) = tok;
+                let tracked t = opt.tracked_unwrap();
+                s.hold_shut(Tracked(t))
+            } else {
+                match s.hold(me as u64) {
+                    Ok(c) => c,
+                    Err(Observed::Running { cpu }) => {
+                        self.entries.set(
+                            k,
+                            Some(
+                                Entry {
+                                    slot: s,
+                                    frames: owned,
+                                    run_page: rp,
+                                    limits: lim,
+                                    claim: None,
+                                    shut: sh,
+                                    stale: st,
+                                    token: tok,
+                                },
+                            ),
+                        );
+                        proof {
+                            assert(self.entries@ =~= before.entries@);
+                            Self::lemma_unchanged(before, *self);
+                        }
+                        return Err(Running { cpu: cpu as u32 });
+                    },
+                    Err(_) => {
+                        stop();
+                        unreached()
+                    },
+                }
             },
         };
-        let _ = e.slot.discard(claim);
+        let _ = s.discard(claim);
         proof {
             let q = p as nat;
-            assert(before.owns_frame(q, e.frames[0], i as nat));
-            assert(before.owns_frame(q, e.frames[1], i as nat));
-            assert(before.owns_frame(q, e.frames[2], i as nat));
-            assert(before.owns_frame(q, e.frames[3], i as nat));
+            assert(before.owns_frame(q, owned[0], i as nat));
+            assert(before.owns_frame(q, owned[1], i as nat));
+            assert(before.owns_frame(q, owned[2], i as nat));
+            assert(before.owns_frame(q, owned[3], i as nat));
             assert forall|j: int| 0 <= j < 4 implies fbefore.contains_key(
-                #[trigger] e.frames[j] as nat,
-            ) && fbefore[e.frames[j] as nat] == (FrameState::HvPool { user: Some(q) }) by {
-                assert(pool_of(fbefore, q).contains(e.frames[j] as nat));
+                #[trigger] owned[j] as nat,
+            ) && fbefore[owned[j] as nat] == (FrameState::HvPool { user: Some(q) }) by {
+                assert(pool_of(fbefore, q).contains(owned[j] as nat));
             }
         }
-        release_frames(frames, p, e.frames);
+        release_frames(frames, p, owned);
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).remove(i as nat)));
         self.owners = Ghost(
-            self.owners@.insert(
-                p as nat,
-                self.owners_of(p as nat).remove_keys(frame_set(e.frames)),
-            ),
+            self.owners@.insert(p as nat, self.owners_of(p as nat).remove_keys(frame_set(owned))),
         );
         proof {
             let q = p as nat;
             Self::lemma_deleted(before, *self, q, i as nat);
             let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
-            assert(to =~= from.difference(frame_set(e.frames)));
+            assert(to =~= from.difference(frame_set(owned)));
             assert(retabled(fbefore, frames@, q, from, to));
             assert(self.vps(q).is_empty() ==> self.metadata(q).is_empty());
         }
@@ -1144,6 +1188,56 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(e) => e,
             None => unreached(),
         };
+        if e.shut {
+            // The VP is parked shut: its token redeems the record that was parked, which no
+            // dispatch ran since. A view that the port parked agrees with it, and stays.
+            let Entry {
+                slot: s,
+                frames: owned,
+                run_page: rp,
+                limits: lim,
+                claim: _,
+                shut: _,
+                stale: _stale,
+                token: tok,
+            } = e;
+            let Tracked(opt) = tok;
+            let tracked t = opt.tracked_unwrap();
+            let c = s.hold_shut(Tracked(t));
+            let ghost vp = before.vps_of(p as nat)[i as nat];
+            let ghost vp2 = if _stale {
+                refreshed(vp, lim.features, c.record())
+            } else {
+                vp
+            };
+            proof {
+                lemma_refreshed(vp, lim.features, c.record());
+            }
+            self.entries.set(
+                k,
+                Some(
+                    Entry {
+                        slot: s,
+                        frames: owned,
+                        run_page: rp,
+                        limits: lim,
+                        claim: Some(c),
+                        shut: false,
+                        stale: false,
+                        token: Tracked(None),
+                    },
+                ),
+            );
+            self.held = Some((p, i));
+            self.vps = Ghost(
+                self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
+            );
+            proof {
+                assert(self.entry_wf(p as nat, i as nat));
+                Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            }
+            return Ok(());
+        }
         match e.slot.hold(me as u64) {
             Ok(c) => {
                 let ghost vp = before.vps_of(p as nat)[i as nat];
@@ -1196,10 +1290,54 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             None => unreached(),
         };
         if let Some(c) = e.claim.take() {
-            e.slot.park(c);
+            // A VP that a triple fault shut down parks shut: no dispatch takes it until a call
+            // revives it, and the port keeps the token for the record.
+            let a = c.get().block.activity();
+            proof {
+                lemma_agrees(before.vps_of(p as nat)[i as nat], e.limits.features, c.record());
+            }
+            if let hv_virt::guest::Activity::Shutdown = a {
+                let Tracked(t) = e.slot.park_shut(c);
+                e.shut = true;
+                e.stale = false;
+                e.token = Tracked(Some(t));
+            } else {
+                e.slot.park(c);
+            }
         }
         self.entries.set(k, Some(e));
         self.held = None;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)));
+        proof {
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+            Self::lemma_same_view(before, p as nat, i as nat);
+        }
+    }
+
+    fn park_shut(&mut self, p: u16, i: u32, c: Claim<Record<B>, M>) {
+        let ghost before = *self;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        let mut e = match self.entries[k].take() {
+            Some(e) => e,
+            None => unreached(),
+        };
+        if e.shut {
+            // A dispatch ran the VP, so it wasn't parked shut.
+            stop();
+        }
+        let Tracked(t) = e.slot.park_shut(c);
+        e.shut = true;
+        e.stale = true;
+        e.token = Tracked(Some(t));
+        self.entries.set(k, Some(e));
         let ghost vp = before.vps_of(p as nat)[i as nat];
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)));
         proof {
@@ -1342,6 +1480,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let e = self.entry(p as nat, i as nat);
             if let Some(c) = e.claim {
                 lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
+            }
+            if let Some(t) = e.token@ {
+                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, t.value().1);
             }
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));

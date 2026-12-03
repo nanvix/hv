@@ -28,10 +28,6 @@ static COUNTS: [Counts; MAX_CPUS] =
 /// Counts a VM exit on this CPU, whose exit-reason field is `reason`, under its basic reason: a
 /// VM-entry failure counts under its basic reason too. It's the root's VP's exit if `root`, and a
 /// child's otherwise. hv counts no basic reason at or above [`EXIT_REASONS`].
-#[allow(
-    dead_code,
-    reason = "the root's and the children's run loops call it, on the integration line"
-)]
 pub fn exit(root: bool, reason: u32) {
     let counts = &COUNTS[percpu::current().index as usize].0;
     let Some(pair) = counts.get((reason & BASIC_REASON) as usize) else {
