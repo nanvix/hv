@@ -44,7 +44,7 @@ flowchart LR
         D["Device domains<br/>DMA translations · devices · interrupt routes"]
         C["CPUs<br/>root or child VP · flushed generations · ghost TLB"]
         I["IOTLBs"]
-        B["Platform<br/>lock bits · SMT · cores"]
+        B["Platform<br/>lock bits · SMT · cores · TSC frequency · partition cap"]
     end
     H["Hypercalls from the root kernel:<br/>simple calls and single reps"] --> S
     X["Exits and event injection"] --> S
@@ -78,9 +78,20 @@ flowchart LR
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
-enabled explicitly. Operations that later todos design, such as the register effects of exits, VP-state
+enabled explicitly. Every step also satisfies T6: two states that differ only in the registers of VPs outside a
+child still differ only there after the same step, so no transition hands a child another partition's registers.
+Operations that later todos design, such as the register effects of exits, VP-state
 validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
 whatever they turn out to be.
+
+**hv's execution and the model.** hv-spec also states the end-to-end obligation that ties hv itself to the model:
+every state that hv starts in abstracts to an initial state, and each of hv's transitions, from a state whose
+abstraction keeps the invariant, is a run of the model's steps, possibly none, after which the CPUs' caches settle,
+since a shootdown batches its invalidations. It proves that every state that an execution meeting the obligation
+reaches keeps the invariant, so T1–T5 and T10 then hold of hv. Boot isn't a transition: the state in which it has
+handed every CPU to its root VP is a start state, and nothing before it is a transition. A transition can be coarse,
+such as one root exit that hv handles, or a whole hypercall under hv's lock, abstracted only at its return, once
+its shootdown has finished. [Composition](../composition.md) says how hv's execution divides into transitions.
 
 ## The theorems and where they're proven
 
@@ -88,14 +99,16 @@ whatever they turn out to be.
 |---|---|---|
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
-| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, EPT and VPID tag reuse |
+| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
-| T6 | CPU-state isolation: no partition observes another's register state across world switches | The world-switch state model, the switch obligations, the CPUID/MSR policy |
-| T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
-| T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
+| T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
+| T7 | Hypercall functional correctness against the ABI specification | The abstract model's ABI semantics, the hypercall dispatcher, and every call handler |
+| T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow, and the entry checks that the backend runs before every entry |
 | T9 | Panic and UB freedom across hv | Every verified component |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
+
+Where each theorem's proof stands is tracked in [theorem coverage](../theorem-coverage.md).
 
 **Root devices and child RAM.** In v0, child RAM stays in the root's VT-d domain, because children trust the root:
 root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
@@ -114,6 +127,12 @@ should a check fail, it puts back the state from before the entry and reports an
 child's VP and resets the platform at the root. Wherever hv changes guest state, for example to emulate an
 instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
 leaves every VMX control that the models don't cover turned off.
+
+hv-vmx states T8 for hv (`hv_vmx::run`'s `lemma_t8`). Its entries are the VMCS states that the VMX backend's run
+function executes VMLAUNCH or VMRESUME with: the fields that it writes to the current VMCS, decoded as VM entry
+reads them, over whatever the VMCS held in the fields that it doesn't write. Every VMCS, the root's, a child's, or an
+AP's after INIT and SIPI, reaches the processor through that function. That only it executes those instructions,
+and that the VMCS field encodings are the SDM's, are review facts.
 
 ## Verified and trusted
 
@@ -167,9 +186,67 @@ Each protocol is a state machine whose global state is split into tokens, held b
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
 say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+The protocol's ghost TLB refines hv-spec's CPUs: each of its pairs, a partition and the generation that the CPU
+had flushed for it, stands for every translation that the partition's EPT held from that generation to its current
+one, so with no unmap or retirement in progress, the protocol's invariant gives hv-spec's invariant for the CPUs'
+caches.
+A pair covers all that the CPU may really read as long as the memory that is current when a generation comes, and
+every one that hv writes after it, holds only translations of that generation or later ones. That holds when the
+current memory translates as the address space does, each change goes through memories that translate every address
+as before or as after it, a map keeps its generation, and an unmap or a change of rights takes a new generation
+only once its writes are done.
+The partition table proves this of every call: it keeps each partition's address space at each of its generations,
+and the memory at which each generation began, in ghost state, and its invariant says that each partition's EPT
+memories are covered from there for every generation up to the partition's current one. For the root, a deposit
+hides a frame and takes a new generation once the EPT's writes are done, a withdrawal reveals one within the
+generation, and a retype keeps the translations through both of its generations.
+What a CPU really caches meets that (T4's O1 and O2). Hardware walks hv's tables while hv changes them, reading each
+level as it gets there, and it caches paging-structure entries that later walks resume from.
+- The page-table engine says what each change does to the walks (`disciplined`): every memory's walks read only
+  well-formed entries. Each write keeps every table that a walk reads, linked by the same entry, or drops a table
+  that maps nothing, which the next change gives up.
+- Its model of a processor's cache, against the hardware model's TLB, keeps `tlb_ok` through fills, evictions,
+  INVEPT, and hv's changes:
+  - every cached mapping was read from a memory since the processor's flush;
+  - every cached link is still on a walk of the current memory, or reaches a dropped table, which reads as not
+    present.
+
+  So whatever the processor may translate is what one of those memories translates.
+- The EPT manager's calls keep the discipline, and what a memory's walks translate is what that memory holds of the
+  address space.
+- An unmap's memories only lose frames, so a table that it drops stays out of every later memory, unwritten, while
+  the partition table keeps it free until the unmap's invalidation.
+
+The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
+under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
+
+The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
+may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
+runs the root has flushed, and no memory of the root's EPT from where that generation or a later one began
+translates to such a frame; no IOTLB caches one either. So a call takes pool frames for metadata only once the
+root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
+for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
+The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
+that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
+the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
+holds, and what each CPU really caches is within what hv-spec's CPU caches.
+The cache model discharges that last hypothesis (#971, with the steps in review in #986). A CPU's pair is at its
+last flush of the partition (O2). For each live pair, one that's current or whose partition the CPU runs or may
+enter without a flush, each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches
+within `tlb_ok` from the memory at which the pair's generation began. A CPU whose pair went stale flushes the
+partition before it runs it again, so the tables that an unmap's wait releases meanwhile don't matter to it.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
+
+VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
+write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
+maps only frames that the root's devices may reach at that point (owner decision, 2026-12-02). The page-table
+engine supports this: its memory records, in a ghost history, what the tables held after each change, and each
+operation that runs while hardware walks the tables says what that history went through. Unmapping, remapping, and
+changing a page's rights write one entry. Splitting a page fills a new table that nothing links yet, so every
+memory meanwhile holds the old tables unchanged, and then one write links it.
 
 ## What the proofs don't cover
 
@@ -180,15 +257,47 @@ EPT root (EPTRTA), which tags every guest-physical and combined translation, kee
   [threat model](../threat-model.md) assumes they do.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
+- That hv meets the end-to-end obligation ([above](#the-abstract-model)). Each verified crate refines its own
+  transitions against its ports, and hv's wiring, which is trusted, composes them. [Composition](../composition.md)
+  argues it path by path, and says what review and the QEMU scenarios check and what nothing checks.
 
 ## Policies
 
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification has a
   TRUSTED.md entry, and so does every other trusted item. The trust report inventories them in CI, so the trusted
-  base doesn't grow without review.
+  base doesn't grow without review and approval ([below](#growing-the-trusted-base)).
 - Per-crate rlimit budgets and proof-stability checks.
 - Verus is pinned to one release and bumped weekly, through a dedicated PR.
+
+## Growing the trusted base
+
+The trusted base grows only by explicit approval. A PR that adds a trusted item, or widens what an entry trusts,
+records the approval in its description, and it doesn't merge before then ([TRUSTED.md](../TRUSTED.md#policy)). Who
+approves depends on what the change adds (owner decision, 2026-12-02):
+
+```mermaid
+flowchart TD
+    PR["A PR adds a trusted item,<br/>or widens what an entry trusts"] --> K{"What does it add?"}
+    K -- "a routine kind of trust" --> ORC["The orchestrator approves,<br/>as the owner delegated"]
+    K -- "a new kind of assumption" --> OWN["The owner approves"]
+    ORC --> REC["The PR records the approval,<br/>and only then merges"]
+    OWN --> REC
+    REC --> DIG["The owner's daily digest lists<br/>the entries added on main"]
+```
+
+- **Routine:** assembly entry and exit paths, and trampolines; thin wrappers for hardware access, such as MSRs, port
+  I/O, control registers, VMX and SVM instructions, atomic physical-memory accesses, and MMIO; hv wiring that only
+  connects verified components; boot glue and the linker layout; specifications that make plain-data types usable
+  in verified code; and test-only items. Each covers something that review and tests check directly, such as an
+  instruction, a layout, wiring between verified parts, or a test, and verified code still makes every isolation
+  decision.
+- **New kinds of assumption:** a new axiom, or a specification assumed for a library function; a new or changed
+  hardware model; and trusted code that makes an isolation or security decision by itself. The proofs build on
+  these: a wrong axiom or model can make a theorem vacuous or false without any check failing, and a decision made
+  in trusted code lies outside the theorems altogether. So the owner reviews each one.
+- **Widened entries** are judged by what they add, since entries widen as hv's wiring grows: a widening is routine
+  if the trust it adds is of a routine kind, and goes to the owner otherwise.
 
 ## Design rationale
 

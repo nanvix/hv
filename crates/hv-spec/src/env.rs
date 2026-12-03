@@ -2,10 +2,12 @@
 // Licensed under the MIT License.
 
 //! Steps outside hv's hypercall and exit handlers: guest execution, TLB and IOTLB caching,
-//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes and the
-//! use of its pool.
+//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes,
+//! invalidations, and the use of its pool. Also the relations that T7 allows after a hypercall
+//! step: pool moves, and the caches settling while the other CPUs run.
 use vstd::prelude::*;
 
+use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
 use crate::state::*;
 
@@ -112,6 +114,116 @@ pub open spec fn pool_release(pre: State, post: State, f: Frame) -> bool {
     &&& pre.frames.contains_key(f)
     &&& pre.frames[f] is HvPool
     &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: None }), ..pre }
+}
+
+/// hv gives partition `p` its next generation and has the CPUs running it flush, as after it
+/// retypes the root's identity EPT on the root's MTRR writes. Nothing else changes, so the
+/// invalidation is superfluous but harmless when no translation changed.
+pub open spec fn invalidate(pre: State, post: State, p: PartitionId) -> bool {
+    &&& pre.partitions.contains_key(p)
+    &&& post == pre.shrunk(p, pre.aspace(p))
+}
+
+/// `post` is `pre` once hv has taken pool frames for metadata and returned some, as its handlers
+/// do while they run: only pool frames change, between free and holding the metadata of a live
+/// partition. Such moves are runs of `pool_take` and `pool_release` steps
+/// (`proofs::lemma_pool_moves_run`).
+pub open spec fn pool_moves(pre: State, post: State) -> bool {
+    &&& post == State { frames: post.frames, ..pre }
+    &&& post.frames.dom() == pre.frames.dom()
+    &&& forall|f: Frame| #[trigger]
+        post.frames.contains_key(f) && post.frames[f] != pre.frames[f] ==> {
+            &&& pre.frames[f] is HvPool
+            &&& match post.frames[f] {
+                FrameState::HvPool { user: Some(p) } => pre.partitions.contains_key(p),
+                FrameState::HvPool { user: None } => true,
+                _ => false,
+            }
+        }
+}
+
+/// The frames that pool moves from `pre` to `post` change.
+pub open spec fn moved(pre: State, post: State) -> Set<Frame> {
+    pre.frames.dom().filter(|f: Frame| post.frames[f] != pre.frames[f])
+}
+
+/// `post` is `pre` once the CPUs' and IOMMUs' caches have settled, as they do while a call runs
+/// on one CPU and the others keep running: they cache and drop translations, and they flush when
+/// hv kicks them or before they enter a partition whose generation they're behind on (§4.5).
+/// Only the TLBs, the flushed generations, and the IOTLBs change, every CPU keeps its mode, and
+/// the caches are as safe as the invariant requires (`inv_tlbs`, T4). hv's shootdown protocol
+/// proves that of the caches it returns with; the model's own effects are one such state
+/// (`proofs::lemma_caches_settle_refl`).
+pub open spec fn caches_settle(pre: State, post: State) -> bool {
+    &&& post == State { cpus: post.cpus, iotlb: post.iotlb, ..pre }
+    &&& post.cpus.dom() == pre.cpus.dom()
+    &&& forall|c: CpuId| #[trigger]
+        post.cpus.contains_key(c) ==> post.cpus[c].mode == pre.cpus[c].mode
+    &&& inv_tlbs(post)
+}
+
+/// `actual` is `view` once the other CPUs have run while CPU `cpu` makes a call under hv's lock,
+/// which serializes every partition, memory, and VP call but DispatchVp (v0's one lock, an owner
+/// decision). Meanwhile they dispatch idle child VPs, run them and their root VPs, take exits,
+/// inject events, and cache and flush translations, and devices and IPIs make interrupts
+/// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
+/// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
+/// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
+/// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
+/// that it entered). So both keep their run states, registers, and activities, and their pending
+/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
+/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// prove of the state at the call's linearization point. Settling caches is a special case
+/// (`proofs::lemma_caches_settle_runs`).
+pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
+    let r = VpRef { partition: ROOT, index: cpu };
+    &&& actual == State {
+        partitions: actual.partitions,
+        cpus: actual.cpus,
+        iotlb: actual.iotlb,
+        ..view
+    }
+    &&& actual.partitions.dom() == view.partitions.dom()
+    &&& forall|p: PartitionId|
+        #![trigger actual.partitions[p]]
+        actual.partitions.contains_key(p) ==> vps_run(view.partitions[p], actual.partitions[p])
+    &&& actual.cpus.dom() == view.cpus.dom()
+    &&& view.cpus.contains_key(cpu) ==> {
+        &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
+        &&& vp_kept(view, actual, r)
+        &&& vp_kept(view, actual, view.running(cpu))
+    }
+    &&& inv(actual)
+}
+
+/// VP `v` keeps its run state, registers, and activity from `view` to `actual`, and its pending
+/// events, though more can become pending.
+pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
+    &&& actual.vp(v).run == view.vp(v).run
+    &&& actual.vp(v).regs == view.vp(v).regs
+    &&& actual.vp(v).activity == view.vp(v).activity
+    &&& view.vp(v).events.subset_of(actual.vp(v).events)
+}
+
+/// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
+/// changed, and only as far as they can run. In a partition being set up, no VP runs, since
+/// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
+/// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
+/// either.) An idle VP that a triple fault shut down can't be dispatched either, but this relation
+/// doesn't keep it yet: hv's VP directory doesn't track activities, so hv couldn't prove that.
+pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
+    &&& b == Partition { vps: b.vps, ..a }
+    &&& b.vps.dom() == a.vps.dom()
+    &&& forall|i: VpIndex|
+        #![trigger b.vps[i]]
+        b.vps.contains_key(i) ==> b.vps[i] == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        }
+    &&& a.phase is Setup ==> b.vps == a.vps
 }
 
 } // verus!
