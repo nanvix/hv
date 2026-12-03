@@ -30,7 +30,6 @@ use hv_ept::child as ept;
 use hv_hwspec::cr::CrState;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
-use hv_partition::ports::vps::CpuidEntry;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
@@ -45,7 +44,7 @@ use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::{CPUID_ENTRIES, Record};
+use hv_vp::record::Record;
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
@@ -479,34 +478,6 @@ impl Child<'_> {
         )
     }
 
-    /// The VP's CPUID results for `leaf` and `subleaf`: its table's entry for the subleaf, else
-    /// for the leaf, else zeros, with OSXSAVE and OSPKE following CR4, whose bits hv doesn't own,
-    /// and the XSAVE sizes of leaf 0Dh from the CPU, which has the VP's XCR0 and IA32_XSS in place.
-    fn cpuid(&self, rec: &Record<Block>, leaf: u32, subleaf: u32) -> [u32; 4] {
-        let table = memory::virt(rec.cpuid).cast::<CpuidEntry>();
-        let mut found = None;
-        for k in 0..(rec.cpuid_len as usize).min(CPUID_ENTRIES) {
-            // SAFETY: the table is the VP's pool frame, whose first `cpuid_len` entries hold its
-            // CPUID, which only setup's calls write.
-            let e = unsafe { table.add(k).read() };
-            if e.leaf == leaf && (!e.significant || e.subleaf == subleaf) {
-                found = Some(e.result);
-                if e.significant {
-                    break;
-                }
-            }
-        }
-        let mut r = found.unwrap_or([0; 4]);
-        let cr4 = rec.block.reg(Reg::Cr4);
-        match (leaf, subleaf) {
-            (1, _) => r[2] = (r[2] & !(1 << 27)) | (((cr4 >> 18) as u32 & 1) << 27),
-            (7, 0) => r[2] = (r[2] & !(1 << 4)) | (((cr4 >> 22) as u32 & 1) << 4),
-            (0xd, 0 | 1) => r[1] = cpu::cpuid(0xd, subleaf).ebx,
-            _ => {}
-        }
-        r
-    }
-
     /// hv's root XSAVE area on this CPU.
     fn root_area(&self) -> *mut u8 {
         memory::virt(self.xsave.areas + self.cpu as u64 * self.xsave.size)
@@ -708,7 +679,11 @@ impl Host<Block> for Child<'_> {
         };
         match info.exit {
             Exit::Cpuid => {
-                let r = self.cpuid(rec, reg(rec, 0) as u32, reg(rec, 1) as u32);
+                let r = exits::cpuid::answer::<Block, Frames>(
+                    rec,
+                    reg(rec, 0) as u32,
+                    reg(rec, 1) as u32,
+                );
                 for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
                     rec.block.set_reg(Reg::Gpr(n), u64::from(value));
                 }
