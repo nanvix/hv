@@ -88,7 +88,7 @@ pub open spec fn valid(
     fb: Framebuffer,
 ) -> bool {
     let (initrd, size) = initrd(ptrs);
-    &&& bp.len() == SIZE
+    &&& bp.len() >= SIZE
     &&& screen::spec::valid(bp, fb)
     &&& efi_info(bp, ptrs.efi)
     &&& forall|i: int|

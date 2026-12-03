@@ -14,7 +14,28 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
-  change under "Trusted base" in its description, and the owner approves it explicitly.
+  change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
+  approvals on 2026-12-02:
+  - **Routine additions** are approved explicitly by the orchestrator:
+    - assembly entry and exit paths, and trampolines;
+    - thin hardware-access wrappers: MSRs, port I/O, control registers, VMX and SVM instructions, atomic
+      physical-memory loads and stores, and MMIO;
+    - hv's unverified wiring that only connects verified components;
+    - boot glue and the linker layout;
+    - external type specifications that make plain-data types usable in verified code, such as `hv-abi-verus`'s
+      `Ex*` types;
+    - test-only items.
+  - **Novel additions** go to the owner:
+    - new axioms, or `assume_specification` on library functions;
+    - new or changed hardware models (`hv-hwspec`);
+    - trusted code that makes an isolation or security decision by itself.
+  - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
+    added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
+    axiom or library `assume_specification`, a new or changed hardware model, or trusted code that makes an
+    isolation or security decision by itself.
+  - **How approval shows:** the PR's "Trusted base" section records it, for example "approved by the
+    orchestrator (2026-12-02)".
+  - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
 
 ## Entry format
@@ -41,8 +62,9 @@ drivers.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario enters hv through it |
+| hv's entry stub, `_start` | `hv/src/entry.rs` | Assembly: moves to the boot stack in hv's image and calls hv's Rust entry with the BootInfo address that hvloader passes | Every QEMU scenario that boots hv enters it through the stub |
 | hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios |
+| hv's NMI entry, `hv_nmi_entry` | `hv/src/nmi.rs` | Assembly: saves the registers that a call may clobber, calls the NMI handler, restores them, and returns with `iretq` | Review against SDM Vol. 3A §7.14.2 and the System V ABI; boot-smoke's kick round trip |
 | VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers, points the host RSP field at its own frame, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME; `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §30.5 and §33.3; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU |
 
 ### hv wiring
@@ -52,22 +74,31 @@ exception dispatch, and the boot sequence that composes the verified components.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario boots through it |
-| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario loads them |
-| hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios |
+| hv's boot sequence | `hv/src/main.rs` | Copies BootInfo out of loader memory, loads hv's descriptor tables, starts the log, and runs the boot steps in order | Every QEMU scenario that boots hv runs it |
+| hv's ACPI lookup | `hv/src/acpi.rs` | Reads firmware tables only from the memory map's ACPI regions on the entry identity map, and hands them to `hv_acpi`'s verified lookup and parsers | boot-smoke logs what it finds in QEMU's tables |
+| hv's BootInfo validation glue | `hv/src/validation.rs` | Hands hv-boot's verified validation and region sort the memory map and the command line, read through the entry identity map at the addresses that BootInfo gives, if they lie within it, the physical-address limit from CPUID, and hv's extent from the linker script; stops hv with the reason if the record is invalid | boot-smoke validates QEMU's record; hv-boot's tests cover every check |
+| hv's boot memory | `hv/src/memory.rs` | The heap, a global allocator that hands out the boot pool through hv-boot's verified bump allocator, under hv-smp's verified ticket lock, and never frees; frames taken from the pool; and the addresses through which hv reaches physical memory: the entry page tables' identity map, then hv's direct map | Review; hv-boot's proofs and tests of the bump allocator; every scenario that boots hv uses it |
+| hv's page-table glue | `hv/src/paging.rs` | Describes hv's address space to hv-paging's verified builder: the image's parts from the linker script, the boot pool and the framebuffer at their identity addresses, and RAM and the ACPI tables, without the image, in the direct map, with frames from the boot pool; then moves the processor onto the tables with the protections that their entries assume (IA32_PAT, EFER.NXE, CR0.WP, CR4.SMEP, SMAP, and PGE) | hv-paging's proofs that the tables map exactly the layout, with W^X, NX, and supervisor-only mappings; every scenario that boots hv runs on them, and the page-fault scenario shows the protections in CR0 and CR4 |
+| hv's GDT and TSS | `hv/src/gdt.rs` | Descriptor encodings and their load sequence: the processor trusts them for every segment load and IST stack switch | Review against SDM Vol. 3A §3.4.5 and §10.2.3; every scenario that boots hv loads them |
+| hv's IDT | `hv/src/idt.rs` | Gate encodings: the processor trusts them for every exception and NMI it delivers | Review against SDM Vol. 3A §7.14.1; the exception scenarios and boot-smoke's kick round trip |
 | hv's exception handler | `hv/src/exception.rs` | Reports the frame that the stubs saved, then stops hv | The exception scenarios |
-| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring | Every scenario checks hv's serial log |
+| hv's x2APIC driver | `hv/src/apic.rs` | Switches the local APIC to x2APIC mode, through xAPIC mode, and writes the ICR values that `hv_smp::x2apic` composes | Review against SDM Vol. 3A §13.12; boot-smoke's kick round trip |
+| hv's log | `hv/src/log.rs` | Sends each record to the consoles and the log ring; a busy flag keeps a record that interrupts another one out of the ring and the GOP console | Every scenario that boots hv checks its serial log |
+| hv's NMI handler | `hv/src/nmi.rs` | Serves the CPU's mailbox and returns; ignores NMIs that no request explains | boot-smoke's kick round trip |
+| hv's per-CPU data | `hv/src/percpu.rs` | Points each CPU's GS base at that CPU's data, after the segment loads that may clear it, and reads it back: code that runs on any CPU finds its own CPU's data this way | boot-smoke logs the bootstrap processor's index and x2APIC ID through it |
+| hv's cross-CPU requests | `hv/src/smp.rs` | Posts a request, kicks the target with NMIs until it acks, and serves the CPU's own mailbox, one service at a time, until a round comes back empty | boot-smoke's kick round trip |
 | hv's stop path | `hv/src/stop.rs` | Ends a test run through isa-debug-exit when CPUID reports a hypervisor, and otherwise resets the platform through port 0xcf9 | boot-smoke checks the success exit; the exception scenarios check the failure exit |
 
 ### Instruction wrappers
 
-Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`, and the VMX, MSR, port
-I/O, control-register, segmentation, and XSAVE instructions.
+Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
+control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
+page tables.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
 callers' obligations in their documentation. All of them are validated by review against the SDM, and the last
-column adds the boot step that runs each one in every QEMU scenario; until hv calls a wrapper, review is its only
+column adds the boot step, scenario, or test that runs each one; until hv calls a wrapper, review is its only
 check.
 
 | Item | Location | Why it's trusted | How it's validated |
@@ -75,6 +106,7 @@ check.
 | `hv_intrinsics::cpu::cpuid` | `crates/hv-intrinsics/src/cpu.rs` | Executes `cpuid` | Feature checks at boot |
 | `hv_intrinsics::cpu::pause` | `crates/hv-intrinsics/src/cpu.rs` | Executes `pause` | The spin loops of hv-smp's ticket lock, which its threaded tests contend, and of hv's kick round trips |
 | `hv_intrinsics::cpu::halt` | `crates/hv-intrinsics/src/cpu.rs` | Executes `hlt` | Halts after the QEMU exit |
+| `hv_intrinsics::cpu::read_tsc` | `crates/hv-intrinsics/src/cpu.rs` | Executes `rdtsc` | TSC calibration against the PM timer; the AP startup delays in smp-smoke |
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
@@ -84,7 +116,9 @@ check.
 | `hv_intrinsics::cr::write_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr4, r64` | Boot enables SMEP and SMAP |
 | `hv_intrinsics::msr::read` | `crates/hv-intrinsics/src/msr.rs` | Executes `rdmsr` | Boot sets IA32_EFER.NXE |
 | `hv_intrinsics::msr::write` | `crates/hv-intrinsics/src/msr.rs` | Executes `wrmsr` | Boot sets IA32_EFER.NXE and the GS base |
+| `hv_intrinsics::msr::fence` | `crates/hv-intrinsics/src/msr.rs` | Executes `mfence` and `lfence` | Every IPI that hv sends: the AP startup and the kick round trips in smp-smoke |
 | `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
+| `hv_intrinsics::port::read_u32` | `crates/hv-intrinsics/src/port.rs` | Executes `in eax, dx` | The ACPI PM timer reads of TSC calibration |
 | `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
 | `hv_intrinsics::segment::load_gdt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lgdt` | Boot loads hv's GDT |
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
@@ -101,6 +135,10 @@ check.
 | `hv_intrinsics::vmx::vmresume` | `crates/hv-intrinsics/src/vmx.rs` | Runs the entry trampoline with VMRESUME | The scenario's trivial guest resumes after its first exit |
 | `hv_intrinsics::vmx::invept` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invept` with a descriptor and reports CF and ZF | The scenario invalidates its EPT on every CPU |
 | `hv_intrinsics::vmx::invvpid` | `crates/hv-intrinsics/src/vmx.rs` | Executes `invvpid` with a descriptor and reports CF and ZF | The scenario invalidates its VPID on every CPU |
+| `hv_paging::mem::direct::DirectMem::new` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that each frame the memory adopts is RAM that hv uses for nothing else meanwhile, mapped read-write at its address plus the offset. Assumes that the memory starts out holding no table | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a memory with an offset reaches each frame that it adopts at the frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::read` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte load of an entry of a table that the memory holds, at the frame's address plus the offset: assumes that it returns the entry that the contents hold | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: reads return what writes stored, in the first and the last entry of a frame, and an entry that nothing wrote reads as the buffer holds it |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::write` | `crates/hv-paging/src/mem/direct.rs` | A volatile 8-byte store of an entry, so that hardware walks see either the old entry or the new one: assumes that the frame then holds what the contents say | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: a raw view of the buffer shows each stored entry at its frame's address plus the offset |
+| `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts) | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 
 ### hvloader (the UEFI phase)
 
@@ -114,6 +152,7 @@ check.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
+| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
 
 ### Hardware models
 
@@ -127,7 +166,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
+| hv's linker layout | `hv/linker.ld` | Links hv, built with `-C relocation-model=static`, as an `ET_EXEC` at fixed addresses from `0xffffffff80000000`, where the kernel code model expects it, with one page-aligned `PT_LOAD` segment per permission: code `R X`, read-only data `R`, and data and bss `R W`, between the symbols `__hv_start` and `__hv_end` (page-aligned), with `__rodata_start` and `__data_start` where the read-only data and the data start, and the boot stack's section last, at `__boot_stack`, above a guard page at `__stack_guard`. hvloader and hv's page tables assume that layout | Review; a check of the linked image's ELF headers (an `ET_EXEC` whose first `PT_LOAD` segment starts at `0xffffffff80000000` and holds the entry point); hvloader's ELF validation, which rejects images whose segments aren't page aligned or overlap, or whose entry point isn't in code; and `boot-smoke`, which runs hv at its link addresses |
 
 ### Root-side software
 
@@ -135,6 +174,9 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
+| `hvdrv` | `root/hvdrv` | The root kernel's driver, and hv's only caller: it hands hv the frames of child RAM, run pages, and deposits, and it runs the VPs. Children trust the root ([threat model](threat-model.md)) | Review; builds without warnings under the kernel's clippy lints, and host unit tests, in every `hvdrv-kmod` build; load tests on the root disk ([hvdrv](hvdrv.md)) |
+| `libhv` | `root/libhv` | The VMMs' library over `/dev/hv`: `hvctl`, `hv-testvmm` and OpenVMM's `virt_hv` make their requests to hvdrv through it, and it maps the VPs' run pages and decodes the exits that hv reports there. Children trust the root ([threat model](threat-model.md)) | Review; clippy without warnings, and tests against an in-memory fake of hvdrv and hv, in CI; the same tests with OpenVMM's Rust 1.97.1; the `child-payload` scenario on the root disk ([root software](architecture/root-software.md)) |
+| `hvctl` | `root/hvctl` | The root's partition manager: it installs each child's manifest in `/etc/hv/partitions`, and starts, stops, pauses, resumes, and destroys the child's VMM through the partition's `hv-partition@.service` unit. Children trust the root ([threat model](threat-model.md)) | Review; clippy without warnings, and unit tests, in CI; the `child-payload` scenario takes a child through its whole lifecycle on the root disk ([hvctl](hvctl.md)) |
 
 ### Library specifications
 

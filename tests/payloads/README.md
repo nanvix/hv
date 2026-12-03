@@ -2,7 +2,9 @@
 
 Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests (docs/PLAN.md
 sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
-hv's root, where the `vmx-root-payloads` scenario runs it on every CPU.
+hv's root, where the `vmx-root-payloads` scenario runs it on every CPU. `vmx-root-payloads-smt`
+does the same on four cores of two threads each, where hv parks one thread of each core as an SMT
+sibling, and the root sees only the other.
 
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
@@ -13,7 +15,19 @@ The `smp` case starts every AP that the MADT lists with INIT-SIPI-SIPI, one at a
 trampoline in the highest free page of RAM below the EBDA, and each AP runs every CPU's cases. The
 `sipi` case then signals each AP as it halts: a SIPI, which it ignores, an NMI, INIT, a SIPI to
 another page, where it records the state that INIT left, and Linux's sequence, with INIT de-assert.
+It also sends INIT-SIPI-SIPI to x2APIC IDs that the MADT doesn't list, hv's parked SMT siblings
+among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
+
+The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only once hv takes
+them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.rs` makes the
+calls with hv-abi's encodings, through one input and one output page. The `partitions` case
+creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
+finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+The `memory` case deposits pages and maps them into a child, 4 KiB and 2 MiB at a time, then
+queries, protects, and unmaps them, with the frames and guest pages that hv refuses, and rep calls
+that run from a rep start index, as after hv returns early from a long one. Its pages lie in
+`.bss`, which it never touches: deposited pages leave the root's reach until it withdraws them.
 
 ## Command line
 

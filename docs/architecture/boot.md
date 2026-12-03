@@ -16,9 +16,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 | Root kernel | Azure Linux 4 (`kernel-hv`) with its dracut initramfs; mounts the root filesystem from disk | Root software |
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
-line, and hv's settings, which are the serial port, the log level, the size of hv's reserved memory, and the capacity
-of its deposit pool (by default COM1, `info`, 256 MiB, and 1/64 of the root's RAM frames). Unknown keys are errors,
-like malformed values, so a typo stops the boot instead of being ignored.
+line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
+its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
+of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
+shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
+values, so a typo stops the boot instead of being ignored.
 
 ## End-to-end sequence
 
@@ -35,13 +37,13 @@ sequenceDiagram
     Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
-    Note over B: own stack, GDT, TSS, and IDT<br/>serial console and log ring
+    Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
-    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
+    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
@@ -51,10 +53,11 @@ sequenceDiagram
     Note over R: dracut, systemd, root filesystem,<br/>hvdrv, configured children
 ```
 
-Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: only one hardware thread per core
-becomes a root vCPU, and enabling SMT is an explicit opt-in. hv still starts every sibling thread once, to enable
-machine checks on it, because a broadcast machine check that finds CR4.MCE clear on any thread shuts the machine
-down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
+Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off: only one hardware thread per core becomes a root
+vCPU. An explicit opt-in to SMT comes later (`perf-hardening`), together with Linux core scheduling of the VP
+threads, which then keeps siblings from running different partitions (orchestrator, 2026-12-02). hv still starts
+every sibling thread once, to enable machine checks on it, because a broadcast machine check that finds CR4.MCE
+clear on any thread shuts the machine down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 ## VT-d first
 
@@ -108,9 +111,10 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, the size that the boot configuration sets, which the loader places below 512 GiB when it can:
-  hv's VT-d structures come from it, and a VT-d unit ignores address bits at or above its host address width, which
-  is at least 39 bits on real hardware;
+- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
+  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
+  size is the one that the boot configuration sets, plus 21 KiB for each partition up to the partition cap, which
+  BootInfo carries too;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
@@ -150,9 +154,12 @@ physical placement from its addresses. The linker layout itself is part of the [
 
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
-whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts the serial
+whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
 console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
-hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code.
+hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
+record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
+once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
+hv draw over its own memory.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.
@@ -207,9 +214,10 @@ flowchart LR
   the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
   too.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
-  processor that isn't a root vCPU: by default, the SMT siblings that hv starts once and then parks. Its list of
-  root vCPUs, by x2APIC ID, is the one that the ICR intercept uses. Every other structure stays as it is, so the
-  root sees the physical APIC IDs.
+  processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
+  by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
+  failed to start. That CPU runs no root vCPU, so an INIT or SIPI to it starts nothing, and Linux gives up on it
+  after its start-up timeout. Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
   valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
@@ -226,7 +234,7 @@ from QEMU's tables and parse it back with hv's ACPI parsers.
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
 That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. INIT and SIPI
 become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU (the parked
-SMT siblings, by default). hv re-sends every other IPI to the root vCPUs it addresses
+SMT siblings, or a CPU that hv failed to start). hv re-sends every other IPI to the root vCPUs it addresses
 ([root partition](root-partition.md#the-lapic-contract)). So the root can never start a CPU outside hv's control.
 
 On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the

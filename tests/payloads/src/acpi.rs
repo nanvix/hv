@@ -4,7 +4,7 @@
 //! ACPI: the RSDP, the system description tables that it leads to, and the processors that the
 //! MADT lists.
 
-use core::slice;
+use core::{iter, slice};
 
 /// The boot page tables identity-map the first 4 GiB, where every table must lie.
 const MAPPED: u64 = 1 << 32;
@@ -18,6 +18,9 @@ const BIOS_AREA_END: u64 = 0x10_0000;
 /// The RSDP's ACPI 1.0 part, and the whole of a revision 2 RSDP.
 const RSDP_V1_SIZE: u64 = 20;
 const RSDP_V2_SIZE: u64 = 36;
+/// The RSDP's RSDT and, from revision 2, XSDT addresses.
+const RSDP_RSDT: usize = 16;
+const RSDP_XSDT: usize = 24;
 /// A system description table's header, and the MADT's fields before its entries.
 const HEADER_SIZE: usize = 36;
 const MADT_ENTRIES: usize = 44;
@@ -27,8 +30,10 @@ const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1 << 0;
 /// The most processors that the payload keeps.
 const CPUS_MAX: usize = 64;
-/// The FADT's DSDT and, from ACPI 2.0, X_DSDT fields.
+/// The FADT's FIRMWARE_CTRL and DSDT fields and, from ACPI 2.0, X_FIRMWARE_CTRL and X_DSDT.
+const FADT_FIRMWARE_CTRL: usize = 36;
 const FADT_DSDT: usize = 40;
+const FADT_X_FIRMWARE_CTRL: usize = 132;
 const FADT_X_DSDT: usize = 140;
 /// The AML that a sleep state's package uses (ACPI 6.5, section 20.2): NameOp, the root prefix,
 /// PackageOp, and the constants ZeroOp, OneOp, and BytePrefix.
@@ -64,6 +69,8 @@ pub fn rsdp(given: u64) -> u64 {
 
 /// The system description tables that the RSDP leads to.
 pub struct Acpi {
+    /// The RSDP, over its Length from revision 2.
+    rsdp: &'static [u8],
     /// The XSDT, or the RSDT before ACPI 2.0, and the size of its entries.
     root: &'static [u8],
     entry_size: usize,
@@ -82,7 +89,7 @@ impl Acpi {
         if &v1[..8] != RSDP_SIGNATURE || !sums_to_zero(v1) {
             return Err("the RSDP has a bad signature or checksum");
         }
-        let (root, entry_size, signature) = if v1[15] >= 2 {
+        let (rsdp, root, entry_size, signature) = if v1[15] >= 2 {
             // SAFETY: a revision 2 RSDP is 36 bytes long, at least.
             let v2 = unsafe { bytes(rsdp, RSDP_V2_SIZE) }.ok_or("the RSDP crosses 4 GiB")?;
             let length = le(&v2[20..24]);
@@ -94,9 +101,9 @@ impl Acpi {
             if !sums_to_zero(whole) {
                 return Err("the RSDP has a bad extended checksum");
             }
-            (le(&v2[24..32]), 8, b"XSDT")
+            (whole, le(&v2[RSDP_XSDT..RSDP_XSDT + 8]), 8, b"XSDT")
         } else {
-            (le(&v1[16..20]), 4, b"RSDT")
+            (v1, le(&v1[RSDP_RSDT..RSDP_RSDT + 4]), 4, b"RSDT")
         };
         // SAFETY: the RSDP points at its root table, in RAM.
         let root = unsafe { table(root) }.ok_or("the root table isn't below 4 GiB")?;
@@ -109,15 +116,16 @@ impl Acpi {
         if !(root.len() - HEADER_SIZE).is_multiple_of(entry_size) {
             return Err("the root table ends partway through an entry");
         }
-        Ok(Self { root, entry_size })
+        Ok(Self {
+            rsdp,
+            root,
+            entry_size,
+        })
     }
 
     /// The tables that the root table lists, or `None` for each one above 4 GiB.
     pub fn tables(&self) -> impl Iterator<Item = Option<&'static [u8]>> + '_ {
-        self.root[HEADER_SIZE..]
-            .chunks_exact(self.entry_size)
-            // SAFETY: the root table lists tables in RAM.
-            .map(|entry| unsafe { table(le(entry)) })
+        listed(self.root, self.entry_size)
     }
 
     /// The first table with the signature `signature`.
@@ -138,6 +146,51 @@ impl Acpi {
         // SAFETY: the FADT points at the DSDT, in RAM.
         unsafe { table(address) }.filter(|dsdt| &dsdt[..4] == b"DSDT")
     }
+
+    /// Every structure that the RSDP leads to below 4 GiB, through any of its addresses: the RSDP;
+    /// the RSDT and, from revision 2, the XSDT; the tables that either one lists; and the DSDT and
+    /// the FACS that each FADT among those points at, through its 32-bit fields and its 64-bit ones.
+    pub fn structures(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
+        let roots = [(RSDP_RSDT, 4, b"RSDT"), (RSDP_XSDT, 8, b"XSDT")]
+            .into_iter()
+            .filter_map(|(at, size, signature)| {
+                let address = self.rsdp.get(at..at + size).map_or(0, le);
+                // SAFETY: the RSDP points at its root tables, in RAM.
+                let root = unsafe { table(address) }.filter(|root| &root[..4] == signature)?;
+                Some((root, size))
+            });
+        let tables =
+            roots.flat_map(|(root, size)| iter::once(root).chain(listed(root, size).flatten()));
+        iter::once(self.rsdp)
+            .chain(tables.flat_map(|table| iter::once(table).chain(fadt_targets(table))))
+    }
+}
+
+/// The tables that `root`, an RSDT or an XSDT whose entries are `size` bytes, lists, or `None` for
+/// each one above 4 GiB.
+fn listed(root: &'static [u8], size: usize) -> impl Iterator<Item = Option<&'static [u8]>> {
+    root[HEADER_SIZE..]
+        .chunks_exact(size)
+        // SAFETY: the root table lists tables in RAM.
+        .map(|entry| unsafe { table(le(entry)) })
+}
+
+/// If `sdt` is a FADT, the DSDT and the FACS that it points at below 4 GiB, through each of its
+/// 32-bit and 64-bit fields that isn't 0.
+fn fadt_targets(sdt: &'static [u8]) -> impl Iterator<Item = &'static [u8]> {
+    let fields = [
+        (FADT_FIRMWARE_CTRL, 4, b"FACS"),
+        (FADT_DSDT, 4, b"DSDT"),
+        (FADT_X_FIRMWARE_CTRL, 8, b"FACS"),
+        (FADT_X_DSDT, 8, b"DSDT"),
+    ];
+    let fadt = (&sdt[..4] == b"FACP").then_some(sdt);
+    fields.into_iter().filter_map(move |(at, size, signature)| {
+        let address = fadt?.get(at..at + size).map_or(0, le);
+        // SAFETY: the FADT points at the DSDT and the FACS, in RAM. A FACS is 64 bytes at least,
+        // with its Length where a table's is.
+        unsafe { table(address) }.filter(|target| &target[..4] == signature)
+    })
 }
 
 /// The PM1a sleep type of the sleep state `state`, `_S3_` for one, in `dsdt`'s AML: the first
@@ -185,18 +238,30 @@ fn package(aml: &[u8], start: usize) -> Option<&[u8]> {
     aml.get(start + 1 + follow..start.checked_add(length)?)
 }
 
-/// The x2APIC IDs of the processors that the MADT lists as enabled, in its order.
+/// The x2APIC IDs of the processors that the MADT lists, in its order.
 pub struct Cpus {
     ids: [u32; CPUS_MAX],
     len: usize,
+    complete: bool,
 }
 
 impl Cpus {
-    /// The processors in `madt`, up to [`CPUS_MAX`].
+    /// The processors that `madt` lists as enabled, up to [`CPUS_MAX`].
     pub fn new(madt: &[u8]) -> Self {
+        Self::with_flags(madt, ENABLED)
+    }
+
+    /// Every processor that `madt` lists, enabled or not, up to [`CPUS_MAX`].
+    pub fn listed(madt: &[u8]) -> Self {
+        Self::with_flags(madt, 0)
+    }
+
+    /// The processors in `madt` whose entries have every flag in `flags`.
+    fn with_flags(madt: &[u8], flags: u32) -> Self {
         let mut cpus = Self {
             ids: [0; CPUS_MAX],
             len: 0,
+            complete: true,
         };
         let mut rest = madt.get(MADT_ENTRIES..).unwrap_or_default();
         while let [kind, length, ..] = *rest {
@@ -205,16 +270,21 @@ impl Cpus {
             };
             let id = match (kind, entry.len()) {
                 (LOCAL_APIC, 8) => {
-                    (le(&entry[4..8]) as u32 & ENABLED != 0).then(|| entry[3].into())
+                    (le(&entry[4..8]) as u32 & flags == flags).then(|| entry[3].into())
                 }
                 (LOCAL_X2APIC, 16) => {
-                    (le(&entry[8..12]) as u32 & ENABLED != 0).then(|| le(&entry[4..8]) as u32)
+                    (le(&entry[8..12]) as u32 & flags == flags).then(|| le(&entry[4..8]) as u32)
                 }
                 _ => None,
             };
-            if let (Some(id), Some(slot)) = (id, cpus.ids.get_mut(cpus.len)) {
-                *slot = id;
-                cpus.len += 1;
+            if let Some(id) = id {
+                match cpus.ids.get_mut(cpus.len) {
+                    Some(slot) => {
+                        *slot = id;
+                        cpus.len += 1;
+                    }
+                    None => cpus.complete = false,
+                }
             }
             rest = &rest[entry.len()..];
         }
@@ -223,6 +293,11 @@ impl Cpus {
 
     pub fn ids(&self) -> &[u32] {
         &self.ids[..self.len]
+    }
+
+    /// Whether these are all the processors, none past [`CPUS_MAX`] left out.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 }
 
