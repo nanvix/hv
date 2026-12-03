@@ -9,6 +9,48 @@ use crate::state::proofs::*;
 
 verus! {
 
+/// MSR `m` is one that hv can handle for a child exactly when hv-abi's list holds it.
+pub proof fn lemma_handleable_msrs(m: nat)
+    ensures
+        handleable_msrs().contains(m) <==> exists|i: int|
+            0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m,
+{
+    reveal(handleable_msrs);
+    let msrs = HANDLEABLE_MSRS@.map_values(|m: u32| m as nat);
+    msrs.to_set_ensures();
+    if handleable_msrs().contains(m) {
+        let i = choose|i: int| 0 <= i < msrs.len() && msrs[i] == m;
+        assert(HANDLEABLE_MSRS@[i] as nat == m);
+    }
+    if exists|i: int|
+        0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m {
+        let i = choose|i: int|
+            0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m;
+        assert(msrs[i] == m);
+    }
+}
+
+/// hv-abi's list names each MSR once. It's vstd's `no_duplicates`, unfolded, since naming that
+/// function in this module makes the module's other proofs fail.
+pub proof fn lemma_handleable_msrs_distinct()
+    ensures
+        forall|i: int, j: int|
+            0 <= i < HANDLEABLE_MSRS@.len() && 0 <= j < HANDLEABLE_MSRS@.len()
+                && #[trigger] HANDLEABLE_MSRS@[i] == #[trigger] HANDLEABLE_MSRS@[j] ==> i == j,
+{
+    let s = HANDLEABLE_MSRS@;
+    assert forall|i: int, j: int|
+        0 <= i < s.len() && 0 <= j < s.len() && #[trigger] s[i] == #[trigger] s[j] implies i
+        == j by {
+        assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
+            == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i
+            == 16);
+        assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j
+            == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15 || j
+            == 16);
+    }
+}
+
 pub proof fn lemma_create(s: State, id: PartitionId)
     requires
         inv(s),
