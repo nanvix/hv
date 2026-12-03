@@ -553,6 +553,7 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
 {
     lemma_quarantine_kept(before, after);
     coverage::lemma_covers_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -673,6 +674,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         }
     }
     coverage::lemma_covers_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:

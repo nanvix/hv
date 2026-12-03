@@ -78,6 +78,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost mid = *self;
         proof {
             super::coverage::lemma_covers_root_bump(before, mid);
+            super::o1::table::lemma_discs_root(before, mid);
         }
         let r = match split {
             Ok(_) => Ok(self.root.ept.retype_mtrrs(new)),
@@ -87,8 +88,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             if split is Ok {
                 super::coverage::lemma_covers_root_same(mid, typed);
+                super::o1::table::lemma_discs_root(mid, typed);
             } else {
                 super::coverage::lemma_covers_kept(mid, typed);
+                super::o1::table::lemma_discs_kept(mid, typed);
             }
         }
         self.cpus.bump(0);
@@ -112,6 +115,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.root.ept.view(),
             );
             super::coverage::lemma_covers_root_bump(typed, *self);
+            super::o1::table::lemma_discs_root(typed, *self);
             super::proofs::lemma_quarantine_kept(before, *self);
             proofs::lemma_retyped(before, *self, pre);
         }

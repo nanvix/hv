@@ -283,11 +283,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// What the CPUs may still walk of the partitions' EPTs is safe to walk (T4): a table that an
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
-    /// done, and what a CPU may read of a partition's EPT is within what the partition's address
-    /// space held from the generation at which the CPU flushed it on.
+    /// done, what a CPU may read of a partition's EPT is within what the partition's address
+    /// space held from the generation at which the CPU flushed it on, and hardware that walks the
+    /// EPT from there reads only well-formed entries, through changes that keep what it cached.
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
+        &&& self.discs()
     }
 
     /// Partition `p`'s generation: the root's, or a live child's.
