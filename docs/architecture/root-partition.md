@@ -246,6 +246,7 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | EPT violations | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers | A root failure: hv panics and resets the platform explicitly |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
+| Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered, which follows the #MC. A machine check while the root takes a double fault or another machine check would shut a processor down: hv resets the platform |
 
 ## Design rationale
 
