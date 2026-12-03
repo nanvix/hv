@@ -248,8 +248,10 @@ impl<M: TableMem> ChildEpt<M> {
     /// An empty address space in `mem`, which holds no table, with its root table from `alloc`.
     /// Its tables and the frames that it maps lie below 2^`maxphyaddr`. `guest_pat` says whether
     /// the child's PAT applies: whether the processor self-snoops. `large_leaves` says whether a
-    /// large page may be one 2 MiB leaf: whether every processor that runs the child enumerates
-    /// PSCHANGE_MC_NO, so that none machine-checks when a translation's page size changes.
+    /// large page may be one 2 MiB leaf: whether every processor that runs the child supports 2 MiB
+    /// EPT pages (bit 16 of IA32_VMX_EPT_VPID_CAP), without which it would find an EPT
+    /// misconfiguration, and enumerates PSCHANGE_MC_NO, so that none machine-checks when a
+    /// translation's page size changes. Otherwise a large page is a table of 512 4 KiB leaves.
     pub fn new<A: FrameAlloc>(
         mem: M,
         alloc: &mut A,
@@ -384,6 +386,7 @@ impl<M: TableMem> ChildEpt<M> {
             r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
                 alloc,
             ).used(),
+            final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
     {
         if frame >= self.table.max_phys() / 0x1000 {
@@ -431,6 +434,7 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).tables(),
             ),
             final(self).view() == old(self).view().remove(gfn as nat),
+            final(self).large() == old(self).large(),
             match r {
                 Some(frame) => {
                     &&& old(self).view().contains_key(gfn as nat)
@@ -484,6 +488,7 @@ impl<M: TableMem> ChildEpt<M> {
                 gfn as nat,
                 Page { frame: old(self).view()[gfn as nat].frame, rights },
             ),
+            final(self).large() == old(self).large(),
     {
         let gpa = gfn * 0x1000;
         let a = attrs(rights, self.guest_pat, false);
