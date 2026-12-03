@@ -39,6 +39,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         ensures
             0 <= self.start(p, t) < self.memories(p).len(),
             self.generation(p) == s.partitions[p].ept_gen,
+            self.history().contains_key((p, self.generation(p))),
             self.history()[(p, self.generation(p))] == s.aspace(p),
             covered(self.memories(p), self.start(p, t), self.history(), p, t, self.generation(p)),
     {
@@ -140,10 +141,9 @@ pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt,
     );
     assert forall|t: nat| #[trigger] after.start(ROOT, t) == before.start(ROOT, t) by {}
     lemma_root_other(before, after, p, g, after_view);
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@[(
-        q,
-        after.generation(q),
-    )] == after.child(q).space.view() by {
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@.contains_key(
+        (q, after.generation(q)),
+    ) && after.history@[(q, after.generation(q))] == after.child(q).space.view() by {
         assert(before.live(q));
     }
     assert forall|q: PartitionId, t: nat|
@@ -237,10 +237,9 @@ pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt,
     lemma_root_other(before, after, p, next, after_view);
     after.child(p).space.lemma_current();
     lemma_covered_start(mems, after.history@, p, next, next);
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@[(
-        q,
-        after.generation(q),
-    )] == after.child(q).space.view() by {
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@.contains_key(
+        (q, after.generation(q)),
+    ) && after.history@[(q, after.generation(q))] == after.child(q).space.view() by {
         assert(before.live(q));
     }
     assert forall|q: PartitionId, t: nat|
@@ -330,10 +329,9 @@ pub(super) proof fn lemma_covers_create<A: AddressSpace, S: Shootdown, E: RootEp
     lemma_root_other(before, after, id, g, after.child(id).space.view());
     after.child(id).space.lemma_current();
     lemma_covered_start(mems, after.history@, id, g, g);
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@[(
-        q,
-        after.generation(q),
-    )] == after.child(q).space.view() by {
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@.contains_key(
+        (q, after.generation(q)),
+    ) && after.history@[(q, after.generation(q))] == after.child(q).space.view() by {
         if q != id {
             assert(before.live(q));
         }
@@ -393,6 +391,7 @@ proof fn lemma_root_other<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
 {
     let g = before.generation(ROOT);
     assert(after.history@[(ROOT, g)] == before.history@[(ROOT, g)]);
+    assert(after.history@.contains_key((ROOT, g)));
     assert forall|t: nat| #![trigger after.start(ROOT, t)] t <= g implies after.start(ROOT, t)
         < after.root.ept.memories().len() && covered(
         after.root.ept.memories(),
@@ -462,9 +461,8 @@ proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu
             q != ROOT ==> #[trigger] after.start(q, t) == before.start(q, t),
     ensures
         forall|q: PartitionId| #[trigger]
-            after.live(q) ==> after.history@[(q, after.generation(q))] == after.child(
-                q,
-            ).space.view(),
+            after.live(q) ==> after.history@.contains_key((q, after.generation(q)))
+                && after.history@[(q, after.generation(q))] == after.child(q).space.view(),
         forall|q: PartitionId, t: nat|
             #![trigger after.start(q, t)]
             after.live(q) && t <= after.generation(q) ==> after.start(q, t) < after.child(
@@ -478,10 +476,9 @@ proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu
                 after.generation(q),
             ),
 {
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@[(
-        q,
-        after.generation(q),
-    )] == after.child(q).space.view() by {
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@.contains_key(
+        (q, after.generation(q)),
+    ) && after.history@[(q, after.generation(q))] == after.child(q).space.view() by {
         assert(before.live(q));
     }
     assert forall|q: PartitionId, t: nat|

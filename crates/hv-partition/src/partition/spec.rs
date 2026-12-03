@@ -280,6 +280,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     pub open(super) spec fn root_covers(&self) -> bool {
         let g = self.generation(ROOT);
         &&& g <= self.cpus.last()
+        &&& self.history@.contains_key((ROOT, g))
         &&& self.history@[(ROOT, g)] == self.root.ept.view()
         &&& forall|t: nat|
             #![trigger self.start(ROOT, t)]
@@ -304,7 +305,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     pub open(super) spec fn covers(&self) -> bool {
         &&& self.root_covers()
         &&& forall|p: PartitionId| #[trigger]
-            self.live(p) ==> self.history@[(p, self.generation(p))] == self.child(p).space.view()
+            self.live(p) ==> self.history@.contains_key((p, self.generation(p))) && self.history@[(
+                p,
+                self.generation(p),
+            )] == self.child(p).space.view()
         &&& forall|p: PartitionId, t: nat|
             #![trigger self.start(p, t)]
             self.live(p) && t <= self.generation(p) ==> {
