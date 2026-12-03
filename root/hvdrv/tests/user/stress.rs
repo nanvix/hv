@@ -1,16 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The run-loop stress test (docs/hvdrv.md, "Testing"; PLAN §9.4): a VP per CPU spins, each run by
-//! its own thread, while signals, migrations, timer interrupts, and CPU hotplug hit the threads
-//! and their CPUs. Every run must end only for a signal or `immediate_exit`, every VP must keep
-//! dispatching, and the partition must tear down whole.
+//! The run-loop stress test (docs/hvdrv.md, "Testing"; PLAN §9.4): a VP per CPU that the test may
+//! run on spins, each run by its own thread, while signals, migrations, timer interrupts, and CPU
+//! hotplug hit the threads and their CPUs. Every run must end only for a signal or
+//! `immediate_exit`, signals must stop every VP's runs, every VP must keep dispatching, and the
+//! partition must tear down whole.
 //!
 //! With `--fake`, it runs against the fake hv, whose VPs spin while their RAX is `SPIN`. Without
 //! it, it runs against hv, whose VPs spin on a `jmp $` at the reset vector: interrupts and hv's
 //! own bounds end their dispatches. `--no-hotplug` leaves CPU hotplug out, and `--pin` keeps VP
-//! `i`'s thread on CPU `i`, or brings it back there after hotplug, instead of migrating the
-//! threads; with both, no VP changes CPUs.
+//! `i`'s thread on the test's `i`th CPU, or brings it back there after hotplug, instead of
+//! migrating the threads; with both, no VP changes CPUs.
 
 use std::{
     ffi::c_int,
@@ -47,10 +48,13 @@ unsafe extern "C" {
     fn pthread_kill(thread: u64, signal: c_int) -> c_int;
     fn gettid() -> c_int;
     fn sched_getcpu() -> c_int;
+    fn sched_getaffinity(pid: c_int, size: usize, mask: *mut u64) -> c_int;
     fn sched_setaffinity(pid: c_int, size: usize, mask: *const u64) -> c_int;
 }
 
 const SIGUSR1: c_int = 10;
+/// The CPUs that an affinity mask holds.
+const MASK_CPUS: usize = 1024;
 /// The fake hv's RAX for a VP that spins.
 const SPIN: u64 = 0x5350_494e;
 const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
@@ -78,7 +82,7 @@ pub(crate) struct Options {
     pub(crate) fake: bool,
     /// With CPU hotplug.
     pub(crate) hotplug: bool,
-    /// With VP `i`'s thread on CPU `i`, and no migrations.
+    /// With VP `i`'s thread on the test's `i`th CPU, and no migrations.
     pub(crate) pin: bool,
     pub(crate) seconds: u64,
 }
@@ -88,8 +92,8 @@ pub(crate) fn stress(options: &Options) -> Outcome {
     let file = open().map_err(|e| format!("open: {e}"))?;
     let mut info = uapi::Info::default();
     call(&file, uapi::GET_INFO, &mut info).map_err(|e| format!("GET_INFO: {e}"))?;
-    let cpus = thread::available_parallelism().map_or(1, |cpus| cpus.get());
-    let vps = cpus.min(info.max_vps as usize) as u32;
+    let cpus = affinity().map_err(|e| format!("sched_getaffinity: {e}"))?;
+    let vps = cpus.len().min(info.max_vps as usize) as u32;
     let before = stats(&file)?;
     let id = create(&file)?;
     let mut pages = Vec::new();
@@ -107,25 +111,27 @@ pub(crate) fn stress(options: &Options) -> Outcome {
     let runs: Vec<Runs> = (0..vps).map(|_| Runs::default()).collect();
     let stop = AtomicBool::new(false);
     // The threads that pin themselves do so before CPU hotplug starts, which could refuse them.
-    let pinning = cpus + if options.pin { vps as usize } else { 0 };
+    let pinning = cpus.len() + if options.pin { vps as usize } else { 0 };
     let pinned = Barrier::new(pinning + 1);
     // Each thread returns how many of its operations failed, but a VP's thread counts them in its
-    // `Runs`.
-    let failed: u64 = thread::scope(|scope| {
-        let (file, runs, stop, pinned) = (&file, &runs, &stop, &pinned);
+    // `Runs`. Until `stop`, only signals stop runs, so the scope also returns how many each VP's
+    // signals stopped.
+    let (failed, signalled): (u64, Vec<u64>) = thread::scope(|scope| {
+        let (file, runs, cpus, stop, pinned) = (&file, &runs, &cpus, &stop, &pinned);
         let runners: Vec<_> = (0..vps)
             .zip(runs)
             .map(|(vp, runs)| {
                 // There are no more VPs than CPUs.
-                let cpu = options.pin.then_some(vp as usize);
+                let cpu = options.pin.then(|| cpus[vp as usize]);
                 scope.spawn(move || {
                     run(file, id, vp, cpu, runs, stop, pinned);
                     0
                 })
             })
             .collect();
-        let mut workers: Vec<_> = (0..cpus)
-            .map(|cpu| scope.spawn(move || timers(cpu, stop, pinned)))
+        let mut workers: Vec<_> = cpus
+            .iter()
+            .map(|&cpu| scope.spawn(move || timers(cpu, stop, pinned)))
             .collect();
         pinned.wait();
         workers.push(scope.spawn(move || {
@@ -142,6 +148,10 @@ pub(crate) fn stress(options: &Options) -> Outcome {
             workers.push(scope.spawn(move || hotplug(stop, cpus)));
         }
         thread::sleep(Duration::from_secs(options.seconds));
+        let signalled = runs
+            .iter()
+            .map(|runs| runs.interrupted.load(Ordering::Relaxed))
+            .collect();
         stop.store(true, Ordering::Release);
         for page in &pages {
             page.write(IMMEDIATE_EXIT, 1u8);
@@ -171,21 +181,22 @@ pub(crate) fn stress(options: &Options) -> Outcome {
             process::exit(1);
         }
         let threads = runners.into_iter().chain(workers);
-        threads.map(|thread| thread.join().unwrap_or(1)).sum()
+        let failed = threads.map(|thread| thread.join().unwrap_or(1)).sum();
+        (failed, signalled)
     });
     let mut failures = Vec::new();
-    for (vp, runs) in (0..vps).zip(&runs) {
+    for ((vp, runs), signalled) in (0..vps).zip(&runs).zip(signalled) {
         let stats = vp_stats(&file, id, vp)?;
-        let (exits, interrupted) = (
-            runs.exits.load(Ordering::Relaxed),
-            runs.interrupted.load(Ordering::Relaxed),
-        );
+        let exits = runs.exits.load(Ordering::Relaxed);
         println!(
-            "stress: VP {vp}: {} dispatches, {} interrupted, {exits} exits, {interrupted} runs stopped",
+            "stress: VP {vp}: {} dispatches, {} interrupted, {exits} exits, {signalled} runs stopped by signals",
             stats.dispatches, stats.interrupted
         );
         if runs.failures.load(Ordering::Relaxed) > 0 || stats.dispatches == 0 {
             failures.push(format!("VP {vp} failed or didn't dispatch"));
+        }
+        if signalled == 0 {
+            failures.push(format!("no signal stopped a run of VP {vp}"));
         }
     }
     if failed > 0 {
@@ -301,25 +312,37 @@ fn signals(runs: &[Runs], stop: &AtomicBool) {
     }
 }
 
-/// Moves a VP's thread to another CPU every 2 ms, which takes an IPI, or the stopper thread. Each
-/// round of the VPs moves every thread one CPU further than the round before.
-fn migrations(runs: &[Runs], stop: &AtomicBool, cpus: usize) {
+/// Moves a VP's thread to another of `cpus` every 2 ms, which takes an IPI, or the stopper thread.
+/// Each round of the VPs moves every thread one CPU further than the round before.
+fn migrations(runs: &[Runs], stop: &AtomicBool, cpus: &[usize]) {
     let mut turn = 0;
     while !stop.load(Ordering::Acquire) {
         let (vp, round) = (turn % runs.len(), turn / runs.len());
         let tid = runs[vp].tid.load(Ordering::Acquire);
         // A CPU that hotplug took offline refuses the thread, which stays where it is.
         if tid != 0 {
-            let _ = pin(tid, (vp + round) % cpus);
+            let _ = pin(tid, cpus[(vp + round) % cpus.len()]);
         }
         turn += 1;
         thread::sleep(Duration::from_millis(2));
     }
 }
 
+/// The CPUs that the test may run on, in order: those of its affinity mask, which only holds
+/// online CPUs.
+fn affinity() -> io::Result<Vec<usize>> {
+    let mut mask = [0u64; MASK_CPUS / 64];
+    // SAFETY: The mask is as large as the size says.
+    if unsafe { sched_getaffinity(0, size_of_val(&mask), mask.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let set = |cpu: usize| mask[cpu / 64] & (1 << (cpu % 64)) != 0;
+    Ok((0..MASK_CPUS).filter(|&cpu| set(cpu)).collect())
+}
+
 /// Moves thread `tid` (the calling thread for 0) to `cpu`, and keeps it there.
 fn pin(tid: c_int, cpu: usize) -> io::Result<()> {
-    let mut mask = [0u64; 16];
+    let mut mask = [0u64; MASK_CPUS / 64];
     mask[cpu / 64] |= 1 << (cpu % 64);
     // SAFETY: The mask is as large as the size says.
     if unsafe { sched_setaffinity(tid, size_of_val(&mask), mask.as_ptr()) } != 0 {
@@ -354,16 +377,18 @@ fn timers(cpu: usize, stop: &AtomicBool, pinned: &Barrier) -> u64 {
     0
 }
 
-/// Takes each CPU but the first offline and back, in turn, every 100 ms; returns how many of the
-/// operations failed.
-fn hotplug(stop: &AtomicBool, cpus: usize) -> u64 {
+/// Takes each of `cpus` but the first offline and back, in turn, every 100 ms; returns how many of
+/// the operations failed.
+fn hotplug(stop: &AtomicBool, cpus: &[usize]) -> u64 {
     let online = |cpu: usize, value: &str| -> io::Result<()> {
         fs::write(format!("/sys/devices/system/cpu/cpu{cpu}/online"), value)
     };
     let (mut failures, start) = (0, Instant::now());
-    let mut cpu = 0;
-    while cpus > 1 && !stop.load(Ordering::Acquire) {
-        cpu = cpu % (cpus - 1) + 1;
+    let others = cpus.get(1..).unwrap_or_default();
+    let mut turn = 0;
+    while !others.is_empty() && !stop.load(Ordering::Acquire) {
+        let cpu = others[turn % others.len()];
+        turn += 1;
         for value in ["0", "1"] {
             if let Err(error) = online(cpu, value) {
                 println!(
