@@ -4,11 +4,13 @@
 use super::*;
 
 extern crate std;
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::{BTreeMap, BTreeSet};
 
 use hv_guest::regs::{Features, Regs};
 use hv_guest::translate::{Mapping, walk};
 use hv_guest::translation::Fault;
+use hv_paging::mem::DirectRam;
 
 use crate::ports::Rights;
 use crate::ports::mock::{Space, Words};
@@ -50,6 +52,24 @@ fn words_are_read_where_the_space_maps_their_frame_readable() {
         assert_eq!(mem.read_u64(gpa), None);
     }
     assert!(mem.mapped(0x4000) && mem.mapped(0x6000) && !mem.mapped(0x5000));
+}
+
+#[test]
+fn hvs_direct_ram_serves_reads_through_the_space() {
+    let layout = Layout::from_size_align(0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    // SAFETY: word 2 is in the buffer.
+    unsafe { (base as *mut u64).add(2).write(0x55) };
+    let space = space(&[(3, 0x40, READ)]);
+    // SAFETY: the only frame that the space maps, 0x40, is the buffer.
+    let ram = unsafe { DirectRam::new(base.wrapping_sub(0x40_000)) };
+    let mem = SpaceMemory::new(&space, ram);
+    assert_eq!(mem.read_u64(0x3010), Some(0x55));
+    assert_eq!(mem.read_u64(0x3018), Some(0));
+    // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
+    unsafe { dealloc(base as *mut u8, layout) };
 }
 
 #[test]

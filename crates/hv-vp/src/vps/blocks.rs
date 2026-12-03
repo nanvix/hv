@@ -7,6 +7,7 @@
 use vstd::prelude::*;
 
 use hv_hypercall::page::Page;
+use hv_partition::ports::HostRam;
 use hv_partition::root::cr::{actual_cr0, actual_cr4};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -41,7 +42,7 @@ pub open spec fn child_intercepts(forced: Intercepts) -> Intercepts {
 
 /// What the port needs of hv beside the directory's records, which hv's glue implements: a new
 /// control block and the exits that the CPUs force, on which the verified `child_block` builds a
-/// child VP's control block, the root's memory, the CPU's CPUID, and the TSC.
+/// child VP's control block, the root's memory, the CPU's CPUID, the TSC, and host RAM.
 pub trait Blocks<B: ControlBlock> {
     /// The capabilities of hv's CPUs, which every CPU that runs a VP has.
     spec fn caps() -> Caps;
@@ -85,6 +86,14 @@ pub trait Blocks<B: ControlBlock> {
 
     /// The host's TSC, now.
     fn tsc() -> u64;
+
+    /// Host RAM as hv's direct map shows it.
+    type Ram: HostRam;
+
+    /// A view of host RAM through hv's direct map, for one call: TranslateGva's walk reads a
+    /// child's page tables through it (hv-partition's `SpaceMemory`). Each call takes a fresh view,
+    /// since the child may write its RAM between calls.
+    fn ram() -> Self::Ram;
 }
 
 /// A child VP's control block in the frame at physical address `region`, inactive and never

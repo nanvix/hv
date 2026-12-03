@@ -278,7 +278,15 @@ impl Vps for Directory {
         self.tsc
     }
 
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
+    fn translate<A: AddressSpace>(
+        &self,
+        _space: &A,
+        p: u16,
+        i: u32,
+        _dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (u32, u64) {
         assert!(self.exists(p, i) && flags < 16);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         // The double maps the first 4096 guest-virtual pages 0x100 pages up.
