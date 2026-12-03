@@ -71,8 +71,10 @@ run.
 - `cargo-fuzz` targets cover ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling.
 - `fuzz/` holds the targets, as a workspace of its own outside the production crates. `cargo xtask fuzz <target>`
   builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
-  that failed (docker/README.md). The ACPI and walker targets still live in `crates/hv-acpi/fuzz` and
-  `crates/hv-guest/fuzz`, with their own `run.sh`, until they move into `fuzz/`.
+  that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
+  differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
+  the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
+  them, over doubles of hv-partition's ports.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
