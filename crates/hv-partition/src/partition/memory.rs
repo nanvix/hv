@@ -163,6 +163,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                             large,
                             reason,
                         )
+                        &&& reason == spec::map_reason(
+                            pre@.is_child(p as nat),
+                            pre@.aspace(p as nat),
+                            pre@.frames,
+                            gfn as nat,
+                            frame as nat,
+                            rights@,
+                            large,
+                        )
                     },
                 }
             }),
@@ -268,6 +277,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                         &&& !rep_valid(pre@, rep)
                         &&& r.1@ == pre@
                         &&& map_refused(pre@, p, g, f, rights@, true, reason)
+                        &&& reason == spec::map_reason(
+                            pre@.is_child(p),
+                            pre@.aspace(p),
+                            pre@.frames,
+                            g,
+                            f,
+                            rights@,
+                            true,
+                        )
                     },
                 }
             }),
@@ -280,9 +298,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         }
         if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
             || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
+            proof {
+                reveal(spec::large_map_reason);
+            }
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         if self.child_at(i).space.maps_any(gfn) {
+            proof {
+                reveal(spec::large_map_reason);
+            }
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
         let table = self.frames.table();
@@ -295,8 +319,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     limit as nat
                 };
                 assert(in_page(frame as nat, h) && !root_ram(pre@, h));
+                assert(!pre@.frames.contains_key(h));
+                reveal(spec::large_map_reason);
             }
             return (Err(Error::Invalid(Reason::Access)), pre);
+        }
+        proof {
+            assert(spec::large_map_reason(
+                pre@.aspace(p),
+                pre@.frames,
+                gfn as nat,
+                frame as nat,
+                rights@,
+            ) == spec::large_frames_reason(pre@.frames, frame as nat, 0)) by {
+                reveal(spec::large_map_reason);
+                assert forall|x: Frame|
+                    in_page(frame as nat, x) implies #[trigger] pre@.frames.contains_key(x) by {}
+            }
         }
         let mut k: u64 = 0;
         while k < LARGE_PAGE
@@ -311,6 +350,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 forall|h: nat|
                     frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
                         && pre@.frames[h] is Root,
+                spec::map_reason(
+                    pre@.is_child(i as nat),
+                    pre@.aspace(i as nat),
+                    pre@.frames,
+                    gfn as nat,
+                    frame as nat,
+                    rights@,
+                    true,
+                ) == spec::large_frames_reason(pre@.frames, frame as nat, 0),
             decreases LARGE_PAGE - k,
         {
             let h = frame + k;
@@ -325,10 +373,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                         assert(pre@.frames[h as nat] is Root);
                     }
                 },
-                Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
+                Owner::Shared { .. } => {
+                    proof {
+                        proofs::lemma_large_frames_reason(pre@.frames, frame as nat, k as nat);
+                    }
+                    return (Err(Error::Invalid(Reason::InUse)), pre);
+                },
                 _ => {
                     proof {
                         assert(!root_ram(pre@, h as nat));
+                        proofs::lemma_large_frames_reason(pre@.frames, frame as nat, k as nat);
                     }
                     return (Err(Error::Invalid(Reason::Access)), pre);
                 },

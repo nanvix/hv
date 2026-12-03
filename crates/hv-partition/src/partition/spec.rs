@@ -4,7 +4,7 @@
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -100,6 +100,82 @@ pub open spec fn map_refused(
         },
         _ => false,
     }
+}
+
+/// The reason that hv gives for a map rep of guest frame `g` to frame `f` with rights `perms`, a
+/// large page from there on if `large`, that isn't valid: the first of its checks that fails, in
+/// their order. hv-spec lets hv name any precondition that fails. hv's pick depends only on what
+/// this reads (T6): whether the partition is a child, its address space `aspace`, the frame
+/// table `frames`, and the rep's inputs.
+pub open spec fn map_reason(
+    child: bool,
+    aspace: Map<Gfn, Mapping>,
+    frames: Map<Frame, FrameState>,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    large: bool,
+) -> Reason {
+    if !child {
+        Reason::Partition
+    } else if large {
+        large_map_reason(aspace, frames, g, f, perms)
+    } else if !perms.wf() || g >= MAX_GFN as nat {
+        Reason::Parameter
+    } else if aspace.contains_key(g) || (frames.contains_key(f) && frames[f] is Shared) {
+        Reason::InUse
+    } else {
+        Reason::Access
+    }
+}
+
+/// `map_reason` for a large map.
+#[verifier::opaque]
+pub open spec fn large_map_reason(
+    aspace: Map<Gfn, Mapping>,
+    frames: Map<Frame, FrameState>,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+) -> Reason {
+    if !perms.wf() || g % LARGE_PAGE_FRAMES != 0 || f % LARGE_PAGE_FRAMES != 0 || g
+        + LARGE_PAGE_FRAMES > MAX_GFN as nat {
+        Reason::Parameter
+    } else if exists|x: Gfn| in_page(g, x) && #[trigger] aspace.contains_key(x) {
+        Reason::InUse
+    } else if exists|h: Frame| in_page(f, h) && !#[trigger] frames.contains_key(h) {
+        Reason::Access
+    } else {
+        large_frames_reason(frames, f, 0)
+    }
+}
+
+/// The reason for the frames of a large map from frame `f` on, from the `k`-th one on, which
+/// `frames` holds: InUse at the first one that's shared, and Access at the first one that's
+/// neither shared nor the root's alone, whichever comes first.
+#[verifier::opaque]
+pub open spec fn large_frames_reason(frames: Map<Frame, FrameState>, f: Frame, k: nat) -> Reason
+    decreases LARGE_PAGE_FRAMES - k,
+{
+    if k < LARGE_PAGE_FRAMES {
+        if frames[f + k] is Root {
+            large_frames_reason(frames, f, k + 1)
+        } else if frames[f + k] is Shared {
+            Reason::InUse
+        } else {
+            Reason::Access
+        }
+    } else {
+        Reason::Access
+    }
+}
+
+/// `id` is the lowest identifier that isn't the root's and isn't in `ids`, the identifiers in use:
+/// the one that CreatePartition gives a new child, which depends on `ids` alone (T6).
+pub open spec fn lowest_unused(ids: Set<PartitionId>, id: PartitionId) -> bool {
+    &&& id != ROOT
+    &&& !ids.contains(id)
+    &&& forall|q: PartitionId| 0 < q < id ==> #[trigger] ids.contains(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live

@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::pool_moves;
+use super::super::spec::{large_frames_reason, pool_moves};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -139,6 +139,41 @@ pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt
                 assert(s.partitions[v.partition] == t.child_view(v.partition));
             }
         }
+    }
+}
+
+/// The frames of a large map from frame `f` on give the reason of the first of them that isn't
+/// the root's alone, the `k`-th: InUse if it's shared, and Access otherwise.
+pub(super) proof fn lemma_large_frames_reason(frames: Map<Frame, FrameState>, f: Frame, k: nat)
+    requires
+        k < LARGE_PAGE_FRAMES,
+        forall|h: nat| f <= h < f + k ==> #[trigger] frames.contains_key(h) && frames[h] is Root,
+        !(frames[f + k] is Root),
+    ensures
+        large_frames_reason(frames, f, 0) == if frames[f + k] is Shared {
+            Reason::InUse
+        } else {
+            Reason::Access
+        },
+{
+    lemma_large_frames_skip(frames, f, k);
+    reveal_with_fuel(large_frames_reason, 1);
+}
+
+/// After `k` frames of a large map from frame `f` on that are the root's alone, the reason for
+/// the map's frames is the one from the `k`-th frame on.
+proof fn lemma_large_frames_skip(frames: Map<Frame, FrameState>, f: Frame, k: nat)
+    requires
+        k <= LARGE_PAGE_FRAMES,
+        forall|h: nat| f <= h < f + k ==> #[trigger] frames.contains_key(h) && frames[h] is Root,
+    ensures
+        large_frames_reason(frames, f, 0) == large_frames_reason(frames, f, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_large_frames_skip(frames, f, (k - 1) as nat);
+        assert(frames.contains_key((f + (k - 1)) as nat));
+        reveal_with_fuel(large_frames_reason, 1);
     }
 }
 
