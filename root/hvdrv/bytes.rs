@@ -11,6 +11,7 @@ use crate::{
     hv_abi::{
         memory::{DepositHeader, GpaPagesHeader, WithdrawHeader},
         partition::{CreatePartitionInput, CreatePartitionOutput},
+        vp::CreateVpInput,
     },
     uapi,
 };
@@ -31,9 +32,13 @@ plain!(
     uapi::CreatePartition,
     uapi::Partition,
     uapi::MapGpa,
+    uapi::UnmapGpa,
+    uapi::CreateVp,
+    uapi::Vp,
     uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
+    CreateVpInput,
     DepositHeader,
     GpaPagesHeader,
     WithdrawHeader,
