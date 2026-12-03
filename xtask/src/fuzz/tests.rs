@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{self, Path, PathBuf};
 use std::process;
 
-use super::{artifacts, dependencies, flags, in_container, targets};
+use super::{artifacts, dependencies, flags, in_container, seeds, targets};
 
 /// The repository's file at `path`, parsed.
 fn repository_toml(path: &str) -> toml::Table {
@@ -64,6 +64,7 @@ fn a_targets_flags_are_its_metadata() {
         timed = ["-max_total_time=5"]
         elsewhere = ["-artifact_prefix=/tmp/"]
         once = ["-runs=1"]
+        dashes = ["--"]
         "#,
     )
     .unwrap();
@@ -77,27 +78,68 @@ fn a_targets_flags_are_its_metadata() {
     );
     assert!(flags(&manifest, "hypercalls").unwrap().is_empty());
     assert!(flags(&toml::Table::new(), "walker").unwrap().is_empty());
-    for refused in ["bad", "timed", "elsewhere", "once"] {
+    for refused in ["bad", "timed", "elsewhere", "once", "dashes"] {
         assert!(flags(&manifest, refused).is_err(), "{refused}");
     }
 }
 
 #[test]
-fn fuzz_gives_flags_only_to_its_targets() {
+fn fuzz_gives_flags_and_seeds_only_to_its_targets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let manifest = repository_toml("fuzz/Cargo.toml");
     let known = targets(&manifest).unwrap();
     let metadata = &manifest["package"]["metadata"];
-    for target in metadata
-        .get("flags")
-        .into_iter()
-        .flat_map(|f| f.as_table().unwrap().keys())
-    {
-        assert!(
-            known.contains(target),
-            "{target} has flags but isn't a target"
-        );
-        flags(&manifest, target).unwrap();
+    for key in ["flags", "seeds"] {
+        let lists = metadata.get(key).into_iter();
+        for target in lists.flat_map(|lists| lists.as_table().unwrap().keys()) {
+            assert!(
+                known.contains(target),
+                "{target} has {key} but isn't a target"
+            );
+            if key == "flags" {
+                flags(&manifest, target).unwrap();
+            } else {
+                let found = seeds(&root, &manifest, target).unwrap();
+                assert!(!found.is_empty(), "{target}'s seeds match no file");
+            }
+        }
     }
+}
+
+#[test]
+fn a_targets_seeds_are_the_files_that_its_patterns_match() {
+    let root: PathBuf = env::temp_dir().join(format!("hv-xtask-fuzz-seeds-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for file in [
+        "fixtures/q35/APIC.dat",
+        "fixtures/q35/FACP.dat",
+        "fixtures/numa/APIC.dat",
+    ] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "").unwrap();
+    }
+    fs::write(root.join("fixtures/README.md"), "").unwrap();
+    let manifest: toml::Table = toml::from_str(
+        r#"
+        [package.metadata.seeds]
+        madt = ["fixtures/*/APIC.dat", "fixtures/q35/APIC.dat"]
+        none = ["fixtures/*/SRAT.dat", "elsewhere/*"]
+        up = ["fixtures/../secret"]
+        drive = ["C:/fixtures/*/APIC.dat"]
+        backslash = ["fixtures\\q35/APIC.dat"]
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        seeds(&root, &manifest, "madt").unwrap(),
+        ["fixtures/numa/APIC.dat", "fixtures/q35/APIC.dat"]
+    );
+    assert!(seeds(&root, &manifest, "none").unwrap().is_empty());
+    assert!(seeds(&root, &manifest, "walker").unwrap().is_empty());
+    for refused in ["up", "drive", "backslash"] {
+        assert!(seeds(&root, &manifest, refused).is_err(), "{refused}");
+    }
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
