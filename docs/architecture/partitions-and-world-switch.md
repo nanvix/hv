@@ -111,6 +111,24 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once.
 
+## What a dispatch accepts
+
+`DispatchVp` enters a VP only in a state that it accepts, and fails without entering it otherwise
+([ABI](../abi.md#calls)):
+- **The VP:** its partition is finalized, and the VP is idle and not shut down (`INVALID_VP_STATE`). A VP that a
+  triple fault shut down stays that way until its VMM writes its activity state, as a reset does.
+- **Each value:** the calls that set registers or state check each value on its own, against reserved bits and the
+  VP's CPUID features. The checks that tie registers together, as VM entry's do, wait for the dispatch, so a VMM can
+  restore a VP's state in any order.
+- **The state as a whole:** the registers, with the VMM's dirty values, and the activity must be a state that the
+  platform's CPUs can enter with hv's controls, which hv fixes at boot (`INVALID_REGISTER_VALUE`). The abstract
+  model holds that as one set of enterable states, so it stays free of VMX, and the backend's checks refine it
+  (provisional, for the owner's review). The backend keeps every other input of the entry checks in a canonical
+  form, so acceptance depends only on the registers and the activity (T8).
+- **No 32-bit PAE in v0:** a VP with paging and PAE on but IA-32e mode off isn't accepted: entering it would need its
+  page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. A 64-bit guest
+  passes from protected mode without paging straight into IA-32e mode, so it never stops there.
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
