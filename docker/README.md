@@ -173,8 +173,9 @@ libFuzzer flags that `[package.metadata.flags]` in `fuzz/Cargo.toml` gives the t
 where inputs go. The nightly toolchain and cargo-fuzz that `[fuzz]` pins install once into
 `/cache/fuzz`, which also holds Cargo's home, the build, and each target's corpus,
 `/cache/fuzz/corpus/<target>`, which grows from run to run. libFuzzer also reads the seeds in
-`fuzz/corpus/<target>/` in place. An input that crashes the target, leaks, times out, or runs out
-of memory lands in `/out/fuzz/<target>/` (`<repo>\target\images\fuzz\<target>`), and the command
-fails. `cargo xtask fuzz <target> --tmin <artifact>` then minimizes one into `minimized-<name>`
-beside it, for `--time` seconds and with the same flags. `cargo xtask fuzz --list` lists the
-targets.
+`fuzz/corpus/<target>/` in place, and a copy of the files elsewhere that `[package.metadata.seeds]`
+names for the target, in `/cache/fuzz/seeds/<target>`. An input that crashes the target, leaks,
+times out, or runs out of memory lands in `/out/fuzz/<target>/`
+(`<repo>\target\images\fuzz\<target>`), and the command fails. `cargo xtask fuzz <target> --tmin
+<artifact>` then minimizes one into `minimized-<name>` beside it, for `--time` seconds and with the
+same flags. `cargo xtask fuzz --list` lists the targets.
