@@ -360,6 +360,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& inv(lin)
                         &&& count * PAGE_SIZE >= xsave_size(vp)
                         &&& xsave_regs(vp, final(state)@) is Some
+                        &&& valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
                         &&& valid(lin, call)
                         &&& output(lin, call, Output::None)
                         &&& post == model::set_state(lin, v, regs, vp.activity, 0)
@@ -371,7 +372,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& count * PAGE_SIZE >= xsave_size(vp)
                         &&& xsave_regs(vp, final(state)@) is Some
                         &&& idle_child_vp(lin, v)
-                        &&& !valid(lin, call)
+                        &&& !(valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
+                            && valid(lin, call))
                         &&& post == lin
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
@@ -435,7 +437,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         super::proofs::lemma_kept(before, *self, pre@);
                         super::proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
                 }
                 true
@@ -527,9 +529,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = Call::SetVpState { vp: v, regs, activity: vp.activity };
         proof {
             assert(written(d, shadow, pr) == taken::<V>(d, vp).union_prefer_right(pr));
+            assert(written(d, shadow, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
+            assert(lists::<V>(Seq::empty(), changed@));
             proofs::lemma_taken_names::<V>(changed@, vp);
         }
-        let ok = regs::values_ok(&self.vps, slot, index, pairs, changed, shadow);
+        let ok = regs::taken_ok(&self.vps, slot, index, changed, shadow) && regs::values_ok(
+            &self.vps,
+            slot,
+            index,
+            pairs,
+            changed,
+            shadow,
+        );
         if !ok || !self.vps.state_valid(slot, index, state) {
             if held {
                 self.vps.release();

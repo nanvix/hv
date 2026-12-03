@@ -662,15 +662,19 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
         set_vp_state(&mut t, 1, 0, 1, &mxcsr, &[]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
-    // The values that a call leaves in the registers must be valid, the register page's among
-    // them.
+    // The register page's fields that the call takes must be valid, even those that the state
+    // replaces.
     assert_eq!(
         set_vp_state(&mut t, 1, 0, 1, &state, &[(ES, INVALID)]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &state, &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
     assert!(!t.vps.regs.contains_key(&(1, 0)) && !t.vps.states.contains_key(&(1, 0)));
     // The state's XMM registers replace the register page's, whose other fields the call takes.
-    let dirty = [(XMM0, INVALID), (XMM0 + 1, 6), (RAX, 1)];
+    let dirty = [(XMM0, 9), (XMM0 + 1, 6), (RAX, 1)];
     assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &dirty), Ok(()));
     let regs = &t.vps.regs[&(1, 0)];
     assert_eq!(
