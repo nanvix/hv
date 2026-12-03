@@ -35,8 +35,24 @@ pub struct Scenario {
     pub kernel: Option<Kernel>,
     /// The root partition's disk, whose kernel hv boots from the ESP.
     pub root: Option<Root>,
+    /// Boots one disk laid out as the bare-metal USB image, instead of an ESP disk and the root
+    /// disk.
+    pub usb: Option<Usb>,
     #[serde(default)]
     pub serial: Serial,
+    /// A check of the display, once COM1 holds a marker.
+    pub screen: Option<Screen>,
+}
+
+/// A check of the display: once `hv.log` holds `after`, xtask has QEMU dump the screen, and the
+/// share `at_least` of its pixels or more must be exactly `color`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Screen {
+    pub after: String,
+    /// A 24-bit RGB value.
+    pub color: u32,
+    pub at_least: f64,
 }
 
 /// The text that each serial log must contain, in order, for the scenario to pass.
@@ -89,6 +105,25 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+}
+
+/// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
+/// scenario's ESP in place of its own, as one disk.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Usb {
+    /// The bus that QEMU attaches the disk to.
+    #[serde(default)]
+    pub bus: Bus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bus {
+    /// A USB stick, on an xHCI controller.
+    #[default]
+    Usb,
+    Nvme,
 }
 
 /// How a run that passes ends.
@@ -151,6 +186,10 @@ impl Scenario {
             scenario.kernel.is_none() || scenario.root.is_none(),
             "a [kernel] scenario boots without a root disk"
         );
+        ensure!(
+            scenario.usb.is_none() || scenario.root.is_some(),
+            "a [usb] scenario needs a [root] disk, which the USB disk is made from"
+        );
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()
@@ -158,6 +197,17 @@ impl Scenario {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
                 "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        if let Some(screen) = &scenario.screen {
+            ensure!(!screen.after.is_empty(), "[screen] after can't be empty");
+            ensure!(
+                screen.color <= 0xff_ffff,
+                "[screen] color is a 24-bit RGB value"
+            );
+            ensure!(
+                screen.at_least > 0.0 && screen.at_least <= 1.0,
+                "[screen] at-least is a share of the pixels, above 0 and at most 1"
             );
         }
         scenario.hv_features.sort();

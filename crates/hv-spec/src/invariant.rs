@@ -146,7 +146,9 @@ pub open spec fn inv_vps(s: State) -> bool {
         #![trigger s.vp(v)]
         s.has_vp(v) && v.partition != ROOT && s.vp(v).run is Running ==> {
             let c = s.vp(v).run->cpu;
-            s.cpus.contains_key(c) && s.cpus[c].mode == (CpuMode::Child { vp: v })
+            &&& s.cpus.contains_key(c)
+            &&& s.cpus[c].mode is Child
+            &&& s.cpus[c].mode->vp == v
         }
 }
 
