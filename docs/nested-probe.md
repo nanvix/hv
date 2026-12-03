@@ -83,6 +83,22 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      `noapic` root makes the failure rare but doesn't remove it.
    - Bare metal is unaffected: there, an ExtINT during a child's run is an ordinary
      external-interrupt exit, and it stays pending for the root.
+9. **An interrupt for a vCPU that runs the root waits for the vCPU's next exit.** hv runs the root
+   without external-interrupt exiting (docs/PLAN.md §4.3: the root takes its interrupts directly).
+   Under WHPX, an interrupt for a vCPU that is running the root reaches the root only when the vCPU
+   next passes through hv. A busy root vCPU, or one in an exit-free loop such as `idle=poll`'s, can
+   then miss its IPIs and its own LAPIC timer for tens of seconds. Linux reports soft lockups in
+   `smp_call_function_many_cond` on the CPUs that wait for its IPIs, and an RCU stall ("timer
+   wakeup didn't happen ... cpu=N") for its timer. With the default HLT idle loop it's rare, since
+   every HLT exits.
+   - For IPIs, every one of which passes through hv's ICR emulation, hv's mitigation is to kick the
+     CPU of each fixed IPI that it forwards, under a hypervisor only
+     ([#834](https://github.com/nanvix/hv/pull/834)). Nothing forces the pass for a vCPU's own
+     LAPIC timer, which stays a WHPX-only limitation.
+   - Bare metal is unaffected. The fix for both would be external-interrupt exiting, with hv
+     injecting each vector, under a hypervisor. That would change the root's interrupt model, so
+     it's out of scope unless WHPX root runs become unreliable: more than 1 failing root-azurelinux
+     run in 10 (orchestrator, 2026-12-02).
 
 ## Setup
 
