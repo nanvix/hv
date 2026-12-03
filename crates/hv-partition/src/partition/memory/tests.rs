@@ -454,6 +454,8 @@ fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
     let mut t = table();
     map(&mut t, 1, 0x400, 0x22);
     assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    // The last aligned page of the guest frames' range, whose run of 512 doesn't fit in a u64.
+    assert_eq!(unmap_large(&mut t, 1, 0xffff_ffff_ffff_fe00), Ok(()));
     assert_eq!(
         unmap_large(&mut t, 1, 0x401),
         Err(Error::Invalid(Reason::Parameter))
