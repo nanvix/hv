@@ -60,7 +60,7 @@ pub open spec fn walked(m: Map<u64, Seq<u64>>, eptp: u64, gpa: u64, t: EptTransl
         )
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The memories that hold partition `p`'s EPT, the root's or a child's, in the order of hv's
     /// writes: what hardware walks, of which `memories(p)` holds the translations.
     pub open(super) spec fn ept_history(&self, p: PartitionId) -> Seq<Map<u64, Seq<u64>>> {
