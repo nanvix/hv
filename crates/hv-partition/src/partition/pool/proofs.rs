@@ -40,6 +40,7 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         forall|f: Frame|
             #![trigger before.frames@[f]]
             before.frames@.contains_key(f) && before.frames@[f] is HvPool ==> after.hides(f),
+        after.caches_safe(),
     ensures
         after.refines_reps(s),
 {
@@ -134,6 +135,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus.generation(ROOT) == Some(after.cpus.last()),
         forall|q: nat| q != ROOT ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == ROOT),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::Deposit { frame: f }, Output::None),
         after.refines_reps(deposit(pre, f)),
@@ -197,6 +199,7 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         ),
         after.root.iommu.hidden() == before.root.iommu.hidden().remove(f),
         after.root.iommu.stale() == before.root.iommu.stale().remove(f),
+        after.caches_safe(),
     ensures
         after.refines_reps(withdraw(pre, f)),
 {
