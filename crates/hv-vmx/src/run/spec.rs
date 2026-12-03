@@ -8,11 +8,14 @@
 //! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
 //! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents.
 
+use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
+use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
 
 verus! {
@@ -243,6 +246,49 @@ pub open spec fn decode(m: Map<u32, u64>) -> Checked {
 /// doesn't write.
 pub open spec fn entered(prior: Map<u32, u64>, v: Vmcs) -> Checked {
     decode(writes(prior, v))
+}
+
+/// A VM entry as the VM-entry checks see it (T8): the processor's VMX capabilities, the VMCS
+/// fields that the checks read, the VMCS's launch state, and whether the entry is VMRESUME rather
+/// than VMLAUNCH.
+pub struct Entry {
+    pub caps: VmxCaps,
+    pub vmcs: Checked,
+    pub launched: bool,
+    pub resume: bool,
+}
+
+/// T8's `passes` for hv: hv-hwspec's VM-entry checks.
+pub open spec fn passes(e: Entry) -> bool {
+    vm_entry_checks_pass(e.caps, e.vmcs, e.launched, e.resume)
+}
+
+/// The VM entry that `run` executes for shadow `v`, on a processor with capabilities `caps`, over
+/// a current VMCS that held `prior` before: VMRESUME while the shadow is launched, and VMLAUNCH
+/// while it's clear.
+pub open spec fn entry(caps: VmxCaps, v: Vmcs, prior: Map<u32, u64>) -> Entry {
+    Entry { caps, vmcs: entered(prior, v), launched: v.launched, resume: v.launched }
+}
+
+/// What `run` ensures of its VM entries, for shadow `v` on a processor with capabilities `caps`,
+/// when it returns `r`: unless it refused the shadow, and so executed no VMLAUNCH or VMRESUME, its
+/// entry passes the checks, whatever the VMCS held before in the fields that it doesn't write.
+pub open spec fn ran(caps: VmxCaps, v: Vmcs, r: Result<Exit, NotRun>) -> bool {
+    !(r matches Err(NotRun::Invalid)) ==> forall|prior: Map<u32, u64>| #[trigger]
+        passes(entry(caps, v, prior))
+}
+
+/// T8's `entered` for hv: the VM entries that hv executes, which are `run`'s, as its postcondition
+/// (`ran`) describes them: those of a call that didn't refuse its shadow, over whatever the VMCS
+/// held before.
+pub open spec fn made(e: Entry) -> bool {
+    exists|caps: VmxCaps, v: Vmcs, r: Result<Exit, NotRun>, prior: Map<u32, u64>|
+        #![trigger ran(caps, v, r), entry(caps, v, prior)]
+        {
+            &&& ran(caps, v, r)
+            &&& !(r matches Err(NotRun::Invalid))
+            &&& e == entry(caps, v, prior)
+        }
 }
 
 } // verus!

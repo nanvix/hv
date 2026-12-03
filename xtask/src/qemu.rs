@@ -4,6 +4,7 @@
 mod scenario;
 mod screen;
 
+use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::iter::Peekable;
@@ -200,8 +201,10 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
-/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
-/// if it's among the images, is built with the cargo features `hv_features`.
+/// Boots `kernel` with `-kernel` under QEMU's own firmware: a bare-metal package's image, which
+/// it enters through its PVH note, or a kernel image from the repository, which it boots through
+/// the Linux boot protocol. hv, if it's among the packages, is built with the cargo features
+/// `hv_features`.
 fn boot_kernel(
     command: &mut Command,
     workspace: &Workspace,
@@ -210,13 +213,21 @@ fn boot_kernel(
     release: bool,
     dir: &Path,
 ) -> Result<()> {
-    let images = build::build(workspace, release, hv_features)?;
+    let images = if kernel.package.is_some() || kernel.initrd.is_some() {
+        build::build(workspace, release, hv_features)?
+    } else {
+        BTreeMap::new()
+    };
     let image = |package: &str| {
         images
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))
     };
-    command.arg("-kernel").arg(image(&kernel.package)?);
+    match (&kernel.package, &kernel.image) {
+        (Some(package), _) => command.arg("-kernel").arg(image(package)?),
+        (None, Some(path)) => command.arg("-kernel").arg(built(workspace, path)?),
+        (None, None) => bail!("[kernel] needs package or image"),
+    };
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
     }
@@ -228,7 +239,21 @@ fn boot_kernel(
         fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
         command.args(["-initrd", "initrd.img"]);
     }
+    if let Some(path) = &kernel.initrd_image {
+        command.arg("-initrd").arg(built(workspace, path)?);
+    }
     Ok(())
+}
+
+/// The file at `path`, relative to the repository root, such as an image that `cargo xtask
+/// images` builds.
+fn built(workspace: &Workspace, path: &str) -> Result<PathBuf> {
+    let file = workspace.root.join(path);
+    ensure!(
+        file.is_file(),
+        "{path} doesn't exist: `cargo xtask images` builds the Linux images"
+    );
+    Ok(file)
 }
 
 /// Boots the scenario's ESP under OVMF, with a fresh copy of OVMF's variables in `dir`: from an
@@ -256,7 +281,8 @@ fn boot_esp(
             .root
             .as_ref()
             .context("a [usb] scenario needs a [root] disk")?;
-        image::write_usb(&dir.join("usb.raw"), &esp, &root_disk(workspace, root)?)?;
+        let disk = root_disk(workspace, root)?;
+        image::write_usb(&dir.join("usb.raw"), &esp, &disk, |_| Ok(()))?;
         command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
         match usb.bus {
             Bus::Usb => command.args([
