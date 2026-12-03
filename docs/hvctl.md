@@ -19,6 +19,8 @@ All of them need root.
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
+| `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
+| `hvctl stats` | Prints hv's counters: its children, the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests
