@@ -207,7 +207,7 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
-- Nightly, the fuzz workflow runs the targets in `fuzz/` for a few minutes each ([fuzzing](#fuzzing)). No pull
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
   request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run

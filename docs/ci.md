@@ -114,6 +114,10 @@ dispatch it only on commits that the fleet wrote and that you've read.
   by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
   own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
   `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another repository's code in `main`'s scope.
+- `fuzz.yml` keeps two caches, which only its runs on `main` save. The nightly toolchain, cargo-fuzz, and the build
+  of `fuzz/` (about 1 GB) are one entry, keyed on `[fuzz]`'s pins and `fuzz/Cargo.lock` and saved only when that key
+  is new, so no other pin's change drops it. The corpora, a few MB that can't be rebuilt, are saved after every run
+  under a prefix that no pin changes, so they keep growing.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally
