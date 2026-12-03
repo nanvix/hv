@@ -131,13 +131,15 @@ pub proof fn lemma_shared_kept(s: State, t: State)
     }
 }
 
-/// Run pages stay root-owned RAM when the frames don't change and every VP keeps its run page.
+/// Run pages stay root-owned RAM when root-owned frames stay so and every VP keeps its run page.
 /// The proof names each run page in `s`, so that the solver can apply `s`'s invariant. Left to
 /// find that term on its own, it fails in some contexts, such as with vstd's `alloc` feature on.
 pub proof fn lemma_run_pages_kept(s: State, t: State)
     requires
         inv(s),
-        t.frames == s.frames,
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) && s.frames[f] is Root ==> t.frames.contains_key(f)
+                && t.frames[f] is Root,
         forall|v: VpRef|
             #![trigger t.vp(v)]
             t.has_vp(v) ==> s.has_vp(v) && t.vp(v).run_page == s.vp(v).run_page,
