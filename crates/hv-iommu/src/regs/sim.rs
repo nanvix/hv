@@ -52,10 +52,17 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// Records a fault, as QEMU does: the record and FSTS_REG.PPF, or FSTS_REG.PFO if the record
-    /// is taken.
+    /// Records a fault from the requester in `hi`'s bits 15:0, as QEMU does: it drops the fault
+    /// while FSTS_REG.PFO is set, or while the record holds a fault from the same requester; it
+    /// sets PFO if the record holds another requester's fault; and otherwise it fills the record
+    /// and sets FSTS_REG.PPF.
     pub fn record_fault(&self, lo: u64, hi: u64) {
-        if self.frcd.get().1 >> 63 != 0 {
+        let (_, held) = self.frcd.get();
+        let pending = held >> 63 != 0;
+        if self.fsts.get() & PFO != 0 || pending && held & 0xffff == hi & 0xffff {
+            return;
+        }
+        if pending {
             self.fsts.set(self.fsts.get() | PFO);
         } else {
             self.frcd.set((lo, hi | 1 << 63));
@@ -304,7 +311,8 @@ impl Word {
     }
 
     pub fn status(&self) -> Status {
-        // SAFETY: the word is host memory that only the test writes.
+        // SAFETY: the word is host memory, which outlives the queue that names it, and only the
+        // simulated unit's waits write it from now on.
         unsafe { Status::new(self.0 as usize, self.addr()) }
     }
 
