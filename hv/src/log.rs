@@ -319,8 +319,9 @@ fn flush(phys: u64, start: u64) {
 
 /// Takes the log ring, the GOP console, and the persistent log region over for good, for the report
 /// of the fatal error that the calling CPU stops hv for. A record on this CPU that the error
-/// interrupted never goes on, so the take-over doesn't wait for it; one on another CPU gets up to
-/// a second to end its line, and then the take-over happens anyway: that record then doesn't
+/// interrupted never goes on, so the take-over doesn't wait for it, and neither does it for one on
+/// a CPU that has stopped for good (`stop`), which the report's kick stops; one on another CPU gets
+/// up to a second to end its line, and then the take-over happens anyway: that record then doesn't
 /// release them. From then on, the calling CPU's records always reach them, and other CPUs'
 /// records only reach the serial console. After that fallback, the report is best-effort: the late
 /// record and the report may write the ring, the screen, and the region at once while hv goes down.
@@ -328,7 +329,7 @@ pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
         let owner = BUSY.load(Ordering::Relaxed);
-        (owner == FREE || owner == me)
+        (owner == FREE || owner == me || stopped(owner))
             && BUSY
                 .compare_exchange(owner, me | FATAL, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
@@ -336,6 +337,15 @@ pub fn take_over() {
     if !taken {
         BUSY.store(me | FATAL, Ordering::Release);
     }
+}
+
+/// Whether the CPU whose index plus 1 is `owner` has stopped for good: its record never goes on.
+/// Its flag's release, after the record's last write, makes those writes visible here.
+fn stopped(owner: u32) -> bool {
+    owner
+        .checked_sub(1)
+        .and_then(|index| percpu::cpus().get(index as usize))
+        .is_some_and(|cpu| cpu.stopped.load(Ordering::Acquire))
 }
 
 /// Releases `BUSY` from the record of the CPU whose index plus 1 is `me`, unless a fatal error's
@@ -391,10 +401,10 @@ pub fn hand_over_screen() {
 /// Shows the panic screen on the GOP console, if there's one: the end of the log, whose last
 /// records report the fatal error, on a red background, and then when hv resets the platform. Only
 /// the CPU that took the consoles over calls it. If hv handed the screen to the root, this takes it
-/// back: it repaints every pixel, over whatever the root drew. The fatal path doesn't stop the
-/// other CPUs, so until the reset the root's vCPUs may still draw over the panic screen; the serial
-/// console and the persistent log region have the report regardless. Returns how long hv shows the
-/// screen before the reset, in seconds, if there's one.
+/// back: it repaints every pixel, over whatever the root drew. The fatal path has stopped the other
+/// CPUs by then (`stop`), so the root's vCPUs draw no more, unless one of them didn't stop; the
+/// serial console and the persistent log region have the report regardless. Returns how long hv
+/// shows the screen before the reset, in seconds, if there's one.
 pub fn panic_screen() -> Option<u16> {
     let (ring, gop) = (&raw const RING, &raw mut GOP);
     // SAFETY: the calling CPU took the GOP console over for good.

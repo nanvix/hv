@@ -88,6 +88,8 @@ pub struct Block {
     cr0_owned: Owned,
     cr4_owned: Owned,
     timer: Option<u64>,
+    /// The guest's TSC offset, which every new block starts at 0.
+    pub tsc_offset: u64,
     nested_root: u64,
     vp_tag: u64,
     /// The activity in which each entry found the block.
@@ -118,6 +120,7 @@ impl Block {
             cr0_owned: unowned,
             cr4_owned: unowned,
             timer: None,
+            tsc_offset: 0,
             nested_root: 0,
             vp_tag: 1,
             entered: Vec::new(),
@@ -162,7 +165,7 @@ impl Block {
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
@@ -226,6 +229,10 @@ impl ControlBlock for Block {
 
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+    }
+
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.tsc_offset = offset;
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {

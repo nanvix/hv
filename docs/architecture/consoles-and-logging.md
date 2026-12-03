@@ -33,8 +33,9 @@ serial console, the log ring, and the persistent log region, but not to the scre
 record lock and its busy flag, so no record is drawing when the root's kernel takes the framebuffer, and a second
 call does nothing. A fatal error's panic screen then takes the screen back: it repaints every pixel, over
 whatever the root drew, in the mode that GOP reported, which the root's generic framebuffer driver keeps. The
-fatal path doesn't stop the other CPUs, so until the reset the root's vCPUs may still draw over the panic screen;
-the serial console and the persistent log region have the report regardless. After a
+fatal path has stopped the other CPUs by then ([crash diagnostics](crash-diagnostics.md#stopping-the-other-cpus)),
+so the root's vCPUs draw no more, unless one of them didn't stop; the serial console and the persistent log region
+have the report regardless. After a
 panic, hv stops the platform explicitly: when CPUID reports a
 hypervisor, as in test runs, it first writes QEMU's `isa-debug-exit` device, which ends the run; then it resets
 through the chipset's reset control register (port 0xCF9), which also covers a VM without that device. Under
