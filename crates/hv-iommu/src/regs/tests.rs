@@ -26,7 +26,8 @@ fn submits_to_the_invalidation_queue() {
     }
     // SAFETY: only this unit's waits name the word, and nothing else writes it.
     assert_eq!(unsafe { regs.wait_status(&status) }, 0);
-    // SAFETY: the simulated unit reads the pages themselves, and the test changes no slot.
+    // SAFETY: the test turned queued invalidation on with these registers and this queue, the
+    // simulated unit reads the pages themselves, and the test changes no slot.
     unsafe { regs.submit(&queue, 2) };
     // SAFETY: as above.
     assert_eq!(unsafe { regs.wait_status(&status) }, 7);
