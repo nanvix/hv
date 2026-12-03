@@ -341,7 +341,7 @@ impl<M: TableMem> ChildEpt<M> {
 
         let root = self.spec_root();
         let m = translations(self.table.contents(), root);
-        assert forall|g: nat| m.contains_key(g) == self.view().contains_key(g) by {
+        assert forall|g: nat| #[trigger] m.contains_key(g) == self.view().contains_key(g) by {
             if g < MAX_GFN {
                 let x = (g * 0x1000) as u64;
                 lemma_gpa(g as u64);

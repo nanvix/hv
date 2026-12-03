@@ -933,6 +933,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
@@ -1108,6 +1109,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),

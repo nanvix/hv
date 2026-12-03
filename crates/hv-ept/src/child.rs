@@ -513,6 +513,7 @@ impl<M: TableMem> ChildEpt<M> {
             ).used(),
             final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
+            old(self).tables() <= final(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
@@ -731,6 +732,7 @@ impl<M: TableMem> ChildEpt<M> {
                 alloc,
             ).used(),
             frame + 512 > old(self).max_frame() ==> r is Err,
+            old(self).tables() <= final(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
