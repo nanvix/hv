@@ -42,12 +42,8 @@ mod validation;
 mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
-<<<<<<< HEAD
 mod vtd;
-||||||| merged common ancestors
-=======
 mod watchdog;
->>>>>>> origin/main
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -94,30 +90,21 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-<<<<<<< HEAD
-    // SAFETY: hv's IDT handles #MC, and hv uses no extended state of its own, so XCR0 holds only
-    // the root's. The APs take this CR4 over, and each CPU's VMCSs return to it.
-    unsafe {
-        let xsave = if cpu::cpuid(1, 0).ecx & CPUID_XSAVE != 0 {
-            CR4_OSXSAVE
-        } else {
-            0
-        };
-        cr::write_cr4(cr::read_cr4() | CR4_MCE | xsave)
-    };
-||||||| merged common ancestors
-    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
-    unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
-=======
     // CR4.MCE exists only where CPUID reports machine-check exceptions. Without them, hv leaves it
-    // clear, and says so once the log has started.
-    let machine_checks = hv_intrinsics::cpu::cpuid(1, 0).edx & CPUID_MCE != 0;
-    if machine_checks {
-        // SAFETY: CPUID reports MCE, and hv's IDT handles #MC; CR4.MCE changes none of hv's running
-        // state. The APs take this CR4 over.
-        unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
-    }
->>>>>>> origin/main
+    // clear, and says so once the log has started. CR4.OSXSAVE goes on where CPUID enumerates
+    // XSAVE.
+    let features = cpu::cpuid(1, 0);
+    let machine_checks = features.edx & CPUID_MCE != 0;
+    let mce = if machine_checks { CR4_MCE } else { 0 };
+    let xsave = if features.ecx & CPUID_XSAVE != 0 {
+        CR4_OSXSAVE
+    } else {
+        0
+    };
+    // SAFETY: hv's IDT handles #MC, which CR4.MCE enables only where CPUID reports it, and hv uses
+    // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
+    // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -221,7 +208,11 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
-<<<<<<< HEAD
+    // With the APs online, the panic must stop them too.
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
+    #[cfg(feature = "test-hang")]
+    hooks::watch();
     vtd::log_faults(&mut vtd);
     root::share(
         ept,
@@ -241,16 +232,6 @@ extern "C" fn main(boot_info: u64) -> ! {
             Some(&|block: &mut hv_vmx::block::Block| linux::start(block, &entry)),
         );
     }
-||||||| merged common ancestors
-    sipi::smoke();
-=======
-    // With the APs online, the panic must stop them too.
-    #[cfg(feature = "test-crash")]
-    hooks::crash_on_first_boot(_boot);
-    #[cfg(feature = "test-hang")]
-    hooks::watch();
-    sipi::smoke();
->>>>>>> origin/main
     stop::done()
 }
 
