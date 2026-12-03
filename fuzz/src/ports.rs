@@ -6,11 +6,12 @@
 //! run of 512 guest frames that it maps; the root's identity maps as the frames that they hid; CPUs
 //! that keep the generations as hv-shootdown's protocol does; and an IOMMU that drains. Each one
 //! asserts the preconditions that its port's specification gives the verified code, so a call
-//! outside them stops the run as a crash. Two [`Switch`]es make hides and drains fail, as a
-//! page-table split that finds no table and an IOTLB drain that times out do.
+//! outside them stops the run as a crash. [`Switch`]es make hides and drains fail, as a page-table
+//! split that finds no table and an IOTLB drain that times out do, and the harness reads what the
+//! identity maps hid through their [`Hidden`] sets, while the partition table owns the doubles.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -33,7 +34,9 @@ pub struct Ram {
 impl Ram {
     /// A zeroed buffer for the frames below `end`, which isn't 0.
     pub fn new(end: u64) -> Self {
-        let size = usize::try_from(end << 12).expect("the frames fit in the address space");
+        let bytes = end.checked_mul(0x1000);
+        let size = bytes.and_then(|bytes| usize::try_from(bytes).ok());
+        let size = size.expect("the frames fit in the address space");
         let layout = Layout::from_size_align(size, 0x1000).expect("the layout is valid");
         assert!(size != 0);
         // SAFETY: the layout has a nonzero size.
@@ -209,10 +212,26 @@ impl Switch {
     }
 }
 
+/// The frames that one of the root's identity maps hid, which the harness reads while the
+/// partition table owns the map: each clone is the same set.
+#[derive(Clone, Default)]
+pub struct Hidden(Rc<RefCell<BTreeSet<u64>>>);
+
+impl Hidden {
+    /// A set that holds `frames`.
+    pub fn new(frames: impl IntoIterator<Item = u64>) -> Self {
+        Hidden(Rc::new(RefCell::new(frames.into_iter().collect())))
+    }
+
+    pub fn contains(&self, frame: u64) -> bool {
+        self.0.borrow().contains(&frame)
+    }
+}
+
 /// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
 /// is on, hides fail, as when a split finds no table.
 pub struct RootMap {
-    pub hidden: BTreeSet<u64>,
+    pub hidden: Hidden,
     pub full: Switch,
 }
 
@@ -221,12 +240,12 @@ impl RootMap {
         if self.full.on() {
             return Err(NoMemory);
         }
-        assert!(self.hidden.insert(frame));
+        assert!(self.hidden.0.borrow_mut().insert(frame));
         Ok(())
     }
 
     fn reveal_frame(&mut self, frame: u64) {
-        assert!(self.hidden.remove(&frame));
+        assert!(self.hidden.0.borrow_mut().remove(&frame));
     }
 }
 
