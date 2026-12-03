@@ -76,11 +76,6 @@ pub fn calibrate(
     Some((hz, source))
 }
 
-/// The TSC's frequency in Hz, once calibrated (`calibrate`), else 0.
-pub fn hz() -> u64 {
-    HZ.load(Ordering::Relaxed)
-}
-
 /// Waits until `done` holds, for at most `microseconds`. Returns whether `done` held.
 pub fn wait(microseconds: u64, mut done: impl FnMut() -> bool) -> bool {
     let limit = ticks(HZ.load(Ordering::Relaxed), microseconds);
@@ -99,6 +94,11 @@ pub fn wait(microseconds: u64, mut done: impl FnMut() -> bool) -> bool {
 /// Waits for `microseconds`.
 pub fn delay(microseconds: u64) {
     wait(microseconds, || false);
+}
+
+/// The TSC's frequency in Hz, or 0 before calibration.
+pub fn hz() -> u64 {
+    HZ.load(Ordering::Relaxed)
 }
 
 /// Waits for at least `seconds`, even before calibration, when it assumes the fastest TSC, so that
