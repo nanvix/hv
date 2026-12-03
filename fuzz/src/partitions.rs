@@ -11,8 +11,8 @@
 //! called outside its specification (the doubles assert it), and a few outcomes that the calls'
 //! documentation states: a successful map, unmap, or protect, of a 4 KiB page or a large one, is
 //! what a query sees next; a new child's TSC offset is 0; and a frame where the dispatcher may
-//! read or write a call's pages is RAM that the root's identity map reaches. A drain that times
-//! out ends the run, as it stops hv.
+//! read or write a call's pages is RAM that the root's identity maps reach, which hide exactly the
+//! root's RAM that it doesn't reach. A drain that times out ends the run, as it stops hv.
 
 use std::ops::Range;
 
@@ -24,7 +24,7 @@ use hv_partition::partition::{Partitions, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
-use crate::ports::{Cpus, Domain, Ram, RootMap, Space, Switch};
+use crate::ports::{Cpus, Domain, Hidden, Ram, RootMap, Space, Switch};
 
 mod seeds;
 #[cfg(test)]
@@ -34,11 +34,16 @@ pub use seeds::seeds;
 
 type Table = Partitions<Space, Cpus, RootMap, Domain>;
 
-/// The failures that a run turns on and off: the root's identity maps' hides, and the IOTLB
-/// drain.
-struct Switches {
-    full: Switch,
+/// What a run turns on and off, and reads, of the doubles that the partition table owns: the
+/// failures of the hides in the root's EPT and in its IOMMU domain, and of the IOTLB drain; and
+/// the frames that each of those identity maps hid.
+#[derive(Default)]
+struct Handles {
+    ept_full: Switch,
+    iommu_full: Switch,
     stuck: Switch,
+    ept_hidden: Hidden,
+    iommu_hidden: Hidden,
 }
 
 /// The root's RAM, as in hv-partition's tests: frames 0..0x100, and 0x400..0x800, which holds two
@@ -95,9 +100,12 @@ enum Call {
         reps: Vec<Rep>,
         drain_times_out: bool,
     },
-    /// From now on, the root's identity maps fail to hide a frame, as when a split finds no table,
-    /// or they succeed again.
-    RootMapsFull(bool),
+    /// From now on, the hides in the root's EPT, in its IOMMU domain, or in both fail, as when a
+    /// split finds no table, or they succeed again.
+    RootMapsFull {
+        ept: bool,
+        iommu: bool,
+    },
     /// Whether frame `frame` is RAM that the root reaches, as the dispatcher checks for the frame
     /// of a call's input or output page.
     RootRam {
@@ -240,9 +248,9 @@ fn pages(large: bool) -> Range<u64> {
 }
 
 /// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, and a
-/// pool that holds `boot_pool` of the root's RAM frames, which the root's identity maps hide. Its
-/// doubles fail while `switches` say so.
-fn boot(ram: &Ram, input: &Input, switches: &Switches) -> Table {
+/// pool that holds `boot_pool` of the root's RAM frames, which the root's identity maps hide; and
+/// the handles on its doubles.
+fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
     let region = |range: Range<u64>, kind| Region {
         start: range.start,
         pages: range.end - range.start,
@@ -265,28 +273,33 @@ fn boot(ram: &Ram, input: &Input, switches: &Switches) -> Table {
     for frame in pool.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    let hidden = || RootMap {
-        hidden: pool.clone().collect(),
-        full: switches.full.clone(),
+    let handles = Handles {
+        ept_hidden: Hidden::new(pool.clone()),
+        iommu_hidden: Hidden::new(pool),
+        ..Handles::default()
+    };
+    let ept = RootMap {
+        hidden: handles.ept_hidden.clone(),
+        full: handles.ept_full.clone(),
     };
     let iommu = Domain {
-        map: hidden(),
-        stuck: switches.stuck.clone(),
+        map: RootMap {
+            hidden: handles.iommu_hidden.clone(),
+            full: handles.iommu_full.clone(),
+        },
+        stuck: handles.stuck.clone(),
     };
     let slots = usize::from(input.slots % 16) + 1;
-    Partitions::new(frames, slots, Cpus::default(), hidden(), iommu)
+    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu);
+    (table, handles)
 }
 
 /// Runs `input`'s calls on a partition table at boot.
 pub fn run(input: Input) {
     let ram = Ram::new(HIGH_RAM.end);
-    let switches = Switches {
-        full: Switch::default(),
-        stuck: Switch::default(),
-    };
-    let mut table = boot(&ram, &input, &switches);
+    let (mut table, handles) = boot(&ram, &input);
     for call in input.calls {
-        if !execute(&mut table, &switches, call) {
+        if !execute(&mut table, &handles, call) {
             break;
         }
     }
@@ -295,7 +308,7 @@ pub fn run(input: Input) {
 }
 
 /// Executes `call`, and returns whether hv goes on.
-fn execute(table: &mut Table, switches: &Switches, call: Call) -> bool {
+fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
     match call {
         Call::CreatePartition => {
             if let Ok(p) = table.create_partition(Ghost::assume_new()).0 {
@@ -327,17 +340,25 @@ fn execute(table: &mut Table, switches: &Switches, call: Call) -> bool {
             for rep in reps {
                 execute_rep(table, rep);
             }
-            switches.stuck.set(drain_times_out);
+            handles.stuck.set(drain_times_out);
             // A drain that times out stops hv: DMA to the deposited frames may not have ended.
             return table.end_reps().is_ok();
         }
-        Call::RootMapsFull(full) => switches.full.set(full),
+        Call::RootMapsFull { ept, iommu } => {
+            handles.ept_full.set(ept);
+            handles.iommu_full.set(iommu);
+        }
         Call::RootRam { frame } => {
             let frame = frame.value();
-            if table.root_ram(frame) {
+            let reached = table.root_ram(frame);
+            if reached {
                 assert!(ram(frame));
                 assert!(matches!(table.query_gpa(0, frame), Ok(Some((to, _))) if to == frame));
             }
+            // The root's identity maps hide exactly the RAM that it doesn't reach: the pool's.
+            let hidden = ram(frame) && !reached;
+            assert_eq!(handles.ept_hidden.contains(frame), hidden);
+            assert_eq!(handles.iommu_hidden.contains(frame), hidden);
         }
     }
     true
