@@ -259,7 +259,8 @@ pub(super) proof fn lemma_then_prune<M: TableMem>(
 
 impl<M: TableMem> ChildEpt<M> {
     /// What the tables went through, translation by translation, the address space went through:
-    /// below `GPA_END`, its tables translate as its pages say.
+    /// below `GPA_END`, its tables translate as its pages say. Guest frame by guest frame, each
+    /// memory then translates as the address space did or does.
     pub(super) proof fn lemma_old_or_new(&self, old: &Self)
         requires
             old.wf(),
@@ -274,7 +275,10 @@ impl<M: TableMem> ChildEpt<M> {
             ),
         ensures
             old_or_new(old.history(), self.history(), old.spec_root(), old.leaves(), self.leaves()),
+            old_or_new_pages(old.memories(), self.memories(), old.view(), self.view()),
     {
+        broadcast use vstd::set_lib::range_set_properties;
+
         assert forall|k: int, x: u64|
             old.history().len() <= k < self.history().len() && x
                 < GPA_END implies #[trigger] walk::<Ept>(self.history()[k], old.spec_root(), 4, x)
@@ -283,6 +287,45 @@ impl<M: TableMem> ChildEpt<M> {
             assert(old.table@(x) == old.leaves()(x));
             assert(self.table@(x) == self.leaves()(x));
         }
+        let root = old.spec_root();
+        assert forall|k: int| 0 <= k < old.memories().len() implies #[trigger] self.memories()[k]
+            == old.memories()[k] by {
+            assert(self.history()[k] == old.history()[k]);
+        }
+        assert forall|k: int, g: nat|
+            old.memories().len() <= k < self.memories().len()
+                && #[trigger] self.memories()[k].contains_key(g) implies (old.view().contains_key(g)
+            && self.memories()[k][g] == old.view()[g]) || (self.view().contains_key(g)
+            && self.memories()[k][g] == self.view()[g]) by {
+            let x = (g * 0x1000) as u64;
+            assert(self.memories()[k] == translations(self.history()[k], root));
+            lemma_gpa(g as u64);
+            old.lemma_page_of(g);
+            self.lemma_page_of(g);
+            assert(walk::<Ept>(self.history()[k], root, 4, x) == old.leaves()(x) || walk::<Ept>(
+                self.history()[k],
+                root,
+                4,
+                x,
+            ) == self.leaves()(x));
+        }
+    }
+
+    /// Below `MAX_GFN`, the walk of a guest frame's address finds a page exactly when the address
+    /// space maps the frame, and that page maps the frame as the address space does.
+    pub(super) proof fn lemma_page_of(&self, g: nat)
+        requires
+            self.wf(),
+            g < MAX_GFN,
+        ensures
+            self.leaves()((g * 0x1000) as u64) is Some <==> self.view().contains_key(g),
+            self.leaves()((g * 0x1000) as u64) is Some ==> page_of(
+                self.leaves()((g * 0x1000) as u64)->0,
+                g,
+            ) == self.view()[g],
+    {
+        lemma_gpa(g as u64);
+        lemma_large_base(g, 0);
     }
 
     /// The EPT maps nothing exactly when the address space translates no guest frame.
