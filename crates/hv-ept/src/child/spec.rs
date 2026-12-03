@@ -72,6 +72,18 @@ impl<M: TableMem> ChildEpt<M> {
         self.table.spec_max_phys() as nat / 0x1000
     }
 
+    /// Whether the child's PAT applies to its pages.
+    pub open(super) spec fn spec_guest_pat(&self) -> bool {
+        self.guest_pat
+    }
+
+    /// `self` has the same root table, bound on host frames, and memory types as `other`.
+    pub open spec fn same(&self, other: &Self) -> bool {
+        &&& self.spec_root() == other.spec_root()
+        &&& self.max_frame() == other.max_frame()
+        &&& self.spec_guest_pat() == other.spec_guest_pat()
+    }
+
     /// The invariant: the tables are a pruned 4-level EPT with 4 KiB pages only, below
     /// 2^MAXPHYADDR, and every guest-physical address below `GPA_END` maps to its guest frame's
     /// host frame, with its rights, or nowhere if the frame isn't mapped.
