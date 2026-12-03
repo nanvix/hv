@@ -219,6 +219,7 @@ level as it gets there, and it caches paging-structure entries that later walks 
 
 The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
 under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
+Guests' writes between calls keep both (in review: #1032, #1047).
 
 The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
 may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
