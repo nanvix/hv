@@ -84,6 +84,7 @@ impl Block {
             cr0_read_shadow: 0,
             cr4_mask: 0,
             cr4_read_shadow: 0,
+            tsc_offset: 0,
         };
         Block { vmcs: Vmcs::new(region, checked, unchecked), cr2: 0, dr: [0;4], dr6: 0 }
     }
