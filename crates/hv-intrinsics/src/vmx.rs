@@ -25,8 +25,9 @@ const IA32_FLUSH_CMD: u32 = 0x10b;
 
 // The trampoline addresses register n of `Gprs` as `[rdi + 8 * n]`: the registers are its only
 // field, in register-number order.
-const _: () =
-    assert!(core::mem::size_of::<Gprs>() == 16 * 8 && core::mem::offset_of!(Gprs, regs) == 0);
+const _: () = assert!(core::mem::size_of::<Gprs>() == 16 * 8 && offset_of!(Gprs, regs) == 0);
+
+verus! {
 
 /// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME if it's 1,
 /// after loading its general-purpose registers from `gprs`, unless the gate at `gate` isn't 0 (a
@@ -46,7 +47,9 @@ const _: () =
 /// the NMI, and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed
 /// leaves its `jmp` in the window, and the repeat fails the same way. The paths that don't enter
 /// load hv's IA32_SPEC_CTRL back.
-#[unsafe(naked)]
+#[verifier::external]
+// `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
+#[cfg_attr(all(), unsafe(naked))]
 unsafe extern "sysv64" fn vm_enter(
     gprs: *mut Gprs,
     resume: u64,
@@ -174,7 +177,8 @@ unsafe extern "sysv64" fn vm_enter(
 /// guest's IA32_SPEC_CTRL in `switch` and loads hv's, and overwrites the branch history with Intel's
 /// sequence. It restores hv's callee-saved registers and returns 0 to `vm_enter`'s caller. It's
 /// never called.
-#[unsafe(naked)]
+#[verifier::external]
+#[cfg_attr(all(), unsafe(naked))]
 unsafe extern "sysv64" fn vm_exit() {
     naked_asm!(
         "push rdi",
@@ -280,8 +284,6 @@ unsafe extern "sysv64" fn vm_exit() {
         clear_bhb = const offset_of!(Switch, clear_bhb),
     );
 }
-
-verus! {
 
 /// How a VMX instruction failed (§33.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

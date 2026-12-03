@@ -68,7 +68,8 @@ impl<M: TableMem> Queue<M> {
 ///
 /// # Safety
 ///
-/// No wait names `status`'s word but the queue's own.
+/// No wait names `status`'s word but the queue's own. The unit reads what `mem` holds: it
+/// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
 pub unsafe fn enable<B: Bus, M: TableMem>(
     regs: &mut Regs<B>,
     mem: M,
@@ -191,7 +192,10 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         proofs::lemma_queued(written, queue.mem.contents()[queue.frame], start, last, descs@, wait);
         proofs::lemma_waits_below(regs.hw(), descs@, wait, queue.status.spec_addr(), data);
     }
-    regs.submit(&queue.mem, tail);
+    // SAFETY: `enable`'s caller vouched that the unit reads what the queue's memory holds. The
+    // memory and its frame are the queue's own, and the queue writes only slots whose
+    // descriptors have completed (`fits`), so the new ones stay as submitted until they complete.
+    unsafe { regs.submit(&queue.mem, tail) };
     queue.tail = tail;
     queue.next = data + 1;
     let mut polls = 0;
