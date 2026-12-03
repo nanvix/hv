@@ -369,8 +369,8 @@ pub fn panic_screen() -> Option<u16> {
         gop.write(b"\n");
     }
     let seconds = PANIC_SECONDS.load(Ordering::Relaxed);
-    // The footer goes on the screen's last row, short enough for 40 columns (640 pixels), and
-    // clipped on a narrower screen rather than wrapped, so it scrolls nothing away.
+    // The footer goes on the row after the text. It's short enough for 40 columns (640 pixels),
+    // and clipped on a narrower screen rather than wrapped, so it scrolls nothing away.
     let _ = write!(Screen(gop), "hv stopped; resetting in {seconds} s");
     // Only the serial console says that the screen is whole, for whoever watches it, such as a
     // test harness that then dumps the screen.
