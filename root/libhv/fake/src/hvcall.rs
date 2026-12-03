@@ -89,7 +89,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             partition.tsc_offset = value;
         }
         CallCode::GET_VP_REGISTERS => {
-            let vp = input.vp(state)?;
+            let vp = input.vp(state)?.idle()?;
             let count = input.u32()?;
             for value in output
                 .as_chunks_mut::<16>()
@@ -102,7 +102,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
         }
         CallCode::SET_VP_REGISTERS => {
-            let vp = input.vp(state)?;
+            let vp = input.vp(state)?.idle()?;
             let mut registers = Vec::new();
             for _ in 0..input.u32()? {
                 let (name, _, value) = (input.u32()?, input.take::<12>()?, input.u128()?);
