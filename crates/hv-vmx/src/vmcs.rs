@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! hv's VMCS shadow (SDM Vol. 3C Chapter 27): an in-memory copy of every VMCS field that hv uses,
-//! the guest's general-purpose registers, and the VMCS's launch state.
+//! the guest's general-purpose registers and the registers that no VM transition switches (CR2,
+//! DR0 to DR3, and DR6), and the VMCS's launch state.
 //!
 //! The fields that VM entry checks are hwspec's `Vmcs`. The VMX backend writes them to the
 //! hardware VMCS before each entry and reads the guest state back after each exit, so they are the
@@ -50,6 +51,40 @@ pub struct Unchecked {
     pub xss_exiting: u64,
 }
 
+/// The guest's registers that no VM transition loads or saves, so that hv switches them in
+/// software (`run::run`): CR2, DR0 to DR3, and DR6.
+#[derive(Clone, Copy)]
+pub struct Soft {
+    pub cr2: u64,
+    pub dr: [u64; 4],
+    pub dr6: u64,
+}
+
+/// The bits of `Vmcs::soft_set`: CR2, DR0 to DR3, and DR6.
+pub const SOFT_CR2: u8 = 1;
+
+pub const SOFT_DR0: u8 = 2;
+
+pub const SOFT_DR1: u8 = 4;
+
+pub const SOFT_DR2: u8 = 8;
+
+pub const SOFT_DR3: u8 = 0x10;
+
+pub const SOFT_DR6: u8 = 0x20;
+
+pub const SOFT_ALL: u8 = 0x3f;
+
+/// The bit of `Vmcs::soft_set` for DR`n`, 0 to 3.
+pub fn soft_dr(n: u8) -> u8 {
+    match n {
+        0 => SOFT_DR0,
+        1 => SOFT_DR1,
+        2 => SOFT_DR2,
+        _ => SOFT_DR3,
+    }
+}
+
 /// hv's copy of a VMCS.
 pub struct Vmcs {
     /// The physical address of the VMCS region, which names the VMCS.
@@ -58,6 +93,11 @@ pub struct Vmcs {
     pub unchecked: Unchecked,
     /// The guest's general-purpose registers by number. RSP's slot is unused: the VMCS holds RSP.
     pub gprs: [u64; 16],
+    /// The guest's soft registers.
+    pub soft: Soft,
+    /// The soft registers that hv set since the guest last ran, which the next entry loads even
+    /// where the guest's own are still in the processor.
+    pub soft_set: u8,
     /// The launch state: VMLAUNCH makes it launched, and VMCLEAR clear (§27.11.3).
     pub launched: bool,
 }
@@ -69,7 +109,15 @@ impl Vmcs {
             v.region == region && v.checked == checked && v.unchecked == unchecked,
             !v.launched,
     {
-        Vmcs { region, checked, unchecked, gprs: [0;16], launched: false }
+        Vmcs {
+            region,
+            checked,
+            unchecked,
+            gprs: [0;16],
+            soft: Soft { cr2: 0, dr: [0;4], dr6: 0 },
+            soft_set: 0,
+            launched: false,
+        }
     }
 
     /// Whether the next entry with this VMCS passes every VM-entry check: VMLAUNCH while it's
