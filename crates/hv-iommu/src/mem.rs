@@ -37,7 +37,8 @@ impl VtdMem {
     /// Each frame that the memory adopts must be RAM that hv uses for nothing else until the
     /// memory forgets it, mapped read-write and write-back at its address plus `offset` for as
     /// long as the memory holds it. `flush` must be set unless every unit that reads the frames
-    /// snoops its table walks (ECAP_REG.C = 1).
+    /// snoops its table walks (ECAP_REG.C = 1), and with `flush`, CPUID must report `clflush`
+    /// (CPUID.01H:EDX\[19\]).
     #[verifier::external_body]
     pub unsafe fn new(offset: u64, flush: bool) -> (mem: Self)
         ensures
@@ -76,13 +77,11 @@ impl TableMem for VtdMem {
         // Units walk the tables while hv changes them, so each entry changes in one store.
         unsafe { slot.write_volatile(entry) };
         if self.flush {
-            // SAFETY: `slot` is mapped (see above), and CLFLUSH changes no memory and no flags. It
-            // writes the line back to memory and drops it from the CPU caches, ordered with respect
-            // to later writes, so the line reaches memory before hv's next register write tells a
-            // unit to look (SDM Vol. 2A, CLFLUSH).
-            unsafe {
-                core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags))
-            };
+            // SAFETY: `slot` is mapped (see above), and `new`'s caller vouched that CPUID reports
+            // `clflush` when `flush` is set. `clflush` writes the line back to memory and drops
+            // it from the CPU caches, ordered with respect to later writes, so the line reaches
+            // memory before hv's next register write tells a unit to look.
+            unsafe { hv_intrinsics::cpu::clflush(slot as u64) };
         }
     }
 

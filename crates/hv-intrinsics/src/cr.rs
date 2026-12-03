@@ -95,14 +95,20 @@ pub fn read_cr4() -> u64
 ///
 /// # Safety
 ///
-/// The processor supports every feature that `value` enables, and the new configuration keeps the
-/// code that runs afterwards sound.
+/// The processor supports every feature that `value` enables. Afterwards, hv's running state is
+/// what the code that runs next expects: its page tables and their protections (CR0.WP, CR4.SMEP
+/// and CR4.SMAP, EFER.NXE), the memory types that its mappings assume (IA32_PAT and the MTRRs),
+/// its descriptor tables and task-state segment, its stacks, and the GS base, which locates its
+/// per-CPU data. Through CR4, that means keeping paging's mode (PAE, LA57, PCIDE) and turning on
+/// nothing that changes how hv's own accesses, returns, or events work, such as protection keys
+/// for supervisor pages, CET, or FRED.
 #[verifier::external_body]
 pub unsafe fn write_cr4(value: u64)
     opens_invariants none
     no_unwind
 {
-    // SAFETY: the caller guarantees that the new configuration is sound.
+    // SAFETY: the caller guarantees that the processor supports the new configuration, and that
+    // hv's running state stays what the code that runs next expects.
     unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
