@@ -70,6 +70,8 @@ impl Sim {
     }
 }
 
+impl sealed::Sealed for &Sim {}
+
 impl Bus for &Sim {
     fn read32(&self, offset: usize) -> u32 {
         match offset {
