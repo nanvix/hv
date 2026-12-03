@@ -333,10 +333,12 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and
-    /// fetched every descriptor of firmware's (`queue_ends`). GSTS_REG.QIES follows. The model
-    /// keeps the descriptors that hv submitted, so that a status word that one of their waits
-    /// wrote stays accounted for (`waited`); a new queue starts only on registers that have
-    /// submitted none (`set_qie`).
+    /// fetched every descriptor of firmware's (`queue_ends`). A unit may still keep its queue on
+    /// unless the last descriptor that it fetched was a wait, as QEMU's does: GSTS_REG.QIES then
+    /// stays set, which the model allows, since QIES follows QIE only as the unit progresses.
+    /// Otherwise QIES follows. The model keeps the descriptors that hv submitted, so that a
+    /// status word that one of their waits wrote stays accounted for (`waited`); a new queue
+    /// starts only on registers that have submitted none (`set_qie`).
     #[verifier::external_body]
     pub fn clear_qie(&mut self)
         requires
