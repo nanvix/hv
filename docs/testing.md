@@ -46,6 +46,7 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |
 | `root-triple-fault` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots by triple-faulting (`reboot=t`): hv logs the triple fault and takes its fatal path, which resets the platform, and under QEMU ends the run with 0x11 |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
+| `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM |
 | `child-linux-smp` | `linux-child` | An SMP minimal child brings up all its vCPUs |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target` |

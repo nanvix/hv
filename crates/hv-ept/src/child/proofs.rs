@@ -257,6 +257,32 @@ pub(super) proof fn lemma_then_prune<M: TableMem>(
     }
 }
 
+/// Two changes in a row, from pages `a` through `b` to `c`, go from old to new as one when `b` is
+/// `a` or `c`: as when a change keeps the pages.
+pub proof fn lemma_old_or_new_pages_chain(
+    m0: Seq<Map<nat, Page>>,
+    m1: Seq<Map<nat, Page>>,
+    m2: Seq<Map<nat, Page>>,
+    a: Map<nat, Page>,
+    b: Map<nat, Page>,
+    c: Map<nat, Page>,
+)
+    requires
+        old_or_new_pages(m0, m1, a, b),
+        old_or_new_pages(m1, m2, b, c),
+        b == a || b == c,
+    ensures
+        old_or_new_pages(m0, m2, a, c),
+{
+    assert forall|k: int, g: nat|
+        m0.len() <= k < m2.len() && #[trigger] m2[k].contains_key(g) implies (a.contains_key(g)
+        && m2[k][g] == a[g]) || (c.contains_key(g) && m2[k][g] == c[g]) by {
+        if k < m1.len() {
+            assert(m2[k] == m1[k]);
+        }
+    }
+}
+
 impl<M: TableMem> ChildEpt<M> {
     /// What the tables went through, translation by translation, the address space went through:
     /// below `GPA_END`, its tables translate as its pages say. Guest frame by guest frame, each
