@@ -30,6 +30,15 @@ impl Error {
         }
     }
 
+    /// The outcome of an ioctl: its result, and the status that hvdrv wrote to its argument.
+    pub(crate) fn check(request: &'static str, result: io::Result<()>, status: u16) -> Result<()> {
+        result.map_err(|error| Self {
+            request,
+            error,
+            status: (status != Status::SUCCESS.0).then_some(Status(status)),
+        })
+    }
+
     /// The request: hvdrv's ioctl, or hv's call that `HVCALL` made, as `hv-abi` names them.
     pub fn request(&self) -> &'static str {
         self.request
