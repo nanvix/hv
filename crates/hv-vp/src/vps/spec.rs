@@ -6,8 +6,9 @@ use vstd::prelude::*;
 use hv_spec::prim::Frame;
 use hv_spec::state::{Event, FrameState};
 
+use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
-use super::xsave::spec::features_ok;
+use super::xsave::spec::table_ok;
 use super::*;
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
@@ -120,9 +121,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 Status::Held
             }
             &&& M::parked(c.record())
-            &&& agrees(vp, e.features, c.record())
+            &&& agrees(vp, e.limits.features, c.record())
+            &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
         })
-        &&& features_ok(vp.cpuid, e.features)
+        &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)
         &&& self.owns_frame(p, e.frames[0], i)
         &&& self.owns_frame(p, e.frames[1], i)

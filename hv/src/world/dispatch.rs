@@ -22,6 +22,7 @@ use hv_abi::message::{
     InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType,
     MsrIntercept, PAYLOAD_SIZE,
 };
+use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
@@ -45,7 +46,7 @@ use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd}
 use hv_vp::record::{CPUID_ENTRIES, Record};
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
-use hv_vp::vps::policy::{self, HANDLEABLE};
+use hv_vp::vps::policy::{self, RESET_LIMITS};
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
@@ -239,7 +240,7 @@ struct Child<'a> {
     /// The CPU's index.
     cpu: usize,
     xsave: &'static Xsave,
-    /// The partition's MSR policy (`hv_vp::vps::policy::HANDLEABLE`).
+    /// The partition's MSR policy: bit `k` for hv-abi's `HANDLEABLE_MSRS[k]`.
     policy: u64,
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
@@ -545,10 +546,12 @@ impl Host<Block> for Child<'_> {
         let (fields, n) = unsafe { read_dirty(registers, dirty) };
         let fields = &fields[..n];
         // The values must be ones that SetVpRegisters would take, which the port's verified check
-        // decides for the VP's CPUID table (docs/abi.md, the register page).
-        if !fields.iter().all(|&(name, value)| {
-            policy::check::<Block, Frames>(self.enabled, name, value, Ghost::assume_new())
-        }) {
+        // decides (docs/abi.md, the register page). Until the record carries the VP's own limits
+        // (vp-calls-2), it checks them against a new VP's: 48-bit linear addresses, the narrowest.
+        if !fields
+            .iter()
+            .all(|&(name, value)| policy::check(&RESET_LIMITS, name, value, Ghost::assume_new()))
+        {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return false;
         }
@@ -653,7 +656,7 @@ impl Host<Block> for Child<'_> {
         // Of the MSRs that a policy can hold, only IA32_XSS and IA32_PRED_CMD exit: a child
         // reaches the others natively, and IA32_DEBUGCTL's writes stay the VMM's.
         (msr == IA32_XSS || msr == IA32_PRED_CMD)
-            && HANDLEABLE
+            && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
