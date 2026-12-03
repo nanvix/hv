@@ -98,4 +98,53 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.vp_tag == pre.vp_tag
 }
 
+/// Segment register `s` of guest `g` has base `base`, limit `limit`, and attributes `attributes`.
+pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attributes: u64) -> bool {
+    &&& g.reg(Reg::Base(s)) == base && g.reg(Reg::Limit(s)) == limit
+    &&& g.reg(Reg::Attributes(s)) == attributes
+}
+
+/// Guest `g` is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a processor (SDM Vol.
+/// 3A Table 12-1, §11.4), on a backend that keeps the bits of `fixed` set:
+/// - active, with no shadow, NMI blocking, or injection;
+/// - CR0 with ET and `fixed.cr0` set, CD and NW as they may be, and no other bit; CR4 and IA32_EFER
+///   with `fixed`'s bits alone; CR3 0, RFLAGS 2, DR7 400H, and RIP below 4 GBytes;
+/// - CS with limit FFFFH, a base below 4 GBytes, and attributes 93H, as INIT leaves them, or 9BH,
+///   an accessed execute/read code segment, as `CreateVp` gives them;
+/// - SS, DS, ES, FS, and GS at 0, with limit FFFFH and attributes 93H, accessed read/write data;
+///   LDTR at 0, with limit FFFFH and attributes 82H, an LDT; TR with selector 0, at 0, with limit
+///   FFFFH and attributes 8BH, a busy 32-bit TSS; and GDTR and IDTR at 0 with limit FFFFH.
+/// INIT keeps IA32_PAT, the SYSENTER MSRs, and IA32_DEBUGCTL, and `CreateVp` resets them, so the
+/// predicate leaves them to the callers.
+pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
+    &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
+    &&& g.reg(Reg::Cr0) & !0x6000_0000 == 0x10 | fixed.cr0
+    &&& g.reg(Reg::Cr4) == fixed.cr4 && g.reg(Reg::Efer) == fixed.efer
+    &&& g.reg(Reg::Cr3) == 0 && g.reg(Reg::Rflags) == 2 && g.reg(Reg::Dr7) == 0x400
+    &&& g.reg(Reg::Rip) < 0x1_0000_0000
+    &&& g.reg(Reg::Limit(Segment::Cs)) == 0xffff && g.reg(Reg::Base(Segment::Cs)) < 0x1_0000_0000
+    &&& g.reg(Reg::Attributes(Segment::Cs)) == 0x93 || g.reg(Reg::Attributes(Segment::Cs)) == 0x9b
+    &&& has_segment(g, Segment::Ss, 0, 0xffff, 0x93) && has_segment(g, Segment::Ds, 0, 0xffff, 0x93)
+    &&& has_segment(g, Segment::Es, 0, 0xffff, 0x93) && has_segment(g, Segment::Fs, 0, 0xffff, 0x93)
+    &&& has_segment(g, Segment::Gs, 0, 0xffff, 0x93)
+    &&& has_segment(g, Segment::Ldtr, 0, 0xffff, 0x82) && g.reg(Reg::Selector(Segment::Ldtr)) == 0
+    &&& has_segment(g, Segment::Tr, 0, 0xffff, 0x8b) && g.reg(Reg::Selector(Segment::Tr)) == 0
+    &&& g.reg(Reg::GdtrBase) == 0 && g.reg(Reg::GdtrLimit) == 0xffff
+    &&& g.reg(Reg::IdtrBase) == 0 && g.reg(Reg::IdtrLimit) == 0xffff
+}
+
+impl View for Activity {
+    type V = hv_spec::state::Activity;
+
+    /// hv-spec's activity: a halted VP is active there, since halting is the guest's own
+    /// business until an event wakes it.
+    open spec fn view(&self) -> hv_spec::state::Activity {
+        match self {
+            Activity::Active | Activity::Halted => hv_spec::state::Activity::Active,
+            Activity::WaitForSipi => hv_spec::state::Activity::WaitForSipi,
+            Activity::Shutdown => hv_spec::state::Activity::Shutdown,
+        }
+    }
+}
+
 } // verus!
