@@ -271,14 +271,26 @@ pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat))
     arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
 }
 
-/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
-/// internal activity state, the TSC deadline, and pending event 1 hold only zero; every other
-/// register takes the values that `register_value_valid` allows for the VP's CPUID table. Nothing
-/// else of the VP matters, so a call that checks all its values before it writes any gets the
-/// same answers whatever it writes first.
+/// The registers that hold only zero in v0: the internal activity state and the TSC deadline,
+/// which the VMM keeps itself, pending event 1, since an exception's event fits in pending event 0,
+/// and the CET registers (S_CET, SSP, and the interrupt SSP table address, #786), since children
+/// don't see CET.
+pub open spec fn zero_only(id: RegId) -> bool {
+    ||| id == reg(register_name::INTERNAL_ACTIVITY_STATE)
+    ||| id == reg(register_name::TSC_DEADLINE)
+    ||| id == reg(register_name::PENDING_EVENT1)
+    ||| id == reg(register_name::S_CET)
+    ||| id == reg(register_name::SSP)
+    ||| id == reg(register_name::INTERRUPT_SSP_TABLE_ADDR)
+}
+
+/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`): zero for the
+/// registers that hold only zero in v0 (`zero_only`), and otherwise the values that
+/// `register_value_valid` allows for the VP's CPUID table. Nothing else of the VP matters, so a
+/// call that checks all its values before it writes any gets the same answers whatever it writes
+/// first.
 pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
-    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE)
-        || id == reg(register_name::PENDING_EVENT1) {
+    if zero_only(id) {
         value == 0
     } else {
         register_value_valid(v.cpuid, id, value)
