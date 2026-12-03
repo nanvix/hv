@@ -348,4 +348,157 @@ pub proof fn lemma_eviction_keeps_clean(pre: TlbState, post: TlbState, rta: Phys
         post.combined.contains(c) ==> pre.combined.contains(c));
 }
 
+/// Whether a walk from the EPT root that `eptp` locates reaches cached mapping `c`, for some
+/// guest-physical address that `eptp` can translate.
+pub open spec fn root_reaches(mem: PhysMem, caps: EptCaps, eptp: u64, c: GuestPhysCached) -> bool {
+    exists|gpa: GuestPhysAddr|
+        (ept_levels(eptp) == 5 || gpa & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+            mem,
+            caps,
+            gpa,
+            ept_levels(eptp),
+            eptp,
+            Perms::all(),
+            c,
+        )
+}
+
+/// Whether combined mapping `c` reaches a frame that a walk of memory translates some
+/// guest-physical address to, with at most the walk's permissions.
+pub open spec fn walk_covers(mem: PhysMem, caps: EptCaps, eptp: u64, c: CombinedCached) -> bool {
+    exists|gpa: GuestPhysAddr|
+        #![trigger ept_walk(mem, caps, eptp, gpa)]
+        match ept_walk(mem, caps, eptp, gpa) {
+            EptResult::Translated(t) => frame_number(c.frame) == frame_number(ept_phys_addr(t, gpa))
+                && c.perms.within(t.perms),
+            _ => false,
+        }
+}
+
+/// Whether every mapping that `tlb` caches with the EPTRTA of `eptp` agrees with the EPT paging
+/// structures in `mem`: a walk from the root reaches each guest-physical mapping, and a walk
+/// covers each combined mapping. Mappings with other tags are unconstrained, and unusable until
+/// the processor runs with their tags.
+pub open spec fn tlb_fresh(mem: PhysMem, caps: EptCaps, tlb: TlbState, eptp: u64) -> bool {
+    &&& forall|c: GuestPhysCached| #[trigger]
+        tlb.guest_phys.contains(c) && c.eptrta == eptrta(eptp) ==> root_reaches(mem, caps, eptp, c)
+    &&& forall|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) && c.eptrta == eptrta(eptp) ==> walk_covers(mem, caps, eptp, c)
+}
+
+/// A clean tag is fresh in any memory.
+pub proof fn lemma_clean_is_fresh(mem: PhysMem, caps: EptCaps, tlb: TlbState, eptp: u64)
+    requires
+        eptrta_clean(tlb, eptrta(eptp)),
+    ensures
+        tlb_fresh(mem, caps, tlb, eptp),
+{
+}
+
+/// With a fresh cache, every translation that a processor running with `eptp` may use is the
+/// walk's.
+pub proof fn lemma_fresh_translation(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    eptp: u64,
+    gpa: GuestPhysAddr,
+    r: EptResult,
+)
+    requires
+        ept_levels(eptp) == 4 || ept_levels(eptp) == 5,
+        tlb_fresh(mem, caps, tlb, eptp),
+        ept_may_translate(mem, caps, tlb.guest_phys, eptp, gpa, r),
+    ensures
+        r == ept_walk(mem, caps, eptp, gpa),
+{
+    if r != ept_walk(mem, caps, eptp, gpa) {
+        let d = choose|d: GuestPhysCached| #[trigger]
+            tlb.guest_phys.contains(d) && usable_for(d, eptp, gpa) && r == resume_from(
+                mem,
+                caps,
+                d,
+                gpa,
+            );
+        assert(root_reaches(mem, caps, eptp, d));
+        let seen = choose|seen: GuestPhysAddr|
+            (ept_levels(eptp) == 5 || seen & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+                mem,
+                caps,
+                seen,
+                ept_levels(eptp),
+                eptp,
+                Perms::all(),
+                d,
+            );
+        lemma_fresh_cached_mapping(mem, caps, eptp, seen, gpa, d);
+    }
+}
+
+/// Evictions and invalidations only remove mappings, so they keep the cache fresh.
+pub proof fn lemma_eviction_keeps_fresh(
+    mem: PhysMem,
+    caps: EptCaps,
+    pre: TlbState,
+    post: TlbState,
+    eptp: u64,
+)
+    requires
+        tlb_evicts(pre, post),
+        tlb_fresh(mem, caps, pre, eptp),
+    ensures
+        tlb_fresh(mem, caps, post, eptp),
+{
+    assert(forall|c: GuestPhysCached| #[trigger]
+        post.guest_phys.contains(c) ==> pre.guest_phys.contains(c));
+    assert(forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> pre.combined.contains(c));
+}
+
+/// With a fresh cache, an access by a processor in context `ctx` reaches only frames that a walk
+/// of memory translates to, with the walk's permissions: none of the stale mappings it may
+/// still cache under other tags is usable.
+pub proof fn lemma_fresh_access(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+    pa: PhysAddr,
+    access: AccessKind,
+)
+    requires
+        ept_levels(ctx.eptp) == 4 || ept_levels(ctx.eptp) == 5,
+        tlb_fresh(mem, caps, tlb, ctx.eptp),
+        may_access(mem, caps, tlb, ctx, pa, access),
+    ensures
+        exists|gpa: GuestPhysAddr| #[trigger]
+            walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access),
+{
+    if exists|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(access)
+            && frame_number(c.frame) == frame_number(pa) {
+        let c = choose|c: CombinedCached| #[trigger]
+            tlb.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(access)
+                && frame_number(c.frame) == frame_number(pa);
+        assert(walk_covers(mem, caps, ctx.eptp, c));
+        let gpa = choose|gpa: GuestPhysAddr|
+            #![trigger ept_walk(mem, caps, ctx.eptp, gpa)]
+            match ept_walk(mem, caps, ctx.eptp, gpa) {
+                EptResult::Translated(t) => frame_number(c.frame) == frame_number(
+                    ept_phys_addr(t, gpa),
+                ) && c.perms.within(t.perms),
+                _ => false,
+            };
+        assert(walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access));
+    } else {
+        let (gpa, t) = choose|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+            ept_may_translate(mem, caps, tlb.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+                && t.perms.allows(access) && frame_number(ept_phys_addr(t, gpa)) == frame_number(
+                pa,
+            );
+        lemma_fresh_translation(mem, caps, tlb, ctx.eptp, gpa, EptResult::Translated(t));
+        assert(walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access));
+    }
+}
+
 } // verus!
