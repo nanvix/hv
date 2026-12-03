@@ -211,14 +211,13 @@ impl State {
         Ok(())
     }
 
-    fn delete_vp(&mut self, arg: &uapi::Vp) -> io::Result<()> {
+    /// Removes the VP, unless a thread runs it: hvdrv refuses to delete it then.
+    fn delete_vp(&mut self, arg: &uapi::Vp) -> io::Result<Option<vp::Vp>> {
         let partition = self.partition(arg.partition)?;
-        // hvdrv refuses to delete a VP that a thread runs.
         if partition.vp(arg.vp)?.is_running() {
             return Err(io::ErrorKind::ResourceBusy.into());
         }
-        partition.vps.remove(&arg.vp);
-        Ok(())
+        Ok(partition.vps.remove(&arg.vp))
     }
 }
 
@@ -296,18 +295,32 @@ unsafe impl Device for FakeHv {
                 state.next_partition += 1;
                 (state.partitions).insert(arg.partition, partition::Partition::default());
             }
+            // A VP or a partition takes its scripted runs along, which may own libhv's objects,
+            // whose destructors make requests: the state's lock goes first.
             Ioctl::DeletePartition(partition) => {
                 state.partition(*partition)?;
-                state.partitions.remove(partition);
+                let removed = state.partitions.remove(partition);
+                drop(state);
+                drop(removed);
             }
             Ioctl::FinalizePartition(arg) => state.partition(arg.partition)?.finalize(arg)?,
             Ioctl::MapGpa(arg) => state.map_gpa(arg)?,
             Ioctl::UnmapGpa(arg) => state.partition(arg.partition)?.unmap(arg)?,
             Ioctl::CreateVp(arg) => state.create_vp(arg)?,
-            Ioctl::DeleteVp(arg) => state.delete_vp(arg)?,
+            Ioctl::DeleteVp(arg) => {
+                let removed = state.delete_vp(arg)?;
+                drop(state);
+                drop(removed);
+            }
             Ioctl::RunVp(arg) => return run_vp(state, arg),
-            Ioctl::GetVpState(arg) => state.partition(arg.partition)?.vp(arg.vp)?.get_state(arg)?,
-            Ioctl::SetVpState(arg) => state.partition(arg.partition)?.vp(arg.vp)?.set_state(arg),
+            Ioctl::GetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.get_state(arg)?;
+            }
+            Ioctl::SetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.set_state(arg);
+            }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
         Ok(())

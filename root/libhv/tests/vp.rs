@@ -135,6 +135,19 @@ fn runs_a_vp_on_one_thread_at_a_time() {
 }
 
 #[test]
+fn deletes_a_vp_whose_scripted_run_owns_another() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let first = partition.create_vp(0).unwrap();
+    let second = partition.create_vp(1).unwrap();
+    // VP 0 never runs: deleting it drops its run, and VP 1 with it.
+    fake.on_run(id, 0, move |_| drop(second));
+    drop(first);
+    assert!(fake.vps(id).is_empty());
+}
+
+#[test]
 fn reports_messages_that_v0_does_not_define() {
     let fake = FakeHv::new();
     let (partition, mut vp) = partition(&fake);
