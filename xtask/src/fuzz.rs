@@ -55,15 +55,20 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     );
     let images = workspace.root.join("target").join("images");
     let time = args.time.to_string();
+    let flags = flags(&manifest, target)?;
     if let Some(artifact) = &args.tmin {
         let artifact = in_container(&images, artifact)?;
-        return docker::run(workspace, "fuzz", &["tmin", target, &artifact, &time]);
+        let mut script = vec!["tmin", target, &artifact, &time];
+        script.extend(flags.iter().map(String::as_str));
+        return docker::run(workspace, "fuzz", &script);
     }
     // The inputs that this run adds are the failing ones: libFuzzer names an input after its
     // contents, and the container's clock may not match the host's.
     let dir = images.join("fuzz").join(target);
     let before = artifacts(&dir)?;
-    let result = docker::run(workspace, "fuzz", &["run", target, &time]);
+    let mut script = vec!["run", target, time.as_str()];
+    script.extend(flags.iter().map(String::as_str));
+    let result = docker::run(workspace, "fuzz", &script);
     if result.is_err() {
         for artifact in artifacts(&dir)?.difference(&before) {
             eprintln!(
@@ -156,6 +161,39 @@ fn targets(manifest: &toml::Table) -> Result<Vec<String>> {
             let name = bin.get("name").and_then(toml::Value::as_str);
             name.map(str::to_owned)
                 .context("a [[bin]] in fuzz/Cargo.toml has no name")
+        })
+        .collect()
+}
+
+/// The libFuzzer flags that `manifest` adds to `target`'s runs and minimizations:
+/// `[package.metadata.flags]`. They come after fuzz.sh's own, and libFuzzer takes a repeated flag's
+/// last value, so the flags that fuzz.sh sets for the mode, the time, and where inputs go are
+/// refused.
+fn flags(manifest: &toml::Table, target: &str) -> Result<Vec<String>> {
+    const RUNNERS: [&str; 6] = [
+        "-max_total_time",
+        "-artifact_prefix",
+        "-exact_artifact_path",
+        "-runs",
+        "-merge",
+        "-minimize_crash",
+    ];
+    let package = manifest.get("package");
+    let metadata = package.and_then(|package| package.get("metadata"));
+    let flags = metadata.and_then(|metadata| metadata.get("flags"));
+    let Some(flags) = flags.and_then(|flags| flags.get(target)) else {
+        return Ok(Vec::new());
+    };
+    let flags = (flags.as_array())
+        .with_context(|| format!("fuzz/Cargo.toml's flags for {target} aren't an array"))?;
+    flags
+        .iter()
+        .map(|flag| match flag.as_str() {
+            Some(flag) if RUNNERS.contains(&flag.split('=').next().unwrap_or_default()) => {
+                bail!("fuzz/Cargo.toml's flags for {target} hold {flag}, which fuzz.sh sets")
+            }
+            Some(flag) if flag.starts_with('-') => Ok(flag.to_owned()),
+            _ => bail!("fuzz/Cargo.toml's flags for {target} hold {flag}, which isn't a flag"),
         })
         .collect()
 }
