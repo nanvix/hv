@@ -122,7 +122,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     root::smoke::reserve(&table);
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
     #[cfg(not(feature = "test-root"))]
-    let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
+    let kernel = ept
+        .as_ref()
+        .and_then(|_| linux::load(&boot, &regions, &table));
     frames::start(table, boot.hv.deposit_limit);
     paging::enter(paging::build(
         &boot,
