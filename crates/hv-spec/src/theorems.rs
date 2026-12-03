@@ -335,7 +335,9 @@ pub open spec fn t7_hypercall_correctness<C>(
 /// its typed VMCS shadow (vmx-enable and root-vmx for the root's VMCSs, world-switch for the
 /// children's), with hv-hwspec's VM-entry checks as `passes` and the VMCS states that hv executes
 /// VMLAUNCH or VMRESUME with as `entered`. This model's part is that DispatchVp enters a VP only
-/// when hv can enter its state (`hypercall::vp::state_valid`).
+/// when hv can enter its state (`hypercall::vp::state_valid`), as the platform's acceptance
+/// (`Platform::enterable`) says; the refinement's abstraction gives that acceptance as the
+/// backend's checks, so this model holds no VMX state.
 pub open spec fn t8_vm_entry_validity<V>(
     entered: spec_fn(V) -> bool,
     passes: spec_fn(V) -> bool,

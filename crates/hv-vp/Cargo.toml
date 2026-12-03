@@ -13,6 +13,8 @@ publish.workspace = true
 
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
+hv-partition = { path = "../hv-partition" }
+hv-virt = { path = "../hv-virt" }
 vstd = { workspace = true }
 
 [package.metadata.verus]
