@@ -97,13 +97,24 @@ boot's report.
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
-root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking: it
-clears the screen to a panic color and draws a header, the report, and the last lines of its log.
+root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking.
+The CPU that reports the error first takes the log ring, the GOP console, and the persistent log region over
+for good, so that its report always reaches them, while other CPUs' records reach only the serial console from
+then on. A record on its own CPU that the error interrupted never goes on, so it takes them over from that
+record at once. A record on another CPU gets up to a second to end its line; after that, the take-over
+happens anyway, and that record then doesn't release them. The report is then best-effort: while hv goes
+down, the late record and the report may write the ring, the screen, and the region at once, and their lines
+may interleave there; the serial console still gets the whole report. After the report, the CPU clears the
+screen to red and draws, in white, the end of the log, as much of its last 4 KiB as fits, whose last records
+are the report, and a last line that says when the platform resets. Then it says on the serial console that
+the screen is shown, for whoever watches it, such as a test that dumps the screen.
 
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
-The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. In test runs, which run
-under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits for the delay.
-There is no mode that halts with the screen until a power cycle: the persistent log serves post-mortems.
+The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
+hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
+for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
+screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
@@ -152,16 +163,37 @@ The policy is provisional (the orchestrator's choice, which the owner may overri
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
-- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank,
-  and stops through the fatal path: persistent log, panic screen, reset.
+- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank
+  that holds an error, and stops through the fatal path: persistent log, panic screen, reset.
 
 So a recoverable error that hits a child, or a CPU while it runs hv, takes the machine down. Forwarding recoverable
 errors to the root is to be revisited on the bare-metal test machine.
 
+How each case is handled:
+
+- **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack. The exception handler
+  reports the frame as for any exception, then the machine-check registers (`hv/src/mce.rs`): IA32_MCG_STATUS, the
+  bank count from IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and
+  IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
+  architecture. The `exception-mc` scenario checks the report: hv's `test-mce` hook runs the #MC handler through
+  `int 18`, as a machine check would, though no bank holds an error.
+- **In a child** (the virt-arch and world-switch lines): the child's exception bitmap includes #MC. hv-virt decodes
+  an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check event"), as a
+  machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv through the fatal
+  path, with the partition and the VP in the report, followed by the machine-check registers.
+- **At a VM entry to the root** (the virt-arch and root-vmx lines): exit reason 41 injects #MC into the root,
+  without an error code, so its handler sees it as on bare metal. A second machine check while that one is being
+  delivered shuts the root down, as it would a processor.
+
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
-VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope counts the VM exits by VMX
+basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
+them ([hvctl](../hvctl.md)).
+
+Each CPU counts its own exits (`hv/src/stats.rs`): the root's and the children's run loops call `stats::exit` with
+the exit-reason field at each VM exit, and only that CPU writes its counts, so counting takes no locked
+instruction. The `Stats` call adds the CPUs' counts up without stopping them.
 
 ## Trust
 
