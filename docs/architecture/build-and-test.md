@@ -207,12 +207,34 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
+  request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
   on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
   verified".
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
+
+## Fuzzing
+
+Verus proves the verified crates against their specifications, but a proof covers only what it states, under what
+it assumes. It assumes that the trusted code it calls, such as hv's ports and glue, keeps its specification. It
+assumes that the hardware models are right. And it says nothing past the specification. Fuzzing complements the
+proofs where input comes from outside hv: the firmware's tables, the guests' page tables, and the root's calls. A
+target runs real code on libFuzzer's inputs, with overflow checks and AddressSanitizer on, so a run checks it end
+to end, trusted code included. Where verified code calls a port, the target's double asserts the preconditions
+that the port's specification gives that code, so a call outside them is a finding too. hv-spec's predicates have
+no executable form, so a target checks the outcomes that the documentation states, not the whole specification.
+
+- `fuzz/` holds the targets, as a workspace of its own: outside the production crates, and out of the build, the
+  verification, and the trust report. `cargo xtask fuzz <target>` builds one with the nightly that `[fuzz]` pins,
+  and runs it in the build container on any host. `cargo xtask lint` and `test` check `fuzz/` with the stable
+  toolchain when it changes, or when a crate that it fuzzes does.
+- Each target's corpus starts from the seeds in `fuzz/corpus/<target>/`, derived from the crate's tests, and the
+  nightly runs on `main` keep growing it in their cache.
+- The ACPI parsers' and the guest page-table walker's targets started in `crates/hv-acpi/fuzz` and
+  `crates/hv-guest/fuzz`, with scripts of their own, and are moving into `fuzz/`.
 
 ## Design rationale
 
