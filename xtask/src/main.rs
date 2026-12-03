@@ -116,13 +116,17 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// `cargo xtask test`: the host tests of the packages in scope, and fuzz/'s if it's in scope.
+/// `cargo xtask test`: the host tests of the packages in scope, and fuzz/'s if it's in scope. A
+/// stale fuzz/Cargo.lock in CI leaves fuzz/'s tests out, and fails the run after the others.
 fn test(workspace: &Workspace) -> Result<()> {
+    let stale = fuzz::stale_lock(workspace)?;
     let mut tests: Vec<_> = workspace.cargo_host("test").into_iter().collect();
-    tests.extend(fuzz::test(workspace)?);
-    if tests.is_empty() {
+    if stale.is_none() {
+        tests.extend(fuzz::test(workspace)?);
+    }
+    if tests.is_empty() && stale.is_none() {
         println!("no affected package has host tests");
         return Ok(());
     }
-    process::run_all(tests)
+    fuzz::finish(process::run_all(tests), stale)
 }
