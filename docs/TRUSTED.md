@@ -6,6 +6,46 @@ policy, and the [verification architecture](architecture/verification.md) shows 
 ## Policy
 
 - No `assume` or `admit` on `main`.
+- A verified crate keeps its code inside `verus!`, apart from tests: `#[cfg(test)]` items, and the files that only
+  `#[cfg(test)]` module declarations reach. Outside it, Verus sees nothing, so `cargo xtask trust-report` fails on a
+  function, impl, trait, static, derive, or macro invocation there, also anywhere in a constant's value or a type,
+  where a closure counts too and only standard macros that expand to an expression, such as `assert!` and
+  `offset_of!`, may run. Declarations, constants, type definitions, `macro_rules!`, VerusSync's state machines, and
+  vstd's `struct_with_invariants!`, which wraps what it makes in `verus!`, are fine. Any other macro's invocation
+  among the items of an outermost `verus!`, or of a `verus!` in it, counts as code outside it too: `verus!` marks only
+  the items that it reads, and Verus leaves an unmarked item external unless a module that `verus!` marked holds it,
+  as it marks a module declared inside it, inline or in a file of its own. The report knows `verus!`, those macros,
+  and the standard ones only by their bare names, so `other::verus!` counts as code outside, and no macro or import of
+  the crate may take those names. It can't follow a module's `#[path]` under `#[cfg_attr]`, or a file's own
+  `#![path]`, so it rejects them. Code that can't be verified goes inside `verus!` with `#[verifier::external_body]`
+  and an entry here, or into an unverified crate. The report reads tokens rather than parsing Rust, so where it can't
+  tell exactly where a test-only element, field, statement, or arm ends, as in rare syntax, it ends the exemption early
+  and counts the rest as code. If it flags test code that way, move the code into a `#[cfg(test)]` item or module.
+- A verified crate builds only on workspace packages and on the crates that Verus ships from crates.io (`vstd`,
+  `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros`), directly or through workspace packages,
+  and on no procedural macro. Their macros expand in it, and the report reads only the workspace's own `macro_rules!`,
+  so it fails on any other dependency (`FOREIGN`), as cargo resolves it: that includes a crate from elsewhere that takes
+  one of Verus's names, or that a `[patch]` or `[replace]` puts in place of one of Verus's crates or of anything that
+  they build on. A trust annotation in the `macro_rules!` of a workspace package that a verified crate builds on needs
+  an entry here too, and so does an attribute there that the macro builds from what it's given, which may be any of
+  them: one whose path a metavariable gives (`#[$attr]`), or that one gives whole (`# $attr`), or a `verifier`,
+  `verus_verify`, or `cfg_attr` attribute, by its bare name or a qualified path, raw or not, that holds one
+  (`#[verifier::$kind]`, `#[verus_builtin_macros::verus_verify($kind)]`). Such an attribute counts even when the
+  macro is given its `#` (`$hash[verifier::external_body]`). In these packages and in the verified
+  crates, no `macro_rules!` or
+  `use ... as` may take a name that the report trusts, or a name that a macro generates (`macro_rules! $name`), and
+  no `use` may rename `verus_verify`, whose trusting arguments would hide behind the new name. The
+  identifier `include` may not appear, so no code comes from `include!` under any name, and nor may `macro_rules`
+  other than in a definition, a definition in a macro's arguments, which the macro could pass on under any name (an
+  outermost `verus!`'s arguments are items), or a definition whose `macro_rules` a macro passes on
+  (`$kw! name { ... }`). The keyword `mod` appears only
+  among a module's items (a file's, an inline module's, or an outermost `verus!`'s), not in a function or a macro, and
+  every crate root and module file is a `.rs` file in the package's `src`, outside any directory named `target`: the
+  report reads nothing else. A macro can't make up those identifiers and keywords, so it can't assemble what they build
+  from its arguments either. The report reads tokens without expanding macros, though, so a macro that assembles an
+  import only from keywords passed to it, `use` and `as` among them, is for review to reject: other code needs those
+  keywords too often to reject them the same way. So is a macro that assembles an attribute wholly from tokens passed
+  to it, its `#` and its brackets' contents both (`$hash $attr`), which reads like any other code.
 - Every `external_body`, `axiom fn`, `assume_specification`, `#[verifier::external]` item, and external type
   specification in the code has exactly one entry here, and so does every other trusted item: assembly, hv's
   unverified wiring, hardware models, the linker layout, and the components listed below.
@@ -67,7 +107,8 @@ drivers.
 | hv's exception stubs | `hv/src/exception.rs` | Assembly: each vector's stub pushes the vector (and an error code of 0 where the processor pushes none), saves the general-purpose registers, and calls the handler with the frame they form; if the handler returns, the common stub restores the registers from the frame, drops the vector and the error code, and returns with `iretq` | Review against SDM Vol. 3A §7.13 and §7.14.2; the exception scenarios, and exception-gp for the return |
 | hv's NMI entry, `hv_nmi_entry` | `hv/src/nmi.rs` | Assembly: saves the registers that a call may clobber, calls the NMI handler, restores them, and returns with `iretq` | Review against SDM Vol. 3A §7.14.2 and the System V ABI; boot-smoke's kick round trip |
 | hv's AP trampoline, `hv_ap_trampoline` | `hv/src/trampoline.rs` | Assembly that the bootstrap processor copies below 1 MiB with its parameters: takes an AP from real mode through protected mode into 64-bit mode, with a temporary GDT, the bootstrap processor's CR0, CR4, and IA32_EFER, and startup page tables in its second page, which map it at its own address and share the upper half of hv's page tables; then calls the AP's entry on the AP's stack | Review against SDM Vol. 3A §11.4.4 and §12.8.5; smp-smoke starts seven APs through it |
-| VM entry and exit trampoline | `crates/hv-intrinsics/src/vmx.rs` | `vm_enter` saves hv's callee-saved registers and its arguments, points the host RSP field at its own frame, then, in its entry window (`hv_entry_window_start` to `hv_entry_window_end`), checks the CPU's gate, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME, or returns without entering if the gate isn't 0. The window is restartable: it reads everything from its frame, at an RSP that it doesn't change, and stores nothing, so hv's NMI handler can move an NMI that interrupts it back to its start. `vm_exit`, where the host RIP field points, saves the guest's registers and returns to `vm_enter`'s caller | Review against SDM Vol. 3C §30.5 and §33.3; `hv_vp::signal::window`'s model of the gate and the rewind; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU, through a window without a gate |
+| `hv_intrinsics::vmx::vm_enter` | `crates/hv-intrinsics/src/vmx.rs` | Assembly (`#[verifier::external]`), the VM entry trampoline: saves hv's callee-saved registers and its arguments, points the host RSP field at its own frame, then, in its entry window (`hv_entry_window_start` to `hv_entry_window_end`), checks the CPU's gate, loads the guest's general-purpose registers, and runs VMLAUNCH or VMRESUME, or returns without entering if the gate isn't 0. The window is restartable: it reads everything from its frame, at an RSP that it doesn't change, and stores nothing, so hv's NMI handler can move an NMI that interrupts it back to its start | Review against SDM Vol. 3C §30.5 and §33.3; `hv_vp::signal::window`'s model of the gate and the rewind; the trivial guest of `vmx-enable`'s QEMU scenario runs and exits on every CPU, through a window without a gate |
+| `hv_intrinsics::vmx::vm_exit` | `crates/hv-intrinsics/src/vmx.rs` | Assembly (`#[verifier::external]`), the trampoline's exit path, where the host RIP field points: saves the guest's registers and returns to `vm_enter`'s caller | The same scenario: every VM exit returns through it |
 
 ### hv wiring
 
@@ -117,6 +158,11 @@ check.
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
+| `hv_intrinsics::cr::write_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr2, r64`, which configures nothing: CR2 only reports page faults | Review against SDM Vol. 3A §2.5 and Vol. 2B's MOV to control registers; `hv_vmx::run` switches the guests' CR2 through it |
+| `hv_intrinsics::dr::read_dr` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov r64, drN` for DR0 to DR3 | Review against SDM Vol. 3B §20.2.1 and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` saves the root's and a child's DR0 to DR3 through it |
+| `hv_intrinsics::dr::write_dr` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov drN, r64` for DR0 to DR3, which takes any 64-bit value and arms nothing while DR7 enables no breakpoint, as after every VM exit (DR7 = 400H) | Review against SDM Vol. 3B §20.2.1, Vol. 3C §30.5.1, and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` loads a child's DR0 to DR3 through it, and the root's back |
+| `hv_intrinsics::dr::read_dr6` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov r64, dr6`; its ensures, that bits 63:32 read as 0, are the architecture's reserved bits | Review against SDM Vol. 3B §20.2.3; `hv_vmx::run` saves the root's and a child's DR6 through it |
+| `hv_intrinsics::dr::write_dr6` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov dr6, r64`, which requires bits 63:32 clear (they'd raise #GP) | Review against SDM Vol. 3B §20.2.3 and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` loads a child's DR6 through it, and the root's back |
 | `hv_intrinsics::cr::read_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr3` | Exception diagnostics print it |
 | `hv_intrinsics::cr::write_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr3, r64` | Boot switches to hv's page tables |
 | `hv_intrinsics::cr::read_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr4` | Boot enables SMEP and SMAP |
@@ -149,7 +195,8 @@ check.
 | `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts). Ghost bookkeeping: it records the new contents in the memory's history, which no executable code reads | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 | `hv_paging::mem::direct::DirectMem::loads` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that every frame its loads reach is RAM mapped at its address plus the offset. In hv, the CPU that walks a partition's EPT withholds its shootdown refresh, so the pool can't hand out a table that the walk may reach before it ends | Review; host test `mem::tests::direct_load_reads_through_the_same_mapping`: the loader reaches the frame that its `DirectMem` wrote, at the same offset |
 | `<hv_paging::mem::direct::DirectLoad as Load>::load` | `crates/hv-paging/src/mem/direct.rs` | An atomic 8-byte load of an entry with acquire ordering, at the frame's address plus the offset, which reads the entry whole while other processors store it. It assumes nothing about the value | Review; host tests: `mem::tests::direct_load_reads_through_the_same_mapping` reads what `DirectMem::write` stored, before and after a rewrite, and hv-ept's `child::tests::allows_says_whether_the_ept_grants_an_access` and `allows_walks_both_forms_of_a_large_page` walk children's EPTs through it after map, protect, and unmap |
-| `hv_iommu::regs` | `crates/hv-iommu/src/regs.rs` | `Mmio`, the `Bus` that the wrappers below use on hardware, outside `verus!`: volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps their first 4-KByte page (`WINDOW`) uncached; an access panics unless its register is aligned to its size and lies in that page. `Bus` is sealed: only `Mmio` and the simulated unit of host tests implement it | Review against VT-d §8.3 and §11.2; host tests; QEMU scenarios once hv maps the units |
+| `hv_iommu::regs::Mmio` | `crates/hv-iommu/src/regs.rs` | `Mmio`'s constructor and offset check (`#[verifier::external]`): it takes the base where hv maps a VT-d unit's first 4-KByte page (`WINDOW`) uncached, and an access panics unless its register is aligned to its size and lies in that page | Review against VT-d §8.3 and §11.2; host tests; QEMU scenarios once hv maps the units |
+| `<hv_iommu::regs::Mmio as Bus>` | `crates/hv-iommu/src/regs.rs` | The `Bus` that the wrappers below use on hardware (`#[verifier::external]`): volatile 32- and 64-bit accesses to the unit's registers, through `Mmio`'s offset check. `Bus` is sealed: only `Mmio` and the simulated unit of host tests implement it | Review against VT-d §8.3 and §11.2; host tests; QEMU scenarios once hv maps the units |
 | `hv_iommu::regs::Regs::new` | `crates/hv-iommu/src/regs.rs` | Takes a unit over: assumes that firmware hands it over with no command in progress, and keeps GSTS_REG's enables for hv's commands to repeat | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
 | `hv_iommu::regs::Regs::ver` | `crates/hv-iommu/src/regs.rs` | Reads VER_REG, the model's version register | Review against VT-d §11.4.1; host tests |
 | `hv_iommu::regs::Regs::cap` | `crates/hv-iommu/src/regs.rs` | Reads CAP_REG, the model's capability register | Review against VT-d §11.4.2; host tests |
@@ -171,7 +218,10 @@ check.
 |---|---|---|---|
 | `hv_console::serial::init` | `crates/hv-console/src/serial.rs` | Port I/O to a 16550 UART's registers: 115200 baud, 8N1, FIFOs on, interrupts off | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
-| `hv_console::gop` | `crates/hv-console/src/gop.rs` | Writes pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; reads it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
+| `hv_console::serial::put` | `crates/hv-console/src/serial.rs` | Port I/O (`#[verifier::external]`), `write`'s helper: polls the line status a bounded number of times, then writes one byte to the transmit register | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
+| `hv_console::gop::Gop` | `crates/hv-console/src/gop.rs` | The console's methods (`#[verifier::external]`): write pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; read it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
+| `<hv_mm::table::build::Range as fmt::Display>` | `crates/hv-mm/src/table/build.rs` | Formatting for hv's log (`#[verifier::external]`, since Verus has no model of `core::fmt`): writes a frame range as the physical addresses it spans, and changes no state | Review; output only, and nothing that hv decides depends on it |
+| `<hv_mm::table::build::Refusal as fmt::Display>` | `crates/hv-mm/src/table/build.rs` | Formatting for hv's log (`#[verifier::external]`): says why the frame table refuses the memory map, with `Range`'s formatting, and changes no state | Review; output only: hv refuses to start whatever it writes |
 
 ### Hardware models
 
