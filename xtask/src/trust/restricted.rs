@@ -28,6 +28,9 @@ const RESTRICTED: [(&str, &str); 4] = [
 /// The macros whose string literals are assembly.
 const ASSEMBLY: [&str; 3] = ["asm", "global_asm", "naked_asm"];
 
+/// The assembler directives that bring in a file, in any case.
+const INCLUDES: [&str; 3] = [".include", "#include", ".incbin"];
+
 /// A use of a restricted name.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reference {
@@ -37,6 +40,15 @@ pub struct Reference {
     pub assembly: bool,
 }
 
+/// What [`references`] or [`assembly`] finds in a file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The uses of restricted names.
+    pub uses: Vec<Reference>,
+    /// Where the file brings in code that the scan doesn't read, each with what does it.
+    pub unread: Vec<(usize, String)>,
+}
+
 /// The theorem whose review fact confines `name`, a restricted name.
 pub fn theorem(name: &str) -> &'static str {
     (RESTRICTED.iter())
@@ -44,36 +56,63 @@ pub fn theorem(name: &str) -> &'static str {
         .map_or("", |(_, theorem)| theorem)
 }
 
-/// The uses of restricted names in `source`, a Rust file, outside tests: each identifier that is
-/// one, raw or not, and each word of the string literals that `asm!`, `global_asm!`, and
-/// `naked_asm!` are given that is one, in any case. Comments, doc comments among them, and other
-/// literals hold none. Tests are the modules and blocks whose inner attributes hold
-/// `#![cfg(test)]`, and the items under `#[cfg(test)]` ([`test_item`]).
-pub fn references(source: &str) -> Result<Vec<Reference>> {
+/// What `source`, a Rust file, holds outside tests:
+/// - the uses of restricted names: each identifier that is one, raw or not, and each word of the
+///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, in any
+///   case. Comments, doc comments among them, and other literals hold none;
+/// - where it brings in code that the scan doesn't read: the identifier `include`, raw or not,
+///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
+///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
+///   to its file; and in an assembly macro's arguments, a macro or a metavariable, whose text comes
+///   from elsewhere, and a directive that includes a file ([`INCLUDES`]). A module's items are a
+///   file's, an inline module's among them, and an outermost `verus!`'s among them, as in
+///   `blind_spots`.
+///
+/// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
+/// under `#[cfg(test)]` ([`test_item`]).
+pub fn references(source: &str) -> Result<Found> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
-    let mut found = Vec::new();
-    walk(tokens, false, &mut found);
+    let mut found = Found::default();
+    let place = Place {
+        items: true,
+        verus: false,
+        assembly: false,
+    };
+    walk(tokens, place, &mut found);
     Ok(found)
 }
 
-/// The uses of restricted names in `source`, an assembly file: each word that is one, in any case,
-/// comments included.
-pub fn assembly(source: &str) -> Vec<Reference> {
-    (source.lines().enumerate())
-        .flat_map(|(index, line)| {
-            words(line).map(move |name| Reference {
-                line: index + 1,
-                name,
-                assembly: true,
-            })
-        })
-        .collect()
+/// What `source`, an assembly file, holds, comments included: each word that is a restricted
+/// name, in any case, and each line with a directive that includes a file ([`INCLUDES`]).
+pub fn assembly(source: &str) -> Found {
+    let mut found = Found::default();
+    for (index, line) in source.lines().enumerate() {
+        found.uses.extend(words(line).map(|name| Reference {
+            line: index + 1,
+            name,
+            assembly: true,
+        }));
+        found.unread.extend(includes(line).map(|directive| (index + 1, directive)));
+    }
+    found
 }
 
-/// Scans `tokens`, which are an assembly macro's arguments if `assembly` holds.
-fn walk(tokens: TokenStream, assembly: bool, found: &mut Vec<Reference>) {
+/// Where [`walk`] scans.
+#[derive(Clone, Copy)]
+struct Place {
+    /// Whether the tokens are a module's items ([`references`]).
+    items: bool,
+    /// Whether they're in `verus!`.
+    verus: bool,
+    /// Whether they're an assembly macro's arguments.
+    assembly: bool,
+}
+
+/// Scans `tokens`, at `place`.
+fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
     let tokens: Vec<_> = tokens.into_iter().collect();
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
     let mut i = 0;
     while is_punct(&tokens, i, '#') && is_punct(&tokens, i + 1, '!') {
         if matches!(tokens.get(i + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute)) {
@@ -89,27 +128,49 @@ fn walk(tokens: TokenStream, assembly: bool, found: &mut Vec<Reference>) {
         let line = tokens[i].span().start().line;
         match &tokens[i] {
             TokenTree::Group(group) => {
+                let bang = i >= 2 && is_punct(&tokens, i - 1, '!');
                 // The arguments of `asm!`, or of `core::arch::asm!`.
-                let invoked =
-                    i >= 2 && is_punct(&tokens, i - 1, '!') && assembly_macro(&tokens[i - 2]);
-                walk(group.stream(), assembly || invoked, found);
+                let invoked = bang && assembly_macro(&tokens[i - 2]);
+                // An inline module's body, and that of a `verus!` that no path qualifies.
+                let module = i >= 2 && text(i - 2) == "mod" && group.delimiter() == Delimiter::Brace;
+                let verus = bang
+                    && unraw(&text(i - 2)) == "verus"
+                    && (i < 3 || !is_punct(&tokens, i - 3, ':'));
+                if place.assembly && bang && matches!(tokens[i - 2], TokenTree::Ident(_)) {
+                    found.unread.push((line, format!("{}!", text(i - 2))));
+                }
+                let inner = Place {
+                    items: place.items && (module || (verus && !place.verus)),
+                    verus: place.verus || verus,
+                    assembly: place.assembly || invoked,
+                };
+                walk(group.stream(), inner, found);
             }
             TokenTree::Ident(ident) => {
-                if let Some(name) = restricted(&unraw(&ident.to_string())) {
-                    found.push(Reference {
+                let name = unraw(&ident.to_string());
+                if name == "include" {
+                    found.unread.push((line, format!("{ident}!")));
+                } else if ident == "mod" && !place.items {
+                    found.unread.push((line, "mod".to_owned()));
+                } else if let Some(name) = restricted(&name) {
+                    found.uses.push(Reference {
                         line,
                         name,
                         assembly: false,
                     });
                 }
             }
-            TokenTree::Literal(literal) if assembly => {
+            TokenTree::Punct(punct) if place.assembly && punct.as_char() == '$' => {
+                found.unread.push((line, format!("${}", text(i + 1))));
+            }
+            TokenTree::Literal(literal) if place.assembly => {
                 let text = string(&literal.to_string()).unwrap_or_default();
-                found.extend(words(&text).map(|name| Reference {
+                found.uses.extend(words(&text).map(|name| Reference {
                     line,
                     name,
-                    assembly,
+                    assembly: true,
                 }));
+                found.unread.extend(includes(&text).map(|directive| (line, directive)));
             }
             _ => {}
         }
@@ -195,6 +256,14 @@ fn restricted(name: &str) -> Option<&'static str> {
         .find(|&restricted| restricted == name)
 }
 
+/// The directives in `text`, assembly, that include a file ([`INCLUDES`]), in any case.
+fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
+    let text = text.to_ascii_lowercase();
+    (INCLUDES.into_iter())
+        .filter(move |directive| text.contains(directive))
+        .map(str::to_owned)
+}
+
 /// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its
 /// escapes resolved, so that `"vmresume\nvmlaunch"` holds two words.
 fn string(literal: &str) -> Option<String> {
@@ -222,7 +291,10 @@ fn string(literal: &str) -> Option<String> {
                 text.extend(u8::from_str_radix(&code, 16).ok().map(char::from));
             }
             Some('u') => {
-                let code: String = chars.by_ref().skip(1).take_while(|&c| c != '}').collect();
+                // Underscores may follow the digits, as in `\u{0_076}`.
+                let code: String = (chars.by_ref().skip(1).take_while(|&c| c != '}'))
+                    .filter(|&c| c != '_')
+                    .collect();
                 text.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
             }
             // A line continuation: the line break and the next line's indentation drop out.

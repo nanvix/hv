@@ -6,9 +6,14 @@ use super::{assembly, references, string};
 /// The uses that [`references`] finds in `source`: line, name, and whether it's assembly's.
 fn uses(source: &str) -> Vec<(usize, &'static str, bool)> {
     let found = references(source).expect("the source tokenizes");
-    (found.into_iter())
+    (found.uses.into_iter())
         .map(|reference| (reference.line, reference.name, reference.assembly))
         .collect()
+}
+
+/// Where [`references`] finds that `source` brings in code that the scan doesn't read.
+fn unread(source: &str) -> Vec<(usize, String)> {
+    references(source).expect("the source tokenizes").unread
 }
 
 #[test]
@@ -84,10 +89,55 @@ fn a_test_only_statement_is_code() {
 fn every_word_of_an_assembly_file_is_a_use() {
     let source =
         "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    .byte 0x0f, 0x01, 0xc2\n";
-    let found: Vec<_> = (assembly(source).into_iter())
+    let found: Vec<_> = (assembly(source).uses.into_iter())
         .map(|reference| (reference.line, reference.name))
         .collect();
     assert_eq!(found, [(2, "vmlaunch"), (3, "vmresume"), (3, "vm_enter")]);
+    assert_eq!(
+        assembly("    .INCLUDE \"vmx.s\"\n").unread,
+        [(1, ".include".to_owned())]
+    );
+}
+
+#[test]
+fn code_from_where_the_scan_does_not_read_is_unread() {
+    let source = r#"
+include!("entry.rs");
+mod listed;
+mod inline {
+    mod nested;
+}
+verus! {
+    mod ghost;
+}
+fn enter() {
+    #[path = "entry.rs"]
+    mod entry;
+    core::include!(concat!(env!("OUT_DIR"), "/entry.rs"));
+}
+macro_rules! declare {
+    ($name:ident) => { mod $name; };
+}
+global_asm!(include_str!("entry.inc"));
+macro_rules! enter {
+    ($instruction:literal) => { asm!($instruction) };
+}
+global_asm!(".include \"entry.s\"");
+"#;
+    let expected = [
+        (2, "include!"),
+        (12, "mod"),
+        (13, "include!"),
+        (16, "mod"),
+        (18, "include_str!"),
+        (20, "$instruction"),
+        (22, ".include"),
+    ];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(unread(source), expected);
+    assert_eq!(uses(source), []);
 }
 
 #[test]
@@ -99,6 +149,10 @@ fn string_literals_resolve_their_escapes() {
     assert_eq!(
         string(r#""\x76mwrite \u{76}mlaunch""#).as_deref(),
         Some("vmwrite vmlaunch")
+    );
+    assert_eq!(
+        string(r#""\u{0_076}mresume""#).as_deref(),
+        Some("vmresume")
     );
     assert_eq!(string("\"vm\\\n    write\"").as_deref(), Some("vmwrite"));
     assert_eq!(

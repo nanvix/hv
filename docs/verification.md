@@ -323,8 +323,10 @@ T8's proof reaches the hardware through two facts that Verus can't check
 
 - **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME.** `cargo xtask trust-report` checks it:
   only hv-intrinsics' wrappers and hv-vmx's `run`, the files that [TRUSTED.md](TRUSTED.md)'s restricted-names
-  table lists, may name the instructions, their wrappers, or the entry trampoline. An instruction that
-  assembly encodes as raw bytes escapes the check, so review still covers that.
+  table lists, may name the instructions, their wrappers, or the entry trampoline, and none of the code that it
+  checks may come from a file that it doesn't read, such as through `include!`. An instruction that assembly
+  encodes as raw bytes, and assembly given to an assembly macro under another name, escape the check, so review
+  still covers those.
 - **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
   uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,
   the trampoline's host RSP, and the segment fields that hv derives from `GUEST_ES_*`. Each field's Rust type

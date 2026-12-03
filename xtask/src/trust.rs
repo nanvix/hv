@@ -16,7 +16,7 @@ use std::ptr;
 use anyhow::{Context, Result, bail, ensure};
 
 use self::outside::{Module, Outside, blind_spots, outside};
-use self::restricted::{Reference, assembly, references, theorem};
+use self::restricted::{Found, assembly, references, theorem};
 use self::scan::{Finding, scan};
 use crate::workspace::{self, Origin, Package, Workspace};
 
@@ -127,12 +127,15 @@ pub fn run(workspace: &Workspace) -> Result<()> {
          and {extra} duplicate TRUSTED.md rows; {unverified} unverified items; {foreign} foreign \
          dependencies"
     );
-    // The uses of restricted names, each in a file that lists it or not, and the listed sites that
-    // no use matches.
-    let references = restricted_references(workspace)?;
+    // The uses of restricted names, each in a file that lists it or not, the listed sites that no
+    // use matches, and where code that the scan doesn't read comes in.
+    let scanned = restricted_references(workspace)?;
+    let references: Vec<_> = (scanned.iter())
+        .flat_map(|(location, found)| found.uses.iter().map(move |reference| (location, reference)))
+        .collect();
     let sites = sites(&text);
     let mut misplaced = 0;
-    for (location, reference) in &references {
+    for &(location, reference) in &references {
         let name = reference.name;
         let listed = (sites.iter()).any(|(site, file)| site == name && file == location);
         let status = if listed {
@@ -153,7 +156,8 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     }
     let unused: Vec<_> = (sites.iter())
         .filter(|(name, location)| {
-            !(references.iter()).any(|(file, reference)| reference.name == name && file == location)
+            !(references.iter())
+                .any(|&(file, reference)| reference.name == name && file == location)
         })
         .collect();
     for (name, location) in &unused {
@@ -169,16 +173,27 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             "DUPLICATE", "restricted-name site"
         );
     }
-    let files = (references.iter())
-        .map(|(location, _)| location)
-        .collect::<BTreeSet<_>>()
-        .len();
+    let unread: Vec<_> = (scanned.iter())
+        .flat_map(|(location, found)| {
+            (found.unread.iter()).map(move |(line, what)| (location, line, what))
+        })
+        .collect();
+    for (location, line, what) in &unread {
+        println!(
+            "{:<10} {:<28} {what}  {location}:{line}",
+            "UNREAD", "code the scan can't read"
+        );
+    }
+    let files = (scanned.values())
+        .filter(|found| !found.uses.is_empty())
+        .count();
     let extra_sites: usize = repeated_sites.iter().map(|(_, count)| count - 1).sum();
     println!(
         "{} uses of restricted names in {files} files, {misplaced} unlisted; {} stale and \
-         {extra_sites} duplicate sites",
+         {extra_sites} duplicate sites; {} unread sources",
         references.len(),
-        unused.len()
+        unused.len(),
+        unread.len()
     );
     ensure!(
         calls == 0,
@@ -209,13 +224,15 @@ pub fn run(workspace: &Workspace) -> Result<()> {
          them, or move them apart"
     );
     ensure!(
-        misplaced == 0 && unused.is_empty() && repeated_sites.is_empty(),
+        misplaced == 0 && unused.is_empty() && repeated_sites.is_empty() && unread.is_empty(),
         "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
          restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
          VMWRITE, VMLAUNCH, and VMRESUME: write the VMCS and enter guests through hv_vmx::run \
          instead of each UNLISTED use, or list its file in the table, a trusted-base change that \
-         needs the orchestrator's approval; and fix or remove each STALE site, and each DUPLICATE \
-         one"
+         needs the orchestrator's approval; fix or remove each STALE site, and each DUPLICATE \
+         one; and keep hv's binaries' code where the report reads it: replace each UNREAD \
+         include! with a module, declare each UNREAD module among a module's items, and write out \
+         in place the assembly that each other UNREAD macro, metavariable, or directive brings in"
     );
     Ok(())
 }
@@ -407,11 +424,11 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
     Ok(findings)
 }
 
-/// The uses of restricted names ([`restricted`]) in the code of [`BINARIES`], each with its
-/// repository-relative file: in the files that those packages, and the workspace packages that
-/// they build on with all their features, compile outside tests ([`walk`]), and in the assembly
-/// files (`.s` and `.S`) in those packages' directories.
-fn restricted_references(workspace: &Workspace) -> Result<Vec<(String, Reference)>> {
+/// What the scans for restricted names ([`references`], [`assembly`]) find in the code of
+/// [`BINARIES`], by repository-relative file: in the files that those packages, and the workspace
+/// packages that they build on with all their features, compile outside tests ([`walk`]), and in
+/// the assembly files (`.s` and `.S`) in those packages' directories.
+fn restricted_references(workspace: &Workspace) -> Result<BTreeMap<String, Found>> {
     let mut packages: Vec<&Package> = Vec::new();
     for name in BINARIES {
         let binary = (workspace.packages.iter())
@@ -425,31 +442,24 @@ fn restricted_references(workspace: &Workspace) -> Result<Vec<(String, Reference
             }
         }
     }
-    let mut found = Vec::new();
+    // A file that the walk reaches twice, as a mod-rs file and as another one, counts once.
+    let mut found = BTreeMap::new();
     for package in packages {
         for (location, _) in walk(&workspace.root, package)? {
             let file = workspace.root.join(&location);
             let source = fs::read_to_string(&file)
                 .with_context(|| format!("failed to read {}", file.display()))?;
-            let uses =
+            let scan =
                 references(&source).with_context(|| format!("failed to tokenize {location}"))?;
-            for reference in uses {
-                found.push((location.clone(), reference));
-            }
+            found.insert(location, scan);
         }
         for file in workspace::files(&package.dir, &["s", "S"])? {
             let source = fs::read_to_string(&file)
                 .with_context(|| format!("failed to read {}", file.display()))?;
             let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
-            let location = location.replace('\\', "/");
-            for reference in assembly(&source) {
-                found.push((location.clone(), reference));
-            }
+            found.insert(location.replace('\\', "/"), assembly(&source));
         }
     }
-    // A file that the walk reaches twice, as a mod-rs file and as another one, holds its uses once.
-    found.sort();
-    found.dedup();
     Ok(found)
 }
 
