@@ -20,7 +20,7 @@ use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -74,13 +74,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
-/// bits of CR0 and CR4.
+/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
+/// of CR0 and CR4, and the children's VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_translation(0, CHILD_VPID);
     block
 }
 
