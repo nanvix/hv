@@ -9,12 +9,13 @@
 //! current. With no unmap or retirement in progress, the protocol's invariant then gives hv-spec's
 //! invariant for the CPUs' caches (`inv_tlbs`).
 //!
-//! The pairs stand for all that the CPU may really read once p's EPT memories are `covered`: every
-//! memory that hv writes from the moment generation `t` comes holds only translations of
-//! generations `t` and later. That holds when each call goes through memories that translate
-//! as before or after it (`old_or_new`), a map keeps its generation, and an unmap or a change of
-//! rights takes the next generation only once its writes are done (`proofs::lemma_covered_grow`,
-//! `proofs::lemma_covered_shrink`).
+//! The pairs stand for all that the CPU may really read once p's EPT memories are `covered`: the
+//! memory that is current when generation `t` comes, and every one that hv writes after it, holds
+//! only translations of generations `t` and later. That holds when the current memory translates
+//! as the address space does (`proofs::lemma_covered_start`), each call goes through memories that
+//! translate as before or after it (`old_or_new`), a map keeps its generation, and an unmap or a
+//! change of rights takes a new generation only once its writes are done
+//! (`proofs::lemma_covered_grow`, `proofs::lemma_covered_shrink`).
 
 pub mod proofs;
 
@@ -79,8 +80,8 @@ pub open spec fn old_or_new(
 
 /// Whether every translation that memories `mems` hold from index `from` on is one that partition
 /// `p`'s address space held in a generation from `t` to `g`: they're in `since(h, p, t, g)`. That's
-/// what a CPU that flushed `p` at `t` may cache of `p`, if generation `t` came once hv had
-/// written the memories before `from`. It's opaque, as `old_or_new` is.
+/// what a CPU that flushed `p` at `t` may cache of `p`, if memory `from` was current when
+/// generation `t` came. It's opaque, as `old_or_new` is.
 #[verifier::opaque]
 pub open spec fn covered(
     mems: Memories,
