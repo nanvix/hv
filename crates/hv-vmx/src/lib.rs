@@ -18,12 +18,15 @@
 use hv_spec as _;
 
 mod bits;
+pub mod block;
 pub mod caps;
 pub mod checks;
 pub mod cpu;
+pub mod filter;
 #[cfg(test)]
 mod fixtures;
 pub mod offer;
 pub mod run;
+pub mod view;
 pub mod vmcs;
 pub mod vmxon;
