@@ -17,6 +17,7 @@ mod gdt;
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-crash",
+    feature = "test-hang",
     feature = "test-mce"
 ))]
 mod hooks;
@@ -40,6 +41,7 @@ mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
 mod vtd;
+mod watchdog;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -171,6 +173,8 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    #[cfg(feature = "test-hang")]
+    hooks::watch();
     sipi::smoke();
     vtd::log_faults(&mut vtd);
     stop::done()
