@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! What GetStats reports of the partitions and the pool (hv-abi's `HvStats` and
-//! `PartitionStats`). hv-abi fixes none of the values, and a call on anything but a child fails.
-//! A child's counts are its address space's (`spec::counted_child`), which its memory calls keep:
-//! the guest frames that it maps, which its view holds, and the pool frames that hold its tables.
-//! So what Stats says of a child depends only on its view and on the pool (T6).
+//! `PartitionStats`), and of the frame table (hv-abi's `FrameStats`). hv-abi fixes none of the
+//! values, and a call on anything but a child fails. A child's counts are its address space's
+//! (`spec::counted_child`), which its memory calls keep: the guest frames that it maps, which its
+//! view holds, and the pool frames that hold its tables. So what Stats says of a child depends
+//! only on its view and on the pool (T6).
 
 use super::*;
+use hv_mm::frames::Census;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -86,6 +88,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let free = self.frames.free_len() as u64;
         let used = self.frames.used_len() as u64;
         Counts { partitions, pool_frames: adjust(free, used, 0), pool_free: free }
+    }
+
+    /// The frame table's census: how many of its frames each owner holds, in constant time.
+    pub fn census(&self) -> (census: Census)
+        requires
+            self.wf(),
+        ensures
+            census.frames == census.hv + census.root + census.shared + census.pool_free
+                + census.pool_used + census.reserved,
+    {
+        self.frames.census()
     }
 
     /// Child `p`'s counts, or `None` if `p` isn't a child: the guest frames that its address space
