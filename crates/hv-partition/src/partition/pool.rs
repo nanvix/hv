@@ -29,7 +29,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// One rep of DepositMemory: frame `frame`, the root's RAM and not shared, leaves the root's
     /// EPT and identity domain, and joins the pool as a free frame. Hiding the frame may need a
     /// table, so the rep may fail with InsufficientMemory, as it does when the pool is full, and
