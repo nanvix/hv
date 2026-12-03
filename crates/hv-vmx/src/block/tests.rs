@@ -237,6 +237,18 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x202);
+    block.set_blocking(true, false);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 1);
+    // A VMM clears IF: blocking by STI would fail the entry checks.
+    block.set_reg(Reg::Rflags, 2);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 2);
+    assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
+}
+
+#[test]
 fn plans_and_intercepts_set_their_controls() {
     let (caps, mut block) = translated();
     block.set_plan(Plan {
@@ -252,6 +264,7 @@ fn plans_and_intercepts_set_their_controls() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 1 << 14,
     };
     block.set_intercepts(x);
@@ -280,6 +293,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         monitor: true,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     let x = asked.for_child();
