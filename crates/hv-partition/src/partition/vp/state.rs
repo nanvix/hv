@@ -1,18 +1,27 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! GetVpState (§4.4): a VP's XSAVE state, in the compacted format, into the root's pages that
-//! the call lists, from the start of the first. v0 has the XSAVE state only, which fits a page.
-//! The call holds a finalized child's VP while it reads the state, and checks the pages' size
-//! then, so a call on a VP that runs fails as its validity says.
+//! GetVpState and SetVpState (§4.4): a VP's XSAVE state, in the compacted format, in the root's
+//! pages that the call lists, from the start of the first. v0 has the XSAVE state only, which
+//! fits a page. The call holds a finalized child's VP while it reads or writes the state, and
+//! checks the pages' size then, so a call on a VP that runs fails as its validity says.
 
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::register::register_name as name;
+use hv_hypercall::page::read_u64;
 
+use super::page::read_u128;
+#[cfg(verus_only)]
+use super::spec::taken;
 use super::*;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{xsave_ids, xsave_size};
+use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
+#[cfg(verus_only)]
+use hv_spec::abi::decode::{le_u64, le_u128};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::idle_child_vp;
 
@@ -31,6 +40,49 @@ pub type StateRead = (
     Ghost<Regs>,
     Ghost<Seq<u8>>,
 );
+
+/// The XMM registers of XSAVE state `state`, by name and value, in order (hv-spec's
+/// `xsave::xmms`): their bytes in the legacy area if XSTATE_BV's SSE bit is set, and zeros, SSE's
+/// initial configuration, otherwise.
+fn xmm_pairs(state: &Page) -> (r: [(u32, u128); 16])
+    ensures
+        regs_of(r@) == xsave::xmms(state@),
+        forall|k: int| 0 <= k < 16 ==> #[trigger] r@[k].0 as nat == xmm(k as nat),
+{
+    let sse = read_u64(state, 512) & 2 != 0;
+    let mut r = [(0u32, 0u128);16];
+    let mut k: usize = 0;
+    while k < 16
+        invariant
+            k <= 16,
+            r@.len() == 16,
+            sse == (le_u64(state@, 512) & 2 != 0),
+            forall|j: int| 0 <= j < k ==> #[trigger] r@[j].0 as nat == xmm(j as nat),
+            regs_of(r@.take(k as int)) == xsave::xmms(state@).restrict(
+                Set::<nat>::range(xmm(0), xmm(k as nat)),
+            ),
+        decreases 16 - k,
+    {
+        let value = if sse {
+            read_u128(state, 160 + 16 * k)
+        } else {
+            0
+        };
+        let ghost before = r@;
+        r[k] = (name::XMM0.0 + k as u32, value);
+        proof {
+            assert(r@.take(k as int) == before.take(k as int));
+            super::proofs::lemma_regs_of_take(r@, k as int);
+            proofs::lemma_xmms_step(state@, k as nat, regs_of(r@.take(k as int)), value);
+        }
+        k += 1;
+    }
+    proof {
+        assert(r@.take(16) == r@);
+        proofs::lemma_xmms_all(state@);
+    }
+    r
+}
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Whether root frame `frame` is the root's RAM in `pre`, which the table refines, shared with
@@ -258,6 +310,257 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_state_out(vp, d);
         }
         (Ok(()), size, Ghost(lin), Ghost(lin), Ghost(out), bytes)
+    }
+
+    /// SetVpState: the XSAVE state of VP `index` of child `p`, from the root's `count` pages, the
+    /// first of which is root frame `first`, which the call copies into `state`, over what it
+    /// takes from the VP's register page, as SetVpRegisters does, which it copies into `page`.
+    /// The state must be an area that the VP can take, and the VP must be able to hold each
+    /// register that the call writes. The call holds a finalized child's VP while it works. It
+    /// takes effect where the VP is as the hold found it, `r.2`. If a dispatch runs the VP, on a
+    /// CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and
+    /// the view stays `pre`.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
+    pub fn set_vp_state(
+        &mut self,
+        p: u64,
+        index: u32,
+        count: u32,
+        first: u64,
+        page: &mut Page,
+        state: &mut Page,
+        me: u32,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            count > 0 ==> root_ram(pre@, first as nat),
+            tsc_register() == TSC as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.1@),
+            runs_settle(pre@, r.2@, me as nat),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let (post, lin) = (r.1@, r.2@);
+                let vp = lin.vp(v);
+                let regs = taken::<V>(dirty(final(page)@), vp).union_prefer_right(
+                    xsave_regs(vp, final(state)@)->Some_0,
+                );
+                let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
+                match r.0 {
+                    Ok(()) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& xsave_regs(vp, final(state)@) is Some
+                        &&& valid(lin, call)
+                        &&& output(lin, call, Output::None)
+                        &&& post == model::set_state(lin, v, regs, vp.activity, 0)
+                    },
+                    Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& xsave_regs(vp, final(state)@) is Some
+                        &&& idle_child_vp(lin, v)
+                        &&& !valid(lin, call)
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& idle_child_vp(lin, v)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& !dirty_wf(final(page)@) || xsave_regs(vp, final(state)@) is None
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Buffer)) => {
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& idle_child_vp(lin, v)
+                        &&& count * PAGE_SIZE < xsave_size(vp)
+                        &&& post == lin
+                    },
+                    Err(e) => {
+                        &&& post == pre@
+                        &&& final(page)@ == old(page)@
+                        &&& final(state)@ == old(state)@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => lin == pre@ && !pre@.is_child(
+                                p as nat,
+                            ),
+                            Error::Invalid(Reason::VpIndex) => lin == pre@ && pre@.is_child(
+                                p as nat,
+                            ) && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(pre@, lin, v, me as nat),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+        }
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
+        };
+        let slot = i as u16;
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(slot, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
+        }
+        let ghost before = *self;
+        let held = match self.child_at(i).phase {
+            Phase::Setup => false,
+            Phase::Finalized => {
+                if let Err(Running { cpu: _cpu }) = self.vps.hold(slot, index, me) {
+                    proof {
+                        assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
+                            if q != p {
+                            }
+                        }
+                        super::proofs::lemma_kept(before, *self, pre@);
+                        super::proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
+                    }
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
+                }
+                true
+            },
+        };
+        let ghost mid = *self;
+        let ghost vp = self.vps.vps(p as nat)[index as nat];
+        let ghost lin = pre@.with_vp(v, vp);
+        proof {
+            if held {
+                super::proofs::lemma_held(before, mid, pre@, v);
+            } else {
+                super::proofs::lemma_unrefreshed(pre@, v);
+                assert(vp == pre@.vp(v));
+            }
+            super::proofs::lemma_settles(pre@, lin, v, me as nat);
+            assert(lin.vp(v) == vp);
+            assert(before.vps.vps(p as nat).contains_key(index as nat));
+            assert(idle_child_vp(lin, v));
+            proofs::lemma_state_size(vp);
+        }
+        let size = self.vps.state_size(slot, index);
+        if (count as u64) * (PAGE_SIZE as u64) < size {
+            if held {
+                self.vps.release();
+                proof {
+                    super::proofs::lemma_refreshed(before, *self, pre@, v);
+                }
+            }
+            return (Err(Error::Invalid(Reason::Buffer)), Ghost(lin), Ghost(lin));
+        }
+        self.vps.copy_registers(slot, index, page);
+        let mut fields = [(0u32, 0u128);DIRTY_MAX];
+        let n = match dirty_fields(page, &mut fields) {
+            Some(n) => n,
+            None => {
+                if held {
+                    self.vps.release();
+                    proof {
+                        super::proofs::lemma_refreshed(before, *self, pre@, v);
+                    }
+                }
+                return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin));
+            },
+        };
+        self.vps.read_root(&self.frames, first, state);
+        if !self.vps.takes_state(slot, index, state) {
+            if held {
+                self.vps.release();
+                proof {
+                    super::proofs::lemma_refreshed(before, *self, pre@, v);
+                }
+            }
+            return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin));
+        }
+        let all: &[(u32, u128)] = &fields;
+        let changed = &all[..n];
+        let xmms = xmm_pairs(state);
+        let pairs: &[(u32, u128)] = &xmms;
+        let ghost (d, pr) = (regs_of(changed@), regs_of(pairs@));
+        let ghost xregs = xsave_regs(vp, state@)->Some_0;
+        proof {
+            assert(changed@ == all@.take(n as int));
+            assert(pairs@ == xmms@);
+            assert forall|k: int| #![trigger changed@[k]] 0 <= k < changed@.len() implies V::known(
+                changed@[k].0 as nat,
+            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE by {
+                assert(dirty_name(changed@[k].0 as nat));
+                assert(known_register(changed@[k].0 as nat));
+            }
+            assert forall|k: int| 0 <= k < pairs@.len() implies V::known(
+                #[trigger] pairs@[k].0 as nat,
+            ) by {
+                assert(known_register(pairs@[k].0 as nat));
+            }
+            assert(known_register(INTERRUPT_STATE as nat));
+            assert(lists::<V>(pairs@, changed@));
+            proofs::lemma_xsave_regs(vp, state@);
+        }
+        let shadow = match lookup(changed, RIP) {
+            Some(_) => {
+                let value = self.vps.get(slot, index, INTERRUPT_STATE);
+                Some(value - value % 2)
+            },
+            None => None,
+        };
+        let ghost regs = taken::<V>(d, vp).union_prefer_right(xregs);
+        let ghost call = Call::SetVpState { vp: v, regs, activity: vp.activity };
+        proof {
+            assert(written(d, shadow, pr) == taken::<V>(d, vp).union_prefer_right(pr));
+            proofs::lemma_taken_names::<V>(changed@, vp);
+        }
+        let ok = regs::values_ok(&self.vps, slot, index, pairs, changed, shadow);
+        if !ok || !self.vps.state_valid(slot, index, state) {
+            if held {
+                self.vps.release();
+                proof {
+                    super::proofs::lemma_refreshed(before, *self, pre@, v);
+                }
+            }
+            proof {
+                proofs::lemma_valid_union::<V>(vp.cpuid, taken::<V>(d, vp), pr, xregs);
+            }
+            return (Err(Error::Invalid(Reason::RegisterValue)), Ghost(lin), Ghost(lin));
+        }
+        proof {
+            proofs::lemma_valid_union::<V>(vp.cpuid, taken::<V>(d, vp), pr, xregs);
+        }
+        regs::write(&mut self.vps, slot, index, pairs, changed, shadow);
+        proof {
+            proofs::lemma_xsave_regs_cpuid(vp, self.vps.vps(p as nat)[index as nat], state@);
+        }
+        self.vps.set_state(slot, index, state);
+        if held {
+            self.vps.release();
+        }
+        let ghost post = model::set_state(lin, v, regs, vp.activity, 0);
+        proof {
+            let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
+            assert(!taken::<V>(d, vp).contains_key(TSC as nat));
+            proofs::lemma_state_written(vp.regs, taken::<V>(d, vp), pr, xregs);
+            assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, after));
+            super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
+            assert(!regs.contains_key(tsc_register()));
+            proofs::lemma_set_state(pre@, v, vp, regs);
+        }
+        (Ok(()), Ghost(post), Ghost(lin))
     }
 }
 

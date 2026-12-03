@@ -187,6 +187,7 @@ const RCX: u32 = 0x0002_0001;
 const RBX: u32 = 0x0002_0003;
 
 const XMM0: u32 = 0x0003_0000;
+const ES: u32 = 0x0006_0000;
 
 /// A register page whose dirty fields are `dirty`, a later one for a field replacing an earlier
 /// one: each field's group is dirty, and the group's other fields are zero.
@@ -596,17 +597,95 @@ fn state_reads_report_the_size_and_need_pages_that_hold_the_state() {
     assert_eq!(first[STATE_SIZE..], [0; 4096 - STATE_SIZE]);
 }
 
+/// SetVpState of VP `index` of child `p` from `count` root pages, the first of which, root page
+/// 0x40, holds `state`, with the register page's dirty fields `dirty`; the call holds no VP once it
+/// returns.
+fn set_vp_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    state: &[u8],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    dirty_page(t, p, index, dirty);
+    let mut first = [0; 4096];
+    first[..state.len()].copy_from_slice(state);
+    t.vps.root.borrow_mut().insert(0x40, first);
+    let (mut page, mut copy) = ([0xa5; 4096], [0xa5; 4096]);
+    let r = t.set_vp_state(
+        p,
+        index,
+        count,
+        0x40,
+        &mut page,
+        &mut copy,
+        ME,
+        Ghost::assume_new(),
+    );
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
 #[test]
-fn state_reads_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
+    let mut t = vp();
+    let mut state = reset_state();
+    state[160..176].copy_from_slice(&4u128.to_le_bytes());
+    state[192..208].copy_from_slice(&5u128.to_le_bytes());
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 0, &state, &[]),
+        Err(Error::Invalid(Reason::Buffer))
+    );
+    let mut format = state.clone();
+    format[520] = 3;
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &format, &[]),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    let mut mxcsr = state.clone();
+    mxcsr[27] = 1;
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &mxcsr, &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    // The values that a call leaves in the registers must be valid, the register page's among
+    // them.
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &state, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)) && !t.vps.states.contains_key(&(1, 0)));
+    // The state's XMM registers replace the register page's, whose other fields the call takes.
+    let dirty = [(XMM0, INVALID), (XMM0 + 1, 6), (RAX, 1)];
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &dirty), Ok(()));
+    let regs = &t.vps.regs[&(1, 0)];
+    assert_eq!(
+        (regs[&XMM0], regs[&(XMM0 + 1)], regs[&(XMM0 + 2)]),
+        (4, 0, 5)
+    );
+    assert_eq!(regs[&RAX], 1);
+    assert_eq!(t.vps.states[&(1, 0)], state);
+}
+
+#[test]
+fn state_calls_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
     let mut t = vp();
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let state = reset_state();
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &[]), Ok(()));
     assert_eq!(get_vp_state(&mut t, 1, 0, 1, &[]).0, Ok(()));
     // A VP that runs fails as the call's validity says, whatever the pages.
     t.vps.running.insert((1, 0), 3);
     let state_error = Err(Error::Invalid(Reason::VpState));
     assert_eq!(get_vp_state(&mut t, 1, 0, 0, &[]).0, state_error);
+    assert_eq!(set_vp_state(&mut t, 1, 0, 0, &state, &[]), state_error);
     for (p, index, error) in [(2, 0, Reason::Partition), (1, 1, Reason::VpIndex)] {
-        let r = get_vp_state(&mut t, p, index, 0, &[]).0;
+        assert_eq!(
+            get_vp_state(&mut t, p, index, 0, &[]).0,
+            Err(Error::Invalid(error))
+        );
+        let r = set_vp_state(&mut t, p, index, 0, &state, &[]);
         assert_eq!(r, Err(Error::Invalid(error)));
     }
 }

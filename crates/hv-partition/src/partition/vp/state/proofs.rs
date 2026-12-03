@@ -1,15 +1,51 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::decode::vp::{xmm, xsave_ids, xsave_size};
+use hv_spec::abi::decode::vp::{xmm, xsave_ids, xsave_regs, xsave_size};
+use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
 use hv_spec::abi::{cpu_support, reg_value, xsave};
-use hv_spec::hypercall::vp::tsc_register;
-use hv_spec::prim::Regs;
-use hv_spec::state::Vp;
+use hv_spec::hypercall::vp::{set_state, tsc_register};
+use hv_spec::prim::{RegId, Regs, VpRef};
+use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::prelude::*;
 
+use super::super::spec::{regs_of, taken, valid_all};
+use crate::ports::Vps;
+use crate::ports::vps::{INTERRUPT_STATE, TSC};
+
 verus! {
+
+/// The XMM registers of XSAVE state `state` up to XMM`k`, from those below it and its value.
+pub(super) proof fn lemma_xmms_step(state: Seq<u8>, k: nat, below: Regs, value: u128)
+    requires
+        k < 16,
+        below == xsave::xmms(state).restrict(Set::<nat>::range(xmm(0), xmm(k))),
+        value as int == if le_u64(state, 512) & 2 != 0 {
+            le_u128(state, 160 + 16 * k as int) as int
+        } else {
+            0
+        },
+    ensures
+        below.insert(xmm(k), value as int) == xsave::xmms(state).restrict(
+            Set::<nat>::range(xmm(0), xmm(k + 1)),
+        ),
+{
+    let m = xsave::xmms(state);
+    assert(m.contains_key(xmm(k)));
+    assert(m[xmm(k)] == value as int);
+    assert(below.insert(xmm(k), value as int) =~= m.restrict(
+        Set::<nat>::range(xmm(0), xmm(k + 1)),
+    ));
+}
+
+/// The XMM registers of XSAVE state `state` are XMM0 to XMM15.
+pub(super) proof fn lemma_xmms_all(state: Seq<u8>)
+    ensures
+        xsave::xmms(state).restrict(Set::<nat>::range(xmm(0), xmm(16))) == xsave::xmms(state),
+{
+    assert(xsave::xmms(state).restrict(Set::<nat>::range(xmm(0), xmm(16))) =~= xsave::xmms(state));
+}
 
 /// A compacted area of components `e` whose components below `c` end at `end` ends there or
 /// after.
@@ -68,6 +104,141 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     assert(ids.contains(xsave::XSAVE_REST));
     assert(reg_value(out, xsave::XSAVE_REST) == reg_value(regs, xsave::XSAVE_REST));
     assert(xsave::area(e, out) =~= xsave::area(e, regs));
+}
+
+/// The registers that XSAVE state `state` gives VP `vp`, which can take it: its XMM registers,
+/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC.
+pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
+    requires
+        xsave_regs(vp, state) is Some,
+    ensures
+        xsave_regs(vp, state)->Some_0 == xsave::xmms(state).insert(
+            xsave::XSAVE_REST,
+            xsave::rest(xsave::features(vp.cpuid), state) as int,
+        ),
+        forall|n: nat| #[trigger] xsave::xmms(state).contains_key(n) <==> xmm(0) <= n < xmm(16),
+        !xsave::xmms(state).contains_key(xsave::XSAVE_REST),
+        !xsave::xmms(state).contains_key(TSC as nat),
+        !xsave_regs(vp, state)->Some_0.contains_key(TSC as nat),
+{
+    reveal(xsave_regs);
+}
+
+/// Whether a VP can take XSAVE state `state`, and the registers that it gives, depend on the VP's
+/// CPUID table alone.
+pub(super) proof fn lemma_xsave_regs_cpuid(a: Vp, b: Vp, state: Seq<u8>)
+    requires
+        a.cpuid == b.cpuid,
+    ensures
+        xsave_regs(a, state) == xsave_regs(b, state),
+{
+    reveal(xsave_regs);
+}
+
+/// The registers that a call takes from a register page whose dirty fields are `dirty` have
+/// 32-bit names, none of them the TSC.
+pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
+    requires
+        forall|k: int| #![trigger dirty[k]] 0 <= k < dirty.len() ==> dirty[k].0 != TSC,
+    ensures
+        forall|n: RegId| #[trigger]
+            taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat,
+{
+    assert forall|n: RegId| #[trigger] taken::<V>(regs_of(dirty), vp).contains_key(n) implies n
+        < 0x1_0000_0000 && n != TSC as nat by {
+        if n != INTERRUPT_STATE as nat {
+            let k = super::super::proofs::lemma_regs_of_present(dirty, n);
+            assert(dirty[k].0 != TSC);
+        }
+    }
+}
+
+/// A VP may hold registers `t` below `xregs`, which hold registers `x` with their values, as
+/// SetVpState writes them, if and only if it may hold `t` below `x`, and `xregs`, when `x` holds
+/// each register of `t` that `xregs` holds.
+pub(super) proof fn lemma_valid_union<V: Vps>(
+    cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+    t: Regs,
+    x: Regs,
+    xregs: Regs,
+)
+    requires
+        forall|n: RegId| #[trigger] x.contains_key(n) ==> xregs.contains_key(n) && xregs[n] == x[n],
+        forall|n: RegId|
+            t.contains_key(n) && #[trigger] xregs.contains_key(n) ==> x.contains_key(n),
+    ensures
+        valid_all::<V>(cpuid, t.union_prefer_right(xregs)) == (valid_all::<V>(
+            cpuid,
+            t.union_prefer_right(x),
+        ) && valid_all::<V>(cpuid, xregs)),
+{
+    let (a, b) = (t.union_prefer_right(xregs), t.union_prefer_right(x));
+    if valid_all::<V>(cpuid, a) {
+        assert forall|n: RegId| #[trigger] b.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            b[n],
+        ) by {
+            assert(a.contains_key(n) && a[n] == b[n]);
+        }
+        assert forall|n: RegId| #[trigger] xregs.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            xregs[n],
+        ) by {
+            assert(a.contains_key(n) && a[n] == xregs[n]);
+        }
+    }
+    if valid_all::<V>(cpuid, b) && valid_all::<V>(cpuid, xregs) {
+        assert forall|n: RegId| #[trigger] a.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            a[n],
+        ) by {
+            if !xregs.contains_key(n) {
+                assert(b.contains_key(n) && b[n] == a[n]);
+            }
+        }
+    }
+}
+
+/// SetVpState's writes, registers `t` below `x` and then `xregs`, which hold `x` with their
+/// values, leave registers `regs` with `t` below `xregs`.
+pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Regs)
+    requires
+        forall|n: RegId| #[trigger] x.contains_key(n) ==> xregs.contains_key(n) && xregs[n] == x[n],
+        !t.contains_key(TSC as nat),
+        !x.contains_key(TSC as nat),
+    ensures
+        regs.union_prefer_right(t.union_prefer_right(x).remove(TSC as nat)).union_prefer_right(
+            xregs,
+        ) == regs.union_prefer_right(t.union_prefer_right(xregs)),
+{
+    assert(regs.union_prefer_right(t.union_prefer_right(x).remove(TSC as nat)).union_prefer_right(
+        xregs,
+    ) =~= regs.union_prefer_right(t.union_prefer_right(xregs)));
+}
+
+/// SetVpState of registers `regs`, which hold no TSC, on VP `v`, which is `vp` in `pre` but for its
+/// registers, activity, and pending events, keeps the VP's activity.
+pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
+    requires
+        !regs.contains_key(tsc_register()),
+    ensures
+        set_state(pre.with_vp(v, vp), v, regs, vp.activity, 0) == pre.with_vp(
+            v,
+            Vp { regs: vp.regs.union_prefer_right(regs), ..vp },
+        ),
+{
+    let lin = pre.with_vp(v, vp);
+    let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
+    assert(lin.vp(v) == vp);
+    assert(regs.remove(tsc_register()) =~= regs);
+    assert(lin.with_vp(v, after).partitions[v.partition].vps =~= pre.with_vp(
+        v,
+        after,
+    ).partitions[v.partition].vps);
+    assert(lin.with_vp(v, after).partitions =~= pre.with_vp(v, after).partitions);
 }
 
 } // verus!
