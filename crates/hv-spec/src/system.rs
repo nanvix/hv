@@ -19,8 +19,8 @@ verus! {
 /// A step of the system. Every input and every result is part of the step, so the step
 /// relation is deterministic: a state and a step determine the next state.
 pub enum Step {
-    /// The root VP on `cpu` executes VMCALL, a hypercall.
-    Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome },
+    /// The root VP on `cpu` executes VMCALL, a hypercall, with an instruction `len` bytes long.
+    Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat },
     /// The VP that `cpu` runs takes a VM exit, which the VMCS reports with `info`.
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
@@ -45,12 +45,13 @@ pub enum Step {
 /// `step` takes the system from `pre` to `post`.
 pub open spec fn next(pre: State, post: State, step: Step) -> bool {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
