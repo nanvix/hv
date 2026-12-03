@@ -270,6 +270,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         ("memory map", layout.memory_map),
         ("kernel", layout.kernel),
         ("initrd", layout.initrd),
+        ("persistent log", layout.persistent_log),
     ];
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
