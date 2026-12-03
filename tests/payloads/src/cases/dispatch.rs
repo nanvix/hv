@@ -182,9 +182,11 @@ fn log_read(h: &mut Harness) {
         return;
     };
     h.check(
-        "LogRead reads hv's log from its first record, up to a page, with its reserved field zero",
+        "LogRead reads hv's log from its first record, up to a page, with its reserved field zero, \
+         and the position after the bytes that it returned",
         length != 0
             && length <= LOG_READ_MAX as usize
+            && first == lost + length as u64
             && (lost != 0 || log_bytes::<4>() == *b"hv: ")
             && hypercall::output(2) >> 32 == 0,
     );
