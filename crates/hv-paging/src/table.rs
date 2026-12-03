@@ -1741,6 +1741,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 final(self).contents(),
             ),
             r is Err ==> final(self).history() == old(self).history(),
+            old(self).synced() ==> final(self).synced(),
             old(self).synced() ==> spec::disciplined::<F>(
                 final(self).history(),
                 old(self).history().len() - 1,

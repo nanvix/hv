@@ -3,7 +3,7 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, `MAP_GPA` with 4 KiB pages, and `HVCALL`: the rest of its interface comes with the next steps of
+and memory ioctls, `CREATE_VP` and `DELETE_VP`, and `HVCALL`: the rest of its interface comes with the next steps of
 `hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
 that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
@@ -115,16 +115,19 @@ page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has ph
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
 and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
-caller can retry the same call. `UNMAP_GPA` takes a range that covers whole
-mappings, and holes, as OpenVMM unmaps: it unmaps the range's aligned 2 MiB pieces as large pages, which clears them
-however they're mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
+caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
+it unmaps each mapping inside the range, its aligned 2 MiB pieces as large pages, which clears them however they're
+mapped, and only its unaligned ends 4 KiB at a time. A mapping that sticks out of the range fails the
 call (`EINVAL`) before it changes anything. Unmapping returns after hv's acknowledged shootdown, and hvdrv unpins the
 memory then. There's no ioctl to protect or query pages: OpenVMM changes rights by mapping again, and a query would
 show host frame numbers.
 
 **VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
 returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-run_page_offset)`. The mapping can't be executable, and it keeps the pages after the VP is deleted. `RUN_VP` runs the
+run_page_offset)`. Each run page has its own offset in the file, and a `CREATE_VP` that can't write the offset back
+deletes its VP again. A mapping must be shared and cover the whole run
+page (`EINVAL`). The mapping can't be executable, it isn't inherited across `fork`, and it keeps the pages after the
+VP is deleted. `DELETE_VP` fails with `EBUSY` while a thread runs the VP. `RUN_VP` runs the
 VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks
 `immediate_exit`, pending signals, and rescheduling, marks the CPU as running a child, and dispatches the VP. When hv
 returns, it re-enables interrupts, which takes the interrupt that ended the run, and preemption. It returns 0 when an
@@ -173,8 +176,9 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test, checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
-  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved, checks that root without `CAP_SYS_ADMIN` can't
+  open `/dev/hv` and that an open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads
+  the installed hvdrv again.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 
