@@ -19,7 +19,7 @@ use super::*;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The fields of shootdown protocol state `s` that the table's lock holds are the table's.
     pub open(super) spec fn agrees(&self, s: ShootdownProtocol::State) -> bool {
         &&& s.ops == self.cpus.ops()
