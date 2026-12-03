@@ -437,6 +437,48 @@ no kick call.
 | Forwarding APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT | The default MSR policy holds none of these MSRs; `UNMAPPED_GPA`, `HYPERCALL_INTERCEPT`, `X64_HALT` |
 | The TSC frequency and a per-partition TSC offset | Leaf `4000_0005h`; `TSC_OFFSET` |
 
+## Enlightenment fast paths
+
+> **Status: designed, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
+> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
+> doesn't use them sees v0 unchanged. hv-abi gains their definitions, and discovery announces each fast path, as hv
+> implements them. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
+> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+
+A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
+partition whose VMM opts in during setup. hv-abi lists the fast paths, and the list only grows, at its end:
+
+| Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs hv's APIC (stage B) |
+|---|---|---|---|---|
+| 0 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | No |
+| 1 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Yes |
+
+- **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
+  as its highest leaf.
+- **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
+  child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
+  ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
+  MSRs, or those of a fast path that needs stage B in a partition without it.
+- **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
+  codes, which replace the child's hypercall policy, empty when the partition is created. `FinalizePartition` fixes
+  it with the MSR policy. It fails with `INVALID_PARTITION_ID` if the partition isn't a child,
+  `INVALID_PARTITION_STATE` once it's finalized, and `INVALID_PARAMETER` for a reserved bit, for a code that no fast
+  path of hv's takes, for part of a fast path's codes, or for a fast path that needs stage B in a partition without
+  it.
+- **Handled hypercalls.** A child's VMCALL at CPL 0 whose TLFS call code is in its partition's hypercall policy
+  doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its control word and
+  inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the
+  32-bit form, any fast outputs, and RIP past the VMCALL. Every other VMCALL exits with `HYPERCALL_INTERCEPT`, as in
+  v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
+- **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
+  restores a child whole: as new `GetVpState` and `SetVpState` types, under the TLFS's register names with
+  `GetVpRegisters` and `SetVpRegisters` for the values that the TLFS names as registers, and as new partition
+  properties for state that the partition shares. The flush and IPI fast paths keep none.
+- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+- **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
+  ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
+
 ## The boot protocol
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
