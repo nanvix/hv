@@ -1,0 +1,117 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Steps outside hv's hypercall and exit handlers: guest execution, TLB and IOTLB caching,
+//! device interrupts, platform NMIs, and IPIs, plus hv's housekeeping: eager flushes and the
+//! use of its pool.
+use vstd::prelude::*;
+
+use crate::prim::*;
+use crate::state::*;
+
+pub mod proofs;
+
+verus! {
+
+/// The VP that CPU `cpu` runs executes, changing its own state (and guest memory, which this
+/// model leaves out).
+pub open spec fn run(pre: State, post: State, cpu: CpuId, regs: Regs) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.vp(v).activity is Active
+    &&& post == pre.with_vp(v, Vp { regs, ..pre.vp(v) })
+}
+
+/// CPU `cpu` caches a translation of the partition it runs.
+pub open spec fn tlb_fill(pre: State, post: State, cpu: CpuId, gfn: Gfn) -> bool {
+    let p = pre.running(cpu).partition;
+    let e = TlbEntry { partition: p, gfn, mapping: pre.aspace(p)[gfn] };
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.aspace(p).contains_key(gfn)
+    &&& post == State {
+        cpus: pre.cpus.insert(cpu, Cpu { tlb: pre.cpus[cpu].tlb.insert(e), ..pre.cpus[cpu] }),
+        ..pre
+    }
+}
+
+/// CPU `cpu` drops a cached translation.
+pub open spec fn tlb_evict(pre: State, post: State, cpu: CpuId, e: TlbEntry) -> bool {
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == State {
+        cpus: pre.cpus.insert(cpu, Cpu { tlb: pre.cpus[cpu].tlb.remove(e), ..pre.cpus[cpu] }),
+        ..pre
+    }
+}
+
+/// hv flushes the translations that CPU `cpu` caches under partition `p` ahead of time, as on an
+/// NMI kick.
+pub open spec fn flush(pre: State, post: State, cpu: CpuId, p: PartitionId) -> bool {
+    let generation = if pre.partitions.contains_key(p) {
+        pre.partitions[p].ept_gen
+    } else {
+        pre.last_gen
+    };
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == State { cpus: pre.cpus.insert(cpu, pre.cpus[cpu].flush(p, generation)), ..pre }
+}
+
+/// An IOMMU caches a translation of device domain `d`.
+pub open spec fn iotlb_fill(pre: State, post: State, d: DomainId, gfn: Gfn) -> bool {
+    let e = IotlbEntry { domain: d, gfn, mapping: pre.domains[d].map[gfn] };
+    &&& pre.domains.contains_key(d)
+    &&& pre.domains[d].map.contains_key(gfn)
+    &&& post == State { iotlb: pre.iotlb.insert(e), ..pre }
+}
+
+/// An IOMMU drops a cached translation.
+pub open spec fn iotlb_evict(pre: State, post: State, e: IotlbEntry) -> bool {
+    post == State { iotlb: pre.iotlb.remove(e), ..pre }
+}
+
+/// VP `v` gets pending event `e`.
+pub open spec fn pend(s: State, v: VpRef, e: Event) -> State {
+    s.with_vp(v, Vp { events: s.vp(v).events.insert(e), ..s.vp(v) })
+}
+
+/// A device raises an interrupt through route `r`: it becomes pending at the route's target.
+pub open spec fn device_interrupt(pre: State, post: State, r: IrqRoute) -> bool {
+    let e = Event { source: IrqSource::Device { device: r.device }, vector: r.vector };
+    &&& pre.routes.contains(r)
+    &&& pre.has_vp(r.target)
+    &&& post == pend(pre, r.target, e)
+}
+
+/// An NMI that no hv mailbox explains reaches CPU `cpu`: hv re-injects it into the CPU's root
+/// VP as a virtual NMI (§4.3).
+pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
+    let r = VpRef { partition: ROOT, index: cpu };
+    &&& pre.cpus.contains_key(cpu)
+    &&& post == pend(pre, r, Event { source: IrqSource::Platform, vector: 2 })
+}
+
+/// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
+/// partition (stage B, §4.6).
+pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& target.partition == v.partition
+    &&& pre.has_vp(target)
+    &&& post == pend(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+}
+
+/// hv takes free pool frame `f` for metadata of partition `p`, as a hypercall on `p` needs it.
+pub open spec fn pool_take(pre: State, post: State, p: PartitionId, f: Frame) -> bool {
+    &&& pre.partitions.contains_key(p)
+    &&& pre.frames.contains_key(f)
+    &&& pre.frames[f] == (FrameState::HvPool { user: None })
+    &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: Some(p) }), ..pre }
+}
+
+/// hv returns metadata frame `f` to the free pool.
+pub open spec fn pool_release(pre: State, post: State, f: Frame) -> bool {
+    &&& pre.frames.contains_key(f)
+    &&& pre.frames[f] is HvPool
+    &&& post == State { frames: pre.frames.insert(f, FrameState::HvPool { user: None }), ..pre }
+}
+
+} // verus!
