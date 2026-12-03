@@ -29,8 +29,11 @@ use super::vp::VpIndex;
 impl CallCode {
     /// [`SupportedCpuidHeader`], then `count` [`CpuidQuery`]s; the output holds one
     /// [`CpuidResult`] per query, in order: what hv can virtualize for a child at that leaf and
-    /// subleaf, with the features that it supports set and the others clear. Fails with
-    /// `INVALID_PARAMETER` (reserved bits, or `count` above [`SUPPORTED_CPUID_MAX`]).
+    /// subleaf. That's the CPU's features among those that hv offers ([`child_features`]); leaf
+    /// 0Dh's XSAVE layout for [`XSAVE_COMPONENTS`], with the CPU's largest XSAVE area in subleaf
+    /// 0's ECX; and leaf 8000_0008h's address widths. Every other field is zero, for the VMM to
+    /// set: the vendor, the signature, the topology, the caches, and leaf 7's highest subleaf.
+    /// Fails with `INVALID_PARAMETER` (reserved bits, or `count` above [`SUPPORTED_CPUID_MAX`]).
     pub const GET_SUPPORTED_CPUID: Self = Self(0x0401);
     /// [`VpCpuidHeader`], then `count` [`CpuidEntry`]s. Merges the entries into the CPUID table
     /// of a VP of a child in setup, all of them or none: each replaces the table's entry with its
@@ -213,6 +216,79 @@ pub const fn feature_bits(leaf: u32, subleaf: u32) -> [u32; 4] {
         _ => [0; 4],
     }
 }
+
+/// Leaf 1's features that hv offers a child, by register: the instruction-set extensions, PCID,
+/// x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug store, MONITOR and
+/// MWAIT, VMX, SMX, the power and thermal controls, the performance capabilities, direct cache
+/// access, or the TSC deadline.
+pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
+
+/// Leaf 7's features that hv offers a child in subleaf 0: the instruction-set extensions,
+/// FSGSBASE, SMEP, SMAP, UMIP, PKU, RDPID, and the speculation controls of `IA32_SPEC_CTRL`
+/// (STIBP and SSBD), but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker, PKS, user
+/// interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, the hybrid flag, or the MSRs that only
+/// the VMM could answer (`IA32_TSC_ADJUST`, `IA32_ARCH_CAPABILITIES`, `IA32_CORE_CAPABILITIES`,
+/// and `IA32_FLUSH_CMD`). Not yet LA57, until hv's checks before entry take 57-bit addresses, or
+/// IBRS and IBPB (EDX bit 26), until hv handles a child's `IA32_PRED_CMD`.
+pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c];
+
+/// Leaf 7's features that hv offers a child in subleaf 1: the instruction-set extensions, LASS,
+/// and LAM, but not FRED, LKGS, AMX, HRESET, or the immediate and list forms of RDMSR and WRMSR.
+pub const LEAF_7_1_OFFERED: [u32; 4] = [0x0480_1cf0, 0, 0, 0x4430];
+
+/// Leaf 7's features that hv offers a child in subleaf 2: the speculation controls of
+/// `IA32_SPEC_CTRL`.
+pub const LEAF_7_2_OFFERED: [u32; 4] = [0, 0, 0, 0x3f];
+
+/// Leaf 8000_0001h's features that hv offers a child: LAHF, LZCNT, PREFETCHW, SYSCALL, NX,
+/// 1-GByte pages, RDTSCP, and long mode.
+pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
+
+/// Leaf 8000_0007h's features that hv offers a child: the invariant TSC.
+pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
+
+/// Leaf 8000_0008h's features that hv offers a child: WBNOINVD.
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+
+/// The features of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, by register:
+/// an allowlist among [`feature_bits`], since a feature stays hidden until hv supports its state.
+/// `GET_SUPPORTED_CPUID` reports the CPU's features among these, and no others. A later hv may
+/// offer more, so a VMM asks `GET_SUPPORTED_CPUID` rather than rely on this list.
+pub const fn child_features(leaf: u32, subleaf: u32) -> [u32; 4] {
+    match (leaf, subleaf) {
+        (0x1, _) => LEAF_1_OFFERED,
+        (0x7, 0) => LEAF_7_0_OFFERED,
+        (0x7, 1) => LEAF_7_1_OFFERED,
+        (0x7, 2) => LEAF_7_2_OFFERED,
+        (0x8000_0001, _) => LEAF_8000_0001_OFFERED,
+        (0x8000_0007, _) => LEAF_8000_0007_OFFERED,
+        (0x8000_0008, _) => LEAF_8000_0008_OFFERED,
+        _ => [0; 4],
+    }
+}
+
+// Every feature that hv offers a child is a feature bit of its leaf and subleaf.
+const _: () = {
+    let offered: [(u32, u32); 7] = [
+        (0x1, 0),
+        (0x7, 0),
+        (0x7, 1),
+        (0x7, 2),
+        (0x8000_0001, 0),
+        (0x8000_0007, 0),
+        (0x8000_0008, 0),
+    ];
+    let mut i = 0;
+    while i < offered.len() {
+        let (leaf, subleaf) = offered[i];
+        let mut word = 0;
+        while word < 4 {
+            assert!(child_features(leaf, subleaf)[word] & !feature_bits(leaf, subleaf)[word] == 0);
+            word += 1;
+        }
+        i += 1;
+    }
+};
 
 const _: () = {
     assert!(size_of::<SupportedCpuidHeader>() == 8);
