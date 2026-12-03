@@ -28,6 +28,12 @@ use crate::protocol::ShootdownProtocol;
 
 verus! {
 
+/// The protocol's invariant, for other crates: the state machine's own `invariant` exists only
+/// where hv-shootdown itself is verified, so callers outside it state this one, which is the same.
+pub open spec fn protocol_ok(s: ShootdownProtocol::State) -> bool {
+    s.invariant()
+}
+
 /// The address spaces' history: at `(p, t)`, the translations that partition `p`'s EPT held
 /// during generation `t`.
 pub type History = Map<(PartitionId, nat), Map<Gfn, Mapping>>;
@@ -94,12 +100,6 @@ pub open spec fn covered(
     forall|k: int, gfn: Gfn|
         from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) ==> exists|u: nat|
             t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn])
-}
-
-/// The protocol's invariant, for other crates: the machine's own `invariant` exists only where
-/// hv-shootdown itself is verified.
-pub open spec fn protocol_ok(s: ShootdownProtocol::State) -> bool {
-    s.invariant()
 }
 
 /// CPU `c`, in `mode`, as hv-spec sees it.
