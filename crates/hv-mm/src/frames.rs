@@ -69,6 +69,26 @@ impl Frames {
         &self.table
     }
 
+    /// The number of free pool frames.
+    pub fn free_len(&self) -> (n: usize)
+        requires
+            self.wf(),
+        ensures
+            n == spec::free(self@).len(),
+    {
+        self.top
+    }
+
+    /// The number of pool frames that hold metadata.
+    pub fn used_len(&self) -> (n: usize)
+        requires
+            self.wf(),
+        ensures
+            n == spec::used(self@).len(),
+    {
+        self.used
+    }
+
     /// Shares root frame `frame` with child `child`, as a map hypercall does (§4.5). Fails,
     /// changing nothing, unless the frame is the root's.
     pub fn share(&mut self, frame: u64, child: u16) -> (result: Result<(), Error>)
