@@ -444,9 +444,9 @@ impl FrameTable {
     }
 }
 
-} // verus!
-
-/// Shows the range as the physical addresses it spans.
+/// Shows the range as the physical addresses it spans, for hv's log. Verus has no model of
+/// `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
 impl fmt::Display for Range {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let start = u128::from(self.start) << 12;
@@ -458,6 +458,8 @@ impl fmt::Display for Range {
     }
 }
 
+/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s.
+#[verifier::external]
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -465,24 +467,33 @@ impl fmt::Display for Refusal {
                 "the memory map's regions are empty, unsorted, overlapping, or beyond the \
                  physical addresses, or those don't reach 4 GiB",
             ),
-            Refusal::Hv(range) => write!(
-                f,
-                "memory {range} that hv keeps for itself isn't RAM in the memory map, or \
-                 overlaps another of its ranges"
-            ),
-            Refusal::Firmware(range) => write!(
-                f,
-                "firmware range {range} holds hv's memory or lies beyond the physical addresses"
-            ),
+            Refusal::Hv(range) => {
+                write!(
+                    f,
+                    "memory {range} that hv keeps for itself isn't RAM in the memory map, or \
+                     overlaps another of its ranges"
+                )
+            },
+            Refusal::Firmware(range) => {
+                write!(
+                    f,
+                    "firmware range {range} holds hv's memory or lies beyond the physical \
+                     addresses"
+                )
+            },
             Refusal::KeptRam(range) => {
                 write!(f, "MMIO {range} that hv keeps from the root holds RAM")
-            }
-            Refusal::KeptAboveSpan { range, span } => write!(
-                f,
-                "MMIO {range} that hv keeps from the root lies above the frame table's span, \
-                 which ends at {:#x}",
-                u128::from(*span) << 12
-            ),
+            },
+            Refusal::KeptAboveSpan { range, span } => {
+                write!(
+                    f,
+                    "MMIO {range} that hv keeps from the root lies above the frame table's \
+                     span, which ends at {:#x}",
+                    u128::from(*span) << 12
+                )
+            },
         }
     }
 }
+
+} // verus!
