@@ -96,6 +96,12 @@ pub open spec fn covered(
             t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn])
 }
 
+/// The protocol's invariant, for other crates: the machine's own `invariant` exists only where
+/// hv-shootdown itself is verified.
+pub open spec fn protocol_ok(s: ShootdownProtocol::State) -> bool {
+    s.invariant()
+}
+
 /// CPU `c`, in `mode`, as hv-spec sees it.
 pub open spec fn abs_cpu(s: ShootdownProtocol::State, h: History, c: CpuId, mode: CpuMode) -> Cpu {
     Cpu { mode, flushed: s.local[c].flushed, tlb: abs_tlb(s, h, c) }

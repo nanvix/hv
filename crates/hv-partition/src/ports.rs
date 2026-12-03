@@ -16,6 +16,8 @@ use hv_paging::ept::Ept;
 #[cfg(verus_only)]
 use hv_paging::table::spec::disciplined;
 #[cfg(verus_only)]
+use hv_shootdown::protocol::Op;
+#[cfg(verus_only)]
 use hv_shootdown::refinement::old_or_new;
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
@@ -858,6 +860,32 @@ pub trait Shootdown {
     /// A CPU that runs partition `p` may still use translations that `p`'s last generation
     /// removed or narrowed, until a wait.
     spec fn pending(&self, p: nat) -> bool;
+
+    /// What each partition identifier is doing in hv-shootdown's protocol, which the partition
+    /// table's lock holds: its `ops` field.
+    spec fn ops(&self) -> Map<nat, Op>;
+
+    /// The generation of each partition identifier in hv-shootdown's protocol, which the
+    /// partition table's lock holds: its `gens` field. `last` is its `last` field.
+    spec fn gens(&self) -> Map<nat, nat>;
+
+    /// The protocol's fields that the lock holds, as the calls above see them: an identifier has a
+    /// generation while it's live or in an unmap, its invalidation is pending while the unmap
+    /// waits, and no retirement is in progress, since `retire` returns once it's done.
+    proof fn lemma_view(&self)
+        ensures
+            self.ops().dom() == self.gens().dom(),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some <==> self.ops().contains_key(p) && (self.ops()[p] is Live
+                    || self.ops()[p] is Unmap),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some ==> self.generation(p)->0 == self.gens()[p],
+            forall|p: nat| #[trigger]
+                self.pending(p) <==> self.ops().contains_key(p) && self.ops()[p] is Unmap,
+            forall|p: nat| #[trigger]
+                self.ops().contains_key(p) ==> !(self.ops()[p] is Closing) && !(
+                self.ops()[p] is Purging),
+    ;
 
     /// Takes identifier `p`, which is free, for a new partition with the next generation.
     fn create(&mut self, p: u16) -> (generation: u64)
