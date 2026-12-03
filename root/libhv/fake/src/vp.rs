@@ -10,16 +10,30 @@ use std::io;
 use std::mem;
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libhv::RunPage;
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::message::{Message, MessageHeader, MessageType, PAYLOAD_SIZE};
+use libhv::hv_abi::message::{
+    HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
+    IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType, MsrIntercept,
+    PAYLOAD_SIZE,
+};
+use libhv::hv_abi::run_page::RegisterPage;
 use libhv::uapi;
 
 use crate::fail;
 
 /// What a VP does in one run: it changes the run page, as hv does when the VP exits.
-pub(crate) type Run = Box<dyn FnOnce(&mut RunPage) + Send>;
+pub(crate) type Run = Box<dyn FnOnce(RunView<'_>) + Send>;
+
+/// What a run sees of its VP's run page: the exit's message, and the register page. It never sees
+/// `immediate_exit`, which other threads may set while the VP runs.
+pub struct RunView<'a> {
+    pub message: &'a mut Message,
+    pub registers: &'a mut RegisterPage,
+}
 
 pub(crate) struct Vp {
     pub(crate) run_page: RunPagePtr,
@@ -29,6 +43,8 @@ pub(crate) struct Vp {
     pub(crate) registers: BTreeMap<u32, u128>,
     /// The state that libhv set, by type.
     states: BTreeMap<u32, Vec<u8>>,
+    /// Whether a thread runs the VP.
+    running: Arc<AtomicBool>,
 }
 
 impl Vp {
@@ -38,6 +54,7 @@ impl Vp {
             runs: VecDeque::new(),
             registers: BTreeMap::new(),
             states: BTreeMap::new(),
+            running: Arc::default(),
         }
     }
 
@@ -45,14 +62,17 @@ impl Vp {
         let data = self.states.get(&arg.state).map_or(&[][..], Vec::as_slice);
         // hvdrv reports the state's size even when the buffer is too small for it.
         let size = mem::replace(&mut arg.size, data.len() as u64);
-        if data.len() as u64 > size {
+        // hvdrv lends hv the buffer's size in whole pages, and copies back what the buffer holds.
+        let page = uapi::PAGE_SIZE as u64;
+        if data.len() as u64 > size.div_ceil(page) * page {
             let full = io::ErrorKind::StorageFull;
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
-        if !data.is_empty() {
+        let copied = data.len().min(size as usize);
+        if copied != 0 {
             let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
             // SAFETY: libhv passes a buffer that's valid for writes of its size.
-            unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
+            unsafe { slice::from_raw_parts_mut(buffer, copied) }.copy_from_slice(&data[..copied]);
         }
         Ok(())
     }
@@ -62,6 +82,28 @@ impl Vp {
         // SAFETY: libhv passes a buffer that's valid for reads of its size.
         let data = unsafe { slice::from_raw_parts(buffer, arg.size as usize) };
         self.states.insert(arg.state, data.to_vec());
+    }
+
+    /// Claims the VP for a run: as in hvdrv, a VP runs on one thread at a time, and another run
+    /// fails with `EBUSY`.
+    pub(crate) fn claim(&self) -> io::Result<Claim> {
+        if self.running.swap(true, Ordering::Acquire) {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        Ok(Claim(self.running.clone()))
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+}
+
+/// A run's claim on its VP, which ends with the run, even if the run panics.
+pub(crate) struct Claim(Arc<AtomicBool>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -83,10 +125,9 @@ impl RunPagePtr {
     }
 }
 
-/// A message of `kind` with `payload`, which must be a struct of integers without padding, such
-/// as hv-abi's message payloads.
-pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
-    assert!(size_of::<T>() <= PAYLOAD_SIZE);
+/// A message of `kind` with `payload`.
+pub fn message<T: Payload>(kind: MessageType, payload: T) -> Message {
+    const { assert!(size_of::<T>() <= PAYLOAD_SIZE) };
     let header = MessageHeader {
         kind,
         payload_size: size_of::<T>() as u8,
@@ -98,7 +139,8 @@ pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
         header,
         payload: [0; PAYLOAD_SIZE],
     };
-    // SAFETY: The payload has room for a `T`, which has no padding to leave bytes uninitialized.
+    // SAFETY: The payload has room for a `T`, which has no padding, so every byte that the write
+    // leaves is initialized.
     unsafe {
         message
             .payload
@@ -108,3 +150,31 @@ pub fn message<T: Copy>(kind: MessageType, payload: T) -> Message {
     };
     message
 }
+
+/// A payload that [`message`] takes: one of hv-abi's message payloads, or a `u64`. None has
+/// padding, so a message holds initialized bytes only.
+pub trait Payload: Copy + sealed::Sealed {}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! payloads {
+    ($($payload:ty),*) => {
+        $(
+            impl sealed::Sealed for $payload {}
+            impl Payload for $payload {}
+        )*
+    };
+}
+
+payloads!(
+    InterceptHeader,
+    IoPortIntercept,
+    MemoryIntercept,
+    MsrIntercept,
+    HypercallIntercept,
+    InterruptionDeliverable,
+    InvalidVpRegister,
+    u64
+);

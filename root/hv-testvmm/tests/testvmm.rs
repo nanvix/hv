@@ -84,16 +84,14 @@ fn prints_until_the_payload_exits() {
     let fake = FakeHv::new();
     let (mut vm, id) = vm(&fake);
     let start = PAYLOAD;
-    fake.on_run(id, 0, move |page| {
-        page.control.message = out(0xe9, b'h', start)
+    fake.on_run(id, 0, move |run| *run.message = out(0xe9, b'h', start));
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 1);
+        *run.message = out(0xe9, b'i', start + 1);
     });
-    fake.on_run(id, 0, move |page| {
-        assert_eq!(page.registers.rip, start + 1);
-        page.control.message = out(0xe9, b'i', start + 1);
-    });
-    fake.on_run(id, 0, move |page| {
-        assert_eq!(page.registers.rip, start + 2);
-        page.control.message = out(0xf4, 3, start + 2);
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 2);
+        *run.message = out(0xf4, 3, start + 2);
     });
     let mut console = Vec::new();
     assert_eq!(vm.run(&mut console).unwrap(), 3);
@@ -105,10 +103,10 @@ fn fails_when_the_payload_halts_or_strays() {
     let fake = FakeHv::new();
     let (mut vm, id) = vm(&fake);
     let halt = message(MessageType::X64_HALT, header(PAYLOAD));
-    fake.on_run(id, 0, move |page| page.control.message = halt);
+    fake.on_run(id, 0, move |run| *run.message = halt);
     let error = vm.run(&mut Vec::new()).unwrap_err().to_string();
     assert!(error.contains("halted"), "{error}");
-    fake.on_run(id, 0, |page| page.control.message = out(0x80, 0, PAYLOAD));
+    fake.on_run(id, 0, |run| *run.message = out(0x80, 0, PAYLOAD));
     let error = vm.run(&mut Vec::new()).unwrap_err().to_string();
     assert!(error.contains("port 0x80"), "{error}");
 }
