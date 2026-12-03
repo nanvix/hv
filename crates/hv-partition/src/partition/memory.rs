@@ -46,7 +46,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Between calls, the table refines its state between reps too, before the first rep of an
     /// execution.
     pub proof fn lemma_begin_reps(&self, s: State)
@@ -101,6 +101,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
             final(self).root == old(self).root,
+            final(self).vps == old(self).vps,
             final(self).pending is None,
             final(self).cpus.last() == old(self).cpus.last(),
             forall|q: nat| #[trigger]
@@ -143,6 +144,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
             final(self).root == old(self).root,
+            final(self).vps == old(self).vps,
             final(self).pending == Some(p),
             final(self).cpus.last() == old(self).cpus.last() + 1,
             final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
@@ -430,6 +432,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             }
             k += 1;
         }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
+        }
         // The rep may take pool frames, so the pending invalidation, if any, is done first, and
         // while a drain is pending, it takes none, as `map_gpa` explains.
         self.finish_pending();
@@ -469,7 +478,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             assert forall|h: nat|
                 frame <= h < frame + LARGE_PAGE implies #[trigger] mid.frames@.contains_key(h)
                 && mid.frames@[h] is Root by {
-                assert(pre@.frames.contains_key(h) && pre@.frames[h] is Root);
+                assert(in_page(frame as nat, h));
+                assert(pre@.frames.contains_key(h));
+                assert(pre@.frames[h] is Root);
             }
         }
         // The frames are the root's alone, so they're shared with the child from then on.

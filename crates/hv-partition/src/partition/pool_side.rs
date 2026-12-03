@@ -25,7 +25,7 @@ use crate::ports::spec::pool_of;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// T4's pool side, with T2's: pool frame `f`, which holds metadata, is out of reach of the
     /// root's CPUs and devices. A CPU that runs the root flushed it at a generation `t` from
     /// `root_flushed` on, and reads only the memories of the root's EPT from the one at which `t`
@@ -86,8 +86,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
 /// The root's address space translates no frame that holds metadata: it's what the EPT's
 /// current memory translates (`RootEpt::lemma_current`), which a CPU that flushed the root at its
 /// generation may read.
-pub(super) proof fn lemma_view_hidden<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_view_hidden<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
 )
     requires
         t.pool_hidden(),
@@ -116,8 +116,8 @@ pub(super) proof fn lemma_view_hidden<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// The table at boot hides the pool: the root was flushed at its generation, its EPT has one
 /// memory to read from that generation on, the identity map over the frames that the root may
 /// access, and no IOTLB caches a frame.
-pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
 )
     requires
         t.root.ept.wf(),
@@ -144,9 +144,9 @@ pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, 
 ///   is pending;
 /// - the IOTLBs cache no frame that they didn't (`stale` only shrinks);
 /// - no frame holds metadata that didn't before.
-pub(super) proof fn lemma_hidden_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_hidden_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
 )
     requires
         before.pool_hidden(),
@@ -178,9 +178,9 @@ pub(super) proof fn lemma_hidden_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// no IOTLB caches a frame, keeps the pool hidden. A CPU that runs the root reads only memories of
 /// the root's EPT that translate as the root's address space does (`covers`), and that translates
 /// only frames that the root may access (`inv_root`), none from the pool.
-pub(super) proof fn lemma_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -230,11 +230,13 @@ pub(super) proof fn lemma_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
 /// view before or after, put `f` in the free pool, and then gave the root the next generation,
 /// whose coverage begins at the EPT's current memory, keeps the pool hidden. The frames that hold
 /// metadata are as they were, and the root's view translated none of them.
-pub(super) proof fn lemma_hidden_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-    f: Frame,
-)
+pub(super) proof fn lemma_hidden_deposited<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, f: Frame)
     requires
         before.pool_hidden(),
         before.root_covers(),
@@ -293,11 +295,13 @@ pub(super) proof fn lemma_hidden_deposited<A: AddressSpace, S: Shootdown, E: Roo
 /// A withdraw rep that returned free pool frame `f` to the root, revealing it in the root's EPT,
 /// through memories that translate as its view before or after, keeps the pool hidden: `f` holds
 /// no metadata, and the root's view translated no frame that does.
-pub(super) proof fn lemma_hidden_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-    f: Frame,
-)
+pub(super) proof fn lemma_hidden_withdrawn<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, f: Frame)
     requires
         before.pool_hidden(),
         before.root_covers(),
@@ -347,9 +351,9 @@ pub(super) proof fn lemma_hidden_withdrawn<A: AddressSpace, S: Shootdown, E: Roo
 
 /// A rep that wrote the root's EPT through memories that translate as its view, which it kept,
 /// such as a deposit that hid a frame, failed, and revealed it again, keeps the pool hidden.
-pub(super) proof fn lemma_hidden_same<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_hidden_same<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
 )
     requires
         before.pool_hidden(),
@@ -393,10 +397,13 @@ pub(super) proof fn lemma_hidden_same<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// A retype of the root's memory, which kept its view, wrote its EPT through memories that
 /// translate as it, and left the root flushed at its new generation, whose coverage begins at the
 /// EPT's current memory, keeps the pool hidden.
-pub(super) proof fn lemma_hidden_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-)
+pub(super) proof fn lemma_hidden_retyped<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
     requires
         before.pool_hidden(),
         before.root_covers(),

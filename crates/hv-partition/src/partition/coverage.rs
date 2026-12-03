@@ -25,7 +25,7 @@ use super::*;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// What a CPU that flushed partition `p`, the root or a child, at generation `t` may have read
     /// of `p`'s EPT since is covered: from the memory at which `t` began, the memories hold only
     /// translations that `p`'s address space held in a generation from `t` to `p`'s current one
@@ -51,9 +51,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
 
 /// A table whose root and children keep their EPTs and generations, and some of whose children
 /// may go away, keeps the coverage of their EPTs.
-pub(super) proof fn lemma_covers_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_covers_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
 )
     requires
         before.covers(),
@@ -100,9 +100,9 @@ pub(super) proof fn lemma_covers_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// A rep that changed child `p`'s address space from `before`'s to `after`'s, which holds every
 /// translation of the old one, without a new generation, keeps the coverage of the children's
 /// EPTs, once the history at `p`'s generation is the new address space.
-pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     p: PartitionId,
 )
     requires
@@ -191,9 +191,9 @@ pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// the next generation, keeps the coverage of the children's EPTs, once the history at the new
 /// generation is the new address space, and the generations after the old one start at the
 /// current memory.
-pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     p: PartitionId,
 )
     requires
@@ -293,11 +293,13 @@ pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// A new child `id`, with a generation and an address space of its own, keeps the coverage of
 /// the children's EPTs, once the history at its generation is its address space, and its
 /// generations up to that one start at its current memory.
-pub(super) proof fn lemma_covers_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-    id: PartitionId,
-)
+pub(super) proof fn lemma_covers_create<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, id: PartitionId)
     requires
         before.covers(),
         !before.live(id),
@@ -371,9 +373,9 @@ pub(super) proof fn lemma_covers_create<A: AddressSpace, S: Shootdown, E: RootEp
 
 /// A change of child `p`'s address space and history, with `p`'s generations starting where they
 /// may, keeps the root's coverage, when the root keeps its EPT and generation.
-proof fn lemma_root_other<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+proof fn lemma_root_other<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     p: PartitionId,
     u: nat,
     a: Map<Gfn, Mapping>,
@@ -445,9 +447,9 @@ proof fn lemma_grows(
 
 /// The children keep their EPTs, their generations and their coverage, when only the root's EPT
 /// and the root's entries of the history and of the generations' starts change.
-proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     u: nat,
     a: Map<Gfn, Mapping>,
 )
@@ -514,8 +516,8 @@ proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu
 /// The table that `new` builds, with no children, covers the root's EPT: the history holds the
 /// root's address space at its generation, which starts, as every one before it, at the EPT's
 /// current memory.
-pub(super) proof fn lemma_covers_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_covers_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
 )
     requires
         t.root.ept.wf(),
@@ -542,10 +544,13 @@ pub(super) proof fn lemma_covers_new<A: AddressSpace, S: Shootdown, E: RootEpt, 
 /// A rep that went through memories of the root's EPT that translate as its address space, which
 /// it left as it was, such as a deposit that hid a frame and failed and revealed it again, keeps
 /// the coverage of the EPTs.
-pub(super) proof fn lemma_covers_root_same<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-)
+pub(super) proof fn lemma_covers_root_same<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
     requires
         before.covers(),
         old_or_new(
@@ -593,10 +598,13 @@ pub(super) proof fn lemma_covers_root_same<A: AddressSpace, S: Shootdown, E: Roo
 
 /// A withdrawal, which revealed frames in the root's EPT within the root's generation, keeps the
 /// coverage of the EPTs, once the history at that generation is the root's new address space.
-pub(super) proof fn lemma_covers_root_grow<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-)
+pub(super) proof fn lemma_covers_root_grow<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
     requires
         before.covers(),
         old_or_new(
@@ -636,10 +644,13 @@ pub(super) proof fn lemma_covers_root_grow<A: AddressSpace, S: Shootdown, E: Roo
 /// or either half of a retype, keeps the coverage of the EPTs, once the history at the new
 /// generation is the root's address space, and the generations after the old one start at the
 /// current memory.
-pub(super) proof fn lemma_covers_root_bump<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-)
+pub(super) proof fn lemma_covers_root_bump<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
     requires
         before.covers(),
         after.root.ept.wf(),
