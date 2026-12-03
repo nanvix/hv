@@ -38,6 +38,16 @@ impl Exit {
             _ => true,
         }
     }
+
+    /// The guest ran: every exit but a gated entry and a machine check that failed the entry,
+    /// which run nothing and leave the block's launch state as it was (`Processor::enter`).
+    pub open spec fn entered(self) -> bool {
+        match self {
+            Exit::Gated => false,
+            Exit::MachineCheck { entry } => !entry,
+            _ => true,
+        }
+    }
 }
 
 impl ExitInfo {
@@ -82,7 +92,7 @@ pub open spec fn model_exit(
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
         Exit::TimerExpired => Some(model::Exit::PreemptionTimer),
         Exit::Exception { .. } => Some(model::Exit::Local),
-        Exit::MachineCheck => if root {
+        Exit::MachineCheck { .. } => if root {
             Some(model::Exit::Local)
         } else {
             None

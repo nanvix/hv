@@ -228,29 +228,49 @@ fn a_double_fault_records_only_a_page_faults_cr2_and_a_fault_in_its_delivery_shu
 }
 
 #[test]
-fn the_root_takes_its_machine_check_as_mc_and_a_second_one_shuts_it_down() {
+fn the_roots_machine_check_goes_ahead_of_what_its_failed_entry_planned() {
     let mc = Injection::Exception {
         vector: 18,
         error_code: None,
     };
-    let entry = |interrupted| ExitInfo {
-        exit: Exit::MachineCheck,
+    let machine_check = |entry, interrupted| ExitInfo {
+        exit: Exit::MachineCheck { entry },
         insn_len: 0,
         interrupted,
     };
-    // A machine check during the entry that would have injected an interrupt: #MC goes first.
+    let inject = |after| Reflection::Inject {
+        now: mc,
+        after,
+        recorded: CLEAN,
+        to_root: false,
+    };
+    // A machine check fails the entry that would have injected an interrupt: #MC goes first, and
+    // the interrupt waits.
     let interrupt = Some(Injection::Interrupt { vector: 0x30 });
     assert_eq!(
-        reflection(entry(interrupt), CLEAN, true),
-        Reflection::Inject {
-            now: mc,
-            after: interrupt,
-            recorded: CLEAN,
-            to_root: false,
-        }
+        reflection(machine_check(true, interrupt), CLEAN, true),
+        inject(interrupt)
     );
+    // A planned exception is discarded, as the CPU discards one that a machine check outranks: a
+    // double fault whose delivery never began doesn't shut the root down.
+    let df = Some(Injection::Exception {
+        vector: 8,
+        error_code: Some(0),
+    });
     assert_eq!(
-        reflection(entry(Some(mc)), CLEAN, true),
+        reflection(machine_check(true, df), CLEAN, true),
+        inject(None)
+    );
+    // A machine check during a double fault's delivery shuts the root down.
+    assert_eq!(
+        reflection(machine_check(false, df), CLEAN, true),
         Reflection::Shutdown
     );
+    // So does a second machine check, before or during the first one's #MC.
+    for entry in [true, false] {
+        assert_eq!(
+            reflection(machine_check(entry, Some(mc)), CLEAN, true),
+            Reflection::Shutdown
+        );
+    }
 }

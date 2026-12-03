@@ -384,7 +384,12 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
-        if run.exit.exit == Exit::Gated {
+        // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
+        // its launch state, and the planned injection comes back.
+        if matches!(
+            run.exit.exit,
+            Exit::Gated | Exit::MachineCheck { entry: true }
+        ) {
             return ExitInfo {
                 interrupted: block.injection.take(),
                 ..run.exit

@@ -119,8 +119,8 @@ stateDiagram-v2
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
-- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, RDPMC, and CR8
-  accesses);
+- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, #MC, RDPMC, and
+  CR8 accesses);
 - for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
   which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
   PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
@@ -131,8 +131,9 @@ stateDiagram-v2
   reported as interrupted by the exit. The controls stay as hv set them;
 - it ends only in an exit that the block's controls enable;
 - a **gated entry** runs nothing: when a kick lands after hv's last look at the CPU's pending work and before the
-  guest runs, the backend abandons the entry. The block stays as it was, its launch state included, except that the
-  injection it planned comes back as the interrupted event;
+  guest runs, the backend abandons the entry. Nor does an entry that a machine check fails. Either way, the block
+  stays as it was, its launch state included, except that the injection it planned comes back as the interrupted
+  event;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU.
 
@@ -156,6 +157,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
 | Native INIT | dropped | dropped |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
+| Machine checks | #MC injected into the root, ahead of what a failed entry planned | hv's report, then a platform reset |
 | Malformed nested tables | platform reset | platform reset |
 
 Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv

@@ -177,7 +177,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
         == 0 {
         unsupported
     } else if kind == 3 && vector == 18 {
-        Exit::MachineCheck
+        Exit::MachineCheck { entry: false }
     } else if kind == 3 {
         let q = raw.qualification;
         let payload = if vector == 1 {
