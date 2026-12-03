@@ -46,6 +46,32 @@ pub struct Frames {
     used: usize,
     /// hv's direct map, through which the pool zeroes its frames.
     memory: DirectMem,
+    /// The number of frames of each other class of the census: hv's and the reserved ones,
+    /// which never change at run time, the root's, and the shared ones.
+    hv: u64,
+    reserved: u64,
+    root: u64,
+    shared: u64,
+}
+
+/// How many frames each owner holds: the table's frames, and the classes that they fall in,
+/// which add up to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Census {
+    /// The frames below the platform's physical-address limit, which the table covers.
+    pub frames: u64,
+    /// hv's memory, and the MMIO that it keeps from the root.
+    pub hv: u64,
+    /// The root's RAM that no child maps.
+    pub root: u64,
+    /// The root's RAM that a child also maps: none once no child maps a frame.
+    pub shared: u64,
+    /// The pool frames that hold no metadata.
+    pub pool_free: u64,
+    /// The pool frames that hold metadata.
+    pub pool_used: u64,
+    /// Firmware memory and MMIO that the root may access, and frames without memory.
+    pub reserved: u64,
 }
 
 impl Frames {
@@ -53,7 +79,8 @@ impl Frames {
     /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames and zeroes
     /// them through `memory`. The memory holds no frame yet, and needn't reach one before the pool
     /// first zeroes a frame, when a frame is released or withdrawn: hv passes its direct map, which
-    /// reaches every RAM frame once its processors run on hv's page tables.
+    /// reaches every RAM frame once its processors run on hv's page tables. Counting the classes of
+    /// the census reads the table once.
     pub fn new(table: FrameTable, capacity: usize, memory: DirectMem) -> (frames: Frames)
         requires
             table.wf(),
@@ -65,11 +92,26 @@ impl Frames {
             frames@ == table@,
             frames.capacity() == capacity,
     {
-        let frames = Frames { table, free: vec![0; capacity], top: 0, used: 0, memory };
+        let limit = table.frames();
+        let hv = table.count(Owner::Hv, limit);
+        let root = table.count(Owner::Root, limit);
         proof {
-            proofs::lemma_no_pool(frames@);
+            proofs::lemma_count_class(table@, FrameState::Hv, limit as nat);
+            proofs::lemma_count_class(table@, FrameState::Root, limit as nat);
+            proofs::lemma_no_pool(table@);
+            proofs::lemma_booting_census(table@, limit as nat);
         }
-        frames
+        Frames {
+            table,
+            free: vec![0; capacity],
+            top: 0,
+            used: 0,
+            memory,
+            hv,
+            reserved: limit - hv - root,
+            root,
+            shared: 0,
+        }
     }
 
     /// The frame table, to look up owners.
@@ -101,6 +143,29 @@ impl Frames {
             n == spec::used(self@).len(),
     {
         self.used
+    }
+
+    /// The census of the frames, which takes constant time: each operation keeps its counts.
+    pub fn census(&self) -> (census: Census)
+        requires
+            self.wf(),
+        ensures
+            spec::counts(self@, census),
+            census.frames == census.hv + census.root + census.shared + census.pool_free
+                + census.pool_used + census.reserved,
+    {
+        proof {
+            proofs::lemma_census(self@, self.spec_frames());
+        }
+        Census {
+            frames: self.table.frames(),
+            hv: self.hv,
+            root: self.root,
+            shared: self.shared,
+            pool_free: self.top as u64,
+            pool_used: self.used as u64,
+            reserved: self.reserved,
+        }
     }
 
     /// Shares root frame `frame` with child `child`, as a map hypercall does (§4.5). Fails,
@@ -170,11 +235,16 @@ impl Frames {
             return Err(Error::InsufficientMemory);
         }
         let ghost before = *self;
+        proof {
+            proofs::lemma_room(before, frame as nat);
+        }
         self.table.set(frame, Owner::Pool { user: None });
         self.free[self.top] = frame;
         self.top += 1;
+        self.root -= 1;
         proof {
             proofs::lemma_pushed(before, *self, frame);
+            proofs::lemma_recounted(before, *self, frame as nat, FrameState::HvPool { user: None });
         }
         Ok(())
     }
@@ -196,10 +266,16 @@ impl Frames {
         let ghost before = *self;
         self.top -= 1;
         let frame = self.free[self.top];
+        proof {
+            proofs::lemma_top_free(before);
+            proofs::lemma_room(before, frame as nat);
+        }
         zero(&mut self.memory, frame);
         self.table.set(frame, Owner::Root);
+        self.root += 1;
         proof {
             proofs::lemma_popped(before, *self, frame, FrameState::Root);
+            proofs::lemma_recounted(before, *self, frame as nat, FrameState::Root);
         }
         Ok(frame)
     }
@@ -236,6 +312,12 @@ impl Frames {
                 before,
                 *self,
                 frame,
+                FrameState::HvPool { user: Some(user as nat) },
+            );
+            proofs::lemma_recounted(
+                before,
+                *self,
+                frame as nat,
                 FrameState::HvPool { user: Some(user as nat) },
             );
         }
@@ -283,6 +365,7 @@ impl Frames {
         self.used -= 1;
         proof {
             proofs::lemma_pushed(before, *self, frame);
+            proofs::lemma_recounted(before, *self, frame as nat, FrameState::HvPool { user: None });
         }
         Ok(())
     }
@@ -306,9 +389,21 @@ impl Frames {
             return Err(Error::Invalid);
         }
         let ghost before = *self;
+        proof {
+            proofs::lemma_room(before, frame as nat);
+        }
         self.table.set(frame, to);
+        match from {
+            Owner::Root => self.root -= 1,
+            _ => self.shared -= 1,
+        }
+        match to {
+            Owner::Root => self.root += 1,
+            _ => self.shared += 1,
+        }
         proof {
             proofs::lemma_changed(before, *self, frame, to@);
+            proofs::lemma_recounted(before, *self, frame as nat, to@);
         }
         Ok(())
     }
