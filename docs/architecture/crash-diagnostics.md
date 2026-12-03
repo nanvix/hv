@@ -56,9 +56,10 @@ warm reboot.
   cache lines that it touched back to memory at once. So a reset that hv doesn't see, such as a platform
   watchdog, the reset button, or a triple fault, still leaves every record logged before it.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
-  last lines of the previous boot's log as records marked as coming from it: they reach the serial console and
-  the log ring, so `hvctl log` shows them too. hv then starts the region over for the new boot, and copies the
-  records logged so far.
+  last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`: they reach
+  the serial console and the log ring, so `hvctl log` shows them too. Lines that already carry the mark, the
+  boot before's, aren't logged again. hv then starts the region over for the new boot, numbered one past the
+  previous one, and copies the records logged so far.
 
 ```mermaid
 sequenceDiagram
@@ -80,12 +81,15 @@ sequenceDiagram
 ```
 
 hv treats the previous boot's bytes as untrusted data: it checks the header's magic, version, size, and
-checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable text.
+checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable
+ASCII: it splits the text at line breaks, and verified code turns every other byte that isn't printable ASCII
+into `?`, so no line from the region can pass for one of this boot's records.
 
 **Limits.** RAM survives a warm reset, not a power cycle. Firmware that clears memory at reset, as some memory
 tests and memory-overwrite requests do, or that reuses the region's pages before hvloader runs, loses the
 previous log. A probe on QEMU with OVMF, under WHPX and under TCG, kept every page that the next boot's firmware
-and hvloader didn't reuse.
+and hvloader didn't reuse, and with the region at 64 MiB, each boot after a fatal error logged the previous
+boot's report.
 
 ## The panic screen
 
