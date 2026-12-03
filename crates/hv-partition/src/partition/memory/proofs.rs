@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_mm::frames::spec::moved;
-use hv_spec::hypercall::memory::{map, protect, unmap};
+use hv_spec::hypercall::memory::{in_page, large_page, map, map_large, protect, unmap};
 use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::pool_moves;
 use super::*;
-use crate::ports::spec::{large_base, pool_of, retabled};
+use crate::ports::spec::{large_base, large_pages, pool_of, retabled};
 
 verus! {
 
@@ -113,6 +113,136 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         )
     } by {
         assert(mid.frames@[f2] != pre.frames[f2]);
+    }
+}
+
+/// No frame is a VP's run page: the children have no VPs yet, and v0's root VPs have none.
+pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    t: Partitions<A, S, E, I>,
+    s: State,
+)
+    requires
+        t.refines_reps(s),
+    ensures
+        forall|h: Frame| !#[trigger] s.in_run_page(h),
+{
+    assert forall|h: Frame| !#[trigger] s.in_run_page(h) by {
+        if s.in_run_page(h) {
+            let v = choose|v: VpRef|
+                #![trigger s.vp(v).run_page.contains(h)]
+                s.has_vp(v) && s.vp(v).run_page.contains(h);
+            if v.partition != ROOT {
+                assert(s.partitions[v.partition] == t.child_view(v.partition));
+            }
+        }
+    }
+}
+
+/// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
+/// `p` to the frames from `f` on, which were the root's alone, refines hv-spec's `map_large`:
+/// the frames are shared with `p`, and `p`'s tables changed only by taking pool frames.
+pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    before: Partitions<A, S, E, I>,
+    mid: Partitions<A, S, E, I>,
+    after: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+)
+    requires
+        before.refines_reps(pre),
+        before.live(p),
+        forall|h: Frame|
+            in_page(f, h) ==> #[trigger] pre.frames.contains_key(h) && pre.frames[h] is Root,
+        mid.frames.wf(),
+        mid.root == before.root,
+        mid.cpus == before.cpus,
+        mid.pending == before.pending,
+        mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        mid.live(p),
+        mid.child(p).phase == before.child(p).phase,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
+        mid.child(p).space.wf(),
+        mid.child(p).space.large() == before.child(p).space.large().insert(g),
+        mid.child(p).space.view() == before.child(p).space.view().union_prefer_right(
+            large_pages(g, f, perms),
+        ),
+        retabled(
+            before.frames@,
+            mid.frames@,
+            p,
+            before.child(p).space.tables(),
+            mid.child(p).space.tables(),
+        ),
+        after.frames.wf(),
+        after.children == mid.children,
+        after.root == mid.root,
+        after.cpus == mid.cpus,
+        after.pending == mid.pending,
+        after.frames@.dom() == mid.frames@.dom(),
+        forall|h: Frame|
+            #![trigger after.frames@[h]]
+            after.frames@.contains_key(h) ==> after.frames@[h] == if in_page(f, h) {
+                FrameState::Shared { child: p }
+            } else {
+                mid.frames@[h]
+            },
+    ensures
+        pool_moves(
+            map_large(pre, p, g, f, perms),
+            State { frames: after.frames@, ..map_large(pre, p, g, f, perms) },
+        ),
+        after.refines_reps(State { frames: after.frames@, ..map_large(pre, p, g, f, perms) }),
+{
+    let mapped = map_large(pre, p, g, f, perms);
+    let post = State { frames: after.frames@, ..mapped };
+    lemma_retabled(before, mid, pre, p);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(Map::new(large_page(g), |x: Gfn| Mapping { frame: (f + (x - g)) as nat, perms })
+        =~= large_pages(g, f, perms));
+    assert(post.partitions[p] =~= after.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(mid.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(mid.frames@, q) == mid.metadata(q));
+        assert forall|h: Frame| #[trigger]
+            pool_of(after.frames@, q).contains(h) == pool_of(mid.frames@, q).contains(h) by {
+            if in_page(f, h) && mid.frames@.contains_key(h) {
+                assert(pre.frames.contains_key(h));
+            }
+        }
+        assert(pool_of(after.frames@, q) =~= pool_of(mid.frames@, q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|h: Frame|
+        #![trigger after.frames@[h]]
+        after.frames@.contains_key(h) && after.frames@[h] is HvPool implies after.hides(h) by {
+        assert(mid.frames@[h] is HvPool);
+    }
+    assert(post.frames.dom() =~= mapped.frames.dom());
+    assert forall|h: Frame| #[trigger]
+        post.frames.contains_key(h) && post.frames[h] != mapped.frames[h] implies {
+        &&& mapped.frames[h] is HvPool
+        &&& post.frames[h] is HvPool
+        &&& mapped.frames[h]->user is Some ==> mapped.partitions.contains_key(
+            mapped.frames[h]->user->0,
+        )
+        &&& post.frames[h]->user is Some ==> mapped.partitions.contains_key(post.frames[h]->user->0)
+    } by {
+        assert(mid.frames@[h] != pre.frames[h]);
     }
 }
 
@@ -252,7 +382,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
 /// When child `p`'s tables change from `before`'s to `after`'s, and no other child's do, the
 /// table stays well formed, and only pool frames of `p` move between the free pool and `p`'s
 /// metadata.
-proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     before: Partitions<A, S, E, I>,
     after: Partitions<A, S, E, I>,
     pre: State,
