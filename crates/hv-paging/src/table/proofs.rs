@@ -368,7 +368,117 @@ pub proof fn lemma_disciplined_concat<F: Format>(
     lemma_disciplined_extend::<F>(h, s, g, root, levels, max_leaf, max_phys);
 }
 
+/// A table that a walk of `va` from `table` reaches in `old`, through a change to `new` that keeps
+/// or drops the tables that the walk reads, the walk reaches the same way in `new`, unless the
+/// change dropped it: then it's empty in `old`, at its level, and stays as it was in `new`.
+pub proof fn lemma_kept_or_dropped<F: Format>(
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    root: u64,
+    levels: nat,
+    table: u64,
+    level: nat,
+    va: u64,
+    t: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<F>(old, table, level, va, max_leaf, max_phys),
+        keeps_or_drops::<F>(old, new, root, levels, table, level, va),
+        visits::<F>(old, table, level, va, t),
+    ensures
+        visits::<F>(new, table, level, va, t) || {
+            &&& exists|l: nat| #[trigger] empty_table::<F>(old, t, l)
+            &&& new.contains_key(t)
+            &&& new[t] == old[t]
+            &&& t % 0x1000 == 0
+            &&& t < max_phys
+        },
+    decreases level,
+{
+    if table != t {
+        let i = table_index(va, level) as int;
+        if let Entry::Table { addr } = F::interp(old[table][i], level) {
+            if new.contains_key(table) && new[table][i] == old[table][i] && keeps_or_drops::<F>(
+                old,
+                new,
+                root,
+                levels,
+                addr,
+                (level - 1) as nat,
+                va,
+            ) {
+                lemma_kept_or_dropped::<F>(
+                    old,
+                    new,
+                    root,
+                    levels,
+                    addr,
+                    (level - 1) as nat,
+                    va,
+                    t,
+                    max_leaf,
+                    max_phys,
+                );
+            } else if addr == t {
+                assert(empty_table::<F>(old, t, (level - 1) as nat));
+            } else {
+                // A dropped table is empty, so no walk goes on below it.
+                lemma_index(va, (level - 1) as nat);
+                assert(F::interp(
+                    old[addr][table_index(va, (level - 1) as nat) as int],
+                    (level - 1) as nat,
+                ) is Absent);
+            }
+        }
+    }
+}
+
+/// In a history whose memories from `s` on only lose frames, a later memory holds only frames
+/// that an earlier one does.
+pub proof fn lemma_shrinking(h: Seq<Map<u64, Seq<u64>>>, s: int, j: int, k: int)
+    requires
+        shrinking(h, s),
+        s <= j <= k < h.len(),
+    ensures
+        h[k].dom() <= h[j].dom(),
+    decreases k - j,
+{
+    if j < k {
+        lemma_shrinking(h, s, j, k - 1);
+        assert(h[k].dom() <= h[k - 1].dom());
+    }
+}
+
+/// A history whose memories only lose frames from `s` up to its memory `h.len() - 1`, and from
+/// there on, only loses them from `s`: changes that each take no frame compose.
+pub proof fn lemma_shrinking_concat(h: Seq<Map<u64, Seq<u64>>>, s: int, g: Seq<Map<u64, Seq<u64>>>)
+    requires
+        shrinking(h, s),
+        shrinking(g, h.len() - 1),
+        h.len() <= g.len(),
+        forall|j: int| 0 <= j < h.len() ==> #[trigger] g[j] == h[j],
+    ensures
+        shrinking(g, s),
+{
+    assert forall|k: int| s <= k < g.len() - 1 implies g[k + 1].dom() <= #[trigger] g[k].dom() by {
+        if k < h.len() - 1 {
+            assert(g[k] == h[k]);
+            assert(g[k + 1] == h[k + 1]);
+            assert(h[k + 1].dom() <= h[k].dom());
+        }
+    }
+}
+
 impl<F: Format, M: TableMem> PageTable<F, M> {
+    /// The frames that hold the tables are the ones that the memory holds.
+    pub proof fn lemma_frames(&self)
+        ensures
+            self.frames() == self.contents().dom(),
+    {
+    }
+
     /// The invariant's facts about table `t` and its entry `i`.
     pub(super) proof fn lemma_entry(&self, t: u64, i: int)
         requires

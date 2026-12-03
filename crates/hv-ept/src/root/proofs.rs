@@ -976,7 +976,7 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
 
 /// Each memory of the history has its translations in `memories()`, and the walks of the current
 /// memory read only well-formed entries: where the discipline that each call keeps (`steps_from`)
-/// starts, for the root's EPT as it was built.
+/// starts, for the root's EPT as it was built. Its pages are at most 1 GiB.
 pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
     requires
         ept.wf(),
@@ -991,6 +991,7 @@ pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
             ept.table().spec_max_leaf() as nat,
             ept.table().spec_max_phys(),
         ),
+        ept.table().spec_max_leaf() <= 3,
 {
     ept.table().lemma_disciplined_start();
 }
