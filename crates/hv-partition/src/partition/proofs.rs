@@ -44,6 +44,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
+        s.platform.partition_cap == t.children@.len(),
     ensures
         t.refines(s),
 {
@@ -62,6 +63,65 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         assert(s.partitions.dom() == set![ROOT]);
     }
     assert(s.domains.dom() == set![ROOT_DOMAIN]);
+}
+
+/// Once every slot is live, the table represents as many partitions as its capacity, which is
+/// the cap: hv has no room for another, so CreatePartition isn't valid.
+pub(super) proof fn lemma_full<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+)
+    requires
+        t.refines(s),
+        forall|p: nat| 0 < p < t.children@.len() ==> #[trigger] t.live(p),
+    ensures
+        !valid(s, Call::CreatePartition),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let ids = Set::<nat>::range(0, t.children@.len());
+    assert forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) implies ids.contains(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    assert forall|p: PartitionId| #[trigger] ids.contains(p) implies s.partitions.contains_key(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    assert(s.partitions.dom() =~= ids);
+}
+
+/// While slot `i` is free, the table represents fewer partitions than its capacity, which is the
+/// cap: hv has room for another, so CreatePartition is valid.
+pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    i: nat,
+)
+    requires
+        t.refines(s),
+        0 < i < t.children@.len(),
+        !t.live(i),
+    ensures
+        valid(s, Call::CreatePartition),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let ids = Set::<nat>::range(0, t.children@.len()).remove(i);
+    assert forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) implies ids.contains(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    vstd::set_lib::lemma_len_subset(s.partitions.dom(), ids);
 }
 
 /// A table whose frames changed only in ways that hv-spec doesn't see, such as when an address
@@ -92,6 +152,47 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     assert forall|q: PartitionId| q != ROOT implies (#[trigger] s.partitions.contains_key(q)
         <==> after.live(q)) by {
         assert(after.live(q) == before.live(q));
+    }
+}
+
+/// A table whose root domain changed only in ways that hv-spec doesn't see, as when its IOMMUs'
+/// fault records were taken, is well formed, and represents the same states.
+pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+)
+    requires
+        before.wf(),
+        after.root.iommu.wf(),
+        after.root.iommu.view() == before.root.iommu.view(),
+        after.root.iommu.hidden() == before.root.iommu.hidden(),
+        after.root.iommu.stale() == before.root.iommu.stale(),
+        after.root == (Root { iommu: after.root.iommu, ..before.root }),
+        after == (Partitions { root: after.root, ..before }),
+    ensures
+        after.wf(),
+        forall|s: State| #[trigger] before.represents(s) ==> after.represents(s),
+{
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|f: Frame|
+        #![trigger after.frames@[f]]
+        after.frames@.contains_key(f) && after.frames@[f] is HvPool implies after.hides(f) by {
+        assert(before.frames@[f] == after.frames@[f]);
+    }
+    assert forall|s: State| #[trigger] before.represents(s) implies after.represents(s) by {
+        assert forall|q: PartitionId| #[trigger] after.live(q) implies s.partitions[q]
+            == after.child_view(q) by {
+            assert(before.live(q));
+        }
+        assert forall|q: PartitionId| q != ROOT implies (#[trigger] s.partitions.contains_key(q)
+            <==> after.live(q)) by {
+            assert(after.live(q) == before.live(q));
+        }
     }
 }
 
