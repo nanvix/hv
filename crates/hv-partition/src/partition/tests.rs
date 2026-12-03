@@ -5,7 +5,7 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
-use crate::ports::mock::Space;
+use crate::ports::mock::{Space, ram};
 
 type Table = Partitions<Space>;
 
@@ -17,7 +17,7 @@ fn table(capacity: usize, pool: u64) -> Table {
         region(0, 0x100, RegionKind::Ram),
         region(0x100, 0x100, RegionKind::Hv),
     ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
     for frame in 0x80..0x80 + pool {
         assert_eq!(frames.deposit(frame), Ok(()));
     }

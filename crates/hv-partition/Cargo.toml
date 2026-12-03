@@ -17,6 +17,9 @@ hv-mm = { path = "../hv-mm" }
 hv-spec = { path = "../hv-spec" }
 vstd = { workspace = true, features = ["alloc"] }
 
+[dev-dependencies]
+hv-paging = { path = "../hv-paging" }
+
 [package.metadata.verus]
 verify = true
 
