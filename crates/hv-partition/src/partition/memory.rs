@@ -33,7 +33,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
     /// Between calls, the table refines its state between reps too, before the first rep of an
     /// execution.
     pub proof fn lemma_begin_reps(&self, s: State)
@@ -74,6 +74,7 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         ensures
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
+            final(self).root == old(self).root,
             final(self).generation == old(self).generation,
             final(self).pending == Some((p, generation)),
             final(self).cpus_now() == spec::others_flushed(
