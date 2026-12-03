@@ -6,31 +6,37 @@
 //!
 //! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
 //! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
-//! table refines hv-spec's state together with hv-mm's frame table and the CPUs, and each call
-//! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
-//! child's translations, so DeletePartition has every CPU drop what it caches of the child before
-//! either can be reused (T4).
+//! table refines hv-spec's state together with hv-mm's frame table, the root's EPT and identity
+//! device domain, and the CPUs and IOMMUs, and each call refines its hv-spec transition.
+//! Identifiers and EPT roots are the tags under which CPUs cache a child's translations, so
+//! DeletePartition has every CPU drop what it caches of the child before either can be reused
+//! (T4).
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
 use vstd::prelude::*;
 
-use crate::ports::{AddressSpace, Shootdown};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{create, delete, finalize};
+use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::{Frame, Perms, ROOT};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::pool_moves;
+use spec::{abi_properties, pool_moves};
 
 pub mod memory;
+pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -40,18 +46,29 @@ mod tests;
 
 verus! {
 
+/// The TSC offset property (hv-abi's `Property::TSC_OFFSET`), v0's only property.
+pub const TSC_OFFSET: u32 = 1;
+
 /// The precondition of a call that the state doesn't meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// The partition isn't a child.
+    /// The partition isn't a child, or for GetPartitionProperty and QueryGpaPages, isn't a
+    /// partition.
     Partition,
     /// The child's phase doesn't allow the call.
     State,
-    /// An input doesn't fit the state: rights without read, or an unmapped guest frame to
-    /// protect.
+    /// The partition has no such property, or the call can't set it.
+    Property,
+    /// An input doesn't fit the state: rights without read, a guest frame beyond the child's
+    /// address width, or an unmapped guest frame to protect.
     Parameter,
-    /// What the call would use is in use: the child to delete still maps guest frames or has VPs.
+    /// What the call would use is in use: the guest frame is mapped, the frame is shared, or the
+    /// child to delete still maps guest frames or has VPs.
     InUse,
+    /// The frame isn't the root's RAM.
+    Access,
+    /// The pool has no free frame to withdraw.
+    NoResources,
 }
 
 /// Why a call failed.
@@ -79,14 +96,29 @@ pub struct Child<A> {
     space: A,
     /// The EPT generation, renewed whenever a translation of the child is removed or narrowed.
     generation: u64,
+    /// The TSC offset that the VMM set, if any; it's 0 until then.
+    tsc_offset: Option<u64>,
 }
 
-/// The partition table, with hv's frames and the CPUs' view of the address spaces, which the
-/// partition and memory calls change together.
-pub struct Partitions<A, S> {
+/// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
+/// its EPT generation, and whether the reps of the current VMCALL execution leave a drain of the
+/// IOTLBs for its end.
+pub struct Root<E, I> {
+    ept: E,
+    iommu: I,
+    /// The EPT generation, renewed whenever a translation of the root is removed.
+    generation: u64,
+    /// Whether the reps hid frames that the IOTLBs may still cache.
+    drain: bool,
+}
+
+/// The partition table, with hv's frames, the root's memory, and the CPUs' view of the address
+/// spaces, which the partition and memory calls change together.
+pub struct Partitions<A, S, E, I> {
     frames: Frames,
     /// The slot of each identifier; the root's, 0, stays empty.
     children: Vec<Option<Child<A>>>,
+    root: Root<E, I>,
     /// The last generation that hv issued. Generations are never reused.
     generation: u64,
     cpus: S,
@@ -109,13 +141,24 @@ fn next(generation: u64) -> (next: u64)
     }
 }
 
-impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
-    /// The table at boot, with slots for `capacity` identifiers, the root's included. It refines
-    /// every initial state of hv-spec with hv's frames and CPUs whose last generation is 0.
-    pub fn new(frames: Frames, capacity: usize, cpus: S) -> (table: Self)
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+    /// The table at boot, with slots for `capacity` identifiers, the root's included, and the
+    /// root's EPT and identity domain: identity maps over the frames that the root may access,
+    /// which hid the pool's frames, with no IOTLB caching a hidden frame. It refines every initial
+    /// state of hv-spec with hv's frames and CPUs, and last generation 0.
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
+            ept.wf(),
+            iommu.wf(),
+            ept.view() == root_identity(frames@, Perms::all()),
+            iommu.view() == root_identity(frames@, Perms::dma()),
+            iommu.stale().is_empty(),
+            forall|f: Frame|
+                #![trigger frames@[f]]
+                frames@.contains_key(f) && frames@[f] is HvPool ==> ept.hidden().contains(f)
+                    && iommu.hidden().contains(f),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
@@ -131,7 +174,8 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         {
             children.push(None);
         }
-        let table = Partitions { frames, children, generation: 0, cpus, pending: None };
+        let root = Root { ept, iommu, generation: 0, drain: false };
+        let table = Partitions { frames, children, root, generation: 0, cpus, pending: None };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
@@ -141,6 +185,17 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             }
         }
         table
+    }
+
+    /// The root's EPT generation. A CPU that returns to the root from a child flushes the root
+    /// first if the generation that it recorded for the root is older (§4.5).
+    pub fn root_generation(&self) -> (generation: u64)
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> s.partitions[ROOT].ept_gen == generation as nat,
+    {
+        self.root.generation
     }
 
     /// The EPT root of child `p`, and its EPT generation, if `p` is a child. A dispatch of `p`'s
@@ -250,12 +305,121 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             },
         };
         self.generation = next(self.generation);
-        self.children[id] = Some(Child { phase: Phase::Setup, space, generation: self.generation });
+        self.children[id] = Some(
+            Child { phase: Phase::Setup, space, generation: self.generation, tsc_offset: None },
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
+    }
+
+    /// GetPartitionProperty: the value of property `prop` of partition `p`. The root's TSC offset
+    /// is always 0.
+    pub fn get_property(&self, p: u64, prop: u32) -> (r: Result<u64, Error>)
+        requires
+            self.wf(),
+            abi_properties(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> {
+                    let call = Call::GetProperty { partition: p as nat, prop: prop as nat };
+                    match r {
+                        Ok(value) => {
+                            &&& valid(s, call)
+                            &&& output(s, call, Output::Value { value: value as int })
+                        },
+                        Err(e) => {
+                            &&& !valid(s, call)
+                            &&& match e {
+                                Error::Invalid(Reason::Partition) => !s.partitions.contains_key(
+                                    p as nat,
+                                ),
+                                Error::Invalid(Reason::Property) => s.partitions.contains_key(
+                                    p as nat,
+                                ),
+                                _ => false,
+                            }
+                        },
+                    }
+                },
+    {
+        let tsc_offset = if p == 0 {
+            None
+        } else {
+            match self.slot(p) {
+                Some(i) => self.child_at(i).tsc_offset,
+                None => return Err(Error::Invalid(Reason::Partition)),
+            }
+        };
+        if prop != TSC_OFFSET {
+            return Err(Error::Invalid(Reason::Property));
+        }
+        match tsc_offset {
+            Some(value) => Ok(value),
+            None => Ok(0),
+        }
+    }
+
+    /// SetPartitionProperty: property `prop` of child `p`, which is in setup, becomes `value`.
+    /// Every 64-bit value is a valid TSC offset.
+    pub fn set_property(&mut self, p: u64, prop: u32, value: u64, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            abi_properties(),
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let call = Call::SetProperty {
+                    partition: p as nat,
+                    prop: prop as nat,
+                    value: value as int,
+                };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& r.1@ == set_property(pre@, p as nat, prop as nat, value as int)
+                    },
+                    Err(e) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::State) => pre@.is_child(p as nat)
+                                && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Property) => in_setup(pre@, p as nat) && prop
+                                != TSC_OFFSET,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        if prop != TSC_OFFSET {
+            return (Err(Error::Invalid(Reason::Property)), pre);
+        }
+        let ghost before = *self;
+        let child = self.children[i].take().unwrap();
+        self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        proof {
+            assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
+        }
+        (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
 
     /// FinalizePartition: child `p`'s setup ends.
