@@ -1581,6 +1581,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     bits.
   - VMXON on every CPU; VMCS allocation, VMCLEAR, and VMPTRLD.
   - A typed VMCS shadow with verified VM-entry validity (T8), and launch-state tracking.
+  - Tracked for after v0: lift the PAE refusal. In v0, DispatchVp refuses a VP in 32-bit PAE paging mode (CR0.PG and
+    CR4.PAE set, EFER.LMA clear) with INVALID_REGISTER_VALUE: hv-vmx doesn't reload the PDPTEs after a VMM's paging
+    write, and acceptance, a function of the registers, can't tell those states from the guest's own (hv-spec's
+    `state_valid`; orchestrator, 2026-12-03). Reload the PDPTEs from guest memory through the verified walker
+    (`guest-pt-walker`), as MOV to CR3 does, then accept PAE mode. v0's children are 64-bit and never stop in it.
 - **Done when:**
   - VMXON succeeds on all CPUs in QEMU/WHPX.
   - A trivial guest runs and exits on each CPU.
