@@ -2016,6 +2016,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             self.lemma_walk_wf(va);
         }
     }
+
+    /// The root table is one of the tables.
+    pub proof fn lemma_root_frame(&self)
+        requires
+            self.wf(),
+        ensures
+            self.frames().contains(self.spec_root()),
+    {
+    }
 }
 
 } // verus!

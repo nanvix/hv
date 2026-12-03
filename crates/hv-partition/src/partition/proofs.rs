@@ -576,7 +576,9 @@ pub(super) proof fn lemma_quarantine_kept<
 
 /// A table whose quarantine and pending invalidation are another's, with its quarantined frames
 /// as they were, whose root keeps its EPT and generation, and whose children keep their address
-/// spaces and generations, some of them going away, keeps what the CPUs may walk safe.
+/// spaces and generations, some of them going away, keeps what the CPUs may walk safe, once the
+/// root stays flushed where it was, the IOTLBs cache no frame that they didn't, and no frame holds
+/// metadata that didn't.
 pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -596,11 +598,17 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
                 && after.generation(p) == before.generation(p),
         after.history == before.history,
         after.from == before.from,
+        after.root_flushed == before.root_flushed,
+        forall|f: Frame| #[trigger]
+            after.root.iommu.stale().contains(f) ==> before.root.iommu.stale().contains(f),
+        forall|f: Frame| #[trigger]
+            holds_metadata(after.frames@, f) ==> holds_metadata(before.frames@, f),
     ensures
         after.caches_safe(),
 {
     lemma_quarantine_kept(before, after);
     coverage::lemma_covers_kept(before, after);
+    pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
 }
 
@@ -677,7 +685,8 @@ pub(super) proof fn lemma_pended<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
 }
 
 /// Once the pending invalidation is done, the table refines what it refined: the generations are
-/// as they were, and the quarantine released the frames that waited for it, all of them.
+/// as they were, the quarantine released the frames that waited for it, all of them, and the
+/// root is flushed at its generation.
 pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -699,6 +708,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         },
         after.history == before.history,
         after.from == before.from,
+        after.root_flushed() == after.generation(ROOT),
     ensures
         after.refines_reps(s),
 {
@@ -722,6 +732,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         }
     }
     coverage::lemma_covers_kept(before, after);
+    pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
 }
 
