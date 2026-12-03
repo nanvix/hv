@@ -142,14 +142,15 @@ pub open spec fn cpl(regs: Regs) -> nat {
     crate::abi::cpl(regs)
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL; the ABI defines them
+/// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long
+/// (the VM exit reports the instruction's length, prefixes included); the ABI defines them
 /// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, a
 /// fast call's outputs in their registers, and RIP past the VMCALL. When it continues: the new rep
 /// start index in RCX, and nothing else, so the root re-executes the same call from there. Other
 /// outputs go to the output page, root memory, which the model leaves out.
 #[verifier::opaque]
 pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
-    crate::abi::vmcall_return(regs, outcome)
+    crate::abi::vmcall_return(regs, outcome, len)
 }
 
 /// `s` once the root VP on `cpu` resumes from its VMCALL, `len` bytes long, with `outcome`.

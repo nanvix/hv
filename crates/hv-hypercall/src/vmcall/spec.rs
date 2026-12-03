@@ -8,7 +8,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
-use hv_spec::abi::encode::{output_page, rep_element};
+use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
 use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
@@ -102,8 +102,9 @@ pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
 
 /// hv's output buffer `page` holds hv-spec's encoding of the outputs of hypercall `hc`, decoded
 /// from inputs `i` in state `s`, which ran with `outcome`, where hv copies the buffer to the root's
-/// output page (`abi::encode`): a successful simple call's output at the start, and each completed
-/// rep's withdrawn frame or translation at 8 times the rep's index.
+/// output page (`abi::encode`): a successful simple call's output at the start, each completed
+/// rep's withdrawn frame or translation at 8 times the rep's index, and what a malformed call's
+/// failure writes at the start (GetVpState's required size, when its pages are too few).
 pub open spec fn wrote(
     s: State,
     i: abi::decode::Inputs,
@@ -121,7 +122,10 @@ pub open spec fn wrote(
                 ==> page.subrange(8 * (start + k), 8 * (start + k) + 8) == rep_element(
                 #[trigger] outcome.out[k],
             ),
-        Hypercall::Malformed { .. } => true,
+        Hypercall::Malformed { start: _, code } => {
+            let bytes = failure_output_page(s, i, code);
+            page.take(bytes.len() as int) =~= bytes
+        },
     }
 }
 
@@ -182,11 +186,11 @@ pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
         ) is None
 }
 
-/// The root exit loop's registers once it applies `ret`: RAX and RIP past the VMCALL for a
-/// completed call, RCX alone for a continued one.
-pub open spec fn applied(regs: Regs, ret: Return) -> Regs {
+/// The root exit loop's registers once it applies `ret` to the VMCALL of `len` bytes: RAX and RIP
+/// past the VMCALL for a completed call, RCX alone for a continued one.
+pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
     match ret {
-        Return::Complete { rax, .. } => abi::past_vmcall(regs).insert(
+        Return::Complete { rax, .. } => abi::past_vmcall(regs, len).insert(
             abi::reg(register_name::RAX),
             rax as int,
         ),

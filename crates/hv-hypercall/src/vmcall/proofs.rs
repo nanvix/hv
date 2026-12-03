@@ -145,14 +145,15 @@ pub proof fn lemma_cpl(regs: Regs, ss_attributes: u16)
     }
 }
 
-/// Applying `ret` to the root's registers, whose RCX is the VMCALL's control word, is hv-spec's
-/// return from the VMCALL.
-pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome)
+/// Applying `ret` to the root's registers, whose RCX is the VMCALL's control word, past the VMCALL
+/// of `len` bytes, is hv-spec's return from the VMCALL.
+pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome, len: nat)
     requires
+        regs.contains_key(reg(register_name::RCX)),
         regs[reg(register_name::RCX)] == rcx,
         encodes(ret, rcx, outcome),
     ensures
-        applied(regs, ret) == abi::vmcall_return(regs, outcome),
+        applied(regs, ret, len) == abi::vmcall_return(regs, outcome, len),
 {
 }
 
