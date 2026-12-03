@@ -3,9 +3,11 @@
 
 //! The interface through which hv reads host RAM on a child's behalf, one 8-byte word at a time:
 //! the memory that the guest page-table walker reads through a child's address space (`guest`).
+//! hv's RAM is hv-paging's `DirectRam`, the loads through its direct map.
 
 #[cfg(verus_only)]
 use hv_hwspec::addr::PhysMem;
+use hv_paging::mem::DirectRam;
 use vstd::prelude::*;
 
 verus! {
@@ -27,6 +29,16 @@ pub trait HostRam {
         ensures
             value == self.words()(addr),
     ;
+}
+
+impl HostRam for DirectRam {
+    open spec fn words(&self) -> PhysMem {
+        DirectRam::words(self)
+    }
+
+    fn load(&self, addr: u64) -> (value: u64) {
+        DirectRam::load(self, addr)
+    }
 }
 
 } // verus!
