@@ -1,10 +1,11 @@
 # hvdrv
 
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
-root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it's to expose `/dev/hv`,
-through which the root's VMMs create and run child partitions. So far it only discovers hv: `/dev/hv` comes with the
-next steps of `hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes
-the hypercalls that it makes, and [root-side software](architecture/root-software.md) its place in the root.
+root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
+through which the root's VMMs create and run child partitions. So far `/dev/hv` answers only `GET_INFO`: the rest of
+its interface comes with the next steps of `hvdrv-module`. This page describes how it's built, packaged, and loaded;
+[the ABI](abi.md) describes the hypercalls that it makes, and [root-side software](architecture/root-software.md) its
+place in the root.
 
 ## Building
 
@@ -17,13 +18,16 @@ the hypercalls that it makes, and [root-side software](architecture/root-softwar
 - It includes `hv-abi`'s crate root as a module, through `#[path]` and in edition 2021, so hv and `hvdrv` share one
   definition of the ABI.
 - Its C code only wraps the kernel functions that are macros or inlines in C, which Rust can't call.
+- The kernel crate's registration of a misc device leaves its file operations without an owner, so the module could
+  be unloaded while `/dev/hv` is open. hvdrv registers the device with a copy of those operations that names the
+  module as their owner, so each open file holds a reference to the module, as for a C driver.
 - Modules that don't use the kernel crate, such as discovery, have host unit tests: `host_tests.rs` gathers them,
   with `hv-abi`'s own tests, and the kernel's compiler builds them in edition 2021.
 
 `cargo xtask rpms` builds the `hvdrv-kmod` package after `kernel-hv`, in the build container (`docker/README.md`).
 The build fails on a formatting difference, on any compiler warning or lint of the kernel's clippy configuration,
-and on a failed host test. CI's Linux-artifact job runs it when `root/hvdrv` or the packaging changes, when
-`crates/hv-abi` changes and the job has `kernel-hv` cached, and nightly.
+on a failed host test, and if [the test build](#testing) doesn't build. CI's Linux-artifact job runs it when
+`root/hvdrv` or the packaging changes, when `crates/hv-abi` changes and the job has `kernel-hv` cached, and nightly.
 
 ## Packaging and loading
 
@@ -45,7 +49,7 @@ The root disk runs without SELinux: its command line has `selinux=0`, and `minim
 
 When it loads, `hvdrv` reads hv's discovery leaves ([the ABI](abi.md#discovery)): it checks the vendor leaf's
 signature and that hv's leaves reach the last one that it reads, and it needs the root's privileges to cover every
-call class. Under hv, it logs what the leaves report, such as:
+call class. Under hv, it logs what the leaves report, such as the following, and registers `/dev/hv`:
 
 ```text
 hvdrv: found hv: ABI v0, features 0x0, up to <n> VPs a partition, <n>-bit guest addresses, TSC at <n> Hz
@@ -156,3 +160,24 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
 | `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`) |
 | `EOPNOTSUPP` | `FEATURE_UNAVAILABLE`, or a call code that hv doesn't know |
 | `EIO` | Any other status: a call that hv answered in a way that its ABI doesn't allow |
+
+## Testing
+
+- **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
+- **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
+  replaces with a fake hv, `tests/fake_hv.rs`, whose discovery leaves describe an hv v0. So hvdrv registers
+  `/dev/hv` on a root without hv, and the user-space test, `tests/user.rs`, drives its ioctls. `tests/build.sh`
+  builds both with the kernel's toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
+  `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
+  test build, runs the user-space test, checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
+  open file keeps the module loaded, fails on any kernel warning, and loads the installed hvdrv again.
+
+To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
+
+```powershell
+docker run --rm -v ${PWD}:/src:ro -v ${PWD}\target\images\rpms:/rpms:ro -v ${PWD}\target\hvdrv-test:/out `
+  hv-build:<hash> bash -c 'dnf5 -y install /rpms/kernel-hv-devel-[0-9]*.rpm &&
+    bash /src/root/hvdrv/tests/build.sh /usr/src/kernels/$(cat /src/target/images/root-boot/release) /out'
+scp -P 2222 target\hvdrv-test\hvdrv.ko target\hvdrv-test\hvdrv-test target\hvdrv-test\check.sh root@127.0.0.1:
+ssh -p 2222 root@127.0.0.1 'chmod +x hvdrv-test && bash check.sh'
+```

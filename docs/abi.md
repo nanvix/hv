@@ -102,7 +102,7 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 | `OBJECT_IN_USE` | `0019h` | A mapped guest page, a frame shared with a child, a run page, or an existing VP |
 | `NO_RESOURCES` | `001Dh` | No free pool frame to withdraw |
 | `FEATURE_UNAVAILABLE` | `001Eh` | The option needs a feature that discovery reports clear |
-| `INSUFFICIENT_BUFFER` | `0033h` | The output pages are too small |
+| `INSUFFICIENT_BUFFER` | `0033h` | The output pages are too small; `GetVpState` still reports the size it needs |
 | `CPUID_FEATURE_VALIDATION_ERROR` | `003Ch` | A CPUID entry sets a feature that hv doesn't support for children |
 | `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` | `003Dh` | The same for an XSAVE feature |
 | `INVALID_REGISTER_VALUE` | `0050h` | A register value is invalid for the VP |
@@ -199,7 +199,10 @@ sets all its values or none. The set calls check each value on its own (reserved
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
 `INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. State types: `XSAVE`
 (1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
-(`FEATURE_UNAVAILABLE` in v0).
+(`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
+output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
+asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size follows only from the VP's CPUID
+table, which the VMM set.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical

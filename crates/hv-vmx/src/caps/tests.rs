@@ -48,6 +48,41 @@ fn five_level_paging_widths_are_supported() {
     assert_eq!((caps.vmx().maxphyaddr, caps.vmx().linear_width), (52, 57));
 }
 
+#[test]
+fn only_an_enumerated_pschange_mc_no_counts() {
+    assert!(discover(&NESTED).unwrap().pschange_mc_no());
+    let cleared = Raw {
+        arch_capabilities: !(1 << 6),
+        ..NESTED
+    };
+    assert!(!discover(&cleared).unwrap().pschange_mc_no());
+    // Without CPUID.(EAX=07H,ECX=0):EDX[29], IA32_ARCH_CAPABILITIES doesn't exist, whatever was
+    // read for it.
+    let unenumerated = Raw {
+        cpuid_7_edx: NESTED.cpuid_7_edx & !(1 << 29),
+        ..NESTED
+    };
+    assert!(!discover(&unenumerated).unwrap().pschange_mc_no());
+}
+
+#[test]
+fn large_leaves_need_pschange_mc_no_on_every_cpu() {
+    let enumerated = discover(&NESTED).unwrap();
+    let cleared = discover(&Raw {
+        arch_capabilities: !(1 << 6),
+        ..NESTED
+    })
+    .unwrap();
+    let mut leaves = LargeLeaves::start();
+    assert!(leaves.allowed());
+    leaves.add(&enumerated);
+    assert!(leaves.allowed());
+    leaves.add(&cleared);
+    assert!(!leaves.allowed());
+    leaves.add(&enumerated);
+    assert!(!leaves.allowed());
+}
+
 type Case = (fn(&mut Raw), Missing);
 
 #[test]
