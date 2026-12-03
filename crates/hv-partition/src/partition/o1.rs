@@ -32,6 +32,7 @@ use vstd::prelude::*;
 use super::*;
 
 pub mod cpu;
+pub mod table;
 
 verus! {
 
