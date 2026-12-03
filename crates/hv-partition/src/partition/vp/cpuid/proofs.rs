@@ -128,7 +128,6 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         ),
         after.refines(State { frames: after.frames@, ..set_cpuid(pre, v, table) }),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     let p = v.partition;
     let merged = set_cpuid(pre, v, table);
     let post = State { frames: after.frames@, ..merged };
@@ -228,6 +227,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     } by {
         assert(after.frames@[f] != before.frames@[f]);
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
