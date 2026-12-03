@@ -9,4 +9,6 @@
 mod hv_abi;
 
 #[allow(dead_code)]
+mod cpu;
+#[allow(dead_code)]
 mod discovery;
