@@ -144,17 +144,17 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 /// T6, CPU-state isolation: a child can't observe another partition's register state, across
 /// world switches or otherwise. Take two states that differ only in the registers of VPs outside
 /// child `p`: after the same step, they still differ only there, so no transition computes
-/// anything that `p` sees, its own registers included, from those registers. A step includes the
-/// choices that the hardware and hv make, such as the registers that a guest's execution leaves
-/// and the event that hv injects, so T6 compares runs that agree on them. That those choices
-/// don't depend on other partitions' registers is the implementation's part: world-switch proves
-/// it for guest execution against hv-hwspec's register file (VM transitions switch every
-/// register, so a guest runs on its own), and for hv's own choices (the event to inject, the
-/// frame or identifier to pick, when to stop a rep call) it's an obligation on the handlers that
-/// make them. (The root, as every child's VMM, reads child state by design, through GetVpState
-/// and exit messages.) The model covers architectural state; against microarchitectural
-/// channels, SMT stays off unless enabled explicitly (`Platform::smt`), so partitions never run
-/// at once on two threads of one core.
+/// anything that `p` sees, its own registers included, from those registers. Every step of the
+/// model satisfies it (`proofs::t6::lemma_t6`). A step includes the choices that the hardware and
+/// hv make, such as the registers that a guest's execution leaves and the event that hv injects,
+/// so T6 compares runs that agree on them. That those choices don't depend on other partitions'
+/// registers is the implementation's part: world-switch proves it for guest execution against
+/// hv-hwspec's register file (VM transitions switch every register, so a guest runs on its own),
+/// and for hv's own choices (the event to inject, the frame or identifier to pick, when to stop a
+/// rep call) it's an obligation on the handlers that make them. (The root, as every child's VMM,
+/// reads child state by design, through GetVpState and exit messages.) The model covers
+/// architectural state; against microarchitectural channels, SMT stays off unless enabled
+/// explicitly (`Platform::smt`), so partitions never run at once on two threads of one core.
 pub open spec fn t6_cpu_state_isolation(
     p: PartitionId,
     s1: State,

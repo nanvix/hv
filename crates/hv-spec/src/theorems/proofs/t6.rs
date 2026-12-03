@@ -3,8 +3,9 @@
 
 //! T6 over the model: no step carries the registers of VPs outside a child into what the child
 //! sees. Two states agree for child `p` when they differ at most in the registers of VPs outside
-//! `p`, which is what `erase_foreign_regs` forgets. The steps outside hv's handlers keep them
-//! agreeing, and so do exits, injection (`exits`), and simple calls (`calls`).
+//! `p`, which is what `erase_foreign_regs` forgets. Every step keeps them agreeing: the steps
+//! outside hv's handlers, exits and injection (`exits`), simple calls (`calls`), and rep calls
+//! (`reps`). So T6 holds for every step of the model (`lemma_t6`).
 use vstd::prelude::*;
 
 use super::super::*;
@@ -14,6 +15,7 @@ use crate::state::proofs::lemma_running;
 
 pub mod calls;
 pub mod exits;
+pub mod reps;
 
 verus! {
 
@@ -276,6 +278,40 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
             lemma_agree_part(s1, s2, p, partition);
         },
         _ => lemma_agree_fields(s1, s2, p, t1, t2),
+    }
+}
+
+/// Every step keeps states agreeing for a child.
+pub proof fn lemma_t6_step(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+    ensures
+        agree(t1, t2, p),
+{
+    match step {
+        Step::Hypercall { cpu, call, outcome } => {
+            reps::lemma_t6_hypercall(s1, s2, p, cpu, call, outcome, t1, t2);
+        },
+        Step::Exit { .. } | Step::Inject { .. } => exits::lemma_t6_exit(s1, s2, p, step, t1, t2),
+        _ => lemma_t6_env(s1, s2, p, step, t1, t2),
+    }
+}
+
+/// T6 holds for every step of the model: states that differ only in the registers of VPs outside
+/// a child still do after the same step.
+pub proof fn lemma_t6(p: PartitionId, s1: State, s2: State, step: Step, t1: State, t2: State)
+    ensures
+        t6_cpu_state_isolation(p, s1, s2, step, t1, t2),
+{
+    if p != ROOT && inv(s1) && inv(s2) && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p)
+        && next(s1, t1, step) && next(s2, t2, step) {
+        lemma_erase_agree(s1, s2, p);
+        lemma_t6_step(s1, s2, p, step, t1, t2);
+        lemma_erase_agree(t1, t2, p);
     }
 }
 
