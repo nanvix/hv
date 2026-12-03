@@ -367,8 +367,10 @@ fn walk(root: &Path, package: &Package) -> Result<Vec<(String, Outside)>> {
     }
     let (mut scanned, mut walked) = (BTreeSet::new(), Vec::new());
     while let Some((file, module, mod_rs, marked)) = files.pop() {
-        // A file reached as a mod-rs file and as another one has submodules in both places.
-        if !scanned.insert((file.clone(), mod_rs)) {
+        // A file reached as a mod-rs file and as another one has submodules in both places, and
+        // one reached in a module that `verus!` marks and in one that it doesn't has different
+        // items outside `verus!`.
+        if !scanned.insert((file.clone(), mod_rs, marked)) {
             continue;
         }
         let source = fs::read_to_string(&file)

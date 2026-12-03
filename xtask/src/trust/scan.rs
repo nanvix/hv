@@ -293,9 +293,10 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
 }
 
 /// Whether `attribute`, the tokens in `#[...]`'s brackets, may be a trusting attribute that a
-/// macro builds from what it's given, which [`trusting`] can't name: its path comes from a
-/// metavariable or a repetition (`#[$attr]`), or a `verifier`, `verus_verify`, or `cfg_attr`
-/// attribute holds one, as `#[verifier::$kind]` does.
+/// macro builds from what it's given, which [`trusting`] can't name: its path holds a metavariable
+/// or a repetition (`#[$attr]`), or a segment of its path, bare or qualified, is `verifier`,
+/// `verus_verify`, or `cfg_attr`, and the attribute holds one, as `#[verifier::$kind]` and
+/// `#[verus_builtin_macros::verus_verify($kind)]` do.
 fn generated(attribute: TokenStream) -> bool {
     fn metavariable(tokens: TokenStream) -> bool {
         tokens.into_iter().any(|token| match token {
@@ -304,16 +305,20 @@ fn generated(attribute: TokenStream) -> bool {
             _ => false,
         })
     }
-    match attribute.clone().into_iter().next() {
-        Some(TokenTree::Punct(punct)) => punct.as_char() == '$',
-        Some(TokenTree::Ident(name)) => {
-            matches!(
-                name.to_string().as_str(),
-                "verifier" | "verus_verify" | "cfg_attr"
-            ) && metavariable(attribute)
-        }
-        _ => false,
-    }
+    // The path: identifiers, `::`s, and `$`s, up to the arguments or the `=`.
+    let path: Vec<_> = (attribute.clone().into_iter())
+        .take_while(|token| match token {
+            TokenTree::Ident(_) => true,
+            TokenTree::Punct(punct) => matches!(punct.as_char(), ':' | '$'),
+            _ => false,
+        })
+        .collect();
+    let built = (path.iter())
+        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'));
+    let verus = (path.iter()).any(|token| {
+        matches!(token, TokenTree::Ident(name) if matches!(name.to_string().as_str(), "verifier" | "verus_verify" | "cfg_attr"))
+    });
+    built || (verus && metavariable(attribute))
 }
 
 /// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait

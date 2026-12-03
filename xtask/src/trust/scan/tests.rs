@@ -221,6 +221,9 @@ macro_rules! kind {
 macro_rules! whole {
     ($attr:meta) => { #[$attr] pub fn unchecked() {} };
 }
+macro_rules! qualified {
+    ($kind:ident) => { #[verus_builtin_macros::verus_verify($kind)] pub fn unchecked() {} };
+}
 macro_rules! documented {
     ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
 }
@@ -244,6 +247,7 @@ trusted!(first);
         ("assume_specification", "hv_x::compared!"),
         ("generated attribute", "hv_x::kind!"),
         ("generated attribute", "hv_x::whole!"),
+        ("generated attribute", "hv_x::qualified!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

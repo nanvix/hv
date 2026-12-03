@@ -149,11 +149,15 @@ fn module_declarations_lead_to_their_files() {
 fn verus_marks_the_files_of_the_modules_that_it_declares() {
     // lib.rs declares `inner` inside `verus!`, which marks it, and `plain` outside it. Each file
     // invokes a macro among a `verus!`'s items, whose items Verus checks only in the marked one.
+    // shared.rs is both a marked module's file and an unmarked one's, so it's scanned as each.
     let dir = env::temp_dir().join(format!("hv-xtask-marked-{}", process::id()));
     let src = dir.join("src");
     fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("lib.rs"), "verus! { mod inner; }\nmod plain;\n").unwrap();
-    for file in ["inner.rs", "plain.rs"] {
+    let root = "#[path = \"shared.rs\"] mod shared_plain;\n\
+                verus! { mod inner; #[path = \"shared.rs\"] mod shared_checked; }\n\
+                mod plain;\n";
+    fs::write(src.join("lib.rs"), root).unwrap();
+    for file in ["inner.rs", "plain.rs", "shared.rs"] {
         fs::write(src.join(file), "verus! { emit!(); }\n").unwrap();
     }
     let package = Package {
@@ -171,11 +175,15 @@ fn verus_marks_the_files_of_the_modules_that_it_declares() {
     };
     let walked = walk(&dir, &package);
     fs::remove_dir_all(&dir).unwrap();
-    let unverified: Vec<_> = (walked.unwrap().into_iter())
+    let mut unverified: Vec<_> = (walked.unwrap().into_iter())
         .flat_map(|(_, outside)| outside.unverified)
         .map(|(item, _)| item)
         .collect();
-    assert_eq!(unverified, ["hv_x::plain::emit!"]);
+    unverified.sort();
+    assert_eq!(
+        unverified,
+        ["hv_x::plain::emit!", "hv_x::shared_plain::emit!"]
+    );
 }
 
 #[test]
