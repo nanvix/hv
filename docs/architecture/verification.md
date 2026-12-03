@@ -99,6 +99,8 @@ whatever they turn out to be.
 | T9 | Panic and UB freedom across hv | Every verified component |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
 
+Where each theorem's proof stands is tracked in [theorem coverage](../theorem-coverage.md).
+
 **Root devices and child RAM.** In v0, child RAM stays in the root's VT-d domain, because children trust the root:
 root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
 `Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.

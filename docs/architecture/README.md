@@ -168,8 +168,8 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
 [testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md),
-[hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md), and the
-[Linux boot-protocol checklist](../linux-boot-checklist.md).
+[theorem coverage](../theorem-coverage.md), [hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md),
+and the [Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 

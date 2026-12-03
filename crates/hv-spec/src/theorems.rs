@@ -7,11 +7,12 @@
 //! relates the states before and after a step. T6 relates two runs of the step relation. T7 and
 //! T8 are obligations of the implementation crates, stated against this model and hv-hwspec. T9,
 //! panic and UB freedom, is a property of hv's code rather than of any state, so it has no
-//! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses, and
-//! failed assertions in every verified crate, and the absence of panics through `no_unwind`
-//! specs on all of hv's entry points; UB freedom follows from safe Rust everywhere except the
-//! trusted wrappers listed in docs/TRUSTED.md. `cargo verus verify` and the trust report check
-//! it in CI.
+//! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses,
+//! failed assertions, and reachable panics in every verified crate (a panic's specification
+//! requires that it be unreachable), and trusted functions state whether they may unwind
+//! (`no_unwind`). UB freedom follows from safe Rust everywhere except the trusted code listed in
+//! docs/TRUSTED.md. `cargo xtask verify` and the trust report check it in CI.
+//! docs/theorem-coverage.md says how far each theorem's proof reaches hv's code.
 use vstd::prelude::*;
 
 use crate::env::{pool_moves, runs_settle};
