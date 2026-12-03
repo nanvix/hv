@@ -32,7 +32,8 @@ flowchart LR
     RAM[("Child RAM: root memory,<br/>pinned and mapped into the child")]
     VPT -- "partition, memory, VP state,<br/>and runs" --> LIB
     LIB -- "/dev/hv" --> DRV --> HV
-    VPT -- "port I/O, MMIO" --> EMU --> DEV
+    VPT -- "plain port I/O" --> DEV
+    VPT -- "string port I/O, MMIO" --> EMU --> DEV
     VPT -- "MSRs, VMCALLs" --> HV1
     DEV -- "interrupts" --> APIC
     APIC -- "events to inject" --> VPT
@@ -182,10 +183,10 @@ APIC into hv. Devices then assert interrupts with a call from any thread, hv del
 
 ## The Hyper-V interface
 
-`hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's messages and events. For reference
-time, hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a partition
-property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM can give children a TSC-based
-reference page instead of a clock MSR that exits on every read.
+Once the backend hooks it up, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
+messages and events. For reference time, hv reports the TSC frequency and applies one TSC offset per partition, which
+the VMM sets as a partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM can give
+children a TSC-based reference page instead of a clock MSR that exits on every read.
 
 ## Design rationale
 
