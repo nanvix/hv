@@ -14,6 +14,8 @@
 //! CPU's CPUID leaf 0Dh, which a child's CPUID table must report unchanged.
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::XSAVE_COMPONENTS;
+
 use super::decode::vp::xmm;
 use super::decode::{le_u32, le_u64, le_u128};
 use super::encode::le_bytes;
@@ -23,10 +25,10 @@ use crate::state::CpuidKey;
 
 verus! {
 
-/// The XSAVE components that a child may enable (hv-vp's `switch::CHILD_XSTATE`): x87, SSE, AVX,
-/// AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM, and PKRU. All are user components, so a child's
-/// IA32_XSS is 0 in v0.
-pub spec const CHILD_XSTATE: u64 = 0x2e7;
+/// The XSAVE components that a child may enable, hv-abi's `policy::XSAVE_COMPONENTS` (hv-vp's
+/// `switch::CHILD_XSTATE`): x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM, and PKRU.
+/// All are user components, so a child's IA32_XSS is 0 in v0.
+pub spec const CHILD_XSTATE: u64 = XSAVE_COMPONENTS;
 
 /// The highest component of `CHILD_XSTATE`.
 pub spec const LAST_COMPONENT: nat = 9;
