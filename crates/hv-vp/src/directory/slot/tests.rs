@@ -71,6 +71,19 @@ fn a_running_vp_is_refused_until_its_cpu_parks_it() {
 }
 
 #[test]
+fn a_shut_down_vp_waits_for_a_call_and_no_dispatch_takes_it() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let mut vp = create(&s[0], frame());
+    *vp.get_mut() = 7;
+    s[0].park_shut(vp);
+    assert_eq!(s[0].hold_idle(0).err(), Some(Observed::Shutdown));
+    let mut held = s[0].hold(0).expect("a call holds a shut-down VP");
+    assert_eq!(*held.get_mut(), 7, "its record is the one that it parked");
+    s[0].park(held);
+    assert!(s[0].hold_idle(0).is_ok(), "an active VP runs again");
+}
+
+#[test]
 fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     s[0].park(create(&s[0], frame()));

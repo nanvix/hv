@@ -111,7 +111,18 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops
 it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
-physical INIT once its CPUs are up. The drop counts toward the 64 exits.
+physical INIT once its CPUs are up. The drop counts toward the 64 exits. Nor does an EPT violation that the
+partition's EPT no longer explains: a call that widens a table-backed large page's rights rewrites its entries one at
+a time, so a child can fault on an access that the EPT allows by the time hv looks. hv walks the current EPT without
+a lock ([memory](memory.md)) and re-enters the child if it now allows the access; the violation itself dropped the
+translations that the CPU had cached for the address. This also counts toward the 64 exits.
+
+An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
+dispatch as a reflected exception would: hv-vp's `take_event` makes it the delivery that the first entry makes, with
+its error code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF
+and DR6's conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its
+delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
 
 ## VP run ownership
 
@@ -131,6 +142,9 @@ stateDiagram-v2
     Held --> Idle: the call is done, or the checks fail
     Held --> Running: the checks pass, on CPU c
     Running --> Idle: return to the root, after VMCLEAR on CPU c
+    Running --> Shut: a triple fault, after VMCLEAR on CPU c
+    Held --> Shut: a dispatch finds it shut down
+    Shut --> Held: a call holds it
     Held --> [*]: DeleteVp
 ```
 
@@ -140,6 +154,13 @@ stateDiagram-v2
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
+- A dispatch that fails changes nothing, as the ABI says of every failed call. The entry checks must see the
+  register-page fields that the VMM changed, so hv-vp's `inputs::take` writes them into the VP's state first, and
+  `inputs::restore` puts back what they replaced if the checks fail. Only a dispatch that runs the VP clears their
+  dirty bits and queues the run page's injection.
+- A VP that a triple fault shut down parks as `Shut`: a dispatch refuses it before anything in its state changes,
+  and only a call holds it, as when the VMM writes its activity state to make it active again. So while a call holds
+  the lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.
@@ -170,7 +191,13 @@ migration rule for it is implemented and tested. In v0, children don't see AMX a
 and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
+switch: no child can turn them on. A child's MOV to CR0 that changes CD, NW, or NE exits, and hv applies it as the
+processor would (hv-vp's `exits::mov_to_cr0`): the child reads back what it wrote, while it runs with CD and NW
+clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG and drops the
+VP's guest-linear translations, as the processor does. A write that turns on 32-bit PAE paging takes effect too,
+but hv doesn't load that mode's page-directory pointers in v0, so the run ends there with
+`INVALID_VP_REGISTER_VALUE`, as `DispatchVp` would refuse it. When a feature leaves the mask, its obligations join
+the list above: XFD and
 `XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
 may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
 stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter

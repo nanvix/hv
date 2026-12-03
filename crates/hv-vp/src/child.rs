@@ -20,11 +20,14 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan, plan};
 use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_virt::reflect::{Recorded, Reflection, reflection};
+use hv_virt::reflect::{Recorded, Reflection, reflect, reflection};
 
+use crate::dispatch::{CHILD_VPID, pae_paging};
+use crate::inputs::Inputs;
 use crate::record::Record;
 use crate::root::complete;
 
@@ -39,7 +42,8 @@ pub enum Stop {
     Interrupted,
     /// The VP shut down, as on a triple fault.
     Shutdown,
-    /// The VP's control block fails the entry checks.
+    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode,
+    /// which v0 doesn't run (`dispatch::pae_paging`).
     Invalid,
     /// hv can't enter the VP in its activity: it halted, and the backend has no halted state.
     Idle,
@@ -71,6 +75,10 @@ pub struct Windows {
 pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
+    /// hv completed a write that turned paging on or off (`exits::mov_to_cr0`): the run drops the
+    /// VP's guest-linear translations before its next entry, as the processor does, and the VP
+    /// continues.
+    Paging,
     /// hv raises this exception at the instruction, as for a VMX instruction (#UD). Its error code
     /// is the one that it pushes in protected mode; in real mode, the run drops it.
     Raise { vector: u8, error_code: Option<u32> },
@@ -83,19 +91,15 @@ pub enum Handled {
 /// asked for, the CPU's translations of its partition, hv's cross-CPU requests, and the handlers
 /// of the exits that hv handles itself, which follow the partition's and the VP's policies.
 pub trait Host<B: ControlBlock> {
-    /// Takes the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
-    /// holds: the registers that the VMM changed, and the event that it asks hv to inject. False
-    /// if an input is invalid, and then nothing changes.
-    fn prepare(&mut self, rec: &mut Record<B>) -> (ok: bool)
-        requires
-            old(rec).wf(),
-        ensures
-            final(rec).wf(),
-            final(rec).block.placement() == old(rec).block.placement(),
-            final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
-            final(rec).keeps_areas(*old(rec)),
-            !ok ==> *final(rec) == *old(rec),
-    ;
+    /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
+    /// holds, from the VP's run page, once each: the register-page fields that the VMM changed,
+    /// which it returns, and the event that it asks hv to inject, which it keeps for `took`. None
+    /// if an input is invalid.
+    fn inputs(&mut self, rec: &Record<B>) -> Option<Inputs>;
+
+    /// The dispatch took the inputs that `inputs` returned into the VP's record, for a run: the
+    /// host clears the register page's dirty bits, and asserts the event.
+    fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
     /// saving the root's, before the VP's first entry of the dispatch.
@@ -212,10 +216,72 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     block.set_reg(Reg::Cr2, r.cr2);
 }
 
+/// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
+/// pending exception event (its pending event 0), which DispatchVp refuses (docs/abi.md).
+pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
+    rec.event0 & 1 == 1 && rec.redo is Some
+}
+
+/// Takes the pending exception event of record `rec`, the ABI's pending event 0 in its TLFS format
+/// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
+/// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
+/// where the event delivers one, but not in real mode, where no exception pushes one, and its
+/// parameter as the exception's payload, which a #DB records in DR6 and a #PF in CR2. The event is
+/// no longer pending then. False, with nothing changed, if a delivery already waits: a VP holds at
+/// most one of the two (`both_pending`).
+pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
+        taken == !both_pending(*old(rec)),
+        !taken ==> *final(rec) == *old(rec),
+        taken ==> final(rec).event0 & 1 == 0,
+        old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+{
+    let event = rec.event0;
+    if event & 1 == 0 {
+        return true;
+    }
+    proof {
+        assert(event & 1 != 0 ==> event & 1 == 1) by (bit_vector);
+    }
+    if rec.redo.is_some() {
+        return false;
+    }
+    let vector = (event >> 16) & 0xff;
+    let error = (event >> 32) & 0xffff_ffff;
+    proof {
+        assert((event >> 16) & 0xff <= 0xff) by (bit_vector);
+        assert((event >> 32) & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+        assert(0u128 & 1 == 0) by (bit_vector);
+    }
+    let error_code = if event & 0x100 != 0 && rec.block.reg(Reg::Cr0) & 1 != 0 {
+        Some(error as u32)
+    } else {
+        None
+    };
+    let exception = Exit::Exception {
+        vector: vector as u8,
+        error_code,
+        payload: (event >> 64) as u64,
+        software: false,
+    };
+    let (now, recorded) = reflect(exception, 0, recorded_by(&rec.block));
+    record(&mut rec.block, recorded);
+    rec.redo = Some(now);
+    rec.event0 = 0;
+    true
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, and how many exits hv handled itself meanwhile. It
 /// enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the entry checks
-/// (T8).
+/// (T8) and only outside 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load.
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -283,7 +349,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 nmi_window: mine.nmi_window || windows.nmi,
             },
         );
-        if !cpu.check(&rec.block) {
+        if pae_paging(&rec.block) || !cpu.check(&rec.block) {
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
                 None => held,
@@ -327,6 +393,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             } else {
                 match host.handle(rec, info) {
                     Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
+                    Handled::Paging => {
+                        cpu.flush(Flush::Vp(CHILD_VPID));
+                        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                    },
                     Handled::Raise { vector, error_code } => {
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);
