@@ -955,13 +955,16 @@ pub trait Shootdown {
     /// table's lock holds: its `ops` field.
     spec fn ops(&self) -> Map<nat, Op>;
 
-    /// The generation of each partition identifier in hv-shootdown's protocol, which the
-    /// partition table's lock holds: its `gens` field. `last` is its `last` field.
+    /// The generation of each partition identifier in hv-shootdown's protocol: its `gens` field.
+    /// The lock doesn't hold it, since CPUs read the generation words without the lock, but only
+    /// the partition table's calls change it, under the lock. `last` is its `last` field, which
+    /// the lock holds.
     spec fn gens(&self) -> Map<nat, nat>;
 
-    /// The protocol's fields that the lock holds, as the calls above see them: an identifier has a
-    /// generation while it's live or in an unmap, its invalidation is pending while the unmap
-    /// waits, and no retirement is in progress, since `retire` returns once it's done.
+    /// The protocol's fields that the table's calls keep, as the calls above see them: an
+    /// identifier has a generation while it's live or in an unmap, its invalidation is pending
+    /// while the unmap waits, and no retirement is in progress, since `retire` returns once it's
+    /// done.
     proof fn lemma_view(&self)
         ensures
             self.ops().dom() == self.gens().dom(),
