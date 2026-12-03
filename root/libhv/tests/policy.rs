@@ -150,9 +150,10 @@ fn refuses_a_cpuid_batch_with_a_malformed_entry() {
 #[test]
 fn refuses_cpuid_features_that_hv_does_not_support() {
     let fake = FakeHv::new();
-    // PAE; 39-bit physical and 48-bit linear addresses; x87, SSE, and AVX, with the XSAVE
-    // instructions and XFD, and AVX's size and offset.
-    fake.set_supported_cpuid(1, 0, [0, 0, 0, 1 << 6]);
+    // The CPU: VMX, which hv doesn't offer a child, and PAE; 39-bit physical and 48-bit linear
+    // addresses; x87, SSE, and AVX, with the XSAVE instructions and XFD, and AVX's size and
+    // offset.
+    fake.set_supported_cpuid(1, 0, [0, 0, 1 << 5, 1 << 6]);
     fake.set_supported_cpuid(0x8000_0008, 0, [0x3027, 0, 0, 0]);
     fake.set_supported_cpuid(0xd, 0, [0b111, 0, 0, 0]);
     fake.set_supported_cpuid(0xd, 1, [0b1_1111, 0, 0, 0]);
@@ -188,6 +189,8 @@ fn refuses_cpuid_features_that_hv_does_not_support() {
     );
     let refused = [
         (entry(1, 0, [0, 0, 0, 1 << 5]), feature),
+        // A feature that the CPU has, but that hv doesn't offer a child.
+        (entry(1, 0, [0, 0, 1 << 5, 0]), feature),
         (
             CpuidEntry {
                 flags: 0,
