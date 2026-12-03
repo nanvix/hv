@@ -6,14 +6,17 @@
 use std::{
     ffi::{c_int, c_void},
     fs::File,
-    io, ptr,
+    io,
+    mem::offset_of,
+    os::fd::AsRawFd,
+    ptr,
 };
 
 use crate::{
     EEXIST, EFAULT, EINVAL, ENOENT, ENOMEM, INSUFFICIENT_MEMORY, Outcome, call, fails,
     hv_abi::memory::Access,
     hvcall::stats,
-    open,
+    ioctl, open,
     partitions::{create, delete},
     uapi,
 };
@@ -29,6 +32,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     pub(crate) fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
+    fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
 }
 
 pub(crate) const PROT_READ: c_int = 1;
@@ -108,6 +112,36 @@ fn map(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> (io:
     (call(file, uapi::MAP_GPA, &mut arg), arg.status)
 }
 
+/// Maps as [`map`] does, from an argument that starts in a read-only page, as a VMM's may: only its
+/// fields from `access` on, `status` among them, are in the writable page after it. hvdrv doesn't
+/// write the argument of a call that succeeds back, so the call succeeds.
+fn map_read_only(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> Outcome {
+    let memory = Memory::small(2 * PAGE)?;
+    let offset = PAGE as usize - offset_of!(uapi::MapGpa, access);
+    let arg: *mut uapi::MapGpa = memory.address.wrapping_byte_add(offset).cast();
+    // SAFETY: The argument is in the test's memory, aligned, and nothing else uses it.
+    unsafe {
+        arg.write(uapi::MapGpa {
+            partition,
+            guest_address: guest,
+            user_address: address,
+            size,
+            access: (Access::READ.0 | Access::WRITE.0) as u32,
+            ..Default::default()
+        })
+    };
+    // SAFETY: The page is the test's.
+    if unsafe { mprotect(memory.address, PAGE as usize, PROT_READ) } != 0 {
+        return Err(format!("mprotect: {}", io::Error::last_os_error()));
+    }
+    // SAFETY: `arg` is valid for reads of a `MapGpa`, as large as `MAP_GPA` says.
+    if unsafe { ioctl(file.as_raw_fd(), uapi::MAP_GPA.into(), arg) } < 0 {
+        let error = io::Error::last_os_error();
+        return Err(format!("MAP_GPA from a read-only page: {error}"));
+    }
+    Ok(())
+}
+
 /// Unmaps the mappings in the `size` bytes of guest memory from `guest`; returns the result and
 /// the failed call's status.
 fn unmap(file: &File, partition: u64, guest: u64, size: u64) -> (io::Result<()>, u16) {
@@ -126,16 +160,16 @@ fn pool(file: &File) -> Result<(u64, u64), String> {
     Ok((stats.pool_frames, stats.pool_free))
 }
 
-/// Mapping, with deposits from a rep in the middle of a call; overlaps; and teardown with memory
-/// mapped. Each mapping starts 4 KiB into a 2 MiB chunk and covers part of the next, so it maps
-/// 4 KiB pages, whose tables take the fake hv's pool frames: one table per chunk.
+/// Mapping, from an argument partly in read-only memory, and with deposits from a rep in the middle
+/// of a call; overlaps; and teardown with memory mapped. Each mapping starts 4 KiB into a 2 MiB
+/// chunk and covers part of the next, so it maps 4 KiB pages, whose tables take the fake hv's pool
+/// frames: one table per chunk.
 pub(crate) fn lifecycle(file: &File) -> Outcome {
     let id = create(file)?;
     let (low, high) = (Memory::small(2 * MIB)?, Memory::small(2 * MIB)?);
     // The partition's creation deposited 64 pages.
     let free = DEPOSIT_PAGES - PARTITION_FRAMES;
-    let (result, _) = map(file, id, PAGE, low.address(), 2 * MIB);
-    result.map_err(|e| format!("MAP_GPA: {e}"))?;
+    map_read_only(file, id, PAGE, low.address(), 2 * MIB)?;
     let mapped = (DEPOSIT_PAGES, free - 2 * TABLE_FRAMES);
     if pool(file)? != mapped {
         return Err(format!("mapped: {:?}", pool(file)?));
