@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-03, main at `34106f6e`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-03, main at `a85a6feb`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -25,8 +25,9 @@ A theorem holds of hv, and not only of the model, once four links hold:
    VM entry, and the world switch. A handler reaches other components through ports, contracts that those
    components' proofs discharge.
 4. **The composition.** hv's wiring, which is trusted ([TRUSTED.md](TRUSTED.md), "hv wiring"), connects each port to
-   the verified component behind it. It also hands the boot inputs to hv-mm, which builds the model's initial frame
-   table from them or refuses to start, and holds the locks that the proofs assume.
+   the verified component behind it. It also has to hand the boot inputs to hv-mm, which builds the model's initial
+   frame table from them or refuses to start (main's boot doesn't yet; see "Boot inputs and the initial state"),
+   and it holds the locks that the proofs assume.
 
 ```mermaid
 flowchart LR
@@ -57,14 +58,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
-| [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large maps | Large protects and unmaps | T4's gaps |
+| [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages | A failed map leaves the tables alone | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals | IOTLB drain; VT-d | Boot inputs are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies | Root VMCS, filter, and exits; VT-d | The intercept policy's share is argued |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes keep for walks | Coverage, quarantine, IOTLBs | The assembly; O1's lift, O2; the pool side; VPIDs |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes keep for walks | Coverage, quarantine, IOTLBs, the pool side | The assembly; O1's lift, O2; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning | Injection as a model step; vLAPIC | Child-loop premises; vLAPIC M3–M5 |
 | [T6](#t6-cpu-state-isolation) | The model | hv-vp's register split | Refinement to the model's T6; hv's choices |
-| [T7](#t7-hypercall-correctness) | Most partition and memory calls; the model's ABI; its encodings and most decoding | The rest of decoding, dispatcher, VP calls, hookup | DispatchVp's refinement |
-| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field; T8 for hv | Backend; root and child VMCSs | INIT/SIPI states; review facts |
+| [T7](#t7-hypercall-correctness) | Most partition and memory calls; the model's ABI, its encodings, decoding, and statuses | Outputs, dispatcher, VP calls, hookup | DispatchVp's refinement |
+| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv | Backend; root and child VMCSs | INIT/SIPI states; review facts |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
 ## T1 and T10: children and their memory
@@ -75,12 +76,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   address space does, for both large-page backings. hv-partition's partition table refines the model's children,
   and the partition calls, MapGpaPages, UnmapGpaPages, ProtectGpaPages, and QueryGpa refine their transitions
   (#484, #485, #486, #488, #489, #490, #491), so T1 and T10 follow for them from the invariant. The children's
-  large mappings refine the model's, and MapGpaPages maps large pages (#523, #532).
-- **In review** (hypercall-core): protecting and unmapping large pages (#537, #540), and a failed map leaving the
-  tables alone (#746).
-- **Open.** Stale translations are T4's. v0 gives children no devices, so T1's DMA side concerns only the root's
-  devices, which may reach child RAM by design (owner decision); T2 keeps them from hv's frames. The adapters from
-  hv-partition's ports to hv-ept are trusted wiring, approved as routine.
+  large mappings refine the model's, and MapGpaPages, ProtectGpaPages, and UnmapGpaPages handle large pages
+  (#523, #532, #537, #540).
+- **In review** (hypercall-core): a failed map leaving the tables alone (#746).
+- **Open.** Stale translations are T4's. T1 and T10 quantify over children only, and a partition's DMA reaches
+  only through domains that it owns, so their DMA sides concern children's devices, which v0 doesn't give: in v0
+  they hold vacuously. The root's devices may reach child RAM by design (owner decision); T2 keeps them from hv's
+  frames, and T3 within what the root may reach. The adapters from hv-partition's ports to hv-ept are trusted
+  wiring, approved as routine.
 
 ## T2: hv integrity
 
@@ -126,14 +129,21 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   its NMI kicks are meant to bound how long a shootdown waits, which isn't proved. T4 doesn't rest on them. hv-virt:
   flushing a partition's tag is the model's flush, and its control-block and processor traits track tags exactly
   (#194). hv-partition takes the generations from the protocol (#496). hv-paging says what each change to a page
-  table keeps for hardware that walks it, O1's first part (#887, #889, #902), and hv-ept what the root EPT's
-  memories translate, frame by frame (#859).
+  table keeps for hardware that walks it (#887, #889, #902), relates hardware's walks to any memory of hv's EPT
+  tables, and says what a processor may cache of an EPT while hv changes it, which fills and hv's changes keep
+  (#908, #909, #913, #914): O1's table side. hv-ept says what the root EPT's memories translate, frame by frame
+  (#859).
 - **In review.** Tables that an unmap unlinks kept free until its invalidation (#846, O3), and coverage per
   generation (#856), hypercall-core. The port for a child EPT's memories (#831), ept-manager. hv's root EPT adapter,
   which forwards the port for the root EPT's memories to hv-ept's root EPT, is trusted glue whose approved
   TRUSTED.md row assumes that hv-ept's contracts give the port's (#680, root-vmx); the root partition's half of T4
   rests on it. hv-iommu's cache invariant after every table write, and the drain (#436, #437, #439, #443, #807),
-  vtd-iommu.
+  vtd-iommu. The pool side (#932, stacked on #918), guest-pt-walker: the table records the root's generation at its
+  last invalidation, and its invariant says that nothing a CPU running the root may read of the root's EPT, from
+  that generation on, translates to a pool frame that holds metadata, and that no IOTLB caches such a frame.
+  MapGpaPages reps carry out the pending invalidation before they take pool frames, and take none while a
+  deposit's drain is pending. It also proves the withdraw direction: a frame that the root may access holds no
+  metadata, is no child's table, and isn't quarantined.
 - **Open.**
   - Assembling T4 for hv's calls in hv-partition, which discharges the assembly lemma's premises: agreement between
     the protocol's state and the model's, through a ghost view on hv-partition's existing port to the shootdown
@@ -142,13 +152,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv-partition exports. No trusted assumption is added (hypercall-core).
   - O1, hardware reads: a walk may read its levels at different times, or from paging-structure caches. hv-hwspec's
     TLB model already covers that, so only proofs are missing; they need O3's guarantee that an unlinked table
-    stays unused while a CPU may still cache a link to it. What each table change keeps for a walk is on main;
-    hv-paging's cache model and the lift to the child and root EPTs follow (ept-manager).
+    stays unused while a CPU may still cache a link to it. hv-paging's side is on main; the lift to the child and
+    root EPTs follows (ept-manager).
   - O2, a flush follows its generation's publication: the protocol side (ept-manager).
-  - The pool side. MapGpaPages and WithdrawMemory reps carry out any pending invalidation before they take pool
-    frames (#846), and between calls the table's refinement requires that no invalidation or drain be pending. That
-    a take within one execution follows the IOTLB drain is still argued, from the dispatcher running one call per
-    execution and draining at its end (hypercall-core).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. Reusing that VPID's tag is safe trivially, since it never changes owner. A mistake in the
     flush rule could confuse only one partition's own VPs, since the EPT root keeps partitions apart
@@ -192,12 +198,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 ## T7: hypercall correctness
 
 - **On main.** The ABI's semantics in the model, with the VMCALL's whole length, so that hv resumes the root past a
-  prefixed VMCALL (#872); the ABI's encodings, and the decoding of the partition, memory, and VP calls (#245, #316,
-  #326), hv-abi-v0; the partition and memory calls listed under T1 and T2; and the guest page-table walker behind
-  TranslateGva (#826, #841).
+  prefixed VMCALL (#872); the ABI's encodings, the decoding of every call, the statuses that explain failures, and
+  that pool moves keep them (#245, #316, #326, #327, #334, #345), hv-abi-v0; the partition and memory calls listed
+  under T1 and T2; and the guest page-table walker behind TranslateGva (#826, #841).
 - **In review.**
-  - The rest of the ABI's decoding, status explanations, and outputs (#327, #334, #345, #351, #725, #805, #812),
-    hv-abi-v0; the XSAVE state's encoding and decoding for GetVpState and SetVpState (#702), hypercall-core.
+  - The ABI's outputs, the CPUID bits that follow a VP's registers, the handleable MSRs, and the supported leaves
+    (#351, #725, #805, #812), hv-abi-v0; the XSAVE state's encoding and decoding for GetVpState and SetVpState
+    (#702), hypercall-core.
   - The dispatcher: every root VMCALL that hv handles is one of the model's hypercall steps, from the state at its
     linearization point, up to the pool frames that the handlers take and return and to what other CPUs do
     meanwhile, as T7 states. That includes continuing rep calls, whose every execution is a step, and fast and
@@ -245,9 +252,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     rests on its trusted entry trampolines, and no real-CPU probe tests the assumption yet. Under WHPX, an entry in
     the HLT activity state fails although the model accepts it, so hv avoids that state under any hypervisor
     (#614).
-  - That the INIT and SIPI states, and the states after the root's CR0 mode switches, pass the checks isn't proved
-    on main. In review: real-mode states, such as RESET's, INIT and SIPI's, and CreateVp's, pass them at the shadow
-    (#922); the bridge from a block's view and the producers of those states follow (vmx-enable, hypercall-core,
+  - That the INIT and SIPI states, and the states after the root's CR0 mode switches, pass the checks is proved
+    only at the shadow, for real-mode states such as RESET's, INIT and SIPI's, and CreateVp's (#922, #924). The
+    bridge from a block's view, and the proofs that hv produces those states, follow (vmx-enable, hypercall-core,
     root-vmx). The check gate keeps T8 regardless, and root-smoke tests them (root-vmx).
   - VP-state validity, which DispatchVp requires, is still a placeholder in the model (world-switch).
   - hv-vmx's path reaches the hardware through trusted wrappers and stubs, each with an approved TRUSTED.md row:
@@ -274,12 +281,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 ## Across the theorems
 
-- **Composition.** No theorem yet says that hv's execution as a whole is a run of the model's steps. Each crate
-  refines its own transitions against its ports, and the wiring connects them under the assumptions in its
-  TRUSTED.md rows. No workstream owns that statement yet.
+- **Composition.** hv-spec states hv's end-to-end obligation (`theorems::refines`, #919): every state that hv
+  starts in abstracts to an initial state, and each of hv's transitions is a run of the model's steps. It proves
+  that the obligation gives T1–T5 and T10 in every state that hv reaches. Nothing proves that hv meets it: each
+  crate refines its own transitions against its ports, and the wiring, which is trusted, connects them under the
+  assumptions in its TRUSTED.md rows. [Composition](composition.md) argues it path by path (#921, vmx-enable).
 - **Boot inputs and the initial state.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct
-  map's base come from trusted wiring (hv-early, vtd-iommu). From them, hv-mm builds exactly the model's initial
-  frame table, or refuses to start. The rest of the model's initial state has no such proof yet: verified code
+  map's base come from trusted wiring (hv-early, vtd-iommu). From them, hv-mm's verified `FrameTable::boot` builds
+  exactly the model's initial frame table, or refuses; main's boot doesn't call it yet, and the glue that does is
+  in review (#607, root-vmx). The rest of the model's initial state has no such proof yet: verified code
   builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at boot, with
   the root's VPs, the CPUs, and the platform facts that the invariant records (the lock bits, SMT, the TSC
   frequency, and the partition cap), to one of the model's initial states. It's part of the composition above.
