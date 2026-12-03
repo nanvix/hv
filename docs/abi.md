@@ -212,7 +212,11 @@ asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size
 table, which the VMM set. A new VP's CPUID table is empty and reports no features, so a VMM sets a VP's CPUID before
 its registers: until then, a value that needs a feature, such as CR4.OSXSAVE, EFER.LME, or an XCR0 component beyond
 x87 and SSE, fails with `INVALID_REGISTER_VALUE`. A `SetVpCpuid` that changes the XSAVE components that the table
-enables resets the VP's XSAVE state, but XMM0 to XMM15, to its reset value.
+enables resets the VP's XCR0 and XSAVE state, but XMM0 to XMM15, to their reset values. XCR0's is 1, x87 alone,
+which every table allows, so the VP's XCR0 never enables a component that its table doesn't. An `XSAVE` state that
+`SetVpState` takes is one that `XRSTORS` takes, with no reserved bit set in MXCSR even where its header leaves SSE's
+state out. `GetVpState` writes SSE's state present, as `XRSTORS` loads it: XMM0 to XMM15 zero and MXCSR 1F80h where
+the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
@@ -222,14 +226,20 @@ interrupt pending for a VP in any state; pending events are a set, and hv inject
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
-answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
-table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
-subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
-follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
-(EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry may set only the
-features that `GetSupportedCpuid` reports for the entry's subleaf, or for subleaf 0 if the entry answers every
-subleaf, and otherwise `SetVpCpuid` fails with `CPUID_FEATURE_VALIDATION_ERROR`:
+answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
+(hv-abi's `child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the
+components that a child may enable, with the CPU's largest XSAVE area in subleaf 0's ECX, which covers them; and
+leaf 8000_0008h's address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the
+topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its tables from
+`GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry has KVM's
+subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
+answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
+the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
+CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features follow XCR0 and IA32_XSS: EBX of subleaf 0, and EBX of
+subleaf 1 if its EAX reports XSAVEC or XSAVES (bits 1 and 3), as KVM does; else it stays as the table has it.
+Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's
+subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `SetVpCpuid` fails with
+`CPUID_FEATURE_VALIDATION_ERROR`:
 
 - the feature bits that hv-abi's `feature_bits` names: ECX and EDX of leaves 1 and 8000_0001h (but OSXSAVE, and the
   hypervisor bit, which the VMM sets), EBX, ECX, and EDX of leaf 7's subleaf 0 (but OSPKE), every bit of its other
@@ -243,13 +253,21 @@ Every other bit is the VMM's: the vendor, the signature, the topology and APIC I
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
 hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
 the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
-CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. A new child's policy holds all of them, and
+CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command
+MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and
+every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
 `SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
 kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
-until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. `Stats`
+until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
+and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
+boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
+own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
+marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
+breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
+this boot. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).
@@ -275,9 +293,12 @@ internal activity state and `TSC_DEADLINE` read as zero and take only zero; so d
 exception's event fits in pending event 0. Children don't see CET in v0, so S_CET, SSP, and the interrupt SSP table
 address read as zero and take only zero too. Writing the activity state makes a VP that a triple fault shut down
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
-interrupt or exception. VMX's unusable segments read as not present, and a segment set with P clear becomes
-unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds
-the XMM registers too, and the APIC registers stay the VMM's until stage B.
+interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
+event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
+both registers are pending, and no exit leaves both. The run page's injection is separate: hv queues it as
+`AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
+unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
+and the APIC registers stay the VMM's until stage B.
 
 A new VP starts in its reset state: until the VMM sets a register or the VP runs, the register reads as its reset
 value. That state is the architectural one after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft
@@ -287,6 +308,22 @@ attributes 9Bh, and RIP FFF0h. RFLAGS is 2, CR0 6000_0010h, XCR0 1, DR6 FFFF_0FF
 have limit FFFFh. The TSC reads as it always does, the host's plus the partition's `TSC_OFFSET`. Everything else is
 zero, RDX included: it holds the processor signature, CPUID.01H:EAX, which a new VP's empty CPUID table gives as 0.
 The XSAVE state starts in its initial configuration.
+
+`SetVpRegisters`, `SetVpState`, and the register page's dirty fields at `DispatchVp` take a value only if it fits
+its register, sets no reserved bit, and uses only features that the VP's CPUID table reports; otherwise the call
+fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
+FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
+features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
+table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
+component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
+processors reserve; the MTRRs are zero without the MTRR feature. The
+table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
+the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
+are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay
+below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
+fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
+15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
+exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table.
 
 ## The run page
 
@@ -370,11 +407,20 @@ no kick call.
 ## The boot protocol
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
-number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, hv's deposit-pool limit, and
-the most partitions that hv hosts, the root's included (from 1 to 16,384; 256 unless `hv.toml` sets it); the address
-space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose
-magic or version it doesn't know.
+number, a version, and a size; hv's console settings, among them how long hv shows its panic screen before it resets
+the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.toml` sets `panic_seconds`); the
+firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
+hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
+16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; and
+the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it doesn't know.
+
+The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
+([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim
+it, and then hv keeps its log in memory only. hv validates it as one of its own ranges: page-aligned, exactly
+17 pages, in RAM, and disjoint from every other range in BootInfo, so it's hv's memory and the root never gets it.
+Its contents are untrusted, since firmware, other systems, or another hv version may have written it: hv checks its
+header's magic, layout version, size, and checksum, and bounds the ring's byte counter, before it reads any of it,
+and starts a new, empty ring on any mismatch.
 
 ## Versioning
 

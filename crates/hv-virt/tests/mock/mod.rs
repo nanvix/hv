@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg};
@@ -225,6 +225,20 @@ pub struct Run {
     pub exit: ExitInfo,
 }
 
+/// An exit as `Processor::enter` promises it (`ExitInfo::wf`): general registers 0 to 15, port
+/// I/O of 1, 2, or 4 bytes, and an instruction of at most 15 bytes.
+fn well_formed(info: &ExitInfo) -> bool {
+    let exit = match info.exit {
+        Exit::CrAccess {
+            op: CrOp::Write { gpr } | CrOp::Read { gpr },
+            ..
+        } => gpr < 16,
+        Exit::PortIo { size, .. } => matches!(size, 1 | 2 | 4),
+        _ => true,
+    };
+    exit && info.insn_len <= 15
+}
+
 impl Run {
     pub fn exit(exit: Exit, insn_len: u8) -> Self {
         Self {
@@ -316,9 +330,22 @@ impl Processor for Cpu {
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
         for (r, v) in run.writes {
             block.set_reg(r, v);
         }
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
+        }
+        assert!(block.valid(), "a run that leaves the block invalid");
+        assert!(well_formed(&run.exit), "a malformed exit");
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }

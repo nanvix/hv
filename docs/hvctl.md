@@ -14,7 +14,7 @@ All of them need root.
 
 | Command | Effect |
 |---|---|
-| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process |
+| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process, and for a failed one, the VMM's exit status or the signal that killed it |
 | `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start` |
 | `hvctl start <name>` | Checks the manifest, and starts the service |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
@@ -22,7 +22,7 @@ All of them need root.
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
-| `hvctl stats` | Prints hv's counters: its children, the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
+| `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests
@@ -78,10 +78,19 @@ image = "/usr/lib/hv/payloads/hello.bin"
 ## The VMMs' command lines
 
 `hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
-OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB --com1 stderr`,
+OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB
+--guest-shutdown-action exit --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr`,
 then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware>`, then `--disk file:<path>[,ro]`
 for each disk, `--net <backend>` for each NIC, and `args`. Disks and NICs are VMBus devices, which need OpenVMM's
 HV#1 interface: UEFI boots enable it, and `hvctl` adds `--hv` to a direct boot that has any, unless `args` does.
+
+The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
+stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.
+The service then fails, and `hvctl list` shows `failed (status 3)` or `failed (status 4)`; `hvctl start` boots the
+guest again. `args` can't repeat these flags.
+
+OpenVMM stops its VM once its standard input ends, as a service's `/dev/null` does at once. So `hvctl exec` gives
+it a pipe that never ends: the VMM also inherits the pipe's write end, which nothing writes.
 
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's

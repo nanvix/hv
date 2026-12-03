@@ -94,7 +94,7 @@ pub proof fn lemma_running(s: State, c: CpuId)
             // The root has one VP per CPU, running on that CPU (`inv_root`).
             assert(s.partitions[ROOT].vps.dom().contains(c));
         },
-        CpuMode::Child { vp } => {
+        CpuMode::Child { vp, .. } => {
             // A CPU runs a child VP only while that VP runs on it (`inv_vps`).
             assert(s.has_vp(vp) && s.vp(vp).run == (RunState::Running { cpu: c }));
         },
@@ -131,6 +131,54 @@ pub proof fn lemma_shared_kept(s: State, t: State)
     }
 }
 
+/// Run pages stay root-owned RAM when root-owned frames stay so and every VP keeps its run page.
+/// The proof names each run page in `s`, so that the solver can apply `s`'s invariant. Left to
+/// find that term on its own, it fails in some contexts, such as with vstd's `alloc` feature on.
+pub proof fn lemma_run_pages_kept(s: State, t: State)
+    requires
+        inv(s),
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) && s.frames[f] is Root ==> t.frames.contains_key(f)
+                && t.frames[f] is Root,
+        forall|v: VpRef|
+            #![trigger t.vp(v)]
+            t.has_vp(v) ==> s.has_vp(v) && t.vp(v).run_page == s.vp(v).run_page,
+    ensures
+        forall|v: VpRef, f: Frame|
+            t.has_vp(v) && #[trigger] t.vp(v).run_page.contains(f) ==> t.frames.contains_key(f)
+                && t.frames[f] is Root,
+{
+    assert forall|v: VpRef, f: Frame|
+        t.has_vp(v) && #[trigger] t.vp(v).run_page.contains(f) implies t.frames.contains_key(f)
+        && t.frames[f] is Root by {
+        assert(s.vp(v).run_page.contains(f));
+    }
+}
+
+/// Run pages stay root-owned RAM when every VP keeps its run page and the frames in run pages
+/// keep their states, as when a call changes only frames outside them. Like
+/// `lemma_run_pages_kept`, the proof names each run page in `s`.
+pub proof fn lemma_run_pages_outside(s: State, t: State)
+    requires
+        inv(s),
+        forall|f: Frame| #[trigger]
+            s.in_run_page(f) ==> t.frames.contains_key(f) && t.frames[f] == s.frames[f],
+        forall|v: VpRef|
+            #![trigger t.vp(v)]
+            t.has_vp(v) ==> s.has_vp(v) && t.vp(v).run_page == s.vp(v).run_page,
+    ensures
+        forall|v: VpRef, f: Frame|
+            t.has_vp(v) && #[trigger] t.vp(v).run_page.contains(f) ==> t.frames.contains_key(f)
+                && t.frames[f] is Root,
+{
+    assert forall|v: VpRef, f: Frame|
+        t.has_vp(v) && #[trigger] t.vp(v).run_page.contains(f) implies t.frames.contains_key(f)
+        && t.frames[f] is Root by {
+        assert(s.vp(v).run_page.contains(f));
+        assert(s.in_run_page(f));
+    }
+}
+
 /// Changing a VP's registers, activity, pending events, or CPUID table, but not its run state or
 /// run page, preserves the invariant, as long as its pending events keep permitted sources.
 pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
@@ -147,6 +195,7 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[v.partition].vps.dom() =~= s.partitions[v.partition].vps.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
 }
 
 } // verus!
