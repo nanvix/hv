@@ -10,7 +10,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 |---|---|---|
 | Verification | Every verified crate passes Verus within its rlimit budget, and the trusted base doesn't grow without review | CI, every PR; locally with `cargo xtask verify` |
 | Unit and property tests | The pure-logic crates, on the host | CI, every PR; locally with `cargo xtask test` |
-| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Locally; campaigns move into CI with `perf-hardening` |
+| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
 | QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
@@ -74,7 +74,7 @@ run.
   that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
   differential tests. The ACPI targets still live in `crates/hv-acpi/fuzz`, with their own `run.sh`, until they move
   into `fuzz/`.
-- `fuzz.yml` runs every target in `fuzz/` nightly, a few minutes each, and on demand; no pull request runs them
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.

@@ -1,11 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{self, Path, PathBuf};
 use std::process;
-use std::time::SystemTime;
 
 use super::{artifacts, dependencies, flags, in_container, targets};
 
@@ -130,15 +130,11 @@ fn the_artifacts_are_the_inputs_that_libfuzzer_saved() {
     ] {
         fs::write(dir.join(file), "").unwrap();
     }
-    let found = artifacts(&dir, SystemTime::UNIX_EPOCH).unwrap();
+    let found = artifacts(&dir).unwrap();
     assert_eq!(
         found,
-        ["crash-01", "leak-02", "timeout-03"].map(|file| dir.join(file))
+        BTreeSet::from(["crash-01", "leak-02", "timeout-03"].map(|file| dir.join(file)))
     );
-    assert!(
-        artifacts(&dir.join("missing"), SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(artifacts(&dir.join("missing")).unwrap().is_empty());
     fs::remove_dir_all(&dir).unwrap();
 }
