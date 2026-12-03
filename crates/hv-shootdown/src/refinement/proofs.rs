@@ -106,4 +106,177 @@ pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
     }
 }
 
+/// A translation that covered memories hold, from their first covered one on, is one that the
+/// pair `(p, t)` stands for.
+pub proof fn lemma_covered_since(
+    mems: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    g: nat,
+    k: int,
+    gfn: Gfn,
+)
+    requires
+        covered(mems, from, h, p, t, g),
+        from <= k < mems.len(),
+        mems[k].contains_key(gfn),
+    ensures
+        since(h, p, t, g).contains(TlbEntry { partition: p, gfn, mapping: mems[k][gfn] }),
+{
+    let u = choose|u: nat| t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]);
+    assert(held(h, p, u).contains(TlbEntry { partition: p, gfn, mapping: mems[k][gfn] }));
+    assert(Set::<nat>::range(t, g + 1).contains(u));
+    assert(Set::<nat>::range(t, g + 1).map(|u: nat| held(h, p, u)).contains(held(h, p, u)));
+}
+
+/// A map within generation `g` keeps the memories covered: `h` then holds the address space that
+/// the map grew at `g`.
+pub proof fn lemma_covered_grow(
+    mems: Memories,
+    next: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    g: nat,
+    after: Map<Gfn, Mapping>,
+)
+    requires
+        covered(mems, from, h, p, t, g),
+        0 <= from,
+        t <= g,
+        old_or_new(mems, next, h[(p, g)], after),
+        h[(p, g)].submap_of(after),
+    ensures
+        covered(next, from, h.insert((p, g), after), p, t, g),
+{
+    let grown = h.insert((p, g), after);
+    assert forall|k: int, gfn: Gfn|
+        from <= k < next.len() && #[trigger] next[k].contains_key(gfn) implies exists|u: nat|
+        t <= u <= g && #[trigger] holds(grown[(p, u)], gfn, next[k][gfn]) by {
+        let mapping = next[k][gfn];
+        let u = if k < mems.len() {
+            assert(next[k] == mems[k]);
+            choose|u: nat| t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn])
+        } else {
+            g
+        };
+        if u == g && holds(h[(p, g)], gfn, mapping) {
+            assert(after.contains_key(gfn));
+        }
+        assert(holds(grown[(p, u)], gfn, mapping));
+    }
+}
+
+/// An unmap or a change of rights keeps the memories covered, when the next generation, `g + 1`,
+/// comes once its writes are done: `h` then holds the address space that it left at `g + 1`, and
+/// the one before it still at `g`.
+pub proof fn lemma_covered_shrink(
+    mems: Memories,
+    next: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    g: nat,
+    after: Map<Gfn, Mapping>,
+)
+    requires
+        covered(mems, from, h, p, t, g),
+        0 <= from,
+        t <= g,
+        old_or_new(mems, next, h[(p, g)], after),
+    ensures
+        covered(next, from, h.insert((p, g + 1), after), p, t, g + 1),
+{
+    let shrunk = h.insert((p, g + 1), after);
+    assert forall|k: int, gfn: Gfn|
+        from <= k < next.len() && #[trigger] next[k].contains_key(gfn) implies exists|u: nat|
+        t <= u <= g + 1 && #[trigger] holds(shrunk[(p, u)], gfn, next[k][gfn]) by {
+        let mapping = next[k][gfn];
+        let u = if k < mems.len() {
+            assert(next[k] == mems[k]);
+            choose|u: nat| t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn])
+        } else if holds(h[(p, g)], gfn, mapping) {
+            g
+        } else {
+            g + 1
+        };
+        assert(holds(shrunk[(p, u)], gfn, mapping));
+    }
+}
+
+/// Changing another partition's history keeps the memories of `q` covered.
+pub proof fn lemma_covered_other(
+    mems: Memories,
+    from: int,
+    h: History,
+    q: PartitionId,
+    t: nat,
+    g: nat,
+    p: PartitionId,
+    u: nat,
+    a: Map<Gfn, Mapping>,
+)
+    requires
+        covered(mems, from, h, q, t, g),
+        p != q,
+    ensures
+        covered(mems, from, h.insert((p, u), a), q, t, g),
+{
+    let other = h.insert((p, u), a);
+    assert forall|k: int, gfn: Gfn|
+        from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) implies exists|v: nat|
+        t <= v <= g && #[trigger] holds(other[(q, v)], gfn, mems[k][gfn]) by {
+        let v = choose|v: nat| t <= v <= g && #[trigger] holds(h[(q, v)], gfn, mems[k][gfn]);
+        assert(other[(q, v)] == h[(q, v)]);
+    }
+}
+
+/// What CPU `c` reads from the partitions' EPTs is among the translations that its pairs stand for,
+/// if, for each pair `(p, t)`, it reads `p`'s memories only from `from(p, t)` on, where generation
+/// `t` came, and those memories are covered.
+pub proof fn lemma_reads_within(
+    s: ShootdownProtocol::State,
+    h: History,
+    c: CpuId,
+    mems: spec_fn(PartitionId) -> Memories,
+    from: spec_fn(PartitionId, nat) -> int,
+    reads: Set<TlbEntry>,
+)
+    requires
+        forall|p: PartitionId, t: nat| #[trigger]
+            s.local[c].tlb.contains((p, t)) ==> covered(mems(p), from(p, t), h, p, t, s.gens[p]),
+        forall|e: TlbEntry| #[trigger]
+            reads.contains(e) ==> exists|t: nat, k: int|
+                #![trigger s.local[c].tlb.contains((e.partition, t)), mems(e.partition)[k]]
+                {
+                    &&& s.local[c].tlb.contains((e.partition, t))
+                    &&& from(e.partition, t) <= k < mems(e.partition).len()
+                    &&& holds(mems(e.partition)[k], e.gfn, e.mapping)
+                },
+    ensures
+        reads <= abs_tlb(s, h, c),
+{
+    assert forall|e: TlbEntry| #[trigger] reads.contains(e) implies abs_tlb(s, h, c).contains(
+        e,
+    ) by {
+        let (t, k) = choose|t: nat, k: int|
+            #![trigger s.local[c].tlb.contains((e.partition, t)), mems(e.partition)[k]]
+            {
+                &&& s.local[c].tlb.contains((e.partition, t))
+                &&& from(e.partition, t) <= k < mems(e.partition).len()
+                &&& holds(mems(e.partition)[k], e.gfn, e.mapping)
+            };
+        let p = e.partition;
+        lemma_covered_since(mems(p), from(p, t), h, p, t, s.gens[p], k, e.gfn);
+        assert(e == TlbEntry { partition: p, gfn: e.gfn, mapping: mems(p)[k][e.gfn] });
+        assert(s.local[c].tlb.map(|e: (nat, nat)| since(h, e.0, e.1, s.gens[e.0])).contains(
+            since(h, p, t, s.gens[p]),
+        ));
+    }
+}
+
 } // verus!
