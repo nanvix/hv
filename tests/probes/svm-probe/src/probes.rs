@@ -159,6 +159,13 @@ fn out() -> Hex {
     Hex(unsafe { (&raw const guest::OUT).read_volatile() })
 }
 
+/// Clears `guest::OUT`, so that a snippet that doesn't reach its store leaves 0, not an earlier
+/// result.
+fn clear_out() {
+    // SAFETY: L2 doesn't run.
+    unsafe { (&raw mut guest::OUT).write_volatile(0) };
+}
+
 impl Probe {
     fn check(&mut self, passed: bool, name: &str, detail: impl fmt::Display) {
         say!("{}: {name}: {detail}", if passed { "PASS" } else { "FAIL" });
@@ -286,15 +293,16 @@ impl Probe {
     }
 
     /// Reads SMALL's first page in L2, with it mapped to `host`, after VMRUN with `asid` and
-    /// `control` in TLB_CONTROL.
+    /// `control` in TLB_CONTROL. A run that doesn't end in L2's HLT fails, and reads 0.
     fn small(&mut self, host: u64, asid: u32, control: u8) -> Hex {
         svm::remap_small(host);
         self.setup(at(guest::guest_small));
         self.vmcb.set(ASID, asid);
         self.vmcb.set(TLB_CONTROL, control);
+        clear_out();
         let e = self.run();
         if e.code != EXIT_HLT {
-            say!("INFO: SMALL's read: {e}");
+            self.check(false, "SMALL's read", e);
         }
         out()
     }
@@ -400,8 +408,7 @@ impl Probe {
         self.check(e.code == EXIT_VINTR, "VINTR intercept", e);
 
         idt::gate(&raw mut GUEST_IDT, 0x30, at(guest::guest_vector_30));
-        // SAFETY: L2 doesn't run.
-        unsafe { (&raw mut guest::OUT).write_volatile(0) };
+        clear_out();
         self.setup(at(guest::guest_sti));
         v.set(INT_CTL, request);
         let e = self.run();
@@ -428,6 +435,7 @@ impl Probe {
         let offset = 1u64 << 40;
         self.setup(at(guest::guest_tsc));
         self.vmcb.set(TSC_OFFSET, offset);
+        clear_out();
         let before = x86::rdtsc();
         let e = self.run();
         let after = x86::rdtsc();
