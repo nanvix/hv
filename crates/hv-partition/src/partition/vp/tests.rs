@@ -142,13 +142,16 @@ fn deleting_a_vp_returns_its_records_and_frees_its_run_page() {
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     let records = t.vps.records[&(1, 0)].frames.clone();
+    t.vps.halted.insert((1, 0));
     assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
     assert!(!t.vps.exists(1, 0));
     for frame in records {
         assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: None });
     }
-    // The run page and the pool frames can serve a new VP, and the child can go.
+    // The run page and the pool frames can serve a new VP, which starts active, and the child can
+    // go.
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert!(!t.vps.halted.contains(&(1, 0)));
     assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
     assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
 }
