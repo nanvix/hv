@@ -106,6 +106,22 @@ are rewritten. No processor may hold a split page's translation together with tr
 type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
 type when they come back.
 
+## Children's address spaces
+
+Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, one 4 KiB
+page each, with the rights that the mapping call gives (always including read). Every page is write-back. The
+child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set and every access
+is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay coherent
+([ABI](../abi.md), "Memory").
+
+The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
+unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
+space that maps nothing holds only its root table, which deleting the partition returns, and no call does more
+than a fixed amount of work. What's verified: the address space's view, guest frame to host frame and rights,
+changes exactly as each call says; no table but the root is ever empty between calls; and the pool's accounting
+changes only by the tables that come and go. No call invalidates what processors cache: the partition's
+generation and the shootdown do (below).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
@@ -325,7 +341,6 @@ sequenceDiagram
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
-- The memory types of child mappings (`ept-manager`).
 - Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
   between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
   guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
