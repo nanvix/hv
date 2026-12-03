@@ -59,7 +59,11 @@ fn a_targets_flags_are_its_metadata() {
         r#"
         [package.metadata.flags]
         walker = ["-max_len=1024", "-len_control=0"]
+        slow = ["-timeout=30", "-rss_limit_mb=4096"]
         bad = ["corpus"]
+        timed = ["-max_total_time=5"]
+        elsewhere = ["-artifact_prefix=/tmp/"]
+        once = ["-runs=1"]
         "#,
     )
     .unwrap();
@@ -67,9 +71,15 @@ fn a_targets_flags_are_its_metadata() {
         flags(&manifest, "walker").unwrap(),
         ["-max_len=1024", "-len_control=0"]
     );
+    assert_eq!(
+        flags(&manifest, "slow").unwrap(),
+        ["-timeout=30", "-rss_limit_mb=4096"]
+    );
     assert!(flags(&manifest, "hypercalls").unwrap().is_empty());
     assert!(flags(&toml::Table::new(), "walker").unwrap().is_empty());
-    assert!(flags(&manifest, "bad").is_err());
+    for refused in ["bad", "timed", "elsewhere", "once"] {
+        assert!(flags(&manifest, refused).is_err(), "{refused}");
+    }
 }
 
 #[test]

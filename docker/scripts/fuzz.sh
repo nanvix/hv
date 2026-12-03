@@ -4,8 +4,9 @@
 #
 #   fuzz.sh run <target> <seconds> [flag...]    fuzz for <seconds>, with libFuzzer's <flag>s; failing
 #                                               inputs go to /out/fuzz/<target>/
-#   fuzz.sh tmin <target> <artifact> <seconds>  minimize <artifact>, a file under /out/fuzz/<target>/,
-#                                               for <seconds>
+#   fuzz.sh tmin <target> <artifact> <seconds> [flag...]
+#                                               minimize <artifact>, a file under /out/fuzz/<target>/,
+#                                               for <seconds>, with the same <flag>s
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -48,14 +49,15 @@ run)
     fi
     "$binary" -artifact_prefix="$out/" -max_total_time="$seconds" -timeout=10 \
         -print_final_stats=1 "${flags[@]}" "$corpus" "${seeds[@]}"
-
     ;;
 tmin)
     artifact=$3
     seconds=$4
+    # The same flags as the runs', so that the input fails the same way.
+    flags=("${@:5}")
     minimized="$out/minimized-$(basename "$artifact")"
     "$binary" -minimize_crash=1 -max_total_time="$seconds" -exact_artifact_path="$minimized" \
-        "$artifact"
+        "${flags[@]}" "$artifact"
     echo "the minimized input is $minimized"
     ;;
 *)

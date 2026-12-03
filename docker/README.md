@@ -160,11 +160,14 @@ copies the stripped binary to `/out/openvmm` and, as upstream's build does, its 
 
 `fuzz.sh` (`cargo xtask fuzz <target>`) builds a fuzz target from `fuzz/` with cargo-fuzz, with
 debug assertions and AddressSanitizer, and runs it for `--time` seconds (60 by default), with the
-libFuzzer flags that `[package.metadata.flags]` in `fuzz/Cargo.toml` gives the target. The nightly
+libFuzzer flags that `[package.metadata.flags]` in `fuzz/Cargo.toml` gives the target, such as
+`-max_len` or `-timeout`; xtask refuses those that `fuzz.sh` sets, for the time, the mode, and where
+inputs go. The nightly
 toolchain and cargo-fuzz that `[fuzz]` pins install once into `/cache/fuzz`, which also holds
 Cargo's home, the build, and each target's corpus, `/cache/fuzz/corpus/<target>`, which grows from
 run to run. libFuzzer also reads the seeds in `fuzz/corpus/<target>/` in place. An input that crashes
 the target, leaks, times out, or runs out of memory lands in `/out/fuzz/<target>/`
 (`<repo>\target\images\fuzz\<target>`), and the command fails. `cargo xtask fuzz <target> --tmin
-<artifact>` then minimizes one into `minimized-<name>` beside it, for `--time` seconds.
+<artifact>` then minimizes one into `minimized-<name>` beside it, for `--time` seconds and with the same
+flags.
 `cargo xtask fuzz --list` lists the targets.
