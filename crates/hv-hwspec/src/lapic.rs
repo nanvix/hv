@@ -18,6 +18,7 @@ use crate::bits::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod regs;
 
 verus! {
 
