@@ -139,7 +139,8 @@ second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM
 can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
 hotplug thread off a CPU that runs a child. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that
 hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
-`size`, even when the buffer is too small for it (`ENOSPC`), so an empty buffer asks for the size.
+`size`, even when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the
+size. hvdrv checks the buffer to the byte, though hv checks only the pages that it gets.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
