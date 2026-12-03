@@ -3,7 +3,7 @@
 
 use vstd::prelude::*;
 
-use hv_spec::state::{Activity, RunState, Vp};
+use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 
 use crate::record::Record;
@@ -47,6 +47,19 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
             activity: refreshed(vp, features, rec).activity,
             ..vp
         }),
+{
+}
+
+/// Whether a view agrees with its record doesn't depend on its pending events, which the VP's
+/// slot holds.
+pub proof fn lemma_agrees_events<B: ControlBlock>(
+    vp: Vp,
+    events: Set<Event>,
+    features: u64,
+    rec: Record<B>,
+)
+    ensures
+        agrees(Vp { events, ..vp }, features, rec) == agrees(vp, features, rec),
 {
 }
 
