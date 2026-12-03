@@ -44,7 +44,7 @@ flowchart LR
         D["Device domains<br/>DMA translations · devices · interrupt routes"]
         C["CPUs<br/>root or child VP · flushed generations · ghost TLB"]
         I["IOTLBs"]
-        B["Platform<br/>lock bits · SMT · cores"]
+        B["Platform<br/>lock bits · SMT · cores · TSC frequency · partition cap"]
     end
     H["Hypercalls from the root kernel:<br/>simple calls and single reps"] --> S
     X["Exits and event injection"] --> S

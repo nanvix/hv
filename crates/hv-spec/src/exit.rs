@@ -138,12 +138,12 @@ pub open spec fn hypervisor_leaf(leaf: nat) -> bool {
     0x4000_0000 <= leaf < 0x5000_0000
 }
 
-/// hv's discovery leaves (§4.8): its vendor signature, version, features, privileges, limits, and
-/// the TSC frequency that hv calibrated at boot (the platform's), whatever the subleaf
-/// (`abi::discovery`).
+/// hv's discovery leaves (§4.8): its vendor signature, version, features, privileges, and limits,
+/// with the partition cap that hv set at boot, and the TSC frequency that hv calibrated then, both
+/// the platform's, whatever the subleaf (`abi::discovery`).
 #[verifier::opaque]
-pub open spec fn discovery(tsc_frequency: nat, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
-    crate::abi::discovery(tsc_frequency, leaf)
+pub open spec fn discovery(platform: Platform, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
+    crate::abi::discovery(platform, leaf)
 }
 
 /// What CPUID reports to the root VP on `cpu` outside the hypervisor range (§4.3): the CPU's own
@@ -184,7 +184,7 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
     let any = CpuidKey { leaf, subleaf: None };
     let base = if v.partition == ROOT {
         if hypervisor_leaf(leaf) {
-            discovery(s.platform.tsc_frequency, leaf, subleaf)
+            discovery(s.platform, leaf, subleaf)
         } else {
             root_cpuid(v.index, leaf, subleaf)
         }
