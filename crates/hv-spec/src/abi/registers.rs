@@ -325,8 +325,10 @@ pub open spec fn exception_valid(value: int) -> bool {
 /// value, and other names none.
 pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
     if in_names(id, name::RAX, 0x10) || id == reg(name::CR2) || in_names(id, name::DR0, 3) || id
-        == reg(name::TSC) || id == reg(name::STAR) {
+        == reg(name::TSC) {
         fits64(value)
+    } else if id == reg(name::STAR) {
+        clear(value, 0xffff_ffff)
     } else if id == reg(name::RFLAGS) {
         rflags_valid(value)
     } else if in_names(id, name::XMM0, 15) {

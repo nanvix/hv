@@ -52,6 +52,8 @@ pub proof fn lemma_reset_valid(id: RegId)
     } else if id == reg(name::EFER) {
         let mask = !efer_allowed(t);
         assert(0u64 & mask == 0) by (bit_vector);
+    } else if id == reg(name::STAR) {
+        assert(0u64 & 0xffff_ffffu64 == 0) by (bit_vector);
     } else if id == reg(name::PAT) {
         reveal_with_fuel(memory_types, 9);
     } else if id == reg(name::MTRR_DEF_TYPE) || in_names(id, name::MTRR_PHYS_BASE0, 7) || in_names(
