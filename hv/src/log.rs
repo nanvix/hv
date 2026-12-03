@@ -188,7 +188,8 @@ pub fn start_persistent(frames: Frames) {
         let base = mapped::<u8>(phys) as u64;
         if line != 0 {
             for offset in (0..size_of::<Region>() as u64).step_by(line as usize) {
-                // SAFETY: the offset lies within the region, which `virt` maps.
+                // SAFETY: the offset lies within the region, which `virt` maps, and `line` is
+                // nonzero only if CPUID reports `clflush`.
                 unsafe { cpu::clflush(base + offset) };
             }
         }
@@ -261,7 +262,8 @@ fn flush(phys: u64, start: u64) {
     while position < end {
         let index = position % capacity;
         let offset = persist::BYTES as u64 + index;
-        // SAFETY: the offset lies within the region, which `virt` maps.
+        // SAFETY: the offset lies within the region, which `virt` maps, and `FLUSH_LINE` is
+        // nonzero only if CPUID reports `clflush`.
         unsafe { cpu::clflush(base + offset) };
         // On to the next line, but not past the ring's end, where its bytes wrap around.
         position = position.saturating_add((line - offset % line).min(capacity - index));
