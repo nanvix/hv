@@ -13,6 +13,7 @@ mod dispatch;
 mod dma;
 mod exceptions;
 mod ipi;
+mod isolation;
 mod memory;
 mod msr;
 mod mtrr;
@@ -57,6 +58,7 @@ pub const BSP: [&[Case]; 3] = [
         ("zeroing", zeroing::run),
         ("dma", dma::run),
         ("world", world::run),
+        ("isolation", isolation::run),
         ("sleep", sleep::run),
     ],
 ];

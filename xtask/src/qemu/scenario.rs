@@ -78,6 +78,10 @@ pub struct Esp {
     /// goes there as a bzImage.
     #[serde(default)]
     pub kernels: BTreeMap<String, String>,
+    /// Flat test payloads, for the partitions that a driver in the root runs: each ESP path, with
+    /// the bare-metal package whose flat image goes there.
+    #[serde(default)]
+    pub payloads: BTreeMap<String, String>,
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF,
@@ -207,7 +211,10 @@ impl Scenario {
         }
         ensure!(
             scenario.kernel.is_none()
-                || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
+                || (esp.boot.is_none()
+                    && esp.files.is_empty()
+                    && esp.kernels.is_empty()
+                    && esp.payloads.is_empty()),
             "a [kernel] scenario boots without an ESP"
         );
         ensure!(

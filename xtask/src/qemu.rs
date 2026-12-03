@@ -340,7 +340,9 @@ fn esp_files(
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
         files.push((esp_path(path), data));
     }
-    for (path, package) in &scenario.esp.kernels {
+    // A kernel goes on the ESP as its flat image, which boots as a bzImage, and so does a payload,
+    // which a driver hands to a partition.
+    for (path, package) in scenario.esp.kernels.iter().chain(&scenario.esp.payloads) {
         let image = images
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))?;
