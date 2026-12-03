@@ -5,7 +5,8 @@ Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-har
 A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
 policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
 or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
-every other VP's TSC moves with it, as in Hyper-V.
+every other VP's TSC moves with it, as in Hyper-V. A VP that runs meanwhile reads the new offset from its next entry,
+since hv loads the partition's offset before each one.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -124,6 +125,9 @@ and DR6's conditions for a #DB. The event then reads as not pending, and the pen
 delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
 (`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
 
+A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
+intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
@@ -142,9 +146,9 @@ stateDiagram-v2
     Held --> Idle: the call is done, or the checks fail
     Held --> Running: the checks pass, on CPU c
     Running --> Idle: return to the root, after VMCLEAR on CPU c
-    Running --> Shut: a triple fault, after VMCLEAR on CPU c
-    Held --> Shut: a dispatch finds it shut down
-    Shut --> Held: a call holds it
+    Running --> Shut: a triple fault, after VMCLEAR on CPU c, through the call's lock
+    Held --> Running: a dispatch finds it shut down
+    Shut --> Held: the call that keeps its token holds it
     Held --> [*]: DeleteVp
 ```
 
@@ -158,9 +162,11 @@ stateDiagram-v2
   register-page fields that the VMM changed, so hv-vp's `inputs::take` writes them into the VP's state first, and
   `inputs::restore` puts back what they replaced if the checks fail. Only a dispatch that runs the VP clears their
   dirty bits and queues the run page's injection.
-- A VP that a triple fault shut down parks as `Shut`: a dispatch refuses it before anything in its state changes,
-  and only a call holds it, as when the VMM writes its activity state to make it active again. So while a call holds
-  the lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
+- A VP that a triple fault shut down parks as `Shut`, behind a token: the dispatch hands the VP back still claimed as
+  running on its CPU, and DispatchVp's glue parks it shut through the partition calls, under their lock, which keep
+  the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
+  that it parked, as when the VMM writes its activity state to make it active again. So while a call holds the
+  lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.
@@ -191,8 +197,11 @@ migration rule for it is implemented and tested. In v0, children don't see AMX a
 and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. A child's MOV to CR0 that changes CD, NW, or NE exits, and hv applies it as the
-processor would (hv-vp's `exits::mov_to_cr0`): the child reads back what it wrote, while it runs with CD and NW
+switch: no child can turn them on. hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes
+through hv as the root's do, rather than happen in VMX non-root operation: hv sets IA32_EFER.LMA, and with it the
+VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations itself. A child's MOV
+to CR0 that changes CD, NW, NE, or PG exits, and hv applies it as the processor would (hv-vp's
+`exits::mov_to_cr0`): the child reads back what it wrote, while it runs with CD and NW
 clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG and drops the
 VP's guest-linear translations, as the processor does. A write that turns on 32-bit PAE paging takes effect too,
 but hv doesn't load that mode's page-directory pointers in v0, so the run ends there with

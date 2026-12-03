@@ -213,11 +213,11 @@ pub proof fn lemma_cr0_written(v: u64)
         (Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }).visible((v & !CHILD_CR0) | CR0_NE) == v,
         OWNED_CR0 & CHILD_CR0 == CHILD_CR0,
 {
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
+    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0xe000_0020)
         by (compute_only);
-    assert((((v & !0x6000_0000u64) | 0x20u64) & !0x6000_0020u64) | ((v & 0x6000_0020u64)
-        & 0x6000_0020u64) == v) by (bit_vector);
-    assert(0x6000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
+    assert((((v & !0x6000_0000u64) | 0x20u64) & !0xe000_0020u64) | ((v & 0xe000_0020u64)
+        & 0xe000_0020u64) == v) by (bit_vector);
+    assert(0xe000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
 }
 
 /// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, makes CR4 read as
