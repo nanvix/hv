@@ -119,6 +119,22 @@ hv's path boots the same disk without firmware: replace the two `pflash` drives 
 `-kernel target\images\minimal\vmlinuz -initrd target\images\minimal\initramfs.img -append
 console=ttyS0 -serial stdio`.
 
+## kernel-hv's patches
+
+`packaging/rpm/kernel-hv/patches/` holds `kernel-hv`'s source patches. The owner allowed one, the one below,
+as the only exception to a configuration-only `kernel-hv` (2026-12-02). Each patch is in `git format-patch`
+form, made against the pinned source RPM's kernel, and bound for upstream Linux; drop it once the pinned
+kernel carries it. The patches change Linux, so they're under its license, GPL-2.0-only.
+
+| Patch | Why | Upstream |
+|---|---|---|
+| `0001-x86-apic-Keep-a-locked-x2APIC-usable-without-interru.patch` | hv's root has a locked x2APIC, no interrupt remapping, and no hypervisor bit in CPUID, so Linux hits the `BUG_ON()` in `setup_IO_APIC()` | Not sent yet |
+
+The owner sends each patch upstream: apply it to a mainline tree with `git am`, add a `Signed-off-by`,
+check it with `scripts/checkpatch.pl`, and send it to the addresses that `scripts/get_maintainer.pl` lists.
+Notes about the patches belong here rather than in `packaging/rpm/kernel-hv/`, every file of which feeds
+`kernel-hv`'s rebuild hashes.
+
 ## Updating the pins
 
 Azure Linux publishes a kernel about monthly. To move `kernel-hv` to it, update

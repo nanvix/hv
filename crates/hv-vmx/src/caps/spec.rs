@@ -1,0 +1,143 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What discovery reads into hwspec's `VmxCaps`, and what hv requires of it.
+
+use hv_hwspec::bits::bit;
+use hv_hwspec::vmx::caps::VmxCaps;
+use vstd::prelude::*;
+
+use super::*;
+
+verus! {
+
+impl View for Caps {
+    type V = VmxCaps;
+
+    open(crate) spec fn view(&self) -> VmxCaps {
+        self.vmx
+    }
+}
+
+impl Caps {
+    /// Every `Caps` meets hv's requirements.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        requirements_met(self.vmx)
+    }
+
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`pschange_mc_no`).
+    pub open(crate) spec fn spec_pschange_mc_no(&self) -> bool {
+        self.pschange_mc_no
+    }
+}
+
+impl LargeLeaves {
+    /// What `Caps::pschange_mc_no` said for each CPU that `add` added, in order.
+    pub open(crate) spec fn seen(&self) -> Seq<bool> {
+        self.seen@
+    }
+
+    /// `allowed` tells whether every CPU added enumerates PSCHANGE_MC_NO.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        self.all == every(self.seen@)
+    }
+}
+
+/// Whether every element of `s` holds.
+pub open spec fn every(s: Seq<bool>) -> bool {
+    forall|i: int| 0 <= i < s.len() ==> s[i]
+}
+
+/// Whether the processor that `raw` was read on enumerates PSCHANGE_MC_NO, bit 6 of
+/// IA32_ARCH_CAPABILITIES: changing a page's size in the paging structures can't lead to a machine
+/// check (iTLB multihit). A processor whose CPUID doesn't enumerate the MSR (bit 29 of
+/// CPUID.(EAX=07H,ECX=0):EDX) doesn't.
+pub open spec fn pschange_mc_no(raw: Raw) -> bool {
+    bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6)
+}
+
+/// The `VmxCaps` that discovery fills from `raw`: the TRUE control-capability MSRs where
+/// IA32_VMX_BASIC[55] is 1, the CPUID fields that the `VmxCaps` fields name, the TME key-ID bits
+/// (IA32_TME_ACTIVATE[39:36]) where TME is configured (bit 0), and the conservative IA32_DEBUGCTL
+/// set.
+pub open spec fn vmx_caps(raw: Raw) -> VmxCaps {
+    let controls = if bit(raw.basic, 55) {
+        raw.true_controls
+    } else {
+        raw.controls
+    };
+    let widths = raw.cpuid_80000008_eax as u64;
+    VmxCaps {
+        basic: raw.basic,
+        pinbased: controls.pinbased,
+        procbased: controls.procbased,
+        procbased2: raw.procbased2,
+        exit: controls.exit,
+        entry: controls.entry,
+        misc: raw.misc,
+        cr0_fixed0: raw.cr0_fixed0,
+        cr0_fixed1: raw.cr0_fixed1,
+        cr4_fixed0: raw.cr4_fixed0,
+        cr4_fixed1: raw.cr4_fixed1,
+        ept_vpid_cap: raw.ept_vpid_cap,
+        maxphyaddr: widths & 0xff,
+        tme_keyid_bits: if bit(raw.tme_activate, 0) {
+            (raw.tme_activate >> 36) & 0xf
+        } else {
+            0
+        },
+        linear_width: (widths >> 8) & 0xff,
+        nx: bit(raw.cpuid_80000001_edx as u64, 20),
+        lam: bit(raw.cpuid_7_1_eax as u64, 26),
+        sgx: bit(raw.cpuid_7_ebx as u64, 2),
+        rtm: bit(raw.cpuid_7_ebx as u64, 11),
+        debugctl_supported: DEBUGCTL_SUPPORTED,
+    }
+}
+
+/// Whether control-capability MSR `msr` allows every control in `used` to be 1, and forces on
+/// (its allowed 0-settings, bits 31:0) only controls in `forceable` that it allows to be 1 (A.3
+/// to A.5). Then the forced controls plus any of `used` make an allowed setting
+/// (`proofs::lemma_controls_allowed`).
+pub open spec fn controls_ok(msr: u64, used: u64, forceable: u64) -> bool {
+    let forced = msr & 0xffff_ffff;
+    let allowed = msr >> 32;
+    used & !allowed == 0 && forced & !allowed == 0 && forced & !forceable == 0
+}
+
+/// Whether IA32_VMX_BASIC reports VMCS regions that hv can use (A.1): at most 4 KBytes (bits
+/// 44:32), not limited to 32-bit physical addresses (bit 48), and accessed write-back (bits 53:50
+/// hold 6).
+pub open spec fn vmcs_ok(basic: u64) -> bool {
+    (basic >> 32) & 0x1fff <= 0x1000 && !bit(basic, 48) && (basic >> 50) & 0xf == 6
+}
+
+/// Whether the address widths are ones that hv supports: a linear-address width of 48 or 57
+/// bits, and a MAXPHYADDR of at most 52 bits that the TME key-ID bits leave nonzero.
+pub open spec fn widths_ok(c: VmxCaps) -> bool {
+    &&& c.tme_keyid_bits < c.maxphyaddr <= 52
+    &&& c.linear_width == 48 || c.linear_width == 57
+}
+
+/// Whether a processor with capabilities `c` has everything hv needs from VMX.
+pub open spec fn requirements_met(c: VmxCaps) -> bool {
+    &&& vmcs_ok(c.basic)
+    &&& controls_ok(c.pinbased, PIN_USED, PIN_FORCEABLE)
+    &&& controls_ok(c.procbased, PROC_USED, PROC_FORCEABLE)
+    &&& controls_ok(c.procbased2, PROC2_USED, PROC2_USED)
+    &&& controls_ok(c.exit, EXIT_USED, EXIT_FORCEABLE)
+    &&& controls_ok(c.entry, ENTRY_USED, ENTRY_FORCEABLE)
+    &&& c.ept_vpid_cap & EPT_VPID_USED == EPT_VPID_USED
+    &&& bit(c.misc, 5)
+    &&& widths_ok(c)
+    &&& c.debugctl_supported == DEBUGCTL_SUPPORTED
+}
+
+/// Whether hv can run on the processor that `raw` was read on.
+pub open spec fn supported(raw: Raw) -> bool {
+    bit(raw.cpuid_1_ecx as u64, 5) && requirements_met(vmx_caps(raw))
+}
+
+} // verus!
