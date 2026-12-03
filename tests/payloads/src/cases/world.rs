@@ -105,6 +105,8 @@ const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 const STACK: u64 = 0x1000;
 /// RFLAGS with TF, and its reserved bit 1.
 const SINGLE_STEP: u64 = 0x102;
+/// RFLAGS bit 15, which must be clear.
+const RESERVED_FLAG: u64 = 1 << 15;
 
 /// The 8259s' mask registers, and the x2APIC's timer registers.
 const PIC_MASKS: [u16; 2] = [0x21, 0xa1];
@@ -254,6 +256,7 @@ pub fn run(h: &mut Harness) {
         soft_registers(h, child);
         msrs_and_xstate(h, child);
         reserved_star(h, child);
+        reserved_flags(h, child);
         pred_cmd(h, child);
         db_loop(h, child);
     }
@@ -603,6 +606,32 @@ fn reserved_star(h: &mut Harness, child: u64) {
         "SetVpRegisters gives the VP back a STAR that it can run with",
         set_register(child, RegisterName::STAR, 0) == Status::SUCCESS,
     );
+}
+
+/// DispatchVp refuses a dirty RFLAGS that sets reserved bit 15 with INVALID_REGISTER_VALUE, as
+/// SetVpRegisters would, before it takes any dirty field: RFLAGS stays dirty.
+fn reserved_flags(h: &mut Harness, child: u64) {
+    let registers = registers();
+    // SAFETY: as in `db_loop`.
+    let (rflags, dirty) = unsafe {
+        let rflags = (&raw const (*registers).rflags).read_volatile();
+        let dirty = (&raw const (*registers).dirty).read_volatile();
+        (&raw mut (*registers).rflags).write_volatile(rflags | RESERVED_FLAG);
+        (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_FLAGS);
+        (rflags, dirty)
+    };
+    let refused = dispatch(child) == Err(Status::INVALID_REGISTER_VALUE);
+    // SAFETY: as in `db_loop`.
+    let left = unsafe { (&raw const (*registers).dirty).read_volatile() };
+    h.check(
+        "DispatchVp refuses a dirty RFLAGS that sets reserved bit 15, and leaves it dirty",
+        refused && left & RegisterPage::DIRTY_FLAGS != 0,
+    );
+    // SAFETY: as in `db_loop`.
+    unsafe {
+        (&raw mut (*registers).rflags).write_volatile(rflags);
+        (&raw mut (*registers).dirty).write_volatile(dirty);
+    }
 }
 
 /// SetVpRegisters of one register of VP 0 of `child`.

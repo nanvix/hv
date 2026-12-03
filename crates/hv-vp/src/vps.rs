@@ -1330,6 +1330,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             result = xsave::set_cpuid::<B, M>(c.get_mut(), limits.features, entries, Ghost(vp));
             if let Some(l) = result {
                 *limits = l;
+                proof {
+                    proofs::lemma_limits_kept(c.record(), l);
+                }
+                c.get_mut().set_limits(l);
             }
         }
         match result {
