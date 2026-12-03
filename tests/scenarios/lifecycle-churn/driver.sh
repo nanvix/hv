@@ -75,22 +75,24 @@ ended() {
     [[ $state == stopped || $state == failed ]]
 }
 
-# counter <name>: one of hv's counters, as `hvctl stats` prints it.
-counter() {
-    local key value
+# sample: reads hv's counters once, from one `hvctl stats`: the children into `partitions`, and the
+# pool's frames into `pool` and those that hold metadata, which hv frees as it tears a partition
+# down, into `metadata`. Fails unless the call succeeds and shows each counter as a number.
+sample() {
+    local stats key value frames='' free=''
+    stats=$(hvctl stats) || fail "hvctl stats failed"
+    partitions=''
     while read -r key value; do
-        if [[ $key == "$1" ]]; then
-            echo "$value"
-        fi
-    done < <(hvctl stats)
-}
-
-# metadata: the pool frames that hold metadata, which hv frees as it tears a partition down.
-metadata() {
-    local frames free
-    frames=$(counter pool_frames)
-    free=$(counter pool_free)
-    echo $((frames - free))
+        case $key in
+        partitions) partitions=$value ;;
+        pool_frames) frames=$value ;;
+        pool_free) free=$value ;;
+        esac
+    done <<<"$stats"
+    [[ $partitions =~ ^[0-9]+$ && $frames =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
+        fail "hvctl stats doesn't show partitions, pool_frames, and pool_free as numbers"
+    pool=$frames
+    metadata=$((frames - free))
 }
 
 # output: the latest run's console output so far.
@@ -118,10 +120,10 @@ done
 [[ -c /dev/hv ]] || fail "no /dev/hv after 60 s"
 say "/dev/hv is there"
 
-children=$(counter partitions)
-held=$(metadata)
-[[ -n $children ]] || fail "hvctl stats shows no partitions counter"
-say "before: $children partitions; $(counter pool_frames) pool frames, $held of them hold metadata"
+sample
+children=$partitions
+held=$metadata
+say "before: $children partitions; $pool pool frames, $held of them hold metadata"
 
 for ((cycle = 1; cycle <= cycles; cycle++)); do
     hvctl create "$esp/$name.toml" >/dev/null || fail "cycle $cycle: hvctl create failed"
@@ -130,14 +132,21 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     run=$(systemctl show --property InvocationID --value "$unit")
     retry "cycle $cycle's first tick" printed "child-payload: tick 1 of"
     # While the child runs, hv holds it, and pool frames hold its metadata: the counters see it.
-    running=$(counter partitions)
-    using=$(metadata)
-    ((running == children + 1)) ||
-        fail "cycle $cycle: hv holds $running partitions while the child runs, not $((children + 1))"
+    sample
+    using=$metadata
+    ((partitions == children + 1)) ||
+        fail "cycle $cycle: hv holds $partitions partitions while the child runs, not $((children + 1))"
     ((using > held)) || fail "cycle $cycle: no pool frame holds the running child's metadata"
     if ((cycle % 2)); then
+        # The stop must find the payload running, and end it before its exit: it ticks for about 5 s.
+        is running || fail "cycle $cycle: the partition is $(state), not running, before hvctl stop"
         hvctl stop "$name" || fail "cycle $cycle: hvctl stop failed"
         is stopped || fail "cycle $cycle: hvctl stop left the partition $(state)"
+        # The journal may still take in what the payload printed before the stop.
+        sleep 1
+        if printed "child-payload: done"; then
+            fail "cycle $cycle: the payload ran to its exit, so hvctl stop didn't stop it"
+        fi
         how=stopped
     else
         retry "cycle $cycle's exit" ended
@@ -151,14 +160,13 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     # hvdrv tears the partition down when the VMM's /dev/hv file closes, which may come just after
     # systemd sees the VMM end.
     for _ in {1..50}; do
-        now=$(counter partitions)
-        used=$(metadata)
-        [[ $now == "$children" && $used == "$held" ]] && break
+        sample
+        ((partitions == children && metadata == held)) && break
         sleep 0.1
     done
-    [[ $now == "$children" ]] || fail "cycle $cycle: hv holds $now partitions, not $children"
-    [[ $used == "$held" ]] || fail "cycle $cycle: $used pool frames hold metadata, not $held"
-    say "cycle $cycle of $cycles: $how, then destroyed; $using pool frames held its metadata, $used now"
+    ((partitions == children)) || fail "cycle $cycle: hv holds $partitions partitions, not $children"
+    ((metadata == held)) || fail "cycle $cycle: $metadata pool frames hold metadata, not $held"
+    say "cycle $cycle of $cycles: $how, then destroyed; $using pool frames held its metadata, $metadata now"
 done
 
 say passed
