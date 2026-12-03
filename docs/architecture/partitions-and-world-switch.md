@@ -138,6 +138,9 @@ stateDiagram-v2
     Held --> Idle: the call is done, or the checks fail
     Held --> Running: the checks pass, on CPU c
     Running --> Idle: return to the root, after VMCLEAR on CPU c
+    Running --> Shut: a triple fault, after VMCLEAR on CPU c
+    Held --> Shut: a dispatch finds it shut down
+    Shut --> Held: a call holds it
     Held --> [*]: DeleteVp
 ```
 
@@ -147,6 +150,9 @@ stateDiagram-v2
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
+- A VP that a triple fault shut down parks as `Shut`: a dispatch refuses it before anything in its state changes,
+  and only a call holds it, as when the VMM writes its activity state to make it active again. So while a call holds
+  the lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.

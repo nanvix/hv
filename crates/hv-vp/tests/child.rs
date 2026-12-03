@@ -332,6 +332,27 @@ fn a_triple_fault_shuts_the_vp_down() {
 }
 
 #[test]
+fn a_dispatch_parks_a_vp_that_shuts_down_where_no_dispatch_takes_it() {
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::TripleFault, 0)]);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Shutdown));
+    let slot = dir.slot(0, 0);
+    assert_eq!(slot.hold_idle(0).err(), Some(Observed::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
+    let mut call = slot.hold(0).expect("a partition call holds it");
+    call.get_mut().block.set_activity(Activity::Active);
+    slot.park(call);
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &dir),
+        Ok(exit(Exit::Hlt, 1)),
+        "the VP runs again once a call made it active"
+    );
+}
+
+#[test]
 fn rdpmc_raises_gp_in_the_child_with_an_error_code_in_protected_mode_only() {
     for (cr0, error_code) in [(0x11, Some(0)), (0x10, None)] {
         let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
@@ -553,6 +574,17 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     slot.park(running);
     let shut = idle(|rec| rec.block.set_activity(Activity::Shutdown));
     assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
+    assert_eq!(
+        shut.slot(0, 0).hold_idle(0).err(),
+        Some(Observed::Shutdown),
+        "parked shut"
+    );
+    assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
+    assert_eq!(
+        held(&shut, |rec| rec.block.tsc_offset),
+        0,
+        "the refusals change nothing in the record"
+    );
     let invalid = idle(|rec| rec.block.set_reg(Reg::Rip, 0x8000_0000_0000));
     assert_eq!(go(&mut cpu, &mut binding, &invalid), Err(Refusal::Invalid));
     assert!(held(&invalid, |rec| rec.block.cpu.is_none()), "still idle");

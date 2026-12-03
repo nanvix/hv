@@ -4,10 +4,10 @@
 //! VP slots and the claims on their records, over the run-owner protocol.
 //!
 //! A slot's word holds the physical address of the VP's record and the VP's status: `EMPTY`,
-//! `SETUP`, `IDLE`, `HELD`, or `RUNNING + c` for CPU `c`. Each change of the word is one atomic
-//! compare-and-swap or store, which takes the protocol's matching step, so the word always shows
-//! the slot's status in the protocol. A claim is the ownership of a record: whoever changes an
-//! owned slot's word holds its claim, and the record parks in the slot while the VP is idle.
+//! `SETUP`, `IDLE`, `SHUT`, `HELD`, or `RUNNING + c` for CPU `c`. Each change of the word is one
+//! atomic compare-and-swap or store, which takes the protocol's matching step, so the word always
+//! shows the slot's status in the protocol. A claim is the ownership of a record: whoever changes
+//! an owned slot's word holds its claim, and the record parks in the slot while the VP is idle.
 //!
 //! Beside its word, a slot keeps the events asserted for its VP, an NMI and external interrupts by
 //! vector, which wait there until a dispatch injects them, whatever the VP's status, and the VP's
@@ -50,6 +50,9 @@ pub const IDLE: u64 = 2;
 /// The status of a VP that a partition call, or a dispatch that checks it, holds.
 pub const HELD: u64 = 3;
 
+/// The status of an idle VP that a triple fault shut down, which no dispatch runs.
+pub const SHUT: u64 = 4;
+
 /// `RUNNING + c` is the status of a VP that CPU `c` runs.
 pub const RUNNING: u64 = 0x100;
 
@@ -73,6 +76,8 @@ pub enum Observed {
     Setup,
     /// A VP that CPU `cpu` runs.
     Running { cpu: u64 },
+    /// A VP that a triple fault shut down, which `Slot::hold_idle` doesn't take.
+    Shutdown,
 }
 
 /// A VP's run counters (hv-abi's `VpStats`). Nothing relies on their values.
@@ -432,16 +437,37 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
     }
 
-    /// Holds the slot's VP once it's idle, and takes its record, waiting while another caller
-    /// holds it. If the slot has no idle VP, it says what it has instead. The caller runs on CPU
-    /// `me`, where the VP doesn't run: a CPU that runs a VP makes no call until it parks the VP
-    /// again. The proofs don't see that, so `hold` waits, rather than report `me`, if the word
-    /// names it.
-    #[verifier::exec_allows_no_decreases_clause]
+    /// Holds the slot's VP once it's idle, shut down or not, and takes its record, waiting while
+    /// another caller holds it: what the partition calls do. If the slot has no idle VP, it says
+    /// what it has instead. The caller runs on CPU `me`, where the VP doesn't run: a CPU that runs
+    /// a VP makes no call until it parks the VP again. The proofs don't see that, so `hold` waits,
+    /// rather than report `me`, if the word names it.
     pub fn hold(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
         ensures
             r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record()),
             r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
+            !(r matches Err(Observed::Shutdown)),
+    {
+        self.hold_as(me, true)
+    }
+
+    /// Holds the slot's VP once it's idle, as `hold` does, unless a triple fault shut it down: what
+    /// a dispatch does, which never takes a shut-down VP's record (`Observed::Shutdown`).
+    pub fn hold_idle(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
+        ensures
+            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record()),
+            r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
+    {
+        self.hold_as(me, false)
+    }
+
+    /// `hold`, which takes a shut-down VP if `shut`, else reports it, and `hold_idle`.
+    #[verifier::exec_allows_no_decreases_clause]
+    fn hold_as(&self, me: u64, shut: bool) -> (r: Result<Claim<R, M>, Observed>)
+        ensures
+            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record()),
+            r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
+            shut ==> !(r matches Err(Observed::Shutdown)),
     {
         proof {
             use_type_invariant(self);
@@ -452,7 +478,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         {
             let v = atomic_with_ghost!(&self.word => load(); ghost g => {});
             let status = v & STATUS;
-            if status == IDLE {
+            if status == IDLE || (shut && status == SHUT) {
                 let frame = v & FRAME;
                 proof {
                     assert(v & 0x000f_ffff_ffff_f000u64 & !0x000f_ffff_ffff_f000u64 == 0)
@@ -466,8 +492,11 @@ impl<R, M: Records<R>> Slot<R, M> {
                     returning result;
                     ghost g => {
                         if result is Ok {
-                            let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
-                                self.instance.borrow().hold(self.key@, g);
+                            let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) = if shut {
+                                self.instance.borrow().hold(self.key@, g)
+                            } else {
+                                self.instance.borrow().hold_idle(self.key@, g)
+                            };
                             g = w;
                             taken = Some((h, perm));
                         }
@@ -477,6 +506,8 @@ impl<R, M: Records<R>> Slot<R, M> {
                     let tracked (h, perm) = taken.tracked_unwrap();
                     return Ok(Claim { frame, holder: Tracked(h), record: Tracked(perm) });
                 }
+            } else if status == SHUT {
+                return Err(Observed::Shutdown);
             } else if status == EMPTY {
                 return Err(Observed::Empty);
             } else if status == SETUP {
@@ -527,16 +558,40 @@ impl<R, M: Records<R>> Slot<R, M> {
             self.owns(claim),
             M::parked(claim.record()),
     {
+        self.store(claim, IDLE);
+    }
+
+    /// Parks the record of the VP that `claim` owns, which a triple fault shut down, so that no
+    /// dispatch takes it (`hold_idle`) until a partition call holds it and parks it again.
+    pub fn park_shut(&self, claim: Claim<R, M>)
+        requires
+            self.owns(claim),
+            M::parked(claim.record()),
+    {
+        self.store(claim, SHUT);
+    }
+
+    /// `park` with status `IDLE`, and `park_shut` with `SHUT`.
+    fn store(&self, claim: Claim<R, M>, status: u64)
+        requires
+            self.owns(claim),
+            M::parked(claim.record()),
+            status == IDLE || status == SHUT,
+    {
         proof {
             use_type_invariant(self);
         }
-        let new = word(claim.frame, IDLE);
+        let new = word(claim.frame, status);
         let tracked holder = claim.holder.get();
         let tracked record = claim.record.get();
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
-                g = self.instance.borrow().park(self.key@, record, g, holder, record);
+                g = if status == IDLE {
+                    self.instance.borrow().park(self.key@, record, g, holder, record)
+                } else {
+                    self.instance.borrow().park_shut(self.key@, record, g, holder, record)
+                };
             }
         );
     }

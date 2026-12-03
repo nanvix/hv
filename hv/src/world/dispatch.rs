@@ -144,9 +144,8 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
             Err(match refusal {
                 Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
                 Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
-                Refusal::Slot(Observed::Running { .. }) | Refusal::Shutdown => {
-                    Status::INVALID_VP_STATE
-                }
+                Refusal::Slot(Observed::Running { .. } | Observed::Shutdown)
+                | Refusal::Shutdown => Status::INVALID_VP_STATE,
                 Refusal::Inputs => host.bad,
                 Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
             })

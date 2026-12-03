@@ -30,6 +30,9 @@ pub enum Status {
     Setup,
     /// The VP is idle in a finalized partition, and the directory keeps its record.
     Idle,
+    /// The VP is idle in a finalized partition after a triple fault shut it down, and the
+    /// directory keeps its record: the partition calls may hold it, but no dispatch runs it.
+    Shut,
     /// A partition call, or a dispatch that checks the VP before it runs it, holds its record.
     Held,
     /// CPU `cpu` runs the VP, and holds its record.
@@ -91,9 +94,22 @@ tokenized_state_machine! {
             }
         }
 
-        // A partition call, or a dispatch, holds the idle VP in slot `k`, and takes its record.
+        // A partition call holds the idle VP in slot `k`, shut down or not, and takes its record.
         transition! {
             hold(k: nat) {
+                remove word -= [k => let w];
+                require w.status is Idle || w.status is Shut;
+                add word += [k => Word { frame: w.frame, status: Status::Held }];
+                add holder += [k => Word { frame: w.frame, status: Status::Held }];
+                birds_eye let perm = pre.parked[k];
+                withdraw parked -= [k => perm];
+                assert fits::<R, M>(w.frame, perm);
+            }
+        }
+
+        // A dispatch holds the idle VP in slot `k`, which isn't shut down, and takes its record.
+        transition! {
+            hold_idle(k: nat) {
                 remove word -= [k => let w];
                 require w.status is Idle;
                 add word += [k => Word { frame: w.frame, status: Status::Held }];
@@ -127,6 +143,18 @@ tokenized_state_machine! {
             }
         }
 
+        // The owner of the VP in slot `k`, which a triple fault shut down, parks its record so that
+        // no dispatch runs it until a partition call makes it active again.
+        transition! {
+            park_shut(k: nat, perm: PointsTo<R>) {
+                remove holder -= [k => let h];
+                require fits::<R, M>(h.frame, perm);
+                remove word -= [k => let _w];
+                add word += [k => Word { frame: h.frame, status: Status::Shut }];
+                deposit parked += [k => perm];
+            }
+        }
+
         // A partition call deletes the VP in slot `k`, which it set up or holds, and keeps its
         // record to release its frames.
         transition! {
@@ -156,11 +184,13 @@ tokenized_state_machine! {
             }
         }
 
-        /// The directory keeps a record exactly while its VP is idle, and the record fits.
+        /// The directory keeps a record exactly while its VP is idle, shut down or not, and the
+        /// record fits.
         #[invariant]
         pub fn parked_records(&self) -> bool {
             forall|k: nat| #[trigger] self.word.contains_key(k) ==> {
-                &&& self.parked.contains_key(k) <==> self.word[k].status is Idle
+                &&& self.parked.contains_key(k) <==> (self.word[k].status is Idle
+                    || self.word[k].status is Shut)
                 &&& self.parked.contains_key(k) ==> fits::<R, M>(
                     self.word[k].frame,
                     self.parked[k],
@@ -177,11 +207,17 @@ tokenized_state_machine! {
         #[inductive(hold)]
         fn hold_inductive(pre: Self, post: Self, k: nat) {}
 
+        #[inductive(hold_idle)]
+        fn hold_idle_inductive(pre: Self, post: Self, k: nat) {}
+
         #[inductive(run)]
         fn run_inductive(pre: Self, post: Self, k: nat, cpu: nat) {}
 
         #[inductive(park)]
         fn park_inductive(pre: Self, post: Self, k: nat, perm: PointsTo<R>) {}
+
+        #[inductive(park_shut)]
+        fn park_shut_inductive(pre: Self, post: Self, k: nat, perm: PointsTo<R>) {}
 
         #[inductive(discard)]
         fn discard_inductive(pre: Self, post: Self, k: nat) {}

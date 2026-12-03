@@ -12,6 +12,8 @@
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
 //! - `IDLE`: the VP is idle in a finalized partition, and the slot keeps its record.
+//! - `SHUT`: the VP is idle after a triple fault shut it down, and the slot keeps its record: the
+//!   partition calls may hold it, to make the VP active again, but no dispatch takes it.
 //! - `HELD`: a partition call holds the record, or a dispatch does while it checks the VP.
 //! - `RUNNING + c`: CPU `c` runs the VP. The directory's CPUs are those below a bound that it
 //!   fixes at boot.

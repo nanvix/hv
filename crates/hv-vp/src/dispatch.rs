@@ -73,11 +73,14 @@ impl Binding {
 /// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
 /// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
 /// VP while it takes the VMM's inputs for the dispatch and checks the VP: not shut down, and its
-/// control block passes the entry checks. It runs the VP only if the inputs are valid and the
-/// checks pass, with the state that hv switches in software switched to the VP's for the run,
-/// and either way parks it again with its control block clear, so that any CPU may load it next.
-/// It counts the runs in the slot. The directory keeps every parked record idle for CPUs with
-/// capabilities `caps`, with the areas that it reaches.
+/// control block passes the entry checks. A VP that a triple fault shut down is refused before
+/// anything in its record changes, and parked shut (`Slot::park_shut`), as is one that shuts
+/// down in the run, so that no dispatch takes it again until a partition call makes it active. It
+/// runs the VP only if the inputs are valid and the checks pass, with the state that hv switches
+/// in software switched to the VP's for the run, and either way parks it again with its control
+/// block clear, so that any CPU may load it next. It counts the runs in the slot. The directory
+/// keeps every parked record idle for CPUs with capabilities `caps`, with the areas that it
+/// reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -101,31 +104,40 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             binding,
         ).last,
 {
-    let mut claim = match slot.hold(binding.cpu) {
+    let mut claim = match slot.hold_idle(binding.cpu) {
         Ok(c) => c,
+        Err(Observed::Shutdown) => {
+            return Err(Refusal::Shutdown);
+        },
         Err(o) => {
             return Err(Refusal::Slot(o));
         },
     };
     let refusal = {
         let rec = claim.get_mut();
-        rec.block.set_tsc_offset(offset);
-        if rec.event0 & 1 == 1 && rec.redo.is_some() {
-            Some(Refusal::Events)
-        } else if !host.prepare(rec) {
-            Some(Refusal::Inputs)
-        } else if let Activity::Shutdown = rec.block.activity() {
+        if let Activity::Shutdown = rec.block.activity() {
             Some(Refusal::Shutdown)
-        } else if !take_event(rec) {
-            Some(Refusal::Events)
-        } else if !cpu.check(&rec.block) {
-            Some(Refusal::Invalid)
         } else {
-            None
+            rec.block.set_tsc_offset(offset);
+            if rec.event0 & 1 == 1 && rec.redo.is_some() {
+                Some(Refusal::Events)
+            } else if !host.prepare(rec) {
+                Some(Refusal::Inputs)
+            } else if !take_event(rec) {
+                Some(Refusal::Events)
+            } else if !cpu.check(&rec.block) {
+                Some(Refusal::Invalid)
+            } else {
+                None
+            }
         }
     };
     if let Some(refused) = refusal {
-        slot.park(claim);
+        if let Refusal::Shutdown = refused {
+            slot.park_shut(claim);
+        } else {
+            slot.park(claim);
+        }
         return Err(refused);
     }
     let mut claim = slot.run(claim, binding.cpu);
@@ -145,7 +157,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         stop
     };
     binding.last = Some(key);
-    slot.park(claim);
+    if let Stop::Shutdown = stop {
+        slot.park_shut(claim);
+    } else {
+        slot.park(claim);
+    }
     Ok(stop)
 }
 
