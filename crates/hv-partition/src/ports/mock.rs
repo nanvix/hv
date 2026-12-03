@@ -35,6 +35,18 @@ pub struct Space {
     pub translations: BTreeMap<u64, (u64, Rights)>,
     /// The table frame of each run of 512 guest frames that has translations.
     pub tables: BTreeMap<u64, u64>,
+    /// The first guest frames of the large mappings.
+    pub large: BTreeSet<u64>,
+}
+
+impl Space {
+    fn run(gfn: u64) -> core::ops::Range<u64> {
+        gfn..gfn + LARGE_PAGE
+    }
+
+    fn assert_small(&self, gfn: u64) {
+        assert!(!self.large.contains(&(gfn - gfn % LARGE_PAGE)));
+    }
 }
 
 impl AddressSpace for Space {
@@ -44,6 +56,7 @@ impl AddressSpace for Space {
             root,
             translations: BTreeMap::new(),
             tables: BTreeMap::new(),
+            large: BTreeSet::new(),
         })
     }
 
@@ -76,6 +89,7 @@ impl AddressSpace for Space {
     }
 
     fn unmap(&mut self, frames: &mut Frames, p: u16, gfn: u64) -> Option<u64> {
+        self.assert_small(gfn);
         let (frame, _) = self.translations.remove(&gfn)?;
         if !self.translations.keys().any(|g| g >> 9 == gfn >> 9) {
             let table = self.tables.remove(&(gfn >> 9)).unwrap();
@@ -86,24 +100,76 @@ impl AddressSpace for Space {
 
     fn protect(&mut self, gfn: u64, rights: Rights) {
         assert!(rights.read);
+        self.assert_small(gfn);
         self.translations.get_mut(&gfn).unwrap().1 = rights;
     }
 
-    fn destroy(self, frames: &mut Frames, p: u16) {
-        assert!(self.translations.is_empty());
-        for table in self.tables.into_values() {
-            frames.release(table, p).unwrap();
+    fn large_base(&self, gfn: u64) -> Option<u64> {
+        let base = gfn - gfn % LARGE_PAGE;
+        self.large.contains(&base).then_some(base)
+    }
+
+    fn maps_any(&self, gfn: u64) -> bool {
+        assert!(gfn.is_multiple_of(LARGE_PAGE));
+        // Nothing maps a guest frame from MAX_GFN on, and the run past it may not fit in a u64.
+        gfn < MAX_GFN && Self::run(gfn).any(|g| self.translations.contains_key(&g))
+    }
+
+    fn map_large(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+    ) -> Result<(), NoMemory> {
+        assert!(gfn.is_multiple_of(LARGE_PAGE) && frame.is_multiple_of(LARGE_PAGE));
+        assert!(gfn + LARGE_PAGE <= MAX_GFN);
+        assert!(rights.read && Self::run(gfn).all(|g| !self.translations.contains_key(&g)));
+        let table = frames.take(p).map_err(|_| NoMemory)?;
+        assert!(self.tables.insert(gfn >> 9, table).is_none());
+        for (i, g) in Self::run(gfn).enumerate() {
+            self.translations.insert(g, (frame + i as u64, rights));
         }
+        self.large.insert(gfn);
+        Ok(())
+    }
+
+    fn unmap_large(&mut self, frames: &mut Frames, p: u16, gfn: u64) -> Option<u64> {
+        if !self.large.remove(&gfn) {
+            return None;
+        }
+        let (frame, _) = self.translations[&gfn];
+        for g in Self::run(gfn) {
+            self.translations.remove(&g);
+        }
+        let table = self.tables.remove(&(gfn >> 9)).unwrap();
+        frames.release(table, p).unwrap();
+        Some(frame)
+    }
+
+    fn protect_large(&mut self, gfn: u64, rights: Rights) {
+        assert!(rights.read && self.large.contains(&gfn));
+        for g in Self::run(gfn) {
+            self.translations.get_mut(&g).unwrap().1 = rights;
+        }
+    }
+
+    fn destroy(self, frames: &mut Frames, p: u16) {
+        assert!(self.translations.is_empty() && self.tables.is_empty());
         frames.release(self.root, p).unwrap();
     }
 }
 
-/// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
-/// is set, hides fail, as when a split finds no table.
+/// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
+/// EPT, the MTRR values that its memory types follow. While `full` is set, hides and splits fail,
+/// as when a split finds no table. While `splits` is set, new MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: BTreeSet<u64>,
+    pub mtrrs: u64,
     pub full: bool,
+    pub splits: bool,
 }
 
 impl RootMap {
@@ -121,6 +187,9 @@ impl RootMap {
 }
 
 impl RootEpt for RootMap {
+    /// The memory types, one value for all of them.
+    type Mtrrs = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.hide_frame(frame)
     }
@@ -128,9 +197,27 @@ impl RootEpt for RootMap {
     fn reveal(&mut self, frame: u64) {
         self.reveal_frame(frame)
     }
+
+    fn current_mtrrs(&self) -> &u64 {
+        &self.mtrrs
+    }
+
+    fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
+        if self.full {
+            return Err(NoMemory);
+        }
+        Ok(self.splits && self.mtrrs != *new)
+    }
+
+    fn retype_mtrrs(&mut self, new: &u64) -> bool {
+        let changed = self.mtrrs != *new;
+        self.mtrrs = *new;
+        changed
+    }
 }
 
-/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+/// The root's identity domain, which counts its drains and records no faults. While `stuck` is
+/// set, drains time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
@@ -139,6 +226,8 @@ pub struct Domain {
 }
 
 impl Iommu for Domain {
+    type Fault = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }
@@ -154,32 +243,69 @@ impl Iommu for Domain {
         self.drains += 1;
         Ok(())
     }
+
+    fn next_fault(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 /// An invalidation that the CPUs were asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flush {
+    /// A wait for the CPUs that run `partition` to flush it at `generation`, its generation.
     Invalidate { partition: u16, generation: u64 },
+    /// The retirement of `partition`, when the last generation issued was `generation`.
     Retire { partition: u16, generation: u64 },
 }
 
-#[derive(Default)]
+/// The generations, as hv-shootdown's protocol keeps them, and the invalidations that the CPUs
+/// were asked for. The root starts with generation 0.
 pub struct Cpus {
+    pub last: u64,
+    pub generations: BTreeMap<u16, u64>,
+    pub pending: BTreeSet<u16>,
     pub flushes: Vec<Flush>,
 }
 
+impl Default for Cpus {
+    fn default() -> Self {
+        Cpus {
+            last: 0,
+            generations: BTreeMap::from([(0, 0)]),
+            pending: BTreeSet::new(),
+            flushes: Vec::new(),
+        }
+    }
+}
+
 impl Shootdown for Cpus {
-    fn invalidate(&mut self, partition: u16, generation: u64) {
+    fn create(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_none());
+        self.last
+    }
+
+    fn bump(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_some());
+        self.pending.insert(p);
+        self.last
+    }
+
+    fn wait(&mut self, partition: u16) {
+        assert!(self.pending.remove(&partition));
         self.flushes.push(Flush::Invalidate {
             partition,
-            generation,
+            generation: self.generations[&partition],
         });
     }
 
-    fn retire(&mut self, partition: u16, generation: u64) {
+    fn retire(&mut self, partition: u16) {
+        assert!(!self.pending.contains(&partition));
+        self.generations.remove(&partition).unwrap();
         self.flushes.push(Flush::Retire {
             partition,
-            generation,
+            generation: self.last,
         });
     }
 }
