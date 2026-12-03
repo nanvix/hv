@@ -223,11 +223,18 @@ fn deleted(file: &File, partition: u64) -> Outcome {
 }
 
 /// Huge pages map as large pages, which take no table, where the guest range is 2 MiB-aligned
-/// too; elsewhere they map 4 KiB at a time.
+/// too; elsewhere they map 4 KiB at a time. A map that fails after a large rep unmaps it again.
 pub(crate) fn large_pages(file: &File) -> Outcome {
     let id = create(file)?;
     let (low, high) = (Memory::huge(4 * MIB)?, Memory::huge(4 * MIB)?);
     let free = DEPOSIT_PAGES - PARTITION_FRAMES;
+    // Past the fake hv's 16 MiB of guest pages, the second large rep fails after the first mapped
+    // a large page: hvdrv unmaps it, so its frames map again below.
+    let (result, status) = map(file, id, 14 * MIB, low.address(), 4 * MIB);
+    fails(result, EINVAL, "large pages past the guest pages")?;
+    if status != Status::INVALID_PARAMETER.0 {
+        return Err(format!("large pages past the guest pages: {status:#x}"));
+    }
     let (result, _) = map(file, id, 4 * MIB, low.address(), 4 * MIB);
     result.map_err(|e| format!("MAP_GPA of huge pages: {e}"))?;
     if pool(file)? != (DEPOSIT_PAGES, free) {
