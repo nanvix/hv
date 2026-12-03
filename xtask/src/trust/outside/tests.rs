@@ -346,13 +346,39 @@ verus! { use other::state_machine as tokenized_state_machine; }
 macro_rules! r#state_machine { () => {} }
 macro_rules! limit { () => { 1 } }
 use vstd::prelude::*;
+macro_rules! struct_with_invariants { () => {} }
 "#;
     let expected = [
         "hv_x::verus!",
         "hv_x::assert!",
         "hv_x::tokenized_state_machine!",
         "hv_x::r#state_machine!",
+        "hv_x::struct_with_invariants!",
     ];
+    assert_eq!(unverified(source), expected);
+}
+
+#[test]
+fn macros_among_the_items_of_verus_make_unverified_items() {
+    let source = r#"
+verus! {
+pub fn verified() {}
+emit!();
+other::emit! { pub fn unchecked() {} }
+struct_with_invariants! { pub struct Lock { pub held: bool } spec fn wf(&self) -> bool { true } }
+macro_rules! local { () => { pub fn local_unchecked() {} } }
+mod marked { emit!(); }
+#[cfg(test)]
+emit!();
+}
+struct_with_invariants! { pub struct Outside { pub x: u8 } spec fn wf(&self) -> bool { true } }
+mod plain { verus! { emit!(); } }
+"#;
+    // Verus checks the items that `verus!` marks, and every item in a module that it marked, such
+    // as an inline module inside it, but leaves the items of another macro's expansion among the
+    // items of an outermost `verus!` external, whoever defines the macro. `struct_with_invariants!`
+    // wraps what it makes in `verus!`.
+    let expected = ["hv_x::emit!", "hv_x::other::emit!", "hv_x::plain::emit!"];
     assert_eq!(unverified(source), expected);
 }
 

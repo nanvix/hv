@@ -53,9 +53,16 @@ enum Scope {
     Block,
 }
 
-/// The macros whose bodies Verus verifies, by the bare names that verified crates invoke them by. A
-/// path such as `other::verus!` could name any macro, so it counts as code outside `verus!`.
-const VERIFIED_MACROS: [&str; 3] = ["verus", "tokenized_state_machine", "state_machine"];
+/// The macros whose bodies Verus verifies, by the bare names that verified crates invoke them by:
+/// `verus!`, VerusSync's state machines, and vstd's `struct_with_invariants!`, which wraps what it
+/// makes in `verus!`. A path such as `other::verus!` could name any macro, so it counts as code
+/// outside `verus!`.
+const VERIFIED_MACROS: [&str; 4] = [
+    "verus",
+    "tokenized_state_machine",
+    "state_machine",
+    "struct_with_invariants",
+];
 
 /// The standard macros that a declaration may invoke, such as `assert!` in
 /// `const _: () = { assert!(...); };`: each expands to an expression, and holds no item of its own.
@@ -156,6 +163,7 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
         dirs: Vec::new(),
         conditional: false,
         stem: true,
+        marked: false,
     };
     items(&tokens, &mut place, Scope::Module, &mut found);
     Ok(found)
@@ -344,6 +352,9 @@ struct Place {
     conditional: bool,
     /// [`Module::stem`] for the modules that it declares.
     stem: bool,
+    /// Whether the module is an inline one inside `verus!`, which `verus!` marks, so that Verus
+    /// checks every item in it, including the ones that macros make there.
+    marked: bool,
 }
 
 /// Scans the items in `tokens`, the contents of the module at `place`, in `scope`.
@@ -451,6 +462,8 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                     place.path.push(text(k + 1));
                     let outer = place.conditional;
                     place.conditional |= conditional;
+                    let marked = place.marked;
+                    place.marked |= scope == Scope::Verus;
                     // A module in a block holds items, as any other module does.
                     let scope = if scope == Scope::Block {
                         Scope::Module
@@ -458,6 +471,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                         scope
                     };
                     items(&body, place, scope, found);
+                    place.marked = marked;
                     place.conditional = outer;
                     place.stem = stem;
                     place.path.pop();
@@ -479,15 +493,18 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                 .into_iter()
                 .filter(|name| trusted_name(name))
                 .for_each(|name| unverified(format!("{name}!"))),
-            // A `verus!` in `verus!` puts its items where it stands, so the module declarations
-            // among them count too.
-            _ if scope == Scope::Verus => {
-                if let Some((name, body)) = invocation(&tokens[i..end])
-                    && name == "verus"
-                {
-                    items(&body, place, Scope::Verus, found);
+            // A `verus!` in `verus!` puts its items where it stands, so they're read too. Any other
+            // macro's are unmarked: `verus!` marks the items that it reads, and Verus leaves an
+            // unmarked item external, unless a module that `verus!` marked holds it. So the items
+            // that another macro makes among a module's items in `verus!` escape verification,
+            // wherever the macro comes from, and the invocation counts as code outside `verus!`.
+            _ if scope == Scope::Verus => match invocation(&tokens[i..end]) {
+                Some((name, body)) if name == "verus" => items(&body, place, Scope::Verus, found),
+                Some((name, _)) if !place.marked && !VERIFIED_MACROS.contains(&name.as_str()) => {
+                    unverified(format!("{name}!"));
                 }
-            }
+                _ => {}
+            },
             "const" if const_fn => {
                 let name = (k..end).find(|&j| text(j) == "fn").map(|j| text(j + 1));
                 unverified(name.unwrap_or_default());
