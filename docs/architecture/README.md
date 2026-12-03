@@ -86,7 +86,7 @@ flowchart TB
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
-| vLAPIC (stage B) | hv-resident virtual LAPIC | `hv-vlapic` |
+| vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
 | Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
@@ -158,6 +158,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
