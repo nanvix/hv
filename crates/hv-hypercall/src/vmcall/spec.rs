@@ -8,14 +8,14 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
-use hv_spec::abi::encode::{output_page, rep_element};
+use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
 use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
 };
 use hv_spec::prim::{CpuId, Regs};
-use hv_spec::state::State;
+use hv_spec::state::{Cpu, State, TlbEntry};
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
@@ -102,8 +102,9 @@ pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
 
 /// hv's output buffer `page` holds hv-spec's encoding of the outputs of hypercall `hc`, decoded
 /// from inputs `i` in state `s`, which ran with `outcome`, where hv copies the buffer to the root's
-/// output page (`abi::encode`): a successful simple call's output at the start, and each completed
-/// rep's withdrawn frame or translation at 8 times the rep's index.
+/// output page (`abi::encode`): a successful simple call's output at the start, each completed
+/// rep's withdrawn frame or translation at 8 times the rep's index, and what a malformed call's
+/// failure writes at the start (GetVpState's required size, when its pages are too few).
 pub open spec fn wrote(
     s: State,
     i: abi::decode::Inputs,
@@ -121,7 +122,10 @@ pub open spec fn wrote(
                 ==> page.subrange(8 * (start + k), 8 * (start + k) + 8) == rep_element(
                 #[trigger] outcome.out[k],
             ),
-        Hypercall::Malformed { .. } => true,
+        Hypercall::Malformed { start: _, code } => {
+            let bytes = failure_output_page(s, i, code);
+            page.take(bytes.len() as int) =~= bytes
+        },
     }
 }
 
@@ -193,6 +197,12 @@ pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
         Return::Continue { rcx } => regs.insert(abi::reg(register_name::RCX), rcx as int),
         _ => regs,
     }
+}
+
+/// State `s` with the CPUs' real caches `reads` in place of the ones that it models: T4 for hv's
+/// CPUs is hv-spec's T4 (`t4_tlb_safety`) of this state.
+pub open spec fn with_caches(s: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) -> State {
+    State { cpus: Map::new(s.cpus.dom(), |c: CpuId| Cpu { tlb: reads(c), ..s.cpus[c] }), ..s }
 }
 
 /// `d` is what the control word's decoding gives for `regs`, and the VMCALL passes all the

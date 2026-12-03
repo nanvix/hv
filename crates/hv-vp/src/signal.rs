@@ -29,9 +29,13 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+
+pub mod latch;
 
 #[cfg(verus_only)]
 use spec::*;
