@@ -44,7 +44,7 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     lemma_run_pages_kept(s, t);
 }
 
-pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef)
+pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
@@ -52,9 +52,9 @@ pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef)
         idle_child_vp(s, v),
         s.partitions[v.partition].phase is Finalized,
     ensures
-        inv(dispatch(s, cpu, v)),
+        inv(dispatch(s, cpu, v, len)),
 {
-    let t = dispatch(s, cpu, v);
+    let t = dispatch(s, cpu, v, len);
     let p = v.partition;
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());

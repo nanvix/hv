@@ -6,9 +6,9 @@ success value to isa-debug-exit (port 0xf4) before the timeout, or, for a `shutd
 guest ends QEMU itself, and when the serial logs hold the scenario's markers; anything else exits
 non-zero.
 
-Each run writes its files to `target/qemu/<name>/`: the ESP image and a fresh copy of the OVMF
-variables (unless the scenario boots a kernel directly), and the serial logs `hv.log` (COM1, hv's
-console) and `root.log` (COM2, the root's console).
+Each run writes its files to `target/qemu/<name>/`: the ESP image (or, with `[usb]`, the USB disk)
+and a fresh copy of the OVMF variables (unless the scenario boots a kernel directly), and the serial
+logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 
 | Key | Meaning |
 |---|---|
@@ -28,6 +28,7 @@ console) and `root.log` (COM2, the root's console).
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
 | `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line |
 | `[root] cmdline` | Arguments that hv.toml adds after the disk's command line |
+| `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). Needs `[root]` |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
 | `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
 | `[screen] color`, `at-least` | The check passes when at least the share `at-least` (above 0, at most 1) of the dump's pixels are exactly `color`, a 24-bit RGB value such as `0xa00000`. QEMU writes the dump in RGB, whatever the framebuffer's pixel format |
