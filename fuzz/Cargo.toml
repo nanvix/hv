@@ -45,6 +45,9 @@ libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 [dependencies]
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
+hv-mm = { path = "../crates/hv-mm" }
+hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 
 [[bin]]
