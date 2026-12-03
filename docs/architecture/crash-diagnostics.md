@@ -160,8 +160,9 @@ errors to the root is to be revisited on the bare-metal test machine.
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
-VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope counts the VM exits by VMX
+basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
+them ([hvctl](../hvctl.md)).
 
 ## Trust
 

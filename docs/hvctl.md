@@ -23,6 +23,7 @@ All of them need root.
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
 | `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
+| `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. While VPs run, the counts aren't a snapshot |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests

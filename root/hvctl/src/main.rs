@@ -62,7 +62,11 @@ enum Cmd {
         follow: bool,
     },
     /// Print hv's counters
-    Stats,
+    Stats {
+        /// Print hv's VM exits by basic exit reason instead, the root's and the children's
+        #[arg(long)]
+        exits: bool,
+    },
     /// Replace hvctl with the partition's VMM, as hv-partition@<NAME>.service does
     Exec { name: String },
 }
@@ -96,7 +100,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Destroy { name } => destroy(dir, &name),
         Cmd::Console { name } => console(&name),
         Cmd::Log { follow } => diag::log(&Hv::open()?, &mut io::stdout().lock(), follow),
-        Cmd::Stats => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
+        Cmd::Stats { exits: false } => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
+        Cmd::Stats { exits: true } => diag::exit_stats(&Hv::open()?, &mut io::stdout().lock()),
         Cmd::Exec { name } => exec(dir, &name),
     }
 }
