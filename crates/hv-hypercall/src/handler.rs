@@ -13,7 +13,7 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
+use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
@@ -372,7 +372,8 @@ pub trait VpCalls: Model {
     ;
 }
 
-/// The diagnostics calls' sources (class 5): hv's log, and its counters.
+/// The diagnostics calls' sources (class 5): hv's log, its counters, its VM exits, and its frame
+/// census.
 pub trait DiagCalls: Model {
     /// hv's log as the ring keeps it: its last bytes, oldest first, and the number of bytes ever
     /// logged.
@@ -391,6 +392,12 @@ pub trait DiagCalls: Model {
 
     /// hv's counters.
     fn hv_stats(&self) -> HvStats;
+
+    /// hv's VM exits by basic exit reason, from the root's VPs and from the children's.
+    fn exit_stats(&self) -> ExitStats;
+
+    /// The census of the frames that hv's frame table covers, by owner.
+    fn frame_stats(&self) -> FrameStats;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<

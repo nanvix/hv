@@ -207,8 +207,8 @@ How each case is handled:
 
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
-serves it comes with the hypercall line ([open points](#open-points)).
+them ([hvctl](../hvctl.md)). hv's verified dispatcher serves that scope with the counts that its glue gives it
+(`DiagCalls::exit_stats`); the glue comes with the hypercall line ([open points](#open-points)).
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
 reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
@@ -232,7 +232,8 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 ## Open points
 
 - Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
-  (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
+  (`root-vmx`, `world-switch`), and the glue that gives the `Stats` call's exits scope its counts (`hypercall-core`),
+  once those reach main.
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.

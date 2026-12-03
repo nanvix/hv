@@ -1,11 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The diagnostics calls (class 5): LogRead reads hv's log, and Stats its counters.
+//! The diagnostics calls (class 5): LogRead reads hv's log, and Stats its counters, its VM exits,
+//! and its frame census.
 
 use vstd::prelude::*;
 
-use hv_abi_verus::diag::{call_code, stats_scope};
+use hv_abi_verus::diag::{EXIT_REASONS, call_code, stats_scope};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status};
@@ -109,6 +110,29 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
             },
             Err(s) => (s, 0, bytes),
         }
+    } else if scope == stats_scope::EXITS.0 && partition == 0 && index == 0 {
+        let stats = h.exit_stats();
+        let mut reason: usize = 0;
+        while reason < EXIT_REASONS
+            invariant
+                reason <= EXIT_REASONS,
+            decreases EXIT_REASONS - reason,
+        {
+            page::write_u64(output, 16 * reason, stats.reasons[reason].root);
+            page::write_u64(output, 16 * reason + 8, stats.reasons[reason].children);
+            reason += 1;
+        }
+        (status::SUCCESS, 16 * EXIT_REASONS, bytes)
+    } else if scope == stats_scope::FRAMES.0 && partition == 0 && index == 0 {
+        let stats = h.frame_stats();
+        page::write_u64(output, 0, stats.frames);
+        page::write_u64(output, 8, stats.hv);
+        page::write_u64(output, 16, stats.root);
+        page::write_u64(output, 24, stats.shared);
+        page::write_u64(output, 32, stats.pool_free);
+        page::write_u64(output, 40, stats.pool_used);
+        page::write_u64(output, 48, stats.reserved);
+        (status::SUCCESS, 56, bytes)
     } else {
         (status::INVALID_PARAMETER, 0, bytes)
     }

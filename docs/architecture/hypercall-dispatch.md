@@ -41,8 +41,9 @@ flowchart TB
   address space, the root's EPT, the root's VT-d domain, the shootdown protocol, and the children's VPs. hv's wiring
   binds each port to its verified component, which refines its own part of the model.
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
-  partition table's counts with the log's size, and for a child or one of its VPs, it comes from the table, which
-  fails it if that child or VP doesn't exist.
+  partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
+  frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from
+  the table, which fails it if that child or VP doesn't exist.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
