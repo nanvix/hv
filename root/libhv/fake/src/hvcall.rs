@@ -13,9 +13,11 @@ use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::policy::MsrRange;
+use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
 
-use crate::vp::Vp;
+use crate::partition::Partition;
+use crate::registers::HOST_TSC;
 use crate::{State, fail};
 
 /// An input, whose little-endian fields the fake reads in order.
@@ -40,10 +42,10 @@ impl Input<'_> {
         self.take().map(u128::from_le_bytes)
     }
 
-    /// The VP that the input names first.
-    fn vp<'s>(&mut self, state: &'s mut State) -> io::Result<&'s mut Vp> {
+    /// The partition that the input names first, and the index of the VP that it names next.
+    fn target<'s>(&mut self, state: &'s mut State) -> io::Result<(&'s mut Partition, u32)> {
         let (partition, vp) = (self.u64()?, self.u32()?);
-        state.partition(partition)?.vp(vp)
+        Ok((state.partition(partition)?, vp))
     }
 }
 
@@ -91,8 +93,10 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             partition.tsc_offset = value;
         }
         CallCode::GET_VP_REGISTERS => {
-            let vp = input.vp(state)?.idle()?;
+            let (partition, vp) = input.target(state)?;
             let count = input.u32()?;
+            let tsc = HOST_TSC.wrapping_add(partition.tsc_offset);
+            let vp = partition.vp(vp)?.idle()?;
             for value in output
                 .as_chunks_mut::<16>()
                 .0
@@ -100,17 +104,36 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 .take(count as usize)
             {
                 let name = input.u32()?;
-                *value = vp.registers.get(&name).copied().unwrap_or(0).to_le_bytes();
+                let register = match name {
+                    _ if name == RegisterName::TSC.0 => tsc.into(),
+                    // SAFETY: The request is on the VP, which is idle.
+                    _ => unsafe { vp.read(name) },
+                };
+                *value = register.to_le_bytes();
             }
         }
         CallCode::SET_VP_REGISTERS => {
-            let vp = input.vp(state)?.idle()?;
+            let (partition, vp) = input.target(state)?;
             let mut registers = Vec::new();
             for _ in 0..input.u32()? {
                 let (name, _, value) = (input.u32()?, input.take::<12>()?, input.u128()?);
                 registers.push((name, value));
             }
-            vp.registers.extend(registers);
+            let missing = io::ErrorKind::NotFound;
+            let vp = partition.vps.get_mut(&vp).ok_or(missing)?.idle()?;
+            // The call's values go over the dirty fields that it takes.
+            // SAFETY: The request is on the VP, which is idle.
+            unsafe { vp.take_dirty() };
+            for (name, value) in registers {
+                if name == RegisterName::TSC.0 {
+                    // A VP's TSC write sets the offset that the partition's VPs share.
+                    partition.tsc_offset = (value as u64).wrapping_sub(HOST_TSC);
+                } else {
+                    vp.registers.insert(name, value);
+                }
+            }
+            // SAFETY: As above.
+            unsafe { vp.write_page() };
         }
         CallCode::LOG_READ => {
             let position = input.u64()?;
@@ -205,7 +228,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
         }
         CallCode::ASSERT_INTERRUPT => {
             // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.
-            let vp = input.vp(state)?;
+            let (partition, vp) = input.target(state)?;
+            let vp = partition.vp(vp)?;
             let (kind, vector) = (InterruptType(input.u32()?), input.u32()?);
             let valid = match kind {
                 InterruptType::FIXED => (16..=255).contains(&vector),
@@ -222,7 +246,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             vp.interrupts.push((kind, vector));
         }
         CallCode::TRANSLATE_GVA => {
-            input.vp(state)?.idle()?;
+            let (partition, vp) = input.target(state)?;
+            partition.vp(vp)?.idle()?;
             let (_, flags, page) = (input.u32()?, input.u64()?, input.u64()?);
             if flags & TranslateFlags::RESERVED != 0 {
                 return fail(

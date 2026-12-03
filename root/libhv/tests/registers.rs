@@ -6,11 +6,12 @@
 use std::io;
 use std::sync::Arc;
 
-use libhv::Hv;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::register::RegisterName;
+use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType};
+use libhv::{Hv, Vp};
 use libhv_fake::FakeHv;
 
 #[test]
@@ -70,6 +71,49 @@ fn sets_and_gets_state() {
         assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
         assert!(buffer.iter().all(|&byte| byte == 0xa5));
     }
+}
+
+#[test]
+fn sees_and_takes_the_register_pages_dirty_fields() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let mut vp = partition.create_vp(0).unwrap();
+    let rip = [RegisterName::RIP];
+    vp.set_registers(&rip, &[1]).unwrap();
+    assert_eq!(vp.run_page().registers.rip, 1);
+    let registers = &mut vp.run_page().registers;
+    registers.rip = 2;
+    registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+    // A read sees the dirty field, and leaves it dirty.
+    let mut value = [0];
+    vp.get_registers(&rip, &mut value).unwrap();
+    assert_eq!(value, [2]);
+    let dirty = RegisterPage::DIRTY_INSTRUCTION_POINTER;
+    assert_eq!(vp.run_page().registers.dirty, dirty);
+    assert_eq!(fake.register(id, 0, RegisterName::RIP.0), 1);
+    // A set takes it, below its own values.
+    vp.set_registers(&[RegisterName::RAX], &[3]).unwrap();
+    assert_eq!(fake.register(id, 0, RegisterName::RIP.0), 2);
+    assert_eq!(vp.run_page().registers.dirty, 0);
+    assert_eq!(vp.run_page().registers.gp[0], 3);
+}
+
+#[test]
+fn shares_a_vps_tsc_write_with_the_partition() {
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    let first = partition.create_vp(0).unwrap();
+    let second = partition.create_vp(1).unwrap();
+    let tsc = |vp: &Vp| {
+        let mut value = [0];
+        vp.get_registers(&[RegisterName::TSC], &mut value).unwrap();
+        value[0] as u64
+    };
+    let host = tsc(&first);
+    first.set_registers(&[RegisterName::TSC], &[5]).unwrap();
+    assert_eq!((tsc(&first), tsc(&second)), (5, 5));
+    let offset = partition.property(Property::TSC_OFFSET).unwrap();
+    assert_eq!(offset, 5u64.wrapping_sub(host));
 }
 
 #[test]

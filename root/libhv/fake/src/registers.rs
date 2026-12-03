@@ -1,0 +1,158 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The registers in a VP's register page, whose dirty fields hv's calls see and take
+//! (docs/abi.md, "The run page"), and the TSC.
+
+use std::mem;
+
+use libhv::hv_abi::register::{RegisterName, SegmentRegister};
+use libhv::hv_abi::run_page::RegisterPage;
+
+use crate::vp::Vp;
+
+/// The host's TSC, which stands still in the fake: a VP's TSC reads as it plus the partition's
+/// offset.
+pub(crate) const HOST_TSC: u64 = 1 << 40;
+
+/// A field of the register page.
+#[derive(Clone, Copy)]
+enum Field {
+    Gp(usize),
+    Rip,
+    Rflags,
+    Xmm(usize),
+    Segment(usize),
+}
+
+/// The registers that the register page holds, with their fields.
+fn fields() -> impl Iterator<Item = (u32, Field)> {
+    let (rax, xmm0, es) = (
+        RegisterName::RAX.0,
+        RegisterName::XMM0.0,
+        RegisterName::ES.0,
+    );
+    let numbered = |first: u32, count: usize, field: fn(usize) -> Field| {
+        (0..count).map(move |index| (first + index as u32, field(index)))
+    };
+    let pointer = [
+        (RegisterName::RIP.0, Field::Rip),
+        (RegisterName::RFLAGS.0, Field::Rflags),
+    ];
+    numbered(rax, 16, Field::Gp)
+        .chain(pointer)
+        .chain(numbered(xmm0, 6, Field::Xmm))
+        .chain(numbered(es, 6, Field::Segment))
+}
+
+impl Field {
+    /// The field that holds register `name`, if the page holds it.
+    fn of(name: u32) -> Option<Self> {
+        fields()
+            .find(|&(field_name, _)| field_name == name)
+            .map(|(_, field)| field)
+    }
+
+    fn dirty_bit(self) -> u32 {
+        match self {
+            Self::Gp(_) => RegisterPage::DIRTY_GENERAL_PURPOSE,
+            Self::Rip => RegisterPage::DIRTY_INSTRUCTION_POINTER,
+            Self::Rflags => RegisterPage::DIRTY_FLAGS,
+            Self::Xmm(_) => RegisterPage::DIRTY_XMM,
+            Self::Segment(_) => RegisterPage::DIRTY_SEGMENTS,
+        }
+    }
+
+    /// The field's value, in the TLFS format of its register.
+    fn get(self, page: &RegisterPage) -> u128 {
+        match self {
+            Self::Gp(index) => page.gp[index].into(),
+            Self::Rip => page.rip.into(),
+            Self::Rflags => page.rflags.into(),
+            Self::Xmm(index) => page.xmm[index],
+            Self::Segment(index) => {
+                let segment = page.segments[index];
+                u128::from(segment.base)
+                    | u128::from(segment.limit) << 64
+                    | u128::from(segment.selector) << 96
+                    | u128::from(segment.attributes) << 112
+            }
+        }
+    }
+
+    fn set(self, page: &mut RegisterPage, value: u128) {
+        match self {
+            Self::Gp(index) => page.gp[index] = value as u64,
+            Self::Rip => page.rip = value as u64,
+            Self::Rflags => page.rflags = value as u64,
+            Self::Xmm(index) => page.xmm[index] = value,
+            Self::Segment(index) => {
+                page.segments[index] = SegmentRegister {
+                    base: value as u64,
+                    limit: (value >> 64) as u32,
+                    selector: (value >> 96) as u16,
+                    attributes: (value >> 112) as u16,
+                }
+            }
+        }
+    }
+}
+
+impl Vp {
+    /// Register `name`, as the calls that read registers see it: the register page's field while
+    /// it's dirty, else hv's copy.
+    ///
+    /// # Safety
+    /// A request on the VP is in progress, and no thread runs it: libhv then references none of
+    /// the register page (`Device`).
+    pub(crate) unsafe fn read(&self, name: u32) -> u128 {
+        // SAFETY: The run page stays allocated, and the caller vouches that nothing else
+        // references its register page.
+        let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
+        match Field::of(name) {
+            Some(field) if page.dirty & field.dirty_bit() != 0 => field.get(page),
+            _ => self.registers.get(&name).copied().unwrap_or(0),
+        }
+    }
+
+    /// Takes the register page's dirty fields into hv's copy, and clears their bits, as the calls
+    /// that set registers or state, and runs, do first.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn take_dirty(&mut self) {
+        // SAFETY: As for `read`.
+        let page = unsafe { &mut (*self.run_page.0.as_ptr()).registers };
+        let dirty = mem::take(&mut page.dirty);
+        for (name, field) in fields() {
+            if dirty & field.dirty_bit() != 0 {
+                self.registers.insert(name, field.get(page));
+            }
+        }
+    }
+
+    /// Rewrites the register page from hv's copy, as hv does when a call changes the registers, and
+    /// when a run starts.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn write_page(&mut self) {
+        // SAFETY: As for `read`.
+        let page = unsafe { &mut (*self.run_page.0.as_ptr()).registers };
+        for (name, field) in fields() {
+            field.set(page, self.registers.get(&name).copied().unwrap_or(0));
+        }
+    }
+
+    /// Takes the register page into hv's copy, as it stands when the VP exits.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn read_page(&mut self) {
+        // SAFETY: As for `read`.
+        let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
+        for (name, field) in fields() {
+            self.registers.insert(name, field.get(page));
+        }
+    }
+}

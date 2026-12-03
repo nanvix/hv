@@ -7,6 +7,7 @@
 
 mod hvcall;
 mod partition;
+mod registers;
 mod vp;
 
 use std::collections::BTreeMap;
@@ -155,7 +156,7 @@ impl FakeHv {
             .clone()
     }
 
-    /// A register of the VP's, as libhv last set it, or zero.
+    /// hv's copy of a register of the VP's: as libhv last set it, or as an exit left it, or zero.
     pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
         let state = self.state();
         let vp = &state.partitions[&partition].vps[&vp];
@@ -243,7 +244,7 @@ fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
 }
 
 /// `RUN_VP`: does the VP's next run, without the state's lock, so that the run may use the fake.
-fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
+fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
     let partition = state.partition(arg.partition)?;
     if !partition.finalized {
         let busy = io::ErrorKind::ResourceBusy;
@@ -257,10 +258,19 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
     if immediate_exit.load(Ordering::Relaxed) != 0 {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let run = vp.runs.pop_front();
-    vp.dispatches += u64::from(run.is_some());
+    let Some(run) = vp.runs.pop_front() else {
+        return Err(io::ErrorKind::Interrupted.into());
+    };
+    vp.dispatches += 1;
+    // The dispatch takes the dirty fields, and the register page holds the VP's registers when it
+    // exits, as the run then changes them.
+    // SAFETY: The claim keeps other requests off the register page, and libhv references none of
+    // it during the request.
+    unsafe {
+        vp.take_dirty();
+        vp.write_page();
+    }
     drop(state);
-    let run = run.ok_or(io::ErrorKind::Interrupted)?;
     // SAFETY: The run page stays allocated. The claim keeps other runs off it until this one
     // ends, and during the request libhv references only `immediate_exit`, which the view leaves
     // out.
@@ -271,12 +281,20 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         }
     };
     run(view);
+    // hv's copy of the registers is what the exit left in the register page.
+    let mut state = fake.state();
+    let vps = state.partitions.get_mut(&arg.partition).map(|p| &mut p.vps);
+    if let Some(vp) = vps.and_then(|vps| vps.get_mut(&arg.vp)) {
+        // SAFETY: As above.
+        unsafe { vp.read_page() };
+    }
     Ok(())
 }
 
 // SAFETY: The fake's run pages are allocated, zeroed, and never freed, and each VP has its own.
-// The fake writes one only during a `RUN_VP` of its VP, which reads `immediate_exit` atomically,
-// and its requests access only the memory that their arguments name.
+// The fake accesses one only during a request on its VP: a run, which reads `immediate_exit`
+// atomically, or a call on the VP's registers or state, which no run overlaps. Its requests access
+// only the memory that their arguments name.
 unsafe impl Device for FakeHv {
     unsafe fn ioctl(&self, mut ioctl: Ioctl<'_>) -> io::Result<()> {
         let mut state = self.state();
@@ -312,14 +330,16 @@ unsafe impl Device for FakeHv {
                 drop(state);
                 drop(removed);
             }
-            Ioctl::RunVp(arg) => return run_vp(state, arg),
+            Ioctl::RunVp(arg) => return run_vp(self, state, arg),
             Ioctl::GetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?;
                 vp.idle()?.get_state(arg)?;
             }
             Ioctl::SetVpState(arg) => {
-                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
-                vp.idle()?.set_state(arg);
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
+                // SAFETY: The request is on the VP, which is idle.
+                unsafe { vp.take_dirty() };
+                vp.set_state(arg);
             }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
