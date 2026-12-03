@@ -195,6 +195,7 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
             StatsScope::Hv => false,
             StatsScope::Partition { partition } => partition == p,
             StatsScope::Vp { vp } => vp.partition == p,
+            StatsScope::Exits => false,
         },
         _ => false,
     }
