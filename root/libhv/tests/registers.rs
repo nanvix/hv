@@ -4,6 +4,7 @@
 //! A VP's registers and state, and a partition's properties.
 
 use std::io;
+use std::sync::Arc;
 
 use libhv::Hv;
 use libhv::hv_abi::hypercall::Status;
@@ -66,6 +67,31 @@ fn sets_and_gets_state() {
         assert_eq!(error.request(), "GET_VP_STATE");
         assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
     }
+}
+
+#[test]
+fn needs_an_idle_vp_for_its_registers_and_state() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = Arc::new(partition.create_vp(0).unwrap());
+    partition.finalize().unwrap();
+    let running = vp.clone();
+    fake.on_run(partition.id().0, 0, move |_| {
+        let rip = [RegisterName::RIP];
+        let errors = [
+            running.get_registers(&rip, &mut [0]).unwrap_err(),
+            running.set_registers(&rip, &[0]).unwrap_err(),
+            running.state_size(StateType::XSAVE).unwrap_err(),
+            running.set_state(StateType::XSAVE, &[0]).unwrap_err(),
+        ];
+        // hvdrv claims the VP, as for a run, before it makes any call.
+        let busy = (io::ErrorKind::ResourceBusy, None);
+        for error in errors {
+            assert_eq!((error.kind(), error.status()), busy);
+        }
+    });
+    vp.dispatch().unwrap();
+    vp.set_registers(&[RegisterName::RIP], &[0]).unwrap();
 }
 
 #[test]
