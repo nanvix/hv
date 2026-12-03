@@ -94,7 +94,7 @@ pub proof fn lemma_running(s: State, c: CpuId)
             // The root has one VP per CPU, running on that CPU (`inv_root`).
             assert(s.partitions[ROOT].vps.dom().contains(c));
         },
-        CpuMode::Child { vp } => {
+        CpuMode::Child { vp, .. } => {
             // A CPU runs a child VP only while that VP runs on it (`inv_vps`).
             assert(s.has_vp(vp) && s.vp(vp).run == (RunState::Running { cpu: c }));
         },
