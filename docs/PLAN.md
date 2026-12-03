@@ -1554,6 +1554,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     bits.
   - VMXON on every CPU; VMCS allocation, VMCLEAR, and VMPTRLD.
   - A typed VMCS shadow with verified VM-entry validity (T8), and launch-state tracking.
+  - Tracked for after v0: when a VMM's write of CR0, CR3, or CR4 leaves a child's VP in PAE paging mode, reload its
+    PDPTEs from guest memory through the verified walker (`guest-pt-walker`), as MOV to CR3 does. Until then,
+    DispatchVp refuses such a VP (hv-spec's `state_valid`; orchestrator, 2026-12-03). The guest's own MOV to CR3
+    is unaffected, since the processor loads the PDPTEs, and v0's children are 64-bit.
 - **Done when:**
   - VMXON succeeds on all CPUs in QEMU/WHPX.
   - A trivial guest runs and exits on each CPU.
