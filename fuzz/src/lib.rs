@@ -5,3 +5,4 @@
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
 
 pub mod ports;
+pub mod walker;
