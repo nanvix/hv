@@ -87,7 +87,9 @@ pub struct Vmcs {
     pub unchecked: Unchecked,
     /// The guest's general-purpose registers by number. RSP's slot is unused: the VMCS holds RSP.
     pub gprs: [u64; 16],
-    /// The guest's soft registers.
+    /// The guest's soft registers. A child's are its own after every run, which saves them; the
+    /// root's stay in the processor, so a root's shadow holds only what hv set, its last writes,
+    /// which the root's next entry loads.
     pub soft: Soft,
     /// The soft registers that hv set since the guest last ran, which the next entry loads even
     /// where the guest's own are still in the processor.
