@@ -1,0 +1,26 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-guest"
+description = "hv's verified guest page-table walker and instruction fetch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hv-hwspec = { path = "../hv-hwspec" }
+vstd = { workspace = true }
+
+[package.metadata.verus]
+verify = true
+
+# The Verus resource limit per query (docs/verification.md).
+[package.metadata.hv]
+rlimit = 10
+
+[lints]
+workspace = true
