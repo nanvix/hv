@@ -18,6 +18,7 @@ mod hypercall;
 mod idt;
 mod log;
 mod memory;
+mod mitigation;
 mod nmi;
 mod paging;
 mod percpu;
@@ -153,8 +154,10 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
+    mitigation::enumerate(cpu);
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
+    mitigation::share();
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };

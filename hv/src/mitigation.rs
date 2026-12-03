@@ -1,0 +1,178 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The speculation mitigations around hv's guests (docs/architecture/partitions-and-world-switch.md,
+//! "Speculation mitigations"). hv-vp's verified `mitigation` makes every choice; this glue only
+//! reads what each CPU enumerates, feeds it in, and applies the results.
+//!
+//! Each CPU enumerates itself as it starts, before it comes online (`enumerate`). Once the APs are
+//! online, the bootstrap processor folds their records into hv's IA32_SPEC_CTRL, one value for
+//! every CPU (`mitigation::SpecCtrl`), and has hv's NMI handler run with it (`share`). Each CPU
+//! then checks that it can take the value, and hands its mitigations to hv-vmx's entry and exit
+//! before it first enters a guest (`apply`). IBPB on each partition change is DispatchVp's
+//! (`ibpb`).
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use hv_intrinsics::{cpu, msr};
+use hv_vmx::cpu::{BhbClear, Cpu, Mitigations};
+use hv_vp::mitigation::{ARCH_CAPABILITIES, Enumerated, SpecCtrl};
+
+use crate::log::{error, info};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
+use crate::{nmi, stop};
+
+/// IA32_ARCH_CAPABILITIES.
+const ARCH_CAPABILITIES_MSR: u32 = 0x10a;
+
+/// IA32_PRED_CMD, and its IBPB command.
+const PRED_CMD_MSR: u32 = 0x49;
+const IBPB: u64 = 1 << 0;
+
+/// What a CPU enumerated, once it has (`known`), and whether it has IBPB, once it applied its
+/// mitigations.
+struct Enumeration {
+    known: AtomicBool,
+    leaf7_edx: AtomicU32,
+    leaf7_2_edx: AtomicU32,
+    arch_capabilities: AtomicU64,
+    ibpb: AtomicBool,
+}
+
+static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
+    Enumeration {
+        known: AtomicBool::new(false),
+        leaf7_edx: AtomicU32::new(0),
+        leaf7_2_edx: AtomicU32::new(0),
+        arch_capabilities: AtomicU64::new(0),
+        ibpb: AtomicBool::new(false),
+    }
+}; MAX_CPUS];
+
+/// The `SpecCtrl` that the bootstrap processor shared, as bits: its fields and `PUBLISHED`.
+static SHARED: AtomicU8 = AtomicU8::new(0);
+const MSR: u8 = 1 << 0;
+const IBRS: u8 = 1 << 1;
+const BHI_DIS_S: u8 = 1 << 2;
+const PUBLISHED: u8 = 1 << 7;
+
+/// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations: CPUID
+/// leaf 7's EDX for subleaves 0 and 2, and IA32_ARCH_CAPABILITIES where CPUID lists it, each read
+/// only where the CPU has it. The CPU calls this before it comes online.
+pub fn enumerate(cpu: &PerCpu) {
+    let (leaf7_eax, leaf7_edx) = if cpu::cpuid(0, 0).eax >= 7 {
+        let leaf7 = cpu::cpuid(7, 0);
+        (leaf7.eax, leaf7.edx)
+    } else {
+        (0, 0)
+    };
+    let leaf7_2_edx = if leaf7_eax >= 2 {
+        cpu::cpuid(7, 2).edx
+    } else {
+        0
+    };
+    let arch_capabilities = if leaf7_edx & ARCH_CAPABILITIES != 0 {
+        // SAFETY: CPUID lists IA32_ARCH_CAPABILITIES, which is read-only.
+        unsafe { msr::read(ARCH_CAPABILITIES_MSR) }
+    } else {
+        0
+    };
+    let e = &ENUMERATIONS[cpu.index as usize];
+    e.leaf7_edx.store(leaf7_edx, Ordering::Relaxed);
+    e.leaf7_2_edx.store(leaf7_2_edx, Ordering::Relaxed);
+    e.arch_capabilities
+        .store(arch_capabilities, Ordering::Relaxed);
+    e.known.store(true, Ordering::Release);
+}
+
+/// What CPU `index` enumerated. Every CPU enumerates before it comes online, so an online CPU that
+/// didn't is a bug in hv, which stops.
+fn enumerated(index: usize) -> Enumerated {
+    let e = &ENUMERATIONS[index];
+    if !e.known.load(Ordering::Acquire) {
+        stop::fatal(|| error!("mitigations: CPU {index} is online but didn't enumerate"));
+    }
+    Enumerated {
+        leaf7_edx: e.leaf7_edx.load(Ordering::Relaxed),
+        leaf7_2_edx: e.leaf7_2_edx.load(Ordering::Relaxed),
+        arch_capabilities: e.arch_capabilities.load(Ordering::Relaxed),
+    }
+}
+
+/// Folds what the online CPUs enumerated into hv's IA32_SPEC_CTRL (`SpecCtrl`), and has hv's NMI
+/// handler run with it. The bootstrap processor runs this once the APs are online, and before any
+/// CPU enters a guest.
+pub fn share() {
+    let mut allowed = SpecCtrl::ANY;
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    {
+        allowed = allowed.with(enumerated(cpu.index as usize));
+    }
+    match allowed.value() {
+        Some(value) => {
+            nmi::protect_spec_ctrl(value);
+            info!("mitigations: hv's IA32_SPEC_CTRL is {value:#x}");
+        }
+        None => info!("mitigations: hv leaves IA32_SPEC_CTRL alone"),
+    }
+    let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+    let bits = bit(allowed.msr, MSR) | bit(allowed.ibrs, IBRS) | bit(allowed.bhi_dis_s, BHI_DIS_S);
+    SHARED.store(bits | PUBLISHED, Ordering::Release);
+}
+
+/// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-vmx's entry and
+/// exit, `vmx`, which loads hv's IA32_SPEC_CTRL. Returns false, applying nothing, if the CPU can't
+/// take hv's value (`SpecCtrl::covers`), as when it came online after the bootstrap processor
+/// shared it and lacks one of its controls: the CPU must then run no guest.
+///
+/// # Safety
+///
+/// `vmx` is the CPU's own VMX state, and the CPU calls this once, before its first guest entry and
+/// after the bootstrap processor's `share`.
+pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
+    let index = cpu.index as usize;
+    let bits = SHARED.load(Ordering::Acquire);
+    if bits & PUBLISHED == 0 {
+        stop::fatal(|| error!("mitigations: CPU {index} enters a guest before they're shared"));
+    }
+    let allowed = SpecCtrl {
+        msr: bits & MSR != 0,
+        ibrs: bits & IBRS != 0,
+        bhi_dis_s: bits & BHI_DIS_S != 0,
+    };
+    let e = enumerated(index);
+    if !allowed.covers(e) {
+        return false;
+    }
+    let chosen = e.choose();
+    let spec_ctrl = allowed.value();
+    let m = Mitigations {
+        spec_ctrl,
+        flush_l1d: chosen.l1d_flush,
+        verw: chosen.verw,
+        fill_rsb: chosen.rsb_fill,
+        clear_bhb: chosen.clears_bhb(spec_ctrl).then_some(BhbClear::Long),
+    };
+    // SAFETY: the CPU has what `m` turns on: IA32_SPEC_CTRL with the controls that the value sets
+    // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. hv's NMI handler restores the
+    // value that it finds, and nothing else in hv writes the MSR.
+    unsafe { vmx.set_mitigations(m) };
+    ENUMERATIONS[index]
+        .ibpb
+        .store(chosen.ibpb, Ordering::Relaxed);
+    info!("mitigations: CPU {index}: {m:?}, IBPB {}", chosen.ibpb);
+    true
+}
+
+/// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
+/// change, where `choose` found that the CPU has IBPB.
+#[allow(dead_code, reason = "DispatchVp's partition changes call it")]
+pub fn ibpb() {
+    let index = percpu::current().index as usize;
+    if ENUMERATIONS[index].ibpb.load(Ordering::Relaxed) {
+        // SAFETY: CPUID lists IA32_PRED_CMD, whose IBPB command only drops predictions.
+        unsafe { msr::write(PRED_CMD_MSR, IBPB) };
+    }
+}

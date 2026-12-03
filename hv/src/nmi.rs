@@ -26,9 +26,9 @@
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An
 //! NMI in either span would run the handler without hv's speculation controls, so the handler
-//! loads hv's value first, once VMX bring-up has published it (`protect_spec_ctrl`), and puts
-//! the interrupted value back last: the exit then saves the guest's value, and a rewound entry
-//! loads it again.
+//! loads hv's value first, once hv has published it (`protect_spec_ctrl`), and puts the
+//! interrupted value back last: the exit then saves the guest's value, and a rewound entry loads
+//! it again.
 
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -43,8 +43,8 @@ const SPEC_CTRL: u32 = 0x48;
 /// No IA32_SPEC_CTRL value: one with reserved bits set, which no write may load.
 const NO_SPEC_CTRL: u64 = u64::MAX;
 
-/// hv's IA32_SPEC_CTRL value, which the handler runs with, or [`NO_SPEC_CTRL`] until VMX bring-up
-/// publishes it.
+/// hv's IA32_SPEC_CTRL value, which the handler runs with, or [`NO_SPEC_CTRL`] until hv publishes
+/// it.
 static HV_SPEC_CTRL: AtomicU64 = AtomicU64::new(NO_SPEC_CTRL);
 
 global_asm!(
@@ -100,10 +100,10 @@ extern "C" fn handle(frame: &mut Frame) {
     leave_spec_ctrl(interrupted);
 }
 
-/// Makes hv's NMI handler run with `value` in IA32_SPEC_CTRL, hv's own value, which VMX bring-up
-/// chose. It calls this once, before any CPU first enters a guest, and only on a processor that
-/// has IA32_SPEC_CTRL: all of hv's CPUs use the same value.
-#[allow(dead_code, reason = "vmx-enable's mitigations publish hv's value")]
+/// Makes hv's NMI handler run with `value` in IA32_SPEC_CTRL, hv's own value, which the
+/// speculation mitigations chose (`mitigation::share`). It's published before any CPU first enters
+/// a guest, and only on processors that have IA32_SPEC_CTRL: all of hv's CPUs use the same value.
+/// The VMX smoke test publishes the value that its guests run with first.
 pub fn protect_spec_ctrl(value: u64) {
     HV_SPEC_CTRL.store(value, Ordering::Relaxed);
 }
@@ -121,7 +121,7 @@ fn enter_spec_ctrl() -> Option<u64> {
     if interrupted == hv {
         return None;
     }
-    // SAFETY: hv's value is the one that VMX bring-up chose for hv's own code.
+    // SAFETY: hv's value is the one that hv chose for its own code.
     unsafe { msr::write(SPEC_CTRL, hv) };
     Some(interrupted)
 }
