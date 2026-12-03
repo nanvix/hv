@@ -32,7 +32,7 @@ pub open spec fn signalled(s: State, cpu: CpuId, x: model::Exit) -> State {
         model::Exit::Init => s.with_vp(
             v,
             Vp {
-                regs: model::init_state(s.vp(v).regs),
+                regs: model::init_state(s.vp(v).regs, model::root_cpuid(cpu, 1, 0).0),
                 activity: ModelActivity::WaitForSipi,
                 ..s.vp(v)
             },
