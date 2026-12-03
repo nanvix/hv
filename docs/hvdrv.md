@@ -2,10 +2,9 @@
 
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
-through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-and memory ioctls, `CREATE_VP` and `DELETE_VP`, and `HVCALL`: the rest of its interface comes with the next steps of
-`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
-that it makes, and [root-side software](architecture/root-software.md) its place in the root.
+through which the root's VMMs create and run child partitions. `/dev/hv` answers every ioctl of the interface below.
+This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes,
+and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -125,7 +124,8 @@ show host frame numbers.
 **VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
 returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
 run_page_offset)`. Each run page has its own offset in the file, and a `CREATE_VP` that can't write the offset back
-deletes its VP again. A mapping must be shared and cover the whole run
+deletes its VP again; until `CREATE_VP` returns, the VP is busy as if a thread ran it (`EBUSY`). A mapping must be
+shared and cover the whole run
 page (`EINVAL`). The mapping can't be executable, it isn't inherited across `fork`, and it keeps the pages after the
 VP is deleted. `DELETE_VP` fails with `EBUSY` while a thread runs the VP. `RUN_VP` runs the
 VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks
@@ -133,7 +133,15 @@ VP on the calling thread with PLAN §4.4's protocol: with preemption and then in
 returns, it re-enables interrupts, which takes the interrupt that ended the run, and preemption. It returns 0 when an
 exit needs the VMM, with the message in the run page, and `EINTR` for `immediate_exit` or a pending signal; never
 `ERESTARTSYS`, so `SA_RESTART` doesn't restart a run. hv's `interrupted` outcome, which includes its own time bounds,
-loops without returning.
+loops without returning. hvdrv handles the pending work between dispatches with interrupts enabled, as KVM does:
+signals end the run, and rescheduling and the return-to-user work run in place. A VP runs on one thread at a time: a
+second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM clears it before its next run. A CPU
+can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
+hotplug thread off a CPU that runs a child. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that
+hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
+`size`, even when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the
+size. hvdrv checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the
+state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
