@@ -9,12 +9,17 @@
 # given (default: this script's).
 set -euo pipefail
 dir=${1:-$(dirname "$(readlink -f "$0")")}
-hugepages=$(cat /proc/sys/vm/nr_hugepages)
+# The 2 MiB huge pages that the large-page case maps.
+huge=/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
+hugepages=$(cat "$huge")
 
+# Puts the installed hvdrv and the huge pages back, keeping the test's status.
 restore() {
+    local status=$?
     rmmod hvdrv 2>/dev/null || true
-    modprobe hvdrv
-    echo "$hugepages" >/proc/sys/vm/nr_hugepages
+    modprobe hvdrv || status=1
+    echo "$hugepages" >"$huge" || status=1
+    exit "$status"
 }
 trap restore EXIT
 
@@ -36,7 +41,11 @@ if [[ $node != 'character special file, mode 600, root:root' ]]; then
     exit 1
 fi
 # The large-page case maps 8 MiB of huge pages.
-echo 4 >/proc/sys/vm/nr_hugepages
+echo 4 >"$huge"
+if (($(cat "$huge") < 4)); then
+    echo "hvdrv test: can't reserve 4 huge pages of 2 MiB"
+    exit 1
+fi
 "$dir/hvdrv-test"
 # Root without CAP_SYS_ADMIN can't open it.
 setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- "$dir/hvdrv-test" no-open
