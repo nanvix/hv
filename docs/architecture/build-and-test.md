@@ -126,7 +126,7 @@ flowchart LR
         CDQ["A child's disk, as a snapshot"]
     end
     USB["USB image: the root disk,<br/>with hv's ESP in place of its own"]
-    QU["QEMU: the image<br/>as a USB stick"]
+    QU["QEMU's usb-boot: a disk with the<br/>same layout, as a USB stick"]
     BM["A USB stick for the<br/>bare-metal test machine"]
     HVB --> ESP
     RB --> ESP
@@ -136,7 +136,7 @@ flowchart LR
     HVB --> USB
     RB --> USB
     RD --> USB
-    USB --> QU
+    USB -. "same layout,<br/>QEMU's hv.toml" .- QU
     USB --> BM
 ```
 
@@ -148,8 +148,9 @@ flowchart LR
   boots hv in place of its own. That ESP holds hvloader, both as the loader that firmware starts from removable media
   and for a firmware boot entry, hv, the root's kernel and initramfs, and an `hv.toml` with no development-only
   setting. Every partition keeps its GUID, because the root's command line and file systems name them. The
-  `usb-boot` scenario boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, as the check before a
-  stick is written ([bare metal](../bare-metal.md)).
+  `usb-boot` scenario checks the layout before a stick is written: it builds a disk laid out the same way, from the
+  root disk and the scenario's ESP with QEMU's `hv.toml`, and boots it as a USB stick in QEMU
+  ([bare metal](../bare-metal.md)).
 - **Children:** the minimal child is a kernel and initramfs that a VMM boots directly, for fast tests, and the Azure
   Linux child is a disk that boots through UEFI and VMBus, with the UEFI firmware from the `openvmm-hv` package
   ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
