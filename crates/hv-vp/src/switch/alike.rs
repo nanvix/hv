@@ -172,25 +172,15 @@ pub proof fn lemma_redo_round_trip(redo: Option<Injection>)
     }
 }
 
-/// What hv plans a child's VP's next entry from, in its record, is in its view (T6): the
-/// delivery to redo is its pending interruption, what blocks events comes from its RFLAGS and
-/// interrupt state, and its task priority, which the VMM's interrupt window reads, is its CR8.
-pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
-    requires
-        redo_wf(rec.redo),
+/// What blocks events for a child's VP, in its record, comes from its view (T6): RFLAGS.IF, and the
+/// interrupt state's shadow and NMI blocking (`blocking`).
+pub proof fn lemma_blocking_held<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     ensures
-        rec.redo == delivery(
-            reg_value(rec.view(events).regs, name::PENDING_INTERRUPTION.0 as nat) as u64,
-        ),
         rec.block.guest().interruptibility() == blocking(rec.view(events).regs),
-        rec.cr8 as int == reg_value(rec.view(events).regs, name::CR8.0 as nat),
 {
     let g = rec.block.guest();
-    lemma_held(rec, events, name::PENDING_INTERRUPTION.0 as nat);
     lemma_held(rec, events, name::INTERRUPT_STATE.0 as nat);
     lemma_held(rec, events, name::RFLAGS.0 as nat);
-    lemma_held(rec, events, name::CR8.0 as nat);
-    lemma_redo_round_trip(rec.redo);
     let (shadow, nmi) = (g.shadow, g.nmi_blocked);
     assert(interrupt_state::INTERRUPT_SHADOW == 1 && interrupt_state::NMI_MASKED == 2)
         by (compute_only);
@@ -207,6 +197,25 @@ pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Even
                 0u64
             }),
     ;
+}
+
+/// What hv plans a child's VP's next entry from, in its record, is in its view (T6): the
+/// delivery to redo is its pending interruption, what blocks events comes from its RFLAGS and
+/// interrupt state, and its task priority, which the VMM's interrupt window reads, is its CR8.
+pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+    requires
+        redo_wf(rec.redo),
+    ensures
+        rec.redo == delivery(
+            reg_value(rec.view(events).regs, name::PENDING_INTERRUPTION.0 as nat) as u64,
+        ),
+        rec.block.guest().interruptibility() == blocking(rec.view(events).regs),
+        rec.cr8 as int == reg_value(rec.view(events).regs, name::CR8.0 as nat),
+{
+    lemma_held(rec, events, name::PENDING_INTERRUPTION.0 as nat);
+    lemma_held(rec, events, name::CR8.0 as nat);
+    lemma_redo_round_trip(rec.redo);
+    lemma_blocking_held(rec, events);
 }
 
 /// Two records whose views hold the same registers give hv the same inputs for their next
