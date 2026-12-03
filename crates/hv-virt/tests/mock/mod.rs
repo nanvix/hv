@@ -81,7 +81,8 @@ pub struct Block {
     shadow: bool,
     nmi_blocked: bool,
     injection: Option<Injection>,
-    interrupt_window: bool,
+    /// The interrupt-window control that the last plan set.
+    pub interrupt_window: bool,
     nmi_window: bool,
     intercepts: Intercepts,
     filter: Filter,
