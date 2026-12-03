@@ -14,10 +14,14 @@ pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
-use crate::caps::Caps;
+use crate::caps::{Caps, PROC2_NATIVE};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -113,7 +117,8 @@ const EXIT_ALWAYS: u64 = 0x3c_0204;
 const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
-/// 0-settings) and that hv always sets, plus `choice`.
+/// 0-settings) and that hv always sets, the native-instruction controls that the processor
+/// allows (`caps::PROC2_NATIVE`), plus `choice`.
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
@@ -134,7 +139,8 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
-        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+            >> 32))) as u32,
         exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
         entry: ((vmx.entry & 0xffff_ffff) | entry) as u32,
         cr3_target_count: 0,
@@ -163,9 +169,26 @@ fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segm
 
 /// The guest state of a guest in real mode at `cs_base` + `rip`, active and with interrupts
 /// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
-/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest.
-pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
+/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Below 4
+/// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`).
+pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
+    ensures
+        cs_base >> 32 == 0 && rip >> 32 == 0 ==> spec::real_mode(caps@, g),
+{
     let vmx = caps.vmx();
+    proof {
+        use_type_invariant(caps);
+        let c = caps@;
+        proofs::lemma_fixed_crs(c);
+        proofs::lemma_real_constants(c);
+        proofs::lemma_reset_pat();
+        proofs::lemma_real_segments(
+            c,
+            #[verifier::truncate]
+            ((cs_base >> 4) as u16),
+            cs_base,
+        );
+    }
     VmcsGuest {
         cr0: ((vmx.cr0_fixed0 & !0x8000_0001) | 0x10) & vmx.cr0_fixed1,
         cr3: 0,

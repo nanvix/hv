@@ -8,9 +8,9 @@
 //! The tables map hv's image at its link addresses, each part with its own rights, except a guard
 //! page below the boot stack; the boot pool, which holds the heap and the tables themselves, the
 //! persistent log region, and the GOP framebuffer at their identity addresses, so that the pointers
-//! that hv made on the entry tables stay valid; the segments that other boot steps add, such as the
-//! VT-d units' registers; and, in the direct map, RAM and the ACPI tables, except hv's image, whose
-//! code nothing may write.
+//! that hv made on the entry tables stay valid; the segments that other boot steps add, such as
+//! the VT-d units' registers; and, in the direct map, RAM and the ACPI tables, except hv's image,
+//! whose code nothing may write.
 
 use alloc::vec;
 use alloc::vec::Vec;
