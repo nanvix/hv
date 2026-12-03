@@ -201,9 +201,11 @@ pub proof fn lemma_parked(g: Guest, p: Pending, signature: u32)
 }
 
 /// Every state in which a CPU enters its root vCPU after applying its latch's signals is the
-/// vCPU's state from before, or real mode as INIT and a SIPI leave it, which passes the VM-entry
-/// checks under VMX (hv-vmx's bridge from hv-virt's `real_mode`). A vCPU that waits for its SIPI
-/// must be as INIT left it, which `lemma_parked` keeps.
+/// vCPU's state from before, or real mode as INIT and a SIPI leave it. This gives only the
+/// view-level premise of hv-vmx's bridge to the VM-entry checks: the bridge also needs IA32_PAT,
+/// the SYSENTER MSRs and IA32_DEBUGCTL valid (INIT keeps them, and `real_mode` leaves them open),
+/// the hidden state that INIT clears, the capabilities, and the entry controls. A vCPU that waits
+/// for its SIPI must be as INIT left it, which `lemma_parked` keeps.
 pub proof fn lemma_entered(g: Guest, bsp: bool, p: Pending, signature: u32)
     requires
         g.activity is WaitForSipi ==> waiting(g),

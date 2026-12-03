@@ -169,9 +169,9 @@ pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
     }
 }
 
-/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest,
-/// and that hv owns, so the root reads them clear: CR0.NE and CR4.VMXE (`actual_cr0`,
-/// `actual_cr4`). IA32_EFER has none.
+/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest
+/// (`actual_cr0`, `actual_cr4`): CR0.NE, which VMX fixes to 1 and which the root sees, since hv
+/// doesn't shadow it, and CR4.VMXE, which hv owns, so the root reads it clear. IA32_EFER has none.
 pub open spec fn root_fixed() -> Fixed {
     Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
 }
