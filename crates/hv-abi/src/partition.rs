@@ -13,7 +13,9 @@ use super::hypercall::CallCode;
 
 impl CallCode {
     /// Creates a child, in setup: [`CreatePartitionInput`] to [`CreatePartitionOutput`].
-    /// Fails with `INVALID_PARAMETER` (reserved bits) or `INSUFFICIENT_MEMORY`.
+    /// Fails with `INVALID_PARAMETER` (reserved bits), `NO_RESOURCES` (hv already hosts its most
+    /// partitions, the root's included, which the discovery leaf `LEAF_LIMITS` reports, until a
+    /// `DELETE_PARTITION` frees one: depositing doesn't help), or `INSUFFICIENT_MEMORY`.
     pub const CREATE_PARTITION: Self = Self(0x0001);
     /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes a child that has no mapped guest pages
     /// and no VPs, and returns its metadata to hv's pool; so the call's work is bounded. Fails with
