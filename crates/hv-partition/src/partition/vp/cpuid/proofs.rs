@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::vp::{cpuid_allowed, set_cpuid};
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, set_cpuid};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::prim::*;
 use hv_spec::state::{CpuidKey, State, Vp};
@@ -107,9 +107,11 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         ({
             let vp = before.vps.vps(v.partition)[v.index];
+            let cpuid = vp.cpuid.union_prefer_right(table);
+            let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
             after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
                 v.index,
-                Vp { cpuid: vp.cpuid.union_prefer_right(table), ..vp },
+                Vp { cpuid, regs, ..vp },
             )
         }),
         before.vps.metadata(v.partition) <= after.vps.metadata(v.partition),
