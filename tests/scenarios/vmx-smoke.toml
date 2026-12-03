@@ -1,10 +1,11 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# Every CPU enters VMX operation as it starts (VMXON) and runs a trivial real-mode guest under an
-# identity EPT: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL
-# exits (docs/PLAN.md section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and
-# then through hv-virt's ControlBlock and Processor, and once the APs are online, the bootstrap
+# Every CPU enters VMX operation (VMXON) on hv's page tables, the bootstrap processor before it
+# starts the APs and each AP as it starts, and runs a trivial real-mode guest under an EPT that maps
+# only its code page: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL
+# exits (docs/PLAN.md section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and then
+# through hv-virt's ControlBlock and Processor, and once every CPU has run it, the bootstrap
 # processor runs it through hv-virt again with the capabilities that the CPUs share. It needs VT-x,
 # so it runs only on WHPX.
 timeout-secs = 120
@@ -20,6 +21,7 @@ hv-features = ["test-vmx"]
 
 [serial]
 com1 = [
+    "hv: running on hv's page tables",
     "hv: vmx: CPU 0: VMXON, revision ",
     "hv: vmx: CPU 0: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 0: guest exit 18 after VMRESUME",
