@@ -61,6 +61,44 @@ fn sets_a_vps_cpuid_in_setup() {
 }
 
 #[test]
+fn refuses_a_cpuid_batch_with_a_malformed_entry() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    let entry = CpuidEntry {
+        leaf: 7,
+        subleaf: 1,
+        flags: CpuidEntry::SUBLEAF_SIGNIFICANT,
+        result: CpuidResult::default(),
+        reserved: 0,
+    };
+    vp.set_cpuid(&[entry]).unwrap();
+    let valid = CpuidEntry { leaf: 8, ..entry };
+    let malformed = [
+        CpuidEntry {
+            reserved: 1,
+            ..entry
+        },
+        CpuidEntry {
+            flags: entry.flags | 1 << 1,
+            ..entry
+        },
+        // A subleaf without the subleaf-significant flag.
+        CpuidEntry { flags: 0, ..entry },
+        // The same leaf, subleaf, and flags twice.
+        valid,
+    ];
+    for bad in malformed {
+        let error = vp.set_cpuid(&[valid, bad]).unwrap_err();
+        assert_eq!(
+            (error.kind(), error.status()),
+            (io::ErrorKind::InvalidInput, Some(Status::INVALID_PARAMETER))
+        );
+    }
+    assert_eq!(fake.cpuid(partition.id().0, 0), [entry]);
+}
+
+#[test]
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
@@ -75,6 +113,10 @@ fn replaces_the_msr_policy() {
         },
     ];
     partition.set_msr_policy(&ranges).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), ranges);
+    let reversed = MsrRange { first: 2, last: 1 };
+    let error = partition.set_msr_policy(&[reversed]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     assert_eq!(fake.msr_policy(partition.id().0), ranges);
     let error = partition.set_msr_policy(&[ranges[0]; 511]).unwrap_err();
     assert_eq!(

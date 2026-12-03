@@ -4,6 +4,7 @@
 //! hv's calls that `HVCALL` makes, on the fake's partitions and VPs. The fake decodes their
 //! inputs from hv-abi's layouts on its own, so that the tests check libhv's encodings.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::ptr;
 use std::slice;
@@ -12,7 +13,7 @@ use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
 use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
-use libhv::hv_abi::policy::MsrRange;
+use libhv::hv_abi::policy::{CpuidEntry, MsrRange};
 use libhv::uapi;
 
 use crate::vp::Vp;
@@ -173,16 +174,27 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
         }
         CallCode::SET_VP_CPUID => {
             let (partition, vp, count) = (input.u64()?, input.u32()?, input.u32()?);
-            let mut entries = Vec::new();
+            let (mut entries, mut valid) = (BTreeMap::new(), true);
             for _ in 0..count {
-                let key = (input.u32()?, input.u32()?, input.u32()?);
+                let (leaf, subleaf, flags) = (input.u32()?, input.u32()?, input.u32()?);
                 let registers = [input.u32()?, input.u32()?, input.u32()?, input.u32()?];
-                input.u32()?;
-                entries.push((key, registers));
+                let reserved = input.u32()?;
+                // Without the flag, the subleaf is reserved too.
+                let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
+                valid &= reserved == 0 && flags & CpuidEntry::RESERVED == 0;
+                valid &= significant || subleaf == 0;
+                valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
             }
             let partition = state.partition(partition)?;
-            // hvdrv claims the VP before hv checks the partition's state.
+            // hvdrv claims the VP before hv checks the call.
             partition.vp(vp)?.idle()?;
+            if !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
@@ -190,13 +202,20 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             partition.vp(vp)?.cpuid.extend(entries);
         }
         CallCode::SET_MSR_POLICY => {
-            let (partition, count, _) = (input.u64()?, input.u32()?, input.u32()?);
+            let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);
             let mut ranges = Vec::new();
             for _ in 0..count {
                 let (first, last) = (input.u32()?, input.u32()?);
                 ranges.push(MsrRange { first, last });
             }
             let partition = state.partition(partition)?;
+            if reserved != 0 || ranges.iter().any(|range| range.first > range.last) {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
