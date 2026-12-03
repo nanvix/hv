@@ -25,6 +25,7 @@ mod uapi;
 mod hvcall;
 mod memory;
 mod partitions;
+mod vps;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
@@ -63,7 +64,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 16] = [
+const CASES: [Case; 19] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -76,6 +77,9 @@ const CASES: [Case; 16] = [
     ("memory-unmapping", memory::unmapping),
     ("memory-arguments", memory::arguments),
     ("memory-rollback", memory::rollback),
+    ("vps", vps::lifecycle),
+    ("vp-mappings", vps::mappings),
+    ("vp-file-lifetime", vps::file_lifetime),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
