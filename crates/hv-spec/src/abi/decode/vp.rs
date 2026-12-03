@@ -40,6 +40,7 @@ pub open spec fn in_names(n: nat, first: RegisterName, extra: nat) -> bool {
 pub open spec fn known_register(n: nat) -> bool {
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
     ||| in_names(n, name::PENDING_INTERRUPTION, 3)
+    ||| n == name::PENDING_DEBUG_EXCEPTION.0
     ||| in_names(n, name::RAX, 0x11)
     ||| in_names(n, name::XMM0, 15)
     ||| in_names(n, name::CR0, 5)

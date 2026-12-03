@@ -64,6 +64,8 @@ fn caps(halt_state: bool) -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
@@ -422,6 +424,7 @@ fn an_interrupted_delivery_is_injected_again() {
                 write: true,
                 execute: false,
             },
+            linear: None,
         },
         0,
     );
@@ -645,7 +648,7 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
 #[test]
 fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
     let mut cpu = Cpu::new(0, caps(false));
-    let mut root = Block::new(0x1000, caps(false).forced);
+    let mut root = root_block(0x1000, caps(false));
     root.set_reg(Reg::Rflags, IF | 2);
     cpu.load(&mut root);
     let delivery = Injection::Interrupt { vector: 0x30 };

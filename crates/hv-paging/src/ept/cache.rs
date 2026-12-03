@@ -21,8 +21,12 @@
 //! Then whatever the processor may translate is what one of those memories translates
 //! (`lemma_translate`), and evictions and INVEPT keep `tlb_ok` (`lemma_evict`, `lemma_invept`). So
 //! do fills (`lemma_fill`), and hv's changes, which keep what `step_ok` says, once `dead` takes the
-//! tables that they drop (`lemma_step`), which read as not present (`lemma_dropped`). A dropped
-//! table leaves `dead` once no memory since the processor's flush links it (`lemma_release`).
+//! tables that they drop (`lemma_step`, and `lemma_steps` for a call's changes), which read as not
+//! present (`lemma_dropped`). A dropped table leaves `dead` once no memory since the processor's
+//! flush links it (`lemma_release`). A disciplined history's memories have well-formed walks
+//! (`lemma_walks`), as these lemmas need. Fills read physical memory, which must hold the current
+//! memory and read the tables in `dead` as not present; writes to frames that hold none of those
+//! tables keep both (`lemma_mem_kept`).
 
 use vstd::prelude::*;
 
@@ -51,7 +55,7 @@ use super::spec::{interp, walk_result};
 use crate::format::{Entry, Format, MAX_PHYS};
 use crate::table::proofs::{lemma_index, lemma_kept_or_dropped};
 use crate::table::spec::{
-    agrees, empty_table, keeps_or_drops, step_ok, unvisited, visits, walk, walk_wf,
+    agrees, disciplined, empty_table, keeps_or_drops, step_ok, unvisited, visits, walk, walk_wf,
 };
 
 verus! {
@@ -97,6 +101,12 @@ pub open spec fn target(c: GuestPhysCached) -> PhysAddr {
 pub open spec fn dead_ok(pm: PhysMem, dead: Set<u64>) -> bool {
     forall|t: u64, gpa: u64, level: nat|
         dead.contains(t) ==> !ept_present(#[trigger] pm(entry_addr(t, gpa, level)))
+}
+
+/// Whether physical memory `pm2` differs from `pm` only in frames that `written` holds of, the
+/// frames that writes, a guest's, a device's or hv's, may have changed.
+pub open spec fn written_within(pm: PhysMem, pm2: PhysMem, written: spec_fn(u64) -> bool) -> bool {
+    forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> written(frame_number(a))
 }
 
 /// Whether memory `mem` of hv's tables translates `gpa` to `t`: a walk from the root that `eptp`
@@ -863,6 +873,146 @@ pub proof fn lemma_dropped(
         assert(entry_addr(t, v, level) == t | (i << 3));
         assert(pm(t | (i << 3)) == h[n + 1][t][i as int]);
         assert(Ept::interp(h[n][t][i as int], l) is Absent);
+    }
+}
+
+/// Writes to frames that hold no table of memory `mem` and no table in `dead` keep what fills
+/// need of physical memory: it still holds `mem`, and still reads the tables in `dead` as not
+/// present. A guest's or a device's write is such a write when every table is in a frame of hv's,
+/// which no address space or device domain translates to (T2).
+pub proof fn lemma_mem_kept(
+    pm: PhysMem,
+    pm2: PhysMem,
+    mem: Map<u64, Seq<u64>>,
+    dead: Set<u64>,
+    written: spec_fn(u64) -> bool,
+)
+    requires
+        agrees(pm, mem),
+        dead_ok(pm, dead),
+        written_within(pm, pm2, written),
+        forall|t: u64| #[trigger] mem.contains_key(t) ==> t % 0x1000 == 0 && !written(t >> 12),
+        forall|t: u64| #[trigger]
+            dead.contains(t) ==> t % 0x1000 == 0 && t < MAX_PHYS && !written(t >> 12),
+    ensures
+        agrees(pm2, mem),
+        dead_ok(pm2, dead),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger mem[t][i as int]]
+        mem.contains_key(t) && i < 512 implies pm2(t | (i << 3)) == mem[t][i as int] by {
+        assert((t | (i << 3)) >> 12 == t >> 12) by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                i < 512,
+        ;
+        assert(pm(t | (i << 3)) == mem[t][i as int]);
+    }
+    assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+    assert forall|t: u64, gpa: u64, level: nat| dead.contains(t) implies !ept_present(
+        #[trigger] pm2(entry_addr(t, gpa, level)),
+    ) by {
+        let i = table_index(gpa, level);
+        lemma_index(gpa, level);
+        assert(((t & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) | (i << 3)) >> 12 == t >> 12)
+            by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                t < 0x10_0000_0000_0000,
+                i < 512,
+        ;
+        assert(!ept_present(pm(entry_addr(t, gpa, level))));
+    }
+}
+
+/// Every memory of a history that's disciplined from `s`, from `s` on, has walks that read only
+/// well-formed entries, from the root that `eptp` locates.
+pub proof fn lemma_walks(
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    eptp: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    k: int,
+)
+    requires
+        disciplined::<Ept>(h, s, eptrta(eptp), 4, max_leaf, max_phys),
+        s <= k < h.len(),
+    ensures
+        walks_ok(h[k], eptp, max_leaf, max_phys),
+{
+    reveal(disciplined);
+    if k > s {
+        assert(step_ok::<Ept>(h, k - 1, eptrta(eptp), 4, max_leaf, max_phys));
+        reveal(step_ok);
+        assert(h[(k - 1) + 1] == h[k]);
+    }
+}
+
+/// Whether hv's change from memory `k` of history `h` to memory `k + 1` drops table `t`: a walk
+/// from `root` reaches it in memory `k`, and none does in memory `k + 1`.
+pub open spec fn dropped(h: Seq<Map<u64, Seq<u64>>>, k: int, root: u64, t: u64) -> bool {
+    &&& exists|gpa: u64| #[trigger] visits::<Ept>(h[k], root, 4, gpa, t)
+    &&& unvisited::<Ept>(h[k + 1], root, 4, t)
+}
+
+/// hv's changes from memory `n` to memory `n2` of a history that's disciplined from `s` keep
+/// `tlb_ok` for a cache that nothing else changes meanwhile, once `dead2` takes the tables that
+/// they drop: `lemma_step` for each of them. `pms(k)` is physical memory while memory `k` is
+/// current. A processor's fills and evictions between two changes keep `tlb_ok` at the memory
+/// current then (`lemma_fill`, `lemma_evict`), so `tlb_ok` holds, change after change, for what
+/// it really caches.
+pub proof fn lemma_steps(
+    tlb: TlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    n: int,
+    n2: int,
+    fi: int,
+    dead: Set<u64>,
+    dead2: Set<u64>,
+    caps: EptCaps,
+    eptp: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pms: spec_fn(int) -> PhysMem,
+)
+    requires
+        eptp_ok(eptp, caps, max_leaf, max_phys),
+        disciplined::<Ept>(h, s, eptrta(eptp), 4, max_leaf, max_phys),
+        s <= n <= n2 < h.len(),
+        0 <= fi <= n,
+        tlb_ok(tlb, h, n, fi, dead, caps, eptp),
+        forall|k: int| n < k <= n2 ==> agrees(#[trigger] pms(k), h[k]),
+        dead <= dead2,
+        forall|k: int, t: u64|
+            n <= k < n2 && #[trigger] dropped(h, k, eptrta(eptp), t) ==> dead2.contains(t),
+    ensures
+        tlb_ok(tlb, h, n2, fi, dead2, caps, eptp),
+    decreases n2 - n,
+{
+    let root = eptrta(eptp);
+    if n < n2 {
+        lemma_walks(h, s, eptp, max_leaf, max_phys, n);
+        reveal(disciplined);
+        assert(step_ok::<Ept>(h, n, root, 4, max_leaf, max_phys));
+        assert forall|gpa: u64, t: u64| #[trigger]
+            visits::<Ept>(h[n], root, 4, gpa, t) && unvisited::<Ept>(
+                h[n + 1],
+                root,
+                4,
+                t,
+            ) implies dead2.contains(t) by {
+            assert(dropped(h, n, root, t));
+        }
+        lemma_step(tlb, h, n, fi, dead, dead2, caps, eptp, max_leaf, max_phys, pms(n + 1));
+        lemma_steps(tlb, h, s, n + 1, n2, fi, dead2, dead2, caps, eptp, max_leaf, max_phys, pms);
+    } else {
+        assert forall|c: GuestPhysCached| #[trigger]
+            tlb.guest_phys.contains(c) && c.eptrta == root && !ept_is_leaf(
+                c.entry,
+                c.level,
+            ) implies read_from(h[n2], caps, eptp, c) || dead2.contains(target(c)) by {}
     }
 }
 

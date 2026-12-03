@@ -4,4 +4,9 @@
 //! What hv's fuzz targets share (docs/architecture/build-and-test.md, "Fuzzing"): each target in
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
 
+pub mod acpi;
+/// hv-partition's doubles of its ports (crates/hv-partition/doubles), which its host tests use too.
+#[path = "../../crates/hv-partition/doubles/mod.rs"]
+pub mod doubles;
 pub mod ports;
+pub mod walker;
