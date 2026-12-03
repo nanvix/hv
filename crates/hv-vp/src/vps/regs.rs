@@ -23,7 +23,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
-use super::blocks::Blocks;
+use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
@@ -424,7 +424,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         [none;CPUID_ENTRIES],
     );
     // SAFETY: the caller took `region` from hv's pool for the block.
-    let mut block = unsafe { M::block(region, ept) };
+    let mut block = unsafe { child_block::<B, M>(region, ept) };
     reset(&mut block);
     Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm))
 }
