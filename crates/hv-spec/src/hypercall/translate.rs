@@ -8,14 +8,17 @@
 //! Some results don't depend on memory. With CR0.PG clear, which includes real mode, the walk
 //! reads nothing, and the guest-virtual page's address, truncated to 32 bits, is the guest-physical
 //! one. A page at or above 2^52 isn't present. In PAE mode, the walk reads the 4 PDPTEs at CR3 bits
-//! 31:5 again, as MOV to CR3 would load them: the model keeps no PDPTE registers.
+//! 31:5 again, as MOV to CR3 would load them: the model keeps no PDPTE registers. Like MOV to CR3,
+//! it refuses them if a present one sets a reserved bit, which the PDPTE registers never hold.
 use vstd::prelude::*;
 
 use hv_abi_verus::event::{translate_flags as flags, translate_result as result};
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::addr::{AccessKind, PhysMem};
+use hv_hwspec::bits::bit;
 use hv_hwspec::linear::proofs::reads;
 use hv_hwspec::linear::{self, Features, LinearRegs, LinearResult};
+use hv_hwspec::pae::{PaeMode, pdpte_reserved_bit_set};
 use hv_hwspec::paging::{self, Access, Translation, WalkResult};
 
 use crate::abi::decode::le_u32;
@@ -90,6 +93,12 @@ pub open spec fn pdpte_addr(cr3: u64, k: u64) -> u64 {
     (cr3 & 0xffff_ffe0) | (k << 3)
 }
 
+/// Whether PDPTE `e` is present and sets a reserved bit in PAE paging `mode`, so that MOV to CR3
+/// refuses to load it and the other three (SDM Vol. 3A §5.4.1).
+pub open spec fn pdpte_refused(mode: PaeMode, e: u64) -> bool {
+    bit(e, 0) && pdpte_reserved_bit_set(mode, e)
+}
+
 /// The registers that a walk takes from VP registers `r` and PKRU `pkru`, with the PDPTEs `pdptes`.
 pub open spec fn linear_regs(r: Regs, pkru: u64, pdptes: Seq<u64>) -> LinearRegs {
     LinearRegs {
@@ -142,10 +151,13 @@ pub open spec fn gva(s: State, v: VpRef, gva: nat, f: nat, dirty: Regs, memory: 
 /// The result code and guest-physical page of the walk for guest-virtual page `gva` of VP `vp`,
 /// through address space `aspace`, as an access with the checks `f` would make it, with the
 /// register-page fields `dirty` in place of the VP's own, and through the partition's memory as
-/// `memory` holds it:
-/// - a page at or above 2^52, a word that isn't present, and a non-canonical address: not present;
-/// - a word that the walk reads but the partition can't, the PDPTEs' in PAE mode first: unmapped,
-///   or no read access, as `aspace` says;
+/// `memory` holds it, checked in this order:
+/// - a page at or above 2^52: not present;
+/// - in PAE mode, PDPTEs that the partition can't read: unmapped, or no read access, as `aspace`
+///   says; and PDPTEs that MOV to CR3 refuses, since a present one sets a reserved bit: invalid
+///   page-table flags;
+/// - a word that the walk reads but the partition can't: unmapped, or no read access;
+/// - an entry that isn't present, and a non-canonical address: not present;
 /// - a present entry with a reserved bit: invalid page-table flags;
 /// - a translation that doesn't permit a validated access: a privilege violation;
 /// - otherwise success, with the page.
@@ -167,12 +179,15 @@ pub open spec fn vp_gva(
     } else {
         seq![0u64, 0, 0, 0]
     };
+    let mode = PaeMode { nxe: bit(unpaged.efer, 11), maxphyaddr: features().maxphyaddr };
     let lr = linear_regs(r, pkru(vp), pdptes);
     let la = (gva * 4096) as u64;
     if gva >= 0x10_0000_0000_0000 {
         (result::PAGE_NOT_PRESENT.0 as nat, 0)
     } else if pae && !readable(aspace, pdpte_addr(cr3, 0) as nat) {
         (unreadable(aspace, pdpte_addr(cr3, 0) as nat), 0)
+    } else if pae && exists|k: int| 0 <= k < 4 && #[trigger] pdpte_refused(mode, pdptes[k]) {
+        (result::INVALID_PAGE_TABLE_FLAGS.0 as nat, 0)
     } else if exists|a: u64| #[trigger]
         reads(m, features(), lr, la, a) && !readable(aspace, a as nat) {
         let a = choose|a: u64| #[trigger]
