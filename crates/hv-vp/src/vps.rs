@@ -23,15 +23,15 @@ use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_write};
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::event::translate_result;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
-use hv_partition::ports::NoMemory;
+use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{cpuid_of, msr_set, pool_of, retabled};
 use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
+use hv_partition::ports::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -71,9 +71,11 @@ mod proofs;
 pub mod regs;
 #[cfg(verus_keep_ghost)]
 mod spec;
+mod translate;
 pub mod xsave;
 
 pub use blocks::Blocks;
+use translate::{Paging, VpRegs, translate_gva};
 
 verus! {
 
@@ -102,6 +104,8 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     entries: Vec<Option<Entry<B, M>>>,
     /// The VP that the lock holder holds, whose entry holds the claim on its record.
     held: Option<(u16, u32)>,
+    /// The paging features of hv's CPUs, with which TranslateGva walks.
+    paging: Paging,
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     vps: Ghost<Map<nat, Map<nat, Vp>>>,
@@ -341,6 +345,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             offsets,
             entries,
             held: None,
+            paging: Paging::new::<B, M>(),
             vps: Ghost(Map::empty()),
             owners: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
@@ -1144,9 +1149,25 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::tsc()
     }
 
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
-        let _ = (p, i, gva_page, flags);
-        (translate_result::GPA_UNMAPPED.0, 0)
+    fn translate<A: AddressSpace>(
+        &self,
+        space: &A,
+        p: u16,
+        i: u32,
+        dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (u32, u64) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let rec = self.record(p, i);
+        let mem = SpaceMemory::new(space, M::ram());
+        // PKRU 0 until the walk reads the XSAVE area's (vp-regs' `xsave::pkru`).
+        let vp = VpRegs::of(rec, 0, dirty);
+        translate_gva(self.paging.features(), &mem, &vp, gva_page, flags)
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
