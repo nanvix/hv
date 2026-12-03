@@ -85,6 +85,9 @@ pub enum Unsupported {
     NoQueuedInvalidation,
     /// The unit lacks 4-level second-stage tables (CAP_REG.SAGAW).
     NoFourLevelTables,
+    /// The unit's maximum guest address width (CAP_REG.MGAW) is under 30 bits, narrower than a
+    /// 1-GByte page, which the hardware model of the IOTLB assumes it covers.
+    NarrowGuestAddresses,
 }
 
 impl Caps {
@@ -127,8 +130,9 @@ impl Caps {
 
     /// Checks what hv requires of every unit: no write-buffer flushing and no caching mode, as
     /// the hardware model assumes; draining (docs/PLAN.md §4.5), which units of version 2 or
-    /// later always do and older ones do on request; queued invalidation (§4.2); and 4-level
-    /// second-stage tables.
+    /// later always do and older ones do on request; queued invalidation (§4.2); 4-level
+    /// second-stage tables; and guest addresses of at least 30 bits, as the model of the IOTLB
+    /// assumes.
     pub fn check(&self) -> (r: Result<(), Unsupported>)
         ensures
             r is Ok <==> spec::supported(*self),
@@ -143,6 +147,8 @@ impl Caps {
             Err(Unsupported::NoQueuedInvalidation)
         } else if self.sagaw & (1u64 << AW_4_LEVEL) == 0 {
             Err(Unsupported::NoFourLevelTables)
+        } else if self.mgaw < 30 {
+            Err(Unsupported::NarrowGuestAddresses)
         } else {
             Ok(())
         }
