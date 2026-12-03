@@ -85,7 +85,8 @@ pub open spec fn stands_for(events: Set<Event>, nmi: bool, vectors: Set<nat>) ->
     &&& forall|f: Event| #[trigger] events.contains(f) ==> f.vector < 256
     &&& nmi == exists|f: Event| #[trigger] events.contains(f) && f.vector == 2
     &&& forall|v: nat| #[trigger]
-        vectors.contains(v) == (v != 2 && exists|f: Event| events.contains(f) && f.vector == v)
+        vectors.contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            events.contains(f) && f.vector == v)
 }
 
 /// `interrupt` is the highest of `vectors`, or `None` if there's none.

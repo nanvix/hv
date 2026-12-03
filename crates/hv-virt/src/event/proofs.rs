@@ -84,14 +84,14 @@ pub proof fn lemma_plan_injects_first(
     let vp = s.vp(s.running(cpu));
     // Without a pending NMI, an event with an NMI's vector still tells what `state` says of NMIs.
     let nmi_event = if nmi {
-        choose|f: Event| vp.events.contains(f) && f.vector == 2
+        choose|f: Event| #[trigger] vp.events.contains(f) && f.vector == 2
     } else {
         Event { source: IrqSource::Vmm, vector: 2 }
     };
     let interrupt_event = match interrupt {
         Some(v) => {
             assert(vectors.contains(v as nat));
-            choose|f: Event| vp.events.contains(f) && f.vector == v as nat
+            choose|f: Event| #[trigger] vp.events.contains(f) && f.vector == v as nat
         },
         None => nmi_event,
     };
