@@ -156,6 +156,22 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
 }
 
 #[test]
+fn unmapping_and_protecting_refuse_pages_inside_a_large_mapping() {
+    let mut t = table();
+    let space = &mut t.children[1].as_mut().unwrap().space;
+    assert_eq!(space.map_large(&mut t.frames, 1, 0x200, 0, RW), Ok(()));
+    let bad = Err(Error::Invalid(Reason::Parameter));
+    for gfn in [0x200, 0x2ff, 0x3ff] {
+        assert_eq!(unmap(&mut t, 1, gfn), bad);
+        assert_eq!(protect(&mut t, 1, gfn, RX), bad);
+        assert_eq!(t.query_gpa(1, gfn), Ok(Some((gfn - 0x200, RW))));
+    }
+    assert_eq!(unmap(&mut t, 1, 0x400), Ok(()));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+}
+
+#[test]
 fn queries_see_the_roots_identity_map_and_the_childrens_mappings() {
     let mut t = table();
     map(&mut t, 1, 0x10, 0x20);

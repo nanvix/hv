@@ -86,3 +86,29 @@ fn hv_features_are_feature_names_in_order() {
         assert!(error.to_string().contains("isn't the name"), "{error}");
     }
 }
+
+#[test]
+fn a_screen_check_has_a_marker_a_color_and_a_share() {
+    let parse = |screen: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x10\n[screen]\n{screen}\n"
+        ))
+    };
+    let scenario = parse("after = \"hv: error\"\ncolor = 0xa00000\nat-least = 0.5").unwrap();
+    let screen = scenario.screen.unwrap();
+    assert_eq!(
+        (screen.after.as_str(), screen.color, screen.at_least),
+        ("hv: error", 0xa0_0000, 0.5)
+    );
+    for (screen, message) in [
+        ("after = \"\"\ncolor = 0\nat-least = 0.5", "can't be empty"),
+        ("after = \"x\"\ncolor = 0x1000000\nat-least = 0.5", "24-bit"),
+        ("after = \"x\"\ncolor = 0\nat-least = 0.0", "share"),
+        ("after = \"x\"\ncolor = 0\nat-least = 1.5", "share"),
+    ] {
+        let Err(error) = parse(screen) else {
+            panic!("{screen:?} parsed");
+        };
+        assert!(error.to_string().contains(message), "{screen:?}: {error}");
+    }
+}
