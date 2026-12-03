@@ -349,6 +349,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it (#1111,
     vp-regs). It lands once the dispatcher's TranslateGva (#700) is on main, with the wiring that fills its inputs.
+  - The enlightenments' fast paths (M7 step 2, designed in #1117; docs/abi.md, "Enlightenment fast paths"): hv-abi's
+    fast-path leaf, the fast paths' calls and MSRs, the hypercall MSR's layout, and SetHypercallPolicy (#1136), and
+    the hypercall page's registers (#1138), hv-abi-v0. In the model: SetHypercallPolicy, with the fast-path rules
+    of the MSR policy and of finalization, and a child's hypercall page, with the TLFS's #UD for its VMCALLs while
+    hv keeps the page, spec-model.
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, and, once its other
     checks pass, the refusal for the VP's state exactly when that state isn't one that the platform can enter
@@ -370,6 +375,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through the table's verified fault drain.
   - While a call runs, the model lets other CPUs change a shut-down VP's state, which they can't, until #1028 with
     #883, and the port's implementation for shut-down VPs on #1031's token, land (world-switch, hypercall-core).
+  - The fast paths' implementation, which follows the model: SetHypercallPolicy and finalization's new check in the
+    dispatcher, the page's registers in the VP calls (hypercall-core), and a child's VMCALL and page MSRs in its run
+    loop (world-switch). The remote flush's model is next (spec-model).
 
 ## T8: VM-entry validity
 
