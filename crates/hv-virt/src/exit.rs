@@ -35,8 +35,12 @@ pub enum Exit {
     Init,
     /// The guest triple-faulted (SVM: shutdown).
     TripleFault,
-    /// An exception that hv intercepts, with its error code if it pushes one.
-    Exception { vector: u8, error_code: Option<u32> },
+    /// An exception that hv intercepts: its vector, its error code if it pushes one, and the
+    /// payload that delivering it records, which the exit leaves out (`reflect`): for #DB, the
+    /// debug conditions, active high, in the layout of VMX's pending debug exceptions; for #PF,
+    /// the faulting address, for CR2; 0 otherwise. `software` marks INT1, INT3, and INTO, which
+    /// exit on the instruction itself, with neither an error code nor a payload.
+    Exception { vector: u8, error_code: Option<u32>, payload: u64, software: bool },
     Cpuid,
     Hlt,
     Mwait,
