@@ -80,24 +80,26 @@ The global invariant holds in every initial state and after every step, and it i
 the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
 enabled explicitly.
 
-T6 is stated over what a child observes, its view: its VPs' architectural state, activities, run states, and
-pending events, the frames that it reaches, the CPUs that run its VPs, and its interrupt routes (owner decision,
-2026-12-03). Three facts, each proven of every step, make it up:
+T6 is stated over what a child observes, its view (owner decision, 2026-12-03): its VPs' architectural state,
+activities, run states, and pending events; the frames that it reaches; the CPUs that run its VPs; its interrupt
+routes; the rest of what's its own, such as its CPUID and MSR policies, its run pages, and its device domains, but not
+its EPT generation; and the platform. Three facts, each proven for every state and step of the model, make it up:
 - from two states that a child can't tell apart, the same step leads to two states that it can't tell apart;
 - a step that the child takes no part in, such as one of another partition's VPs, leaves its view as it was;
 - what hv returns to the child's VMM, for a call on the child's behalf, doesn't depend on other partitions'
   registers.
 
 So two runs that start from states that a child can't tell apart, and take the same steps that it takes part in, end
-in states that it can't tell apart, whatever other partitions do meanwhile. A statement over every partition's
-registers, which the model first had, can't hold of any hypervisor: whether hv injects an event into a VP depends on
-that VP's registers. That the hardware's and hv's choices in a child's own steps depend only on its view is the
-implementation's part: the world switch's split of the registers for guest execution, and lemmas in the crates that
-make hv's own choices, such as the event to inject or where a rep call stops.
+in states that it can't tell apart, whatever other partitions do meanwhile. The model's first statement, over every
+partition's registers, still holds of the model, but it left hv an obligation that no hypervisor can meet: whether hv
+injects an event into a VP depends on that VP's registers. That the hardware's and hv's choices in a child's own
+steps depend only on its view and the step's inputs is the implementation's part: the world switch's split of the
+registers for guest execution, and lemmas in the crates that make hv's own choices, such as the event to inject or
+where a rep call stops.
 
-Operations that later todos design, such as the register effects of exits, VP-state
-validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
-whatever they turn out to be.
+A few operations are still placeholders, functions about which nothing is known, so the proofs hold whatever they
+turn out to be: the register effects of the exits that hv handles itself, of an injection, and of saving a VP at an
+exit, and what CPUID reports on hv's CPUs, with their XSAVE layout.
 
 **hv's execution and the model.** hv-spec also states the end-to-end obligation that ties hv itself to the model:
 every state that hv starts in abstracts to an initial state, and each of hv's transitions, from a state whose
