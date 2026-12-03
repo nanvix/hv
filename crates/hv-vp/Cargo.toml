@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 hv-partition = { path = "../hv-partition" }
 hv-virt = { path = "../hv-virt" }
 verus_state_machines_macros = { workspace = true }

@@ -40,7 +40,6 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     ensures
         after.refines(s),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
@@ -60,6 +59,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     ).space.tables().disjoint(after.vps.metadata(q)) by {
         assert(before.live(q));
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// A new VP of child `v.partition`, with run page `pages`, whose records took free pool frames,
@@ -109,7 +109,6 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         pool_moves(create(pre, v, pages), State { frames: after.frames@, ..create(pre, v, pages) }),
         after.refines(State { frames: after.frames@, ..create(pre, v, pages) }),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_taken(before, after, pre);
     let p = v.partition;
     let created = create(pre, v, pages);
@@ -193,6 +192,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     } by {
         assert(after.frames@[f] != before.frames@[f]);
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -232,7 +232,6 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         pool_moves(delete(pre, v), State { frames: after.frames@, ..delete(pre, v) }),
         after.refines(State { frames: after.frames@, ..delete(pre, v) }),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     let p = v.partition;
     let deleted = delete(pre, v);
@@ -310,6 +309,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(after.frames@[f] != before.frames@[f]);
         assert(pool_of(before.frames@, p).contains(f));
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -519,7 +519,6 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             &&& after.refines(lin)
         }),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     let p = v.partition;
     let vp = after.vps.vps(p)[v.index];
@@ -577,6 +576,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             assert(lin.partitions[q].vps =~= after.vps.vps(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// Once the lock holder held VP `v`, `pre` with the VP refreshed from its record is where a call on
@@ -669,7 +669,6 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     let p = v.partition;
     let lin = pre.with_vp(v, vp);
@@ -742,6 +741,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             assert(after.child(q) == before.child(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
@@ -764,7 +764,6 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     ensures
         after.refines(pre.with_vp(v, vp)),
 {
-    crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     let p = v.partition;
     let post = pre.with_vp(v, vp);
@@ -814,6 +813,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
             assert(post.partitions[q].vps =~= after.vps.vps(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
