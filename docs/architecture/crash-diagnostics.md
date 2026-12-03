@@ -204,8 +204,7 @@ quiet machine may check rarely.
 
 ## Machine checks
 
-The policy is option A, provisional: the orchestrator's choice while the owner was unavailable, which the owner may
-override:
+The policy is option A, which the owner confirmed (2026-12-03):
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
