@@ -178,11 +178,16 @@ pub open spec fn t6_cpu_state_isolation(
 /// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
 /// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
 /// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
-/// partitions' structure and the frames. The model's step flushes exactly the CPUs that run a
-/// partition whose translations it invalidates. hv's shootdown instead batches a call's
-/// invalidations and waits for them once, so the caches that hv returns with needn't be the
-/// model's. They're as safe as T4 requires, though: hv's shootdown protocol proves that
-/// (`env::caches_settle` is the special case where only the caches change).
+/// partitions' structure and the frames. So `handles` spans a call that holds hv's lock from `c1`
+/// to `c2`. A call that doesn't hold it throughout, DispatchVp and a call that fails before taking
+/// it, has `handles` span only its linearization point: `c2` is the state right after it, which
+/// `abs` maps with the call's results already in the calling root VP's registers, since that VP
+/// sees them only when hv returns to it. Another CPU's locked call is then a step of its own,
+/// before or after. The model's step flushes exactly the CPUs that run a partition whose
+/// translations it invalidates. hv's shootdown instead batches a call's invalidations and waits
+/// for them once, so the caches that hv returns with needn't be the model's. They're as safe as T4
+/// requires, though: hv's shootdown protocol proves that (`env::caches_settle` is the special case
+/// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
     handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
