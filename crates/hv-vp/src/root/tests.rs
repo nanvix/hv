@@ -129,6 +129,14 @@ const GP: Next = Next::Enter {
     }),
 };
 
+/// #GP in real mode, where exceptions push no error code.
+const REAL_GP: Next = Next::Enter {
+    raise: Some(Injection::Exception {
+        vector: 13,
+        error_code: None,
+    }),
+};
+
 const UD: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 6,
@@ -150,6 +158,7 @@ fn root() -> Block {
     for (r, v) in [
         (Reg::Rip, RIP),
         (Reg::Rflags, 0x246),
+        (Reg::Cr0, 0x8005_0033),
         (Reg::Cr4, 0x0034_06f0),
         (Reg::Efer, 0xd01),
         (Reg::Attributes(Segment::Cs), 0xa09b),
@@ -377,6 +386,30 @@ fn xsetbv_and_cr4() {
 }
 
 #[test]
+fn gp_in_real_mode_has_no_error_code() {
+    let gp = Next::Enter {
+        raise: Some(Injection::Exception {
+            vector: 13,
+            error_code: None,
+        }),
+    };
+    let mut cpu = Cpu::default();
+    // A root AP's vCPU after its SIPI: CR0.PE clear, so VM entry refuses an error code.
+    let mut block = root();
+    block.set_reg(Reg::Cr0, 0x6000_0010);
+    block.set_reg(Reg::Efer, 0);
+    block.set_reg(Reg::Attributes(Segment::Cs), 0x9b);
+    assert_eq!(run(&mut block, msr_exit(0x480, false), 2, &mut cpu), gp);
+    assert_eq!(
+        run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
+        gp
+    );
+    block.set_reg(Reg::Gpr(0), 0x1f);
+    assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), gp);
+    assert_eq!(block.reg(Reg::Rip), RIP);
+}
+
+#[test]
 fn instructions() {
     let mut cpu = Cpu::default();
     let mut block = root();
@@ -448,6 +481,18 @@ fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
     assert_eq!(block.reg(Reg::PendingDebug), 0);
 }
 
+#[test]
+fn a_completed_instruction_clears_rf() {
+    // `complete` clears RF whatever the exit saved: an EPT violation outside event delivery saves
+    // RF set (SDM Vol. 3C §28.3.3), and an instruction that hv emulates after one mustn't suppress
+    // the next instruction's breakpoint.
+    let mut cpu = Cpu::default();
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x1_0246);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Rflags), 0x246);
+}
+
 /// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and
 /// NE, which VMX operation fixes), a 32-bit busy TSS, and RAX holding `rax`.
 fn real_mode(rax: u64) -> Block {
@@ -504,7 +549,11 @@ fn cr0_writes_fault_as_on_the_processor() {
         (0x11, "NE clear"),
     ] {
         let mut block = real_mode(rax);
-        assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP, "{why}");
+        assert_eq!(
+            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
+            REAL_GP,
+            "{why}"
+        );
         assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
     }
     // Activating IA-32e mode without CR4.PAE.

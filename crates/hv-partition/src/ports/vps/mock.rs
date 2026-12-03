@@ -209,6 +209,7 @@ impl Vps for Directory {
         self.regs.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
+        self.halted.remove(&(p, i));
         self.states.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
