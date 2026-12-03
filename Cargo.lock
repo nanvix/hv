@@ -353,6 +353,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
