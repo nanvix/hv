@@ -53,6 +53,16 @@ fn a_debug_exception_records_its_conditions_in_dr6() {
     // BLD and RTM are active low in DR6.
     let (_, after) = reflect(exception(1, None, (1 << 16) | (1 << 11) | 1), 0, CLEAN);
     assert_eq!(after.dr6, 0xfffe_07f1);
+    // A bus lock's report (BLD clear) stays through a later #DB.
+    let (_, after) = reflect(
+        exception(1, None, bs),
+        0,
+        Recorded {
+            dr6: 0xffff_07f0,
+            ..CLEAN
+        },
+    );
+    assert_eq!(after.dr6, 0xffff_47f0);
 }
 
 #[test]
@@ -175,7 +185,7 @@ fn hv_returns_a_child_to_the_root_after_an_exception_that_cut_a_delivery_short()
 }
 
 #[test]
-fn a_double_fault_records_nothing_and_a_fault_in_its_delivery_shuts_down() {
+fn a_double_fault_records_only_a_page_faults_cr2_and_a_fault_in_its_delivery_shuts_down() {
     let pf = Some(Injection::Exception {
         vector: 14,
         error_code: Some(2),
@@ -184,6 +194,16 @@ fn a_double_fault_records_nothing_and_a_fault_in_its_delivery_shuts_down() {
         cr2: 0x1000,
         ..CLEAN
     };
+    let double = |recorded| Reflection::Inject {
+        now: Injection::Exception {
+            vector: 8,
+            error_code: Some(0),
+        },
+        after: None,
+        recorded,
+        to_root: true,
+    };
+    // The CPU loads CR2 with the second page fault's address, though it delivers a double fault.
     assert_eq!(
         reflection(
             ExitInfo {
@@ -193,16 +213,13 @@ fn a_double_fault_records_nothing_and_a_fault_in_its_delivery_shuts_down() {
             before,
             false
         ),
-        Reflection::Inject {
-            now: Injection::Exception {
-                vector: 8,
-                error_code: Some(0)
-            },
-            after: None,
-            recorded: before,
-            to_root: true,
-        }
+        double(Recorded {
+            cr2: 0xdead_b000,
+            ..before
+        })
     );
+    // A #GP has no address to load, so the double fault that it makes keeps CR2 as it was.
+    assert_eq!(reflection(info(13, pf), before, false), double(before));
     let df = Some(Injection::Exception {
         vector: 8,
         error_code: Some(0),

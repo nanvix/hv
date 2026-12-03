@@ -1,0 +1,63 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+use crate::partition::tests::{Table, table};
+
+fn set_msr_policy(t: &mut Table, p: u64, ranges: &[(u32, u32)]) -> Result<(), Error> {
+    t.set_msr_policy(p, ranges, Ghost::assume_new()).0
+}
+
+/// A table with child 1 in setup.
+fn child() -> Table {
+    let mut t = table(4, 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    t
+}
+
+#[test]
+fn a_child_handles_the_msrs_that_its_vmm_leaves_it() {
+    let mut t = child();
+    // A new child has the default policy.
+    assert!(!t.vps.msr_policies.contains_key(&1));
+    let ranges = [(0x174, 0x176), (0xc000_0080, 0xc000_0080)];
+    assert_eq!(set_msr_policy(&mut t, 1, &ranges), Ok(()));
+    assert_eq!(t.vps.msr_policies[&1], ranges);
+    // The VMM may intercept every MSR.
+    assert_eq!(set_msr_policy(&mut t, 1, &[]), Ok(()));
+    assert!(t.vps.msr_policies[&1].is_empty());
+}
+
+#[test]
+fn policies_refuse_msrs_that_hv_cannot_handle() {
+    let mut t = child();
+    for ranges in [[(0x174, 0x177)], [(0x173, 0x174)], [(0, u32::MAX)]] {
+        assert_eq!(
+            set_msr_policy(&mut t, 1, &ranges),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    assert!(!t.vps.msr_policies.contains_key(&1));
+}
+
+#[test]
+fn policies_are_set_while_a_child_is_in_setup() {
+    let mut t = child();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            set_msr_policy(&mut t, p, &[]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    assert_eq!(set_msr_policy(&mut t, 1, &[(0x174, 0x174)]), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        set_msr_policy(&mut t, 1, &[]),
+        Err(Error::Invalid(Reason::State))
+    );
+    assert_eq!(t.vps.msr_policies[&1], [(0x174, 0x174)]);
+    // A new child in the slot starts with the default policy.
+    assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert!(!t.vps.msr_policies.contains_key(&1));
+}

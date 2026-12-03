@@ -8,7 +8,9 @@
 //! The fields that VM entry checks are hwspec's `Vmcs`. The VMX backend writes them to the
 //! hardware VMCS before each entry and reads the guest state back after each exit, so they are the
 //! state that the processor enters with and that `check` validates (T8). The fields that VM entry
-//! doesn't check live beside them.
+//! doesn't check live beside them. A block that moves between processors enters with the controls
+//! that the processor running it forces on and allows, and from its own only what hv-virt chose
+//! (`adopt`).
 
 use hv_hwspec::vmx::controls::VmcsControls;
 pub use hv_hwspec::vmx::entry::Vmcs as Checked;
@@ -19,6 +21,10 @@ use crate::caps::{Caps, PROC2_NATIVE};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -165,7 +171,13 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
 /// allows (`caps::PROC2_NATIVE`), plus `choice`.
-pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
+pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
+    ensures
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+        c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
+        c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
+        c.msr_bitmap == choice.msr_bitmap,
+{
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
         1
@@ -182,6 +194,26 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
     } else {
         0
     };
+    proof {
+        let (forced_pin, forced1, forced2, forced_entry) = (
+            vmx.pinbased,
+            vmx.procbased,
+            vmx.procbased2,
+            vmx.entry,
+        );
+        let (always, native) = (PROC2_ALWAYS, PROC2_NATIVE);
+        assert(always == 0xa2);
+        assert(((forced_pin & 0xffff_ffff) | pin) as u32 & 0x28 == 0x28 && ((forced1 & 0xffff_ffff)
+            | proc1) as u32 & 0x8000_0000 != 0 && ((forced2 & 0xffff_ffff) | always | (native & (
+        forced2 >> 32))) as u32 & 0x80 != 0 && ((forced_entry & 0xffff_ffff) | entry) as u32
+            & 0xc004 == 0xc004) by (bit_vector)
+            requires
+                pin == (0x28u64 | 1u64) || pin == (0x28u64 | 0u64),
+                proc1 == (0x9200_0008u64 | 0x2000_0480u64) || proc1 == (0x9200_0008u64 | 0u64),
+                entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
+                always == 0xa2u64,
+        ;
+    }
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
@@ -202,6 +234,59 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
         event: 0,
         event_error_code: 0,
         entry_instruction_length: 0,
+    }
+}
+
+/// The primary processor-based controls that a block chooses one by one (`view`): interrupt-window
+/// exiting (bit 2), HLT, MWAIT, and RDPMC exiting (bits 7, 10, and 11), NMI-window exiting (bit
+/// 22), and MONITOR and PAUSE exiting (bits 29 and 30). CR8-load and CR8-store exiting (bits 19
+/// and 20) go together, as hv-virt's CR8 exits.
+pub const PROC_CHOSEN: u64 = 0x6040_0c84;
+
+/// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
+/// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
+/// processors, so an entry takes what the processor forces on and allows from its own
+/// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
+/// chose.
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+    ensures
+        r == spec::adopted(caps@, *c, root, tag),
+{
+    let vmx = caps.vmx();
+    let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
+        0x18_0000
+    } else {
+        0
+    };
+    VmcsControls {
+        pin: ((vmx.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
+        proc1: ((vmx.procbased & 0xffff_ffff) | PROC_ALWAYS | (c.proc1 as u64 & PROC_CHOSEN)
+            | cr8) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+            >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
+        exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
+        entry: ((vmx.entry & 0xffff_ffff) | ENTRY_ALWAYS) as u32,
+        cr3_target_count: 0,
+        io_bitmap_a: c.io_bitmap_a,
+        io_bitmap_b: c.io_bitmap_b,
+        msr_bitmap: c.msr_bitmap,
+        vpid: if tag <= 0xffff {
+            tag as u16
+        } else {
+            0
+        },
+        eptp: if root & 0xfff == 0 {
+            root | 0x1e
+        } else {
+            0
+        },
+        tsc_multiplier: 0,
+        exit_msr_store_count: 0,
+        exit_msr_load_count: 0,
+        entry_msr_load_count: 0,
+        event: c.event,
+        event_error_code: c.event_error_code,
+        entry_instruction_length: c.entry_instruction_length,
     }
 }
 
@@ -263,10 +348,29 @@ fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segm
 
 /// The guest state of a guest in real mode at `cs_base` + `rip`, active and with interrupts
 /// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
-/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest.
-pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
+/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Below 4
+/// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`). Its state beyond
+/// hv-virt's view is canonical (`block::spec::canonical_guest`).
+pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
+    ensures
+        cs_base >> 32 == 0 && rip >> 32 == 0 ==> spec::real_mode(caps@, g),
+        crate::block::spec::canonical_guest(g),
+{
     let vmx = caps.vmx();
-    VmcsGuest {
+    proof {
+        use_type_invariant(caps);
+        let c = caps@;
+        proofs::lemma_fixed_crs(c);
+        proofs::lemma_real_constants(c);
+        proofs::lemma_reset_pat();
+        proofs::lemma_real_segments(
+            c,
+            #[verifier::truncate]
+            ((cs_base >> 4) as u16),
+            cs_base,
+        );
+    }
+    let g = VmcsGuest {
         cr0: ((vmx.cr0_fixed0 & !0x8000_0001) | 0x10) & vmx.cr0_fixed1,
         cr3: 0,
         cr4: vmx.cr4_fixed0 & vmx.cr4_fixed1,
@@ -298,7 +402,35 @@ pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
         pdpte1: 0,
         pdpte2: 0,
         pdpte3: 0,
+    };
+    proof {
+        reveal(crate::block::spec::canonical_guest);
+        let (intr, pending) = (g.interruptibility, g.pending_debug);
+        assert(intr & !0xb == 0 && intr & 3 != 3 && intr & 1 == 0) by (bit_vector)
+            requires
+                intr == 0,
+        ;
+        assert(pending & !0x500f == 0) by (bit_vector)
+            requires
+                pending == 0,
+        ;
+        let (data, code, ldt, task) = (
+            g.es.access_rights,
+            g.cs.access_rights,
+            g.ldtr.access_rights,
+            g.tr.access_rights,
+        );
+        assert({
+            &&& data < 0x2_0000 && (data & 0x1_0000 != 0) == (data & 0x80 == 0)
+            &&& code < 0x2_0000 && (code & 0x1_0000 != 0) == (code & 0x80 == 0)
+            &&& ldt < 0x2_0000 && (ldt & 0x1_0000 != 0) == (ldt & 0x80 == 0)
+            &&& task < 0x2_0000 && (task & 0x1_0000 != 0) == (task & 0x80 == 0)
+        }) by (bit_vector)
+            requires
+                data == 0x93 && code == 0x9b && ldt == 0x82 && task == 0x8b,
+        ;
     }
+    g
 }
 
 } // verus!

@@ -328,6 +328,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps
@@ -378,6 +379,7 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
@@ -414,7 +416,6 @@ impl Processor for Cpu {
             block.nmi_blocked = false;
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
         block.launched = true;
         run.exit
     }

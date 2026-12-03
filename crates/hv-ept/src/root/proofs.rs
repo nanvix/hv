@@ -14,10 +14,10 @@ use crate::child::MAX_GFN;
 use crate::child::proofs::lemma_gpa;
 use crate::child::spec::{old_or_new_pages, page_of, translations};
 use hv_paging::ept::{Attrs, Ept};
-use hv_paging::format::page_size;
+use hv_paging::format::{MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{low, same_page, steps, translates, walk};
+use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
 
 verus! {
 
@@ -974,6 +974,43 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
     assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
 }
 
+/// Each memory of the history has its translations in `memories()`, and the walks of the current
+/// memory read only well-formed entries: where the discipline that each call keeps (`steps_from`)
+/// starts, for the root's EPT as it was built. Its pages are at most 1 GiB.
+pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        ept.memories().len() == ept.history().len(),
+        disciplined::<Ept>(
+            ept.history(),
+            ept.history().len() - 1,
+            ept.table().spec_root(),
+            4,
+            ept.table().spec_max_leaf() as nat,
+            ept.table().spec_max_phys(),
+        ),
+        ept.table().spec_max_leaf() <= 3,
+{
+    ept.table().lemma_disciplined_start();
+}
+
+/// The current memory of the history holds exactly the EPT's tables, at aligned addresses below
+/// 2^52: what the root's port says of them, for T4's O1.
+pub proof fn lemma_tables<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        0 < ept.history().len(),
+        ept.history().last().dom() == ept.frames(),
+        forall|t: u64| #[trigger] ept.frames().contains(t) ==> t % 0x1000 == 0 && t < MAX_PHYS,
+{
+    ept.table().lemma_frames();
+    ept.table().lemma_frames_ok();
+}
+
 /// Retyping frames keeps the root's pages: only memory types change.
 pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
     requires
@@ -1069,6 +1106,45 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
             assert(post.history()[k] == pre.history()[k]);
         }
     }
+}
+
+/// A change of the root's tables whose memories, from `pre`'s current one on, follow one another
+/// as hardware that walks the tables needs, after changes from `orig` that did too, leaves the
+/// history so from `orig`'s current memory on.
+pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, post: RootEpt<M>)
+    requires
+        pre.steps_from(&orig),
+        pre.history().len() <= post.history().len(),
+        forall|k: int|
+            0 <= k < pre.history().len() ==> #[trigger] post.history()[k] == pre.history()[k],
+        disciplined::<Ept>(
+            post.history(),
+            pre.history().len() - 1,
+            orig.table().spec_root(),
+            4,
+            orig.table().spec_max_leaf() as nat,
+            orig.table().spec_max_phys(),
+        ),
+        growing(post.history(), pre.history().len() - 1),
+        pre.table().same_shape(&orig.table()),
+        post.table().same_shape(&orig.table()),
+    ensures
+        post.steps_from(&orig),
+{
+    hv_paging::table::proofs::lemma_disciplined_concat::<Ept>(
+        pre.history(),
+        orig.history().len() - 1,
+        post.history(),
+        orig.table().spec_root(),
+        4,
+        orig.table().spec_max_leaf() as nat,
+        orig.table().spec_max_phys(),
+    );
+    hv_paging::table::proofs::lemma_growing_concat(
+        pre.history(),
+        orig.history().len() - 1,
+        post.history(),
+    );
 }
 
 } // verus!
