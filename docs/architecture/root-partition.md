@@ -159,11 +159,12 @@ sequenceDiagram
     H->>R: resume after the write
 ```
 
-- No CPU may hold a large translation and a smaller one of another memory type for the same frame: the SDM leaves
-  that undefined, and on CPUs affected by iTLB multihit it raises a machine check (CVE-2018-12207). So hv splits
-  first, keeping the types, and every CPU drops the large translations before any type changes. A CPU that runs a
-  child flushes the root's EPT when it returns to the root, since the root's EPT generation moved. If hv lacks the
-  tables for a split, no type changes, and the write gets #GP.
+- No CPU may hold a large translation and a smaller one of another memory type for the same frame where it uses
+  them: the SDM leaves that undefined, and on CPUs affected by iTLB multihit it raises a machine check
+  (CVE-2018-12207). So hv splits first, keeping the types, and every CPU that runs the root drops the large
+  translations before any type changes. A CPU that runs a child may still hold them, under the root's EPT root,
+  which it doesn't use there, and it flushes the root's EPT before it runs the root again, since the root's EPT
+  generation moved. If hv lacks the tables for a split, no type changes, and the write gets #GP.
 - This needs no rendezvous that holds every CPU in hv: hv's acknowledged invalidation is enough, and Linux writes
   MTRRs rarely, inside a rendezvous of its own CPUs.
 
