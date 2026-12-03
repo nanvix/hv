@@ -65,7 +65,9 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 
 /// A call that found VP `v` of a finalized child running on CPU `c`, which isn't `me`, the
 /// caller's, fails where that CPU's dispatch ran the VP: `pre` with `v` running on `c`. No child
-/// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs.
+/// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs. The lock
+/// holder doesn't see the length of the VMCALL that dispatched `v`, and `hold_failed` doesn't
+/// depend on it, so the state takes 0.
 pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -82,9 +84,9 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         c < t.vps.cpus(),
         c != me,
     ensures
-        hold_failed(s, dispatch(s, c, v), v, me),
+        hold_failed(s, dispatch(s, c, v, 0), v, me),
 {
-    let lin = dispatch(s, c, v);
+    let lin = dispatch(s, c, v, 0);
     assert(s.cpus.contains_key(c));
     if s.cpus[c].mode is Child {
         let w = s.cpus[c].mode->vp;
@@ -92,7 +94,7 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         assert(t.vps.vps(w.partition).contains_key(w.index));
     }
     assert(s.partitions[v.partition] == t.child_view(v.partition));
-    lemma_dispatch(s, c, v);
+    lemma_dispatch(s, c, v, 0);
     assert(lin.partitions.dom() =~= s.partitions.dom());
     assert(lin.cpus.dom() =~= s.cpus.dom());
     assert forall|p: PartitionId|
