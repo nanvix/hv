@@ -14,6 +14,7 @@ debug-exit = 0x10
 com1 = [
     "hvloader: persistent log region at 0x",
     "hvloader: starting hv",
+    "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
     "hv: VT-d: identity domain on every unit",
     "hv: BootInfo v5",

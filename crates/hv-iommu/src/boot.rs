@@ -85,7 +85,10 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// and hv uses it for nothing else, even if VT-d doesn't come up. Every unit reads what the
 /// memories hold, each unit's `mem`, `tables_mem`, and the domain's: it snoops, or they flush
 /// their writes from the CPU caches, as `VtdMem` does with `flush`. Dropping a unit's `mem`
-/// frees no frame that the unit may still fetch: `VtdMem` frees none.
+/// frees no frame that the unit may still fetch: `VtdMem` frees none. The tables that the units
+/// walk, in `tables_mem` and in the domain's memory, keep their frames for as long as a unit may
+/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: neither allocator hands
+/// such a frame out again.
 pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
     units: Vec<Resources<B, M>>,
     haw_field: u8,
@@ -194,7 +197,9 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         mem.adopt(frame);
         // SAFETY: the caller vouches that `Status::new` set the unit's status word up for its
         // own queue alone, and that hv uses it for nothing else; that the unit reads what `mem`
-        // holds; and that dropping `mem` frees nothing the unit may fetch.
+        // holds; and that dropping `mem` frees nothing the unit may fetch. `root` is the root of
+        // the complete tables that `iommu` holds, which the unit reads as hv wrote them, and
+        // whose frames the caller vouches stay theirs for as long as the unit may walk them.
         let unit = match unsafe { Unit::start(bus, haw_field, mem, frame, status, root) } {
             Ok(unit) => unit,
             // The loop takes the units from the end of `units`.
