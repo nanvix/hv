@@ -282,10 +282,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 ## Across the theorems
 
 - **Composition.** hv-spec states hv's end-to-end obligation (`theorems::refines`, #919): every state that hv
-  starts in abstracts to an initial state, and each of hv's transitions is a run of the model's steps. It proves
-  that the obligation gives T1–T5 and T10 in every state that hv reaches. Nothing proves that hv meets it: each
-  crate refines its own transitions against its ports, and the wiring, which is trusted, connects them under the
-  assumptions in its TRUSTED.md rows. [Composition](composition.md) argues it path by path (#921, vmx-enable).
+  starts in abstracts to an initial state, and each of hv's transitions, from a state whose abstraction satisfies
+  the invariant, is a run of the model's steps, after which the caches may settle, since hv's shootdown batches a
+  call's invalidations. It proves that the obligation gives T1–T5 and T10 in every state that hv reaches. Nothing
+  proves that hv meets it: each crate refines its own transitions against its ports, and the wiring, which is
+  trusted, connects them under the assumptions in its TRUSTED.md rows. [Composition](composition.md) argues it
+  path by path (#921, vmx-enable).
 - **Boot inputs and the initial state.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct
   map's base come from trusted wiring (hv-early, vtd-iommu). From them, hv-mm's verified `FrameTable::boot` builds
   exactly the model's initial frame table, or refuses; main's boot doesn't call it yet, and the glue that does is
