@@ -95,7 +95,11 @@ splits the large page around it down to 4 KiB, with tables from hv's own memory,
 unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: hv
 maps the page back into its slot, so it needs no memory and can't fail. Both keep the root EPT's invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
-keeps its slot. Neither invalidates what processors cache; their callers do.
+keeps its slot. Neither invalidates what processors cache; their callers do. Every memory that hiding, revealing,
+splitting or retyping goes through translates each root frame as before or as after the call, memory types aside,
+as a child's calls do (below). Splits and retypes change no frame's translation. A hide that succeeds, and a reveal,
+change one frame's, in their last write; a hide that runs out of memory may have split pages already, but changes
+no frame's translation.
 
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
