@@ -252,14 +252,28 @@ fn replay(region: &Region) {
     persist::make_printable(text);
     for line in text.split(|&byte| byte == b'\n') {
         let line = line.strip_prefix(b"hv: ").unwrap_or(line);
+        // A line keeps the level that the previous boot logged it at, so that the log's level
+        // filters it as it would have then: the previous boot's errors show even at `error`.
+        let (level, line) = LEVELS
+            .iter()
+            .find_map(|&(level, prefix)| Some((level, line.strip_prefix(prefix)?)))
+            .unwrap_or((LogLevel::INFO, line));
         if line.is_empty() || line.starts_with(PREVIOUS_MARK.as_bytes()) {
             continue;
         }
         // `make_printable` left only ASCII, which is UTF-8.
         let line = str::from_utf8(line).unwrap_or("?");
-        write(LogLevel::INFO, format_args!("{PREVIOUS_MARK}: {line}"));
+        write(level, format_args!("{PREVIOUS_MARK}: {line}"));
     }
 }
+
+/// The levels that a record names after `hv: `, which `info` records leave out.
+const LEVELS: [(LogLevel, &[u8]); 4] = [
+    (LogLevel::ERROR, b"error: "),
+    (LogLevel::WARN, b"warning: "),
+    (LogLevel::DEBUG, b"debug: "),
+    (LogLevel::TRACE, b"trace: "),
+];
 
 /// The persistent log region at the physical address `phys`, as a pointer to `T`.
 fn mapped<T>(phys: u64) -> *mut T {

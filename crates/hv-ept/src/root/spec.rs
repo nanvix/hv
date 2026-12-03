@@ -6,6 +6,8 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::child::spec::translations;
+use crate::child::{MAX_GFN, Page, Rights};
 use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
@@ -200,6 +202,30 @@ impl<M: TableMem> RootEpt<M> {
     /// The tables.
     pub open(super) spec fn table(&self) -> PageTable<Ept, M> {
         self.table
+    }
+
+    /// What the memory that holds the tables held after each change so far.
+    pub open(super) spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.table.history()
+    }
+
+    /// What each memory in the history translates each guest frame to.
+    pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
+        self.history().map_values(|m: Map<u64, Seq<u64>>| translations(m, self.table().spec_root()))
+    }
+
+    /// The pages of the root, by guest frame: each frame that it reaches, onto itself, with every
+    /// right. Memory types aren't part of a translation here.
+    pub open spec fn pages(&self) -> Map<nat, Page> {
+        Map::new(
+            Set::<nat>::range(0, MAX_GFN as nat).filter(
+                |g: nat|
+                    self.types().contains_key((g * 0x1000) as u64) && !self.hidden().contains(
+                        (g * 0x1000) as u64,
+                    ),
+            ),
+            |g: nat| Page { frame: g, rights: Rights { read: true, write: true, execute: true } },
+        )
     }
 
     /// The invariant: the tables are a well-formed 4-level EPT whose every address below

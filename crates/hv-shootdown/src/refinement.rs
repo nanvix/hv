@@ -8,6 +8,14 @@
 //! and narrowing rights take a new one, so the translations of p's current generation are
 //! current. With no unmap or retirement in progress, the protocol's invariant then gives hv-spec's
 //! invariant for the CPUs' caches (`inv_tlbs`).
+//!
+//! The pairs stand for all that the CPU may really read once p's EPT memories are `covered`: the
+//! memory that is current when generation `t` comes, and every one that hv writes after it, holds
+//! only translations of generations `t` and later. That holds when the current memory translates
+//! as the address space does (`proofs::lemma_covered_start`), each call goes through memories that
+//! translate as before or after it (`old_or_new`), a map keeps its generation, and an unmap or a
+//! change of rights takes a new generation only once its writes are done
+//! (`proofs::lemma_covered_grow`, `proofs::lemma_covered_shrink`).
 
 pub mod proofs;
 
@@ -38,6 +46,54 @@ pub open spec fn since(h: History, p: PartitionId, t: nat, g: nat) -> Set<TlbEnt
 /// The translations that CPU `c` may cache, by the pairs in its TLB.
 pub open spec fn abs_tlb(s: ShootdownProtocol::State, h: History, c: CpuId) -> Set<TlbEntry> {
     s.local[c].tlb.map(|e: (nat, nat)| since(h, e.0, e.1, s.gens[e.0])).flatten()
+}
+
+/// What each memory of a partition's EPT translates each guest frame to: one map for each memory
+/// that hv's writes to the EPT leave, in order. A CPU that walks the EPT reads one of them.
+pub type Memories = Seq<Map<Gfn, Mapping>>;
+
+/// Whether address space `a` translates guest frame `g` with `mapping`.
+pub open spec fn holds(a: Map<Gfn, Mapping>, g: Gfn, mapping: Mapping) -> bool {
+    a.contains_key(g) && a[g] == mapping
+}
+
+/// Whether memories `new` extend `old` with memories whose every translation is one that address
+/// space `before` or `after` holds: what a CPU may read from the EPT while a call changes the
+/// address space from `before` to `after`. It's opaque, so that the contracts that state it don't
+/// burden their callers' proofs; the lemmas below reveal it.
+#[verifier::opaque]
+pub open spec fn old_or_new(
+    old: Memories,
+    new: Memories,
+    before: Map<Gfn, Mapping>,
+    after: Map<Gfn, Mapping>,
+) -> bool {
+    &&& old.len() <= new.len()
+    &&& forall|k: int| 0 <= k < old.len() ==> #[trigger] new[k] == old[k]
+    &&& forall|k: int, g: Gfn|
+        old.len() <= k < new.len() && #[trigger] new[k].contains_key(g) ==> holds(
+            before,
+            g,
+            new[k][g],
+        ) || holds(after, g, new[k][g])
+}
+
+/// Whether every translation that memories `mems` hold from index `from` on is one that partition
+/// `p`'s address space held in a generation from `t` to `g`: they're in `since(h, p, t, g)`. That's
+/// what a CPU that flushed `p` at `t` may cache of `p`, if memory `from` was current when
+/// generation `t` came. It's opaque, as `old_or_new` is.
+#[verifier::opaque]
+pub open spec fn covered(
+    mems: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    g: nat,
+) -> bool {
+    forall|k: int, gfn: Gfn|
+        from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) ==> exists|u: nat|
+            t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn])
 }
 
 /// CPU `c`, in `mode`, as hv-spec sees it.
