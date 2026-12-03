@@ -1,0 +1,140 @@
+#!/bin/sh
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The root's side of the Azure Linux root scenarios (docs/PLAN.md section 9.4, `root-linux-boot`).
+# hv's ESP carries this script, and the root's command line has systemd start it, as a unit of its
+# own, once the root boots. It reports each check to the kernel log, which the root's console on
+# COM2 shows, and ends a run through QEMU's isa-debug-exit: "r" (0x72) when every check passes,
+# "f" (0x66) when one fails.
+#
+# Usage: hv-test.sh azurelinux
+#   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
+#               ACPI checksum; the virtio and e1000e devices working; hv's memory reserved; CPU
+#               offline and online
+set -u
+
+# The root's free RAM that the memory check writes, in quarters of MemAvailable.
+FILL_QUARTERS=3
+# hv's boot pool, which hv.toml's reserve_mib sets: 256 MiB by default.
+HV_POOL_MIB=256
+
+log() { echo "hv-test: $*" >/dev/kmsg; }
+
+# Ends the run with isa-debug-exit's value $1 (port 0xf4).
+finish() {
+    printf %s "$1" | dd of=/dev/port bs=1 seek=244 count=1 status=none
+    sleep 60
+    exit 1
+}
+
+fail() {
+    log "FAIL: $*"
+    finish f
+}
+
+pass() { log "ok: $*"; }
+
+# Waits for the boot to finish, and checks that it reached multi-user.target with no unit failed.
+booted() {
+    state=$(systemctl is-system-running --wait)
+    systemctl --failed --no-legend --plain | while read -r unit _; do log "failed unit: $unit"; done
+    systemctl is-active -q multi-user.target || fail "multi-user.target isn't active (system $state)"
+    [ "$state" = running ] || fail "multi-user.target is active, but the system is $state"
+    pass "multi-user.target is active (system $state)"
+}
+
+# Checks that every CPU that the root has is online.
+cpus() {
+    present=$(cat /sys/devices/system/cpu/present)
+    online=$(cat /sys/devices/system/cpu/online)
+    [ "$online" = "$present" ] || fail "CPUs $online are online, of $present"
+    pass "CPUs $online are online"
+}
+
+# Checks the root's ACPI view: no DMAR, no table with a bad checksum, and the view reserved.
+acpi() {
+    [ ! -e /sys/firmware/acpi/tables/DMAR ] || fail "the root sees a DMAR"
+    ! dmesg | grep -q 'Incorrect checksum' || fail "an ACPI table has a bad checksum"
+    grep -q ' : ACPI Tables$' /proc/iomem || fail "/proc/iomem has no ACPI tables"
+    pass "no DMAR, no bad ACPI checksum, ACPI tables reserved"
+}
+
+# The network interface that driver $1 drives.
+interface() {
+    for net in /sys/class/net/*; do
+        driver=$(readlink "$net/device/driver")
+        [ "${driver##*/}" = "$1" ] && echo "${net##*/}"
+    done
+}
+
+# Checks that the virtio and e1000e NICs get an IPv4 address from QEMU's DHCP server, which
+# needs their DMA and interrupts, and that the virtio disk and the NVMe root disk read.
+devices() {
+    for driver in virtio_net e1000e; do
+        net=$(interface "$driver")
+        [ -n "$net" ] || fail "no $driver interface"
+        waited=0
+        until ip -4 -o addr show dev "$net" | grep -q ' inet '; do
+            waited=$((waited + 1))
+            [ "$waited" -le 60 ] || fail "$net ($driver) has no IPv4 address after 60 s"
+            sleep 1
+        done
+        pass "$net ($driver) has $(ip -4 -o addr show dev "$net" | sed 's/.* inet \([^ ]*\).*/\1/')"
+    done
+    dd if=/dev/vda of=/dev/null bs=1M count=16 status=none || fail "the virtio disk doesn't read"
+    pass "the virtio disk reads"
+    root=$(findmnt -n -o SOURCE /)
+    case $root in
+    /dev/nvme*) pass "the root file system is on $root" ;;
+    *) fail "the root file system is on $root, not NVMe" ;;
+    esac
+}
+
+# Checks that hv's memory is reserved: hv's boot pool is one reserved range, and Linux can write
+# most of its free RAM, which a frame of hv's in it would turn into a reset.
+memory() {
+    pool=
+    for range in $(sed -n 's/^\([0-9a-f]*\)-\([0-9a-f]*\) : Reserved$/\1-\2/p' /proc/iomem); do
+        size=$((0x${range#*-} - 0x${range%-*} + 1))
+        [ "$size" -ge $((HV_POOL_MIB << 20)) ] && pool=$range
+    done
+    [ -n "$pool" ] || fail "no reserved range of $HV_POOL_MIB MiB or more, for hv's pool"
+    pass "hv's pool is reserved: $pool"
+    available=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+    mib=$((available / 1024 * FILL_QUARTERS / 4))
+    mkdir -p /run/hv-fill
+    mount -t tmpfs -o size="${mib}m" tmpfs /run/hv-fill || fail "no tmpfs for the memory check"
+    dd if=/dev/zero of=/run/hv-fill/fill bs=1M count="$mib" status=none || fail "writing $mib MiB failed"
+    umount /run/hv-fill
+    pass "wrote $mib MiB of the root's free RAM"
+}
+
+# Takes each CPU but the first offline, then brings each back.
+hotplug() {
+    for cpu in /sys/devices/system/cpu/cpu[1-9]*; do
+        echo 0 >"$cpu/online" || fail "${cpu##*/} doesn't go offline"
+    done
+    [ "$(cat /sys/devices/system/cpu/online)" = 0 ] || fail "CPUs $(cat /sys/devices/system/cpu/online) stay online"
+    for cpu in /sys/devices/system/cpu/cpu[1-9]*; do
+        echo 1 >"$cpu/online" || fail "${cpu##*/} doesn't come back online"
+    done
+    cpus
+    pass "CPU offline and online"
+}
+
+case ${1-} in
+azurelinux)
+    booted
+    cpus
+    acpi
+    devices
+    memory
+    hotplug
+    log "passed"
+    finish r
+    ;;
+*)
+    fail "usage: hv-test.sh azurelinux"
+    ;;
+esac
