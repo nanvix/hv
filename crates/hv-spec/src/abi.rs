@@ -40,7 +40,9 @@ pub open spec fn reg(name: RegisterName) -> RegId {
     name.0 as nat
 }
 
-/// The length of VMCALL, which RIP moves past when a call completes.
+/// The length of the VMCALL instruction without prefixes, `0F 01 C1`. A VMCALL with prefixes is
+/// longer, up to 15 bytes, and hv resumes the root past the whole instruction, as the VM exit
+/// reports its length (`past_vmcall`).
 pub spec const VMCALL_LENGTH: nat = 3;
 
 /// The values of a 64-bit register: below 2^64.
@@ -164,24 +166,46 @@ pub open spec fn result_value(st: Status, reps: nat) -> nat {
     status_value(st) + reps * pow2(call_result::REPS_SHIFT as nat)
 }
 
-/// `regs` with RIP past the VMCALL.
-pub open spec fn past_vmcall(regs: Regs) -> Regs {
-    let rip = reg(register_name::RIP);
-    regs.insert(rip, (regs[rip] + VMCALL_LENGTH) % (U64_RANGE as int))
+/// A VP with registers `regs` runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L, bit 13 of
+/// CS's attributes, which the TLFS segment format holds at bit 112.
+pub open spec fn long_mode(regs: Regs) -> bool {
+    &&& field(reg_value(regs, reg(register_name::EFER)) as nat, 10, 2) == 1
+    &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL (`hypercall::vmcall_return`).
-/// A completed call returns the result value in RAX, past the VMCALL; none of the calls that
-/// complete this way has outputs in registers. A continued rep call changes only the start index
-/// in RCX, to the first rep left.
-pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
+/// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
+/// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
+/// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
+/// without the blocking by STI or MOV SS that the instruction was under (TLFS `InterruptShadow`,
+/// bit 0).
+pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
+    let rip = reg(register_name::RIP);
+    let width = if long_mode(regs) {
+        U64_RANGE
+    } else {
+        0x1_0000_0000
+    };
+    let state = reg(register_name::INTERRUPT_STATE);
+    let shadow = field(reg_value(regs, state) as nat, 0, 2);
+    regs.insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
+        state,
+        reg_value(regs, state) - shadow,
+    )
+}
+
+/// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
+/// (`hypercall::vmcall_return`). A completed call returns the result value in RAX, past the
+/// VMCALL; none of the calls that complete this way has outputs in registers. A continued rep call
+/// changes only the start index in RCX, to the first rep left, and the root executes the VMCALL
+/// again.
+pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
     match outcome.status {
-        Some(st) => past_vmcall(regs).insert(
+        Some(st) => past_vmcall(regs, len).insert(
             reg(register_name::RAX),
             result_value(st, outcome.reps) as int,
         ),
         None => {
-            let rcx = regs[reg(register_name::RCX)] as nat;
+            let rcx = reg_value(regs, reg(register_name::RCX)) as nat;
             let next = control_word(code(rcx), fast(rcx), rep_count(rcx), outcome.reps);
             regs.insert(reg(register_name::RCX), next as int)
         },
@@ -198,18 +222,19 @@ pub open spec fn for_vmm(exit: Exit) -> bool {
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
-/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, with its outcome in RDX. An exit
-/// for the VMM gives `EXIT`, and its message is in the run page, root memory, which the model
-/// leaves out. Any other return carries nothing for the VMM and gives `INTERRUPTED`, on which
-/// hvdrv dispatches again: a physical interrupt or an NMI, or one of hv's bounds on a dispatch
-/// (`Exit::Yield`), after which the child resumes where it stopped (docs/abi.md).
-pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
+/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, `len` bytes long, with its
+/// outcome in RDX. An exit for the VMM gives `EXIT`, and its message is in the run page, root
+/// memory, which the model leaves out. Any other return carries nothing for the VMM and gives
+/// `INTERRUPTED`, on which hvdrv dispatches again: a physical interrupt or an NMI, or one of hv's
+/// bounds on a dispatch (`Exit::Yield`), after which the child resumes where it stopped
+/// (docs/abi.md).
+pub open spec fn dispatch_return(root: Regs, exit: Exit, len: nat) -> Regs {
     let outcome = if for_vmm(exit) {
         dispatch_outcome::EXIT.0
     } else {
         dispatch_outcome::INTERRUPTED.0
     };
-    past_vmcall(root).insert(
+    past_vmcall(root, len).insert(
         reg(register_name::RAX),
         result_value(Status::Success, 0) as int,
     ).insert(reg(register_name::RDX), outcome as int)
@@ -218,7 +243,7 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
 /// which the TLFS segment format holds at bit 112.
 pub open spec fn cpl(regs: Regs) -> nat {
-    field(regs[reg(register_name::SS)] as nat, 117, 4)
+    field(reg_value(regs, reg(register_name::SS)) as nat, 117, 4)
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
@@ -440,14 +465,26 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     }
 }
 
-/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
-/// internal activity state, the TSC deadline, and pending event 1 hold only zero; every other
-/// register takes the values that `register_value_valid` allows for the VP's CPUID table. Nothing
-/// else of the VP matters, so a call that checks all its values before it writes any gets the
-/// same answers whatever it writes first.
+/// The registers that hold only zero in v0: the internal activity state and the TSC deadline,
+/// which the VMM keeps itself, pending event 1, since an exception's event fits in pending event 0,
+/// and the CET registers (S_CET, SSP, and the interrupt SSP table address, #786), since children
+/// don't see CET.
+pub open spec fn zero_only(id: RegId) -> bool {
+    ||| id == reg(register_name::INTERNAL_ACTIVITY_STATE)
+    ||| id == reg(register_name::TSC_DEADLINE)
+    ||| id == reg(register_name::PENDING_EVENT1)
+    ||| id == reg(register_name::S_CET)
+    ||| id == reg(register_name::SSP)
+    ||| id == reg(register_name::INTERRUPT_SSP_TABLE_ADDR)
+}
+
+/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`): zero for the
+/// registers that hold only zero in v0 (`zero_only`), and otherwise the values that
+/// `register_value_valid` allows for the VP's CPUID table. Nothing else of the VP matters, so a
+/// call that checks all its values before it writes any gets the same answers whatever it writes
+/// first.
 pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
-    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE)
-        || id == reg(register_name::PENDING_EVENT1) {
+    if zero_only(id) {
         value == 0
     } else {
         register_value_valid(v.cpuid, id, value)
