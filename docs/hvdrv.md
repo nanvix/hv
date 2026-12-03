@@ -156,7 +156,9 @@ ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
 file's reach, the teardown runs when the file's last call that uses the partition returns, so it can finish after
 the ioctl does. A teardown can fail only if hv breaks its ABI; hvdrv then logs the failure, and keeps whatever hv
-might still use (pinned memory, run pages, deposits) instead of freeing it. The errnos:
+might still use (pinned memory, run pages, deposits) instead of freeing it. hvdrv zeroes `status` first, and writes
+back an argument that has no other output only when a call fails, so a call that took effect doesn't fail for an
+argument in read-only memory. The errnos:
 
 | errno | Cause |
 |---|---|
@@ -186,12 +188,13 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
   test build, runs the user-space test with 4 huge pages reserved and then the stress test below against the fake hv
   for 10 seconds (`HVDRV_STRESS_SECONDS`), checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
   open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
-- **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [seconds]`, `tests/user/stress.rs`) runs a
-  VP per CPU, each on its own thread, for 60 seconds or `seconds`, while signals hit the threads every millisecond,
-  migrations move them between CPUs every 2 ms, timers interrupt every CPU every 50 µs, and CPU hotplug takes each CPU
-  but the first offline and back in turn, unless `--no-hotplug` leaves it out. Every run must end for a signal or
-  `immediate_exit`, every VP must keep dispatching, every hotplug operation must succeed, and the partition must tear
-  down whole. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at the reset
+- **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
+  runs a VP per CPU, each on its own thread, for 60 seconds or `seconds`, while signals hit the threads every
+  millisecond, migrations move them between CPUs every 2 ms, timers interrupt every CPU every 50 µs, and CPU hotplug
+  takes each CPU but the first offline and back in turn. `--no-hotplug` leaves hotplug out, and `--pin` keeps VP `i`'s
+  thread on CPU `i` instead of migrating the threads, so with both no VP changes CPUs. Every run must end for a signal
+  or `immediate_exit`, every VP must keep dispatching, every hotplug operation must succeed, and the partition must
+  tear down whole. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at the reset
   vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts, with the
   installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
 

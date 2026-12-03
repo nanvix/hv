@@ -5,8 +5,9 @@
 //! without hv, against hvdrv's test build, whose fake hv (`tests/fake_hv.rs`) answers them. With
 //! no argument, it runs every case; with `no-open`, it checks that opening `/dev/hv` fails with
 //! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with
-//! `stress [--fake] [--no-hotplug] [seconds]`, it runs the run-loop stress test (`stress.rs`)
-//! against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug if asked.
+//! `stress [--fake] [--no-hotplug] [--pin] [seconds]`, it runs the run-loop stress test
+//! (`stress.rs`) against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug or
+//! migrations if asked.
 
 use std::{
     env,
@@ -141,10 +142,15 @@ fn unknown_ioctls(file: &File) -> Outcome {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("stress") {
-        let fake = args.iter().any(|arg| arg == "--fake");
-        let no_hotplug = args.iter().any(|arg| arg == "--no-hotplug");
+        let flag = |name: &str| args.iter().any(|arg| arg == name);
         let seconds = args.iter().skip(2).find_map(|arg| arg.parse().ok());
-        return match stress::stress(fake, no_hotplug, seconds.unwrap_or(60)) {
+        let options = stress::Options {
+            fake: flag("--fake"),
+            hotplug: !flag("--no-hotplug"),
+            pin: flag("--pin"),
+            seconds: seconds.unwrap_or(60),
+        };
+        return match stress::stress(&options) {
             Ok(()) => {
                 println!("stress: PASS");
                 ExitCode::SUCCESS
