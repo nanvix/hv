@@ -63,6 +63,11 @@ impl VmcsControls {
         bit(self.proc1 as u64, 22)
     }
 
+    /// "Unconditional I/O exiting": primary bit 24.
+    pub open spec fn unconditional_io_exiting(self) -> bool {
+        bit(self.proc1 as u64, 24)
+    }
+
     /// "Use I/O bitmaps": primary bit 25.
     pub open spec fn io_bitmaps(self) -> bool {
         bit(self.proc1 as u64, 25)
