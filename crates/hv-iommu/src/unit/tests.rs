@@ -87,3 +87,31 @@ fn drops_faults_recorded_before_the_takeover() {
     };
     assert_eq!(unit.take_fault(), Some(fault));
 }
+
+#[test]
+fn refuses_requests_after_a_timeout() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    sim.stuck.set(true);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    sim.stuck.set(false);
+    let tail = sim.tail.get();
+    // The first request may still be pending, so the queue takes no more.
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(sim.completed.borrow().len(), 3);
+}
+
+#[test]
+fn refuses_what_isnt_an_invalidation() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    let tail = sim.tail.get();
+    assert_eq!(unit.invalidate(&[wait(word.addr(), 9)]), Err(Timeout));
+    let many = [iotlb_global(); SLOTS as usize - 1];
+    assert_eq!(unit.invalidate(&many), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Ok(()));
+}
