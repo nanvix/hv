@@ -187,6 +187,14 @@ pub fn image_size() -> u64 {
     (&raw const __image_end as u64) - (&raw const __image_start as u64)
 }
 
+/// The physical address of `address`, a virtual address in the image.
+pub fn physical(address: u64) -> u64 {
+    unsafe extern "C" {
+        static __image_start: u8;
+    }
+    address - (&raw const __image_start as u64) + image_base()
+}
+
 /// Reads the PVH start info at `start_info`.
 ///
 /// # Safety
