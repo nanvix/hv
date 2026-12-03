@@ -50,24 +50,57 @@ pub struct Facts {
 }
 
 /// The root's port policy, for hv's console on port `serial_port` and the FADT `fadt`, whose
-/// DSDT `memory` holds. Stops hv if a PM1 control register is shorter than ACPI allows: the policy
-/// couldn't police the byte that requests a sleep state then.
+/// DSDT `memory` holds. Stops hv where the policy couldn't police a register that requests a sleep
+/// state: a sleep control register (hardware-reduced ACPI), whose layout it doesn't know, in any
+/// address space; a PM1 control register outside I/O space; or one shorter than ACPI allows, whose
+/// byte that requests a sleep state it couldn't tell. The firmware's S4BIOS request goes through
+/// the SMI command port, which the policy polices wherever the FADT names one.
 pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
     let mut config = io::Config {
         com1: serial_port == io::COM1,
         pm1a: None,
         pm1b: None,
         s5: None,
+        smi: None,
     };
+    if let Some(reg) = fadt
+        .and_then(|f| f.sleep_control_reg)
+        .filter(|reg| reg.address != 0)
+    {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the FADT's SLEEP_CONTROL_REG, at {:#x} in address space {}, \
+                 is a sleep register that hv doesn't police",
+                reg.address, reg.space_id
+            )
+        });
+    }
     let Some(fadt) = fadt.filter(|f| f.flags & fadt::HW_REDUCED_ACPI == 0) else {
         return config;
     };
     let len = u16::from(fadt.pm1_cnt_len);
-    config.pm1a = pm1(fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, len);
-    config.pm1b = pm1(fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, len);
+    config.pm1a = pm1(
+        "X_PM1a_CNT_BLK",
+        fadt.pm1a_cnt_blk,
+        fadt.x_pm1a_cnt_blk,
+        len,
+    );
+    config.pm1b = pm1(
+        "X_PM1b_CNT_BLK",
+        fadt.pm1b_cnt_blk,
+        fadt.x_pm1b_cnt_blk,
+        len,
+    );
     if (config.pm1a.is_some() || config.pm1b.is_some()) && len < 2 {
         stop::fatal(|| error!("hv refuses to start: PM1_CNT_LEN is {len}"));
     }
+    config.smi = u16::try_from(fadt.smi_cmd)
+        .ok()
+        .filter(|&port| port != 0)
+        .map(|port| io::Smi {
+            port,
+            s4bios: fadt.s4bios_req,
+        });
     let dsdt = match fadt.x_dsdt {
         Some(address) if address != 0 => address,
         _ => u64::from(fadt.dsdt),
@@ -84,12 +117,20 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
 }
 
 /// A PM1 control register of `len` bytes, at the I/O port that the FADT's extended field
-/// `extended` gives, or else its legacy field `legacy`: none if neither names an I/O port.
-fn pm1(legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
+/// `extended`, which the FADT calls `name`, gives, or else its legacy field `legacy`: none if
+/// neither names one. Stops hv if the extended field names a register outside I/O space, which the
+/// port policy couldn't police.
+fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
     let port = match extended {
         Some(block) if block.address != 0 => {
             if block.space_id != gas::SYSTEM_IO {
-                return None;
+                stop::fatal(|| {
+                    error!(
+                        "hv refuses to start: the FADT's {name}, at {:#x} in address space {}, is \
+                         a sleep register that hv doesn't police",
+                        block.address, block.space_id
+                    )
+                });
             }
             block.address
         }
