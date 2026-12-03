@@ -8,10 +8,16 @@
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_hypercall::handler::{Model, PartitionCalls};
 #[cfg(verus_only)]
+use hv_shootdown::protocol::ShootdownProtocol;
+#[cfg(verus_only)]
 use hv_spec::hypercall::Call;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::create;
+#[cfg(verus_only)]
+use hv_spec::prim::CpuId;
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::TlbEntry;
 use vstd::prelude::*;
 
 use crate::partition::{Error, Partitions, Reason};
@@ -59,6 +65,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
 
     open spec fn refines_reps(&self, s: State) -> bool {
         Partitions::refines_reps(self, s)
+    }
+
+    /// Some state of hv-shootdown's protocol meets T4's premises for `reads` (`caches_from`).
+    open spec fn caches(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) -> bool {
+        exists|s: ShootdownProtocol::State| self.caches_from(st, s, reads)
+    }
+
+    proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) {
+        self.lemma_t4_caches(st, reads);
     }
 }
 
