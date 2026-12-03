@@ -246,11 +246,12 @@ impl Frames {
     /// zeroes it: the metadata is gone, or `user` is being deleted. Fails, changing nothing, unless
     /// the frame holds metadata of `user`.
     ///
-    /// The caller has ended every hardware use of the frame, for example with a VMCLEAR of a VMCS
-    /// on the CPU that last loaded it, so that no write-back lands after the zeroing. A table that
-    /// processors may still walk through stale translations until the caller invalidates them
-    /// reads, entry by entry, as it was or as zero, which is not present: such a walk at worst
-    /// faults on a translation that the caller already removed.
+    /// Nothing can still write the frame: the caller has ended every hardware write to it, for
+    /// example with a VMCLEAR of a VMCS on the CPU that last loaded it, so that no write-back
+    /// lands after the zeroing. A processor may still read a table in it through stale
+    /// translations until the caller invalidates them: it reads each entry as it was or as zero,
+    /// which is not present, so such a walk at worst faults on a translation that the caller
+    /// already removed. hv doesn't enable EPT accessed and dirty flags, so the walk only reads.
     pub fn release(&mut self, frame: u64, user: u16) -> (result: Result<(), Error>)
         requires
             old(self).wf(),
