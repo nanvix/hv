@@ -3,9 +3,10 @@
 
 //! The root's port I/O policy: COM1 while hv owns it, and the ACPI sleep requests.
 
-use hv_partition::root::io::{Config, Outcome, Pm1, exits, handle};
+use hv_partition::root::io::{Config, Outcome, Pm1, Smi, exits, handle};
 
-/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
+/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no
+/// SMI command port.
 const Q35: Config = Config {
     com1: true,
     pm1a: Some(Pm1 {
@@ -14,6 +15,7 @@ const Q35: Config = Config {
     }),
     pm1b: None,
     s5: Some((0, 0)),
+    smi: None,
 };
 
 #[test]
@@ -112,4 +114,36 @@ fn each_register_checks_its_own_s5_type() {
         handle(0x804, 2, Some(0x3400), false, &pch),
         Outcome::Forward
     );
+}
+
+#[test]
+fn s4bios_requests_at_the_smi_command_port_are_dropped() {
+    // The APM control port at B2H, where S4BIOS_REQ is F2H; ACPI_ENABLE (F0H) and every other
+    // command pass.
+    let smm = Config {
+        smi: Some(Smi {
+            port: 0xb2,
+            s4bios: 0xf2,
+        }),
+        ..Q35
+    };
+    assert!(exits(0xb2, &smm) && !exits(0xb3, &smm) && !exits(0xb2, &Q35));
+    let cases = [
+        (0xb2, 1, 0xf2, Outcome::Dropped),
+        (0xb2, 1, 0xf0, Outcome::Forward),
+        (0xb2, 2, 0x00f2, Outcome::Dropped),
+        (0xb2, 2, 0xf200, Outcome::Forward),
+        (0xb1, 2, 0xf200, Outcome::Dropped),
+        (0xb0, 4, 0x00f2_0000, Outcome::Dropped),
+        (0xb3, 1, 0xf2, Outcome::Forward),
+    ];
+    for (port, size, value, outcome) in cases {
+        assert_eq!(
+            handle(port, size, Some(value), false, &smm),
+            outcome,
+            "{port:#x} {value:#x}"
+        );
+    }
+    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Forward);
+    assert_eq!(handle(0xb2, 1, Some(0xf0), true, &smm), Outcome::Gp);
 }
