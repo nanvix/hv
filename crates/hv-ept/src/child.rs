@@ -509,6 +509,13 @@ impl<M: TableMem> ChildEpt<M> {
             ).used(),
             final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         if frame >= self.table.max_phys() / 0x1000 {
             return Err(NoMemory);
@@ -518,6 +525,7 @@ impl<M: TableMem> ChildEpt<M> {
         proof {
             proofs::lemma_gpa(gfn);
         }
+        let ghost pre = *self;
         if self.table.map(alloc, gpa, 1, frame * 0x1000, a).is_err() {
             return Err(NoMemory);
         }
@@ -532,6 +540,8 @@ impl<M: TableMem> ChildEpt<M> {
             ) by {
                 proofs::lemma_same_gfn(x, gfn);
             }
+            proofs::lemma_walk_steps(pre.table, self.table);
+            self.lemma_old_or_new(&pre);
         }
         Ok(())
     }
@@ -698,6 +708,13 @@ impl<M: TableMem> ChildEpt<M> {
                 alloc,
             ).used(),
             frame + 512 > old(self).max_frame() ==> r is Err,
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         let frames = self.table.max_phys() / 0x1000;
         if frame >= frames || frames - frame < 512 {
@@ -716,6 +733,7 @@ impl<M: TableMem> ChildEpt<M> {
             spec::large_pages(gfn as nat, frame as nat, rights),
         );
         let ghost large = self.large@.insert(gfn as nat);
+        let ghost pre = *self;
         if self.large_leaves {
             if self.table.map(alloc, gpa, 2, frame * 0x1000, a).is_err() {
                 return Err(NoMemory);
@@ -767,6 +785,8 @@ impl<M: TableMem> ChildEpt<M> {
                 proofs::lemma_large_base(g, gfn as nat);
                 proofs::lemma_large_base(spec::large_base(g), gfn as nat);
             }
+            proofs::lemma_walk_steps(pre.table, self.table);
+            self.lemma_old_or_new(&pre);
         }
         Ok(())
     }

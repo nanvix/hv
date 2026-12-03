@@ -15,7 +15,7 @@ use hv_hwspec::table::table_index;
 use hv_paging::ept::proofs::lemma_translation;
 use hv_paging::ept::spec::translation;
 use hv_paging::format::MAX_PHYS;
-use hv_paging::table::spec::{page_ok, same_page, walk};
+use hv_paging::table::spec::{page_ok, same_page, walk, walk_steps};
 
 verus! {
 
@@ -158,6 +158,46 @@ pub(super) proof fn lemma_one_write<M: TableMem>(old: PageTable<Ept, M>, new: Pa
     ensures
         old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
 {
+    assert forall|k: int, x: u64|
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
+        Ept,
+    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        new.history()[k],
+        old.spec_root(),
+        4,
+        x,
+    ) == new@(x) by {
+        assert(new@(x) == walk::<Ept>(
+            new.contents(),
+            new.spec_root(),
+            new.spec_levels() as nat,
+            x,
+        ));
+    }
+}
+
+/// A change whose memories each translate as before until one write leaves the new tables takes
+/// each translation from its old value to its new one.
+pub(super) proof fn lemma_walk_steps<M: TableMem>(old: PageTable<Ept, M>, new: PageTable<Ept, M>)
+    requires
+        walk_steps::<Ept>(
+            old.history(),
+            new.history(),
+            old.spec_root(),
+            old.spec_levels() as nat,
+            old@,
+            new.contents(),
+        ),
+        new.spec_root() == old.spec_root(),
+        old.spec_levels() == 4,
+        new.spec_levels() == 4,
+    ensures
+        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+{
+    assert forall|k: int| 0 <= k < old.history().len() implies #[trigger] new.history()[k]
+        == old.history()[k] by {
+        assert(new.history().subrange(0, old.history().len() as int)[k] == new.history()[k]);
+    }
     assert forall|k: int, x: u64|
         old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
         Ept,
