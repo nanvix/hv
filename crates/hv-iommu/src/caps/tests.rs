@@ -15,6 +15,8 @@ fn decodes_qemu_registers() {
         nd: 6,
         rwbf: false,
         cm: false,
+        plmr: false,
+        phmr: false,
         sagaw: 0x6,
         mgaw: 48,
         fro: 0x220,

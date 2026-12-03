@@ -57,6 +57,12 @@ pub struct Sim {
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
     pub fectl: Cell<u32>,
+    /// PMEN_REG, and capabilities that the unit has beyond QEMU's.
+    pub pmen: Cell<u32>,
+    pub extra_cap: Cell<u64>,
+    /// How many reads of PMEN_REG still see PRS set once EPM clears, before the unit stops
+    /// enforcing the protected memory regions: `u32::MAX` keeps PRS set for good.
+    pub prs_reads: Cell<u32>,
 }
 
 impl Sim {
@@ -87,13 +93,28 @@ impl Bus for &Sim {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
             FSTS => self.fsts.get(),
+            PMEN => {
+                let value = self.pmen.get();
+                // EPM is clear and PRS still set: this read counts towards `prs_reads`.
+                if value == PRS {
+                    match self.prs_reads.get() {
+                        u32::MAX => {}
+                        0 | 1 => {
+                            self.prs_reads.set(0);
+                            self.pmen.set(0);
+                        }
+                        left => self.prs_reads.set(left - 1),
+                    }
+                }
+                value
+            }
             _ => panic!("32-bit read of {offset:#x}"),
         }
     }
 
     fn read64(&self, offset: usize) -> u64 {
         match offset {
-            CAP => QEMU_CAP,
+            CAP => QEMU_CAP | self.extra_cap.get(),
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
@@ -108,6 +129,20 @@ impl Bus for &Sim {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
             FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
+            PMEN => {
+                assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
+                // hv turns the regions off only once translation is on (GSTS_REG.TES).
+                assert!(
+                    value & EPM != 0 || self.gsts.get() & TE != 0,
+                    "PMEN cleared before translation is on"
+                );
+                // PRS follows EPM, unless the unit is stuck. Once EPM clears, PRS stays set for
+                // `prs_reads` reads.
+                if !self.stuck.get() {
+                    let prs = (value >> 31) | u32::from(self.prs_reads.get() != 0);
+                    self.pmen.set(value | prs);
+                }
+            }
             o if o == QEMU_FRCD + 12 => {
                 assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
                 let (lo, hi) = self.frcd.get();
