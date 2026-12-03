@@ -61,6 +61,43 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     }
 }
 
+/// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
+/// partition's page and the VP's registers.
+proof fn lemma_page_access(s: State, v: VpRef, msr: nat, write: bool, info: ExitInfo)
+    requires
+        inv(s),
+        s.has_vp(v),
+    ensures
+        inv(page_access(s, v, msr, write, info)),
+{
+    let part = s.partitions[v.partition];
+    let page = part.hypercall_page;
+    let regs = s.vp(v).regs;
+    let value = wrmsr_value(regs);
+    if !write {
+        let read = if msr == MSR_GUEST_OS_ID as nat {
+            page.guest_os_id
+        } else {
+            page.msr
+        };
+        lemma_vp_update(s, v, Vp { regs: msr_read(regs, read, info), ..s.vp(v) });
+    } else if msr != MSR_GUEST_OS_ID as nat && !page_write_valid(part, value) {
+        lemma_vp_update(s, v, Vp { regs: msr_refused(regs, info), ..s.vp(v) });
+    } else {
+        let page = if msr == MSR_GUEST_OS_ID as nat {
+            HypercallPage { guest_os_id: value, ..page }
+        } else {
+            HypercallPage { msr: value, ..page }
+        };
+        let t = s.with_partition(v.partition, Partition { hypercall_page: page, ..part });
+        assert(t.partitions.dom() =~= s.partitions.dom());
+        lemma_shared_kept(s, t);
+        lemma_run_pages_kept(s, t);
+        assert(t.vp(v) == s.vp(v));
+        lemma_vp_update(t, v, Vp { regs: msr_written(regs, info), ..s.vp(v) });
+    }
+}
+
 pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: ExitInfo)
     requires
         inv(pre),
@@ -119,6 +156,15 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
             } else {
                 lemma_to_root(pre, cpu, e, info);
+            }
+        },
+        Exit::Msr { msr, write } => {
+            if page_exit(v, e) {
+                lemma_page_access(pre, v, msr, write, info);
+            } else {
+                let policy = pre.partitions[v.partition].policy;
+                let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+                lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
             }
         },
         _ => {

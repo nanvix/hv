@@ -79,9 +79,9 @@ pub open spec fn model_exit(
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
         Exit::TimerExpired => Some(model::Exit::PreemptionTimer),
         Exit::Exception { .. } => Some(model::Exit::Local),
-        Exit::Msr { msr, .. } => Some(
+        Exit::Msr { msr, write } => Some(
             if covered {
-                model::Exit::Msr { msr: msr as nat }
+                model::Exit::Msr { msr: msr as nat, write }
             } else if root {
                 model::Exit::RootIntercept
             } else {
