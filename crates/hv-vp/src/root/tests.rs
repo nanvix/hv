@@ -220,6 +220,7 @@ fn run(block: &mut Block, exit: Exit, len: u8, cpu: &mut Cpu) -> Next {
         exit,
         insn_len: len,
         interrupted: None,
+        reason: 0,
     };
     handle(block, info, &policy(), cpu).0
 }
