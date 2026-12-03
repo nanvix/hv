@@ -3,13 +3,14 @@
 
 use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Call;
-use hv_spec::hypercall::vp::tsc_register;
+use hv_spec::hypercall::vp::{cpuid_allowed, tsc_register};
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
-use hv_spec::state::{Activity, CpuidKey, Phase, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, FrameState, Phase, State, Vp};
 use vstd::prelude::*;
 
+use crate::partition::Reason;
 use crate::ports::Vps;
-use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, RIP, TSC};
+use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, TSC};
 
 verus! {
 
@@ -17,6 +18,82 @@ verus! {
 /// it's in a VP's run page.
 pub open spec fn in_use(s: State, f: Frame) -> bool {
     (s.frames.contains_key(f) && s.frames[f] is Shared) || s.in_run_page(f)
+}
+
+/// The reason that hv gives for frame `f` that a new VP's run page can't take, if any, in its
+/// checks' order: Access unless it's the root's RAM, and InUse if it's shared or in a VP's run
+/// page (`run_page`).
+pub open spec fn run_page_reason(
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    f: Frame,
+) -> Option<Reason> {
+    if !frames.contains_key(f) {
+        Some(Reason::Access)
+    } else if frames[f] is Shared {
+        Some(Reason::InUse)
+    } else if !(frames[f] is Root) {
+        Some(Reason::Access)
+    } else if run_page(f) {
+        Some(Reason::InUse)
+    } else {
+        None
+    }
+}
+
+/// The reason that hv gives for a CreateVp of VP `index` with the run page of frames `first` and
+/// `second` that isn't valid: the first of its checks that fails, in their order. hv-spec lets hv
+/// name any precondition that fails. hv's pick depends only on what this reads (T6): whether the
+/// partition is a child in setup, whether it has the VP, the index, the frame table, and which
+/// frames are in VPs' run pages (`run_page`), which the root picked.
+pub open spec fn create_vp_reason(
+    child: bool,
+    setup: bool,
+    has_vp: bool,
+    index: nat,
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    first: Frame,
+    second: Frame,
+) -> Reason {
+    if !child {
+        Reason::Partition
+    } else if !setup {
+        Reason::State
+    } else if index >= MAX_VPS as nat {
+        Reason::VpIndex
+    } else if has_vp {
+        Reason::InUse
+    } else {
+        match run_page_reason(frames, run_page, first) {
+            Some(r) => r,
+            None => match run_page_reason(frames, run_page, second) {
+                Some(r) => r,
+                None => Reason::Access,
+            },
+        }
+    }
+}
+
+/// The reason that hv gives for a SetVpCpuid whose `entries`, from the `k`-th on, hold one that it
+/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. It depends
+/// only on the call's entries, in their order (T6).
+pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
+    decreases entries.len() - k,
+{
+    if k < entries.len() {
+        if !cpuid_allowed(entries[k as int]@.0, entries[k as int]@.1) {
+            if entries[k as int]@.0.leaf == 0xd {
+                Reason::CpuidXsave
+            } else {
+                Reason::Cpuid
+            }
+        } else {
+            cpuid_reason(entries, k + 1)
+        }
+    } else {
+        Reason::Cpuid
+    }
 }
 
 /// A call that needs VP `v` idle found it running on a CPU other than `me`, the caller's: it takes

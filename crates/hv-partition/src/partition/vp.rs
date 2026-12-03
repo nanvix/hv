@@ -99,6 +99,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 pages.contains(f) && !root_ram(pre@, f),
                             _ => false,
                         }
+                        &&& reason == spec::create_vp_reason(
+                            pre@.is_child(p as nat),
+                            pre@.partitions[p as nat].phase is Setup,
+                            pre@.has_vp(v),
+                            index as nat,
+                            pre@.frames,
+                            |f: Frame| pre@.in_run_page(f),
+                            run_page[0] as nat,
+                            run_page[1] as nat,
+                        )
                     },
                 }
             }),
@@ -891,8 +901,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     self.vps.vps(p).contains_key(i) && self.vps.vps(p)[i].run_page.contains(f);
                 match r {
                     Ok(()) => frames.contains_key(f) && frames[f] is Root && !run_page,
-                    Err(Reason::InUse) => (frames.contains_key(f) && frames[f] is Shared)
-                        || run_page,
+                    Err(Reason::InUse) => frames.contains_key(f) && (frames[f] is Shared || (
+                    frames[f] is Root && run_page)),
                     Err(Reason::Access) => !(frames.contains_key(f) && (frames[f] is Root
                         || frames[f] is Shared)),
                     Err(_) => false,

@@ -9,6 +9,7 @@ use vstd::prelude::*;
 
 use super::super::super::proofs::lemma_retabled_hides;
 use super::super::super::spec::*;
+use super::super::spec::cpuid_reason;
 use super::*;
 use crate::ports::spec::{cpuid_of, pool_of, retabled};
 use crate::ports::vps::CpuidEntry;
@@ -78,6 +79,22 @@ pub(super) proof fn lemma_cpuid_refused(
     if valid(s, call) {
         assert(call->entries == table);
         assert(call->entries.contains_key(key));
+    }
+}
+
+/// After `k` entries that hv accepts, the reason for the entries that it refuses is the one from
+/// the `k`-th entry on.
+pub(super) proof fn lemma_cpuid_reason(entries: Seq<CpuidEntry>, k: nat)
+    requires
+        k <= entries.len(),
+        forall|j: int| 0 <= j < k ==> cpuid_allowed(#[trigger] entries[j]@.0, entries[j]@.1),
+    ensures
+        cpuid_reason(entries, 0) == cpuid_reason(entries, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_cpuid_reason(entries, (k - 1) as nat);
+        assert(cpuid_allowed(entries[k - 1]@.0, entries[k - 1]@.1));
     }
 }
 

@@ -111,6 +111,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                     && key.leaf == 0xd,
                             _ => false,
                         }
+                        &&& reason is Cpuid || reason is CpuidXsave ==> {
+                            &&& in_setup(pre@, p as nat)
+                            &&& pre@.has_vp(v)
+                            &&& reason == spec::cpuid_reason(entries@, 0)
+                        }
                     },
                 }
             }),
@@ -131,6 +136,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !self.vps.exists(i as u16, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre);
         }
+        proof {
+            assert(in_setup(pre@, p as nat) && pre@.has_vp(v));
+        }
         let mut k: usize = 0;
         while k < entries.len()
             invariant
@@ -138,6 +146,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.refines(pre@),
                 v == (VpRef { partition: p as nat, index: index as nat }),
                 table == cpuid_of(entries@),
+                in_setup(pre@, p as nat),
+                pre@.has_vp(v),
                 forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
                     cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
                 forall|a: int, b: int|
@@ -155,6 +165,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     let key = entries@[k as int]@.0;
                     assert(entry == entries@[k as int]);
                     proofs::lemma_cpuid_refused(pre@, v, table, key);
+                    proofs::lemma_cpuid_reason(entries@, k as nat);
                 }
                 if entry.leaf == 0xd {
                     return (Err(Error::Invalid(Reason::CpuidXsave)), pre);
