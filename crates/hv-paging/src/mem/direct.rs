@@ -3,6 +3,8 @@
 
 //! Tables in frames that hv reaches through a mapping of physical memory.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use vstd::prelude::*;
 
 use super::{Load, TableMem};
@@ -63,11 +65,14 @@ impl DirectMem {
 impl Load for DirectLoad {
     #[verifier::external_body]
     fn load(&self, frame: u64, index: u64) -> (entry: u64) {
-        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *const u64;
-        // SAFETY: the frame is RAM mapped at `frame + offset` (`DirectMem::loads`), and
-        // `index < 512` keeps the entry in it. The load is a single aligned 8-byte one, so it
-        // reads the entry whole even while another processor stores it.
-        unsafe { entry.read_volatile() }
+        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *mut u64;
+        // SAFETY: the frame is RAM mapped at `frame + offset` (`DirectMem::loads`), a page-aligned
+        // address, and `index < 512` keeps the 8-byte-aligned entry in it. Every access to an entry
+        // is atomic, so the load reads the entry whole while another processor stores it, and it
+        // pairs with the stores' release ordering: a walk that reads a link to a table then reads
+        // the entries stored before the link.
+        let entry = unsafe { AtomicU64::from_ptr(entry) };
+        entry.load(Ordering::Acquire)
     }
 }
 
@@ -86,18 +91,24 @@ impl TableMem for DirectMem {
 
     #[verifier::external_body]
     fn read(&self, frame: u64, index: u64) -> (entry: u64) {
-        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *const u64;
-        // SAFETY: the memory holds `frame`, so it's mapped at `frame + offset` (`new`), and
-        // `index < 512` keeps the entry in it.
-        unsafe { entry.read_volatile() }
+        let entry = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *mut u64;
+        // SAFETY: the memory holds `frame`, so it's mapped at `frame + offset` (`new`), a
+        // page-aligned address, and `index < 512` keeps the 8-byte-aligned entry in it. Other
+        // processors may load entries while hv stores them (`DirectLoad`), so every access to an
+        // entry is atomic; hv's lock orders this load after hv's own stores.
+        let entry = unsafe { AtomicU64::from_ptr(entry) };
+        entry.load(Ordering::Relaxed)
     }
 
     #[verifier::external_body]
     fn write(&mut self, frame: u64, index: u64, entry: u64) {
         let slot = frame.wrapping_add(self.offset).wrapping_add(index * 8) as *mut u64;
         // SAFETY: as in `read`; the mapping is writable, and hv uses the frame for nothing else.
-        // Hardware walks the tables while hv changes them, so each entry changes in one store.
-        unsafe { slot.write_volatile(entry) }
+        // Hardware and other processors' loads walk the tables while hv changes them, so each
+        // entry changes in one atomic store, whose release ordering publishes the entries stored
+        // before it, such as those of a table before the link to it.
+        let slot = unsafe { AtomicU64::from_ptr(slot) };
+        slot.store(entry, Ordering::Release)
     }
 
     #[verifier::external_body]
