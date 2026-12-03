@@ -78,8 +78,9 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      `.hv1` release on ([#695](https://github.com/nanvix/hv/pull/695),
      [#697](https://github.com/nanvix/hv/pull/697)), without `noapic`. There, QEMU hands the root's
      interrupts to Hyper-V's in-kernel APIC (`WHvRequestInterrupt`) instead of writing the VP's
-     pending event. No run with children has used such a root yet: hvdrv's test image predates
-     `.hv1`. A quiet console makes the failure rare but doesn't remove it.
+     pending event. With such a root on 4 vCPUs, the same stress test passed for 120 s without CPU
+     hotplug and for 600 s with it (6.06M dispatches), with no exit code 5. A quiet console on a
+     `noapic` root makes the failure rare but doesn't remove it.
    - Bare metal is unaffected: there, an ExtINT during a child's run is an ordinary
      external-interrupt exit, and it stays pending for the root.
 
