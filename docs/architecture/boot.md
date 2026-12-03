@@ -17,10 +17,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
 line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
-its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
-of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
-shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
-values, so a typo stops the boot instead of being ignored.
+its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
+before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
+most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
+21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+of being ignored.
 
 ## End-to-end sequence
 
