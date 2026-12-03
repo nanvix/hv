@@ -12,12 +12,19 @@ mod entry;
 mod exception;
 mod frames;
 mod gdt;
-#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-crash",
+    feature = "test-mce"
+))]
 mod hooks;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
 mod log;
+mod mce;
 mod memory;
 mod nmi;
 mod paging;
@@ -26,6 +33,7 @@ mod root;
 mod sipi;
 mod smp;
 mod stacks;
+mod stats;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -100,7 +108,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
-    log::start_persistent(layout.persistent_log);
+    let _boot = log::start_persistent(layout.persistent_log);
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -141,6 +151,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
+    #[cfg(feature = "test-mce")]
+    hooks::raise_machine_check();
     // The first address past the entry identity map is mapped nowhere, on the entry page tables
     // or on hv's.
     #[cfg(feature = "test-pf")]
