@@ -1172,7 +1172,7 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-03 04:54 UTC, checked against `main` at 4f8f5673: **done** (merged, and every "Done when" item
+Status as of 2026-12-03 05:11 UTC, checked against `main` at e102d8a1: **done** (merged, and every "Done when" item
 met), **in review** (the work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
@@ -1183,7 +1183,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | done |
 | 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
 | 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review: merged; the owner's review of the architecture and the threat model is outstanding |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review: T6's proofs are in open PRs, and the owner's review of T1–T10 is outstanding |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review: open PRs revise T7, prove T6, and extend the model; the owner's review of T1–T10 is outstanding |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | done |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | done |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | done |
@@ -1213,7 +1213,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | pending |
 | 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | pending |
 | 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | pending |
-| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | pending |
+| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review |
 | 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | pending |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
