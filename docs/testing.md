@@ -10,7 +10,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 |---|---|---|
 | Verification | Every verified crate passes Verus within its rlimit budget, and the trusted base doesn't grow without review | CI, every PR; locally with `cargo xtask verify` |
 | Unit and property tests | The pure-logic crates, on the host | CI, every PR; locally with `cargo xtask test` |
-| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Locally; campaigns move into CI with `perf-hardening` |
+| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
 | QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
@@ -69,8 +69,17 @@ run.
 ## Fuzzing
 
 - `cargo-fuzz` targets cover ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling.
+- `fuzz/` holds the targets, as a workspace of its own outside the production crates. `cargo xtask fuzz <target>`
+  builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
+  that failed (docker/README.md). The ACPI and walker targets still live in `crates/hv-acpi/fuzz` and
+  `crates/hv-guest/fuzz`, with their own `run.sh`, until they move into `fuzz/`.
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
+  ([CI](ci.md)).
+- `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
+  fails until it's committed.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
-- `perf-hardening` adds fuzzing of the guest-visible surfaces and runs the campaigns in CI.
+- `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
 
 ## Windows guest images
