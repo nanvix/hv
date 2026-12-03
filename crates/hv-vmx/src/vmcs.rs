@@ -19,6 +19,10 @@ use crate::caps::{Caps, PROC2_NATIVE, PROC2_USER_WAIT};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -173,10 +177,12 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
-/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+/// allows (`caps::PROC2_NATIVE`), plus `choice`. Unrestricted guest is among them, with the
+/// secondary controls that it needs.
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         !choice.user_wait ==> c.proc2 & 0x0400_0000 == 0,
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
 {
     let vmx = caps.vmx();
     let native = if choice.user_wait {
@@ -203,16 +209,28 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     } else {
         0
     };
-    let proc1 = PROC_ALWAYS | if choice.idle_exits {
+    let idle: u64 = if choice.idle_exits {
         0x2000_0480
     } else {
         0
     };
+    let proc1 = PROC_ALWAYS | idle;
     let entry = ENTRY_ALWAYS | if choice.ia32e {
         0x200
     } else {
         0
     };
+    proof {
+        let (forced1, forced2, always) = (vmx.procbased, vmx.procbased2, PROC2_ALWAYS);
+        assert(always == 0xa2);
+        assert(((forced1 & 0xffff_ffff) | proc1) as u32 & 0x8000_0000 != 0 && ((forced2
+            & 0xffff_ffff) | always | (native & (forced2 >> 32))) as u32 & 0x80 != 0)
+            by (bit_vector)
+            requires
+                proc1 == 0x9200_0008u64 | idle,
+                always == 0xa2u64,
+        ;
+    }
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
@@ -294,10 +312,29 @@ fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segm
 
 /// The guest state of a guest in real mode at `cs_base` + `rip`, active and with interrupts
 /// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
-/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest.
-pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
+/// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Below 4
+/// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`). Its state beyond
+/// hv-virt's view is clear (`block::spec::hidden_clear`).
+pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
+    ensures
+        cs_base >> 32 == 0 && rip >> 32 == 0 ==> spec::real_mode(caps@, g),
+        crate::block::spec::hidden_clear(g),
+{
     let vmx = caps.vmx();
-    VmcsGuest {
+    proof {
+        use_type_invariant(caps);
+        let c = caps@;
+        proofs::lemma_fixed_crs(c);
+        proofs::lemma_real_constants(c);
+        proofs::lemma_reset_pat();
+        proofs::lemma_real_segments(
+            c,
+            #[verifier::truncate]
+            ((cs_base >> 4) as u16),
+            cs_base,
+        );
+    }
+    let g = VmcsGuest {
         cr0: ((vmx.cr0_fixed0 & !0x8000_0001) | 0x10) & vmx.cr0_fixed1,
         cr3: 0,
         cr4: vmx.cr4_fixed0 & vmx.cr4_fixed1,
@@ -329,7 +366,13 @@ pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest) {
         pdpte1: 0,
         pdpte2: 0,
         pdpte3: 0,
+    };
+    proof {
+        reveal(crate::block::spec::hidden_clear);
+        assert(forall|x: u32| x == 0 ==> x & !0xb == 0) by (bit_vector);
+        assert(forall|x: u64| x == 0 ==> x & !0x400f == 0) by (bit_vector);
     }
+    g
 }
 
 } // verus!

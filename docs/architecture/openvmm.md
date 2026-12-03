@@ -56,9 +56,12 @@ flowchart LR
   changes, then lints, documentation, and `virt_hv`'s tests, which run against `libhv`'s fake, without hv. Each
   fork pull request links its run. The workflow runs the fork's code, so it saves no cache, and it's dispatched only
   on commits that the fleet wrote and read.
-- **Build:** OpenVMM builds in the pinned Azure Linux 4 container with its own toolchain, the distribution's `protoc`,
-  and the system OpenSSL. It ships as the `openvmm-hv` package, which also carries the UEFI firmware that it gives
-  children (`mu_msvm`). At run time, it needs OpenSSL 3, zlib, and `libgcc_s` besides glibc, all from the root image.
+- **Build:** the root's build makes OpenVMM from hv's submodule of the fork, after it checks that the submodule is at
+  its pinned commit, with OpenVMM's default features plus `virt_hv`. It builds in the pinned Azure Linux 4 container
+  with its own toolchain, the distribution's `protoc`, and the system OpenSSL, and like `kernel-hv`, it's cached by
+  its pins. It ships as the `openvmm-hv` package: the VMM that `hvctl` runs, and the UEFI firmware that it gives
+  children (`mu_msvm`), pinned by digest. Its run-time libraries beyond glibc, OpenSSL 3 and `libgcc_s`, come from the
+  root image as the package's dependencies.
 
 ## Setting up a child
 
@@ -176,10 +179,10 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
 
-**Stage B, later** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b)): the verified `hv-vlapic` moves the
-APIC into hv. Devices then assert interrupts with a call from any thread, hv delivers them itself, halted VPs wait in
-`hvdrv` instead of the VMM, the APIC exits stop, and the APIC's state becomes part of the VP state that hv keeps.
-`virt_hv` will pick the stage for each partition when it creates it, from what hv reports.
+**Stage B, later** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
+`hv-vlapic` moves the APIC into hv. Devices then assert interrupts with a call from any thread, hv delivers them
+itself, halted VPs wait in `hvdrv` instead of the VMM, the APIC exits stop, and the APIC's state becomes part of the
+VP state that hv keeps. `virt_hv` will pick the stage for each partition when it creates it, from what hv reports.
 
 ## The Hyper-V interface
 
@@ -207,5 +210,5 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 - Making OpenVMM allocate child RAM 2 MiB-aligned in both address spaces and backed by huge pages, so that `hvdrv`
   maps it as large pages (`openvmm-virt-hv`).
 
-Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md),
+Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).

@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
-use crate::regs::sim::{Pages, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{IP, Pages, QEMU_HAW_FIELD, Sim, Word};
 use crate::regs::{EPM, IM, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
@@ -14,7 +14,7 @@ fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
     // SAFETY: each test gives a fresh `word` to one unit and builds no waits of its own. The
     // simulated unit reads the pages themselves, only while the test submits, so dropping them
-    // frees nothing it may fetch.
+    // frees nothing it may fetch, and it walks no translation tables, so 0x7000 needs none.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
@@ -36,17 +36,23 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched, and a fault event is
+    // pending.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
+        last_wait: Cell::new(true),
+        fectl: Cell::new(IP),
         ..Sim::default()
     };
     let word = Word::alloc();
     start(&sim, &word).unwrap();
     assert_eq!(sim.rta.get(), 0x7000);
     assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
+    // Masking fault events leaves the pending one as it is: software can't clear IP.
+    assert_eq!(sim.fectl.get(), IM | IP);
     // Interrupt remapping and firmware's queue go off, and translation stays on throughout.
     assert_eq!(
         *sim.commands.borrow(),
@@ -65,6 +71,21 @@ fn waits_for_firmwares_queue() {
     let word = Word::alloc();
     assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn stops_when_firmwares_queue_stays_on() {
+    // Firmware's last descriptor wasn't a wait, so the unit keeps its queue on.
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(9),
+        tail: Cell::new(9),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    assert_eq!(*sim.commands.borrow(), [0]);
+    assert_eq!(sim.gsts.get(), QIE);
 }
 
 #[test]
@@ -109,7 +130,7 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     let start_with = |haw_field, rta| {
         let (pages, frame) = Pages::one();
         // SAFETY: the test builds no waits of its own, and every call is refused before the unit
-        // gets a queue, so no wait ever names `word`.
+        // gets a queue or a root table, so no wait ever names `word`, and no table needs to exist.
         unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
     };
     assert_eq!(
@@ -120,4 +141,32 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     // The queue and the status word, in host memory, lie above 2^12.
     assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn refuses_requests_after_a_timeout() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    sim.stuck.set(true);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    sim.stuck.set(false);
+    let tail = sim.tail.get();
+    // The first request may still be pending, so the queue takes no more.
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(sim.completed.borrow().len(), 3);
+}
+
+#[test]
+fn refuses_what_isnt_an_invalidation() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    let tail = sim.tail.get();
+    assert_eq!(unit.invalidate(&[wait(word.addr(), 9)]), Err(Timeout));
+    let many = [iotlb_global(); SLOTS as usize - 1];
+    assert_eq!(unit.invalidate(&many), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Ok(()));
 }

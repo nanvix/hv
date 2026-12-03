@@ -28,7 +28,8 @@ fn drains_every_unit_after_a_hide() {
         queue.adopt(frame);
         let root = iommu.root();
         // SAFETY: each unit gets a fresh word of its own, the test builds no waits of its own,
-        // and its memories, `VtdMem`s, flush every write and free nothing when dropped.
+        // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
+        // simulated units walk no translation tables.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
         assert_eq!(sim.rta.get(), root);
@@ -61,7 +62,8 @@ fn reports_each_units_faults_in_turn() {
         queue.adopt(frame);
         let root = iommu.root();
         // SAFETY: each unit gets a fresh word of its own, the test builds no waits of its own,
-        // and its memories, `VtdMem`s, flush every write and free nothing when dropped.
+        // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
+        // simulated units walk no translation tables.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
     }
@@ -116,7 +118,8 @@ fn reports_a_unit_that_doesnt_drain() {
     queue.adopt(frame);
     let root = iommu.root();
     // SAFETY: the unit gets a fresh word, the test builds no waits of its own, and its memories,
-    // `VtdMem`s, flush every write and free nothing when dropped.
+    // `VtdMem`s, flush every write and free nothing when dropped. The simulated unit walks no
+    // translation tables.
     let unit = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
     iommu.add(unit.unwrap());
     sim.stuck.set(true);
