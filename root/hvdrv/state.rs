@@ -52,7 +52,7 @@ impl Partition {
             // state's last page: a set first asks for the state's size, with no pages, under the
             // same claim.
             call.write(0, &header(0))?;
-            let status = call.simple(CallCode::GET_VP_STATE);
+            let status = call.simple(CallCode::GET_VP_STATE).status();
             let output: VpStateOutput = call.read(0)?;
             if status != Status::SUCCESS && status != Status::INSUFFICIENT_BUFFER {
                 return Ok((status, 0));
@@ -80,9 +80,9 @@ impl Partition {
             call.write(offset, &hypercall::frame(page))?;
         }
         if set {
-            return Ok((call.simple(CallCode::SET_VP_STATE), 0));
+            return Ok((call.simple(CallCode::SET_VP_STATE).status(), 0));
         }
-        let mut status = call.simple(CallCode::GET_VP_STATE);
+        let mut status = call.simple(CallCode::GET_VP_STATE).status();
         let output: VpStateOutput = call.read(0)?;
         // hv checks the buffer in whole pages, and the caller's may end inside the state's last.
         if status == Status::SUCCESS && output.size > size as u64 {

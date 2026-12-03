@@ -49,6 +49,13 @@ pub enum Reg {
     Dr(u8),
     Dr6,
     Dr7,
+    /// The debug exceptions that wait for delivery, in the TLFS's layout: B0 to B3 (bits 3:0) and
+    /// single step (4), with the bits above reserved (the TLFS's pending-debug-exception register;
+    /// VMX: the backend converts it to and from the guest's pending debug exceptions). INIT clears
+    /// them. No other setter changes them, single step included: hv sets single step itself where
+    /// the processor would raise that trap, as it completes an instruction while RFLAGS.TF is set
+    /// and IA32_DEBUGCTL.BTF clear.
+    PendingDebug,
     Efer,
     Pat,
     DebugCtl,
@@ -91,11 +98,12 @@ impl Reg {
     }
 
     /// `v` fits in the register: selectors, attributes, and the descriptor-table limits have 16
-    /// bits, segment limits and SYSENTER_CS 32, and the others 64.
+    /// bits, segment limits and SYSENTER_CS 32, the pending debug exceptions 5, and the others 64.
     pub open spec fn spec_fits(self, v: u64) -> bool {
         match self {
             Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
             Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            Reg::PendingDebug => v < 0x20,
             _ => true,
         }
     }
@@ -108,6 +116,7 @@ impl Reg {
         match self {
             Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
             Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            Reg::PendingDebug => v < 0x20,
             _ => true,
         }
     }
@@ -121,6 +130,32 @@ impl Reg {
 pub struct Owned {
     pub mask: u64,
     pub shadow: u64,
+}
+
+/// The bits of CR0 that hv owns in every child's block: NW (29) and CD (30). VM entries and exits
+/// never load them, so a child that set them would change how the CPU caches memory for the root
+/// and for hv.
+pub const CHILD_CR0: u64 = (1 << 29) | (1 << 30);
+
+/// The bits of CR4 that hv owns in every child's block: KL (19), CET (23), PKS (24), UINTR (25),
+/// and FRED (32). Neither VM transitions nor hv switch these features' state for children (VMX:
+/// the IWKey, the CET and PKRS registers, the user-interrupt state, the FRED registers), and
+/// hiding a feature from CPUID doesn't stop a MOV to CR4 from enabling it.
+pub const CHILD_CR4: u64 = (1 << 19) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 32);
+
+impl Owned {
+    /// hv owns all of `bits`.
+    pub open spec fn spec_owns(self, bits: u64) -> bool {
+        self.mask & bits == bits
+    }
+
+    #[verifier::when_used_as_spec(spec_owns)]
+    pub fn owns(self, bits: u64) -> (r: bool)
+        ensures
+            r == self.owns(bits),
+    {
+        self.mask & bits == bits
+    }
 }
 
 /// A VP's activity state.

@@ -11,6 +11,7 @@ checks run on a development machine.
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, and boot-smoke, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+| `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -24,7 +25,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | Check | Command | Passes when |
 |---|---|---|
 | `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
-| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean |
+| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
 | `test` | `cargo xtask test` | The host tests pass |
@@ -108,13 +109,18 @@ pull requests if its workflows come back. The run executes the commit's build sc
 dispatch it only on commits that the fleet wrote and that you've read.
 
 ## Tools and caches
-- The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
-  `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
+- The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
+  that `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
   `checks` job's QEMU step prints their versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
-  by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
-  own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
-  `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another repository's code in `main`'s scope.
+  by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
+  on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
+  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another
+  repository's code in `main`'s scope.
+- `fuzz.yml` keeps two caches, which only its runs on `main` save. The nightly toolchain, cargo-fuzz, and the build
+  of `fuzz/` (about 1 GB) are one entry, keyed on `[fuzz]`'s pins and `fuzz/Cargo.lock` and saved only when that key
+  is new, so no other pin's change drops it. The corpora, a few MB that can't be rebuilt, are saved after every run
+  under a prefix that no pin changes, so they keep growing.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally
@@ -132,8 +138,9 @@ cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
 
-CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, and `HV_QEMU_DIR`; set them to use other
-installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that `tools/versions.toml` pins.
+CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, `HV_ACTIONLINT_DIR`, and `HV_QEMU_DIR`; set
+them to use other installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that
+`tools/versions.toml` pins.
 CI leaves Verus at one solver thread per CPU; on a shared machine, `HV_VERUS_THREADS=<n>` or `--threads <n>` limits
 it.
 

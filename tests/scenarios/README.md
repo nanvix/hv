@@ -43,5 +43,20 @@ The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so does t
 
 A failed run prints the last lines of both serial logs.
 
+## Drivers in the root
+
+A `[root]` scenario can run a test driver in the root without a new root image: its `[root] cmdline` has systemd
+run the driver from hv's ESP, which the root mounts by-id (`/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp`) at
+`/run/hv-esp`, and `[esp.files]` puts the driver and its data there (`child-linux.toml` shows how). The driver ends
+the run through isa-debug-exit. `lib/hv-test.sh` holds the drivers' helpers, which keep to what the root image has
+(it has no awk). A scenario puts the file on the ESP as `hv-test/lib/hv-test.sh`, and the driver sources it from
+there. It offers:
+- `say` and `fail`, which log through the kernel log, cut to what `/dev/kmsg` takes, and `finish`, which ends
+  the run;
+- `root_booted`, and `need_hv`, which waits for hvdrv's `/dev/hv`;
+- for a partition: `status` and `output`, from `hvctl list` and its service's journal; `relay`, which relays its
+  console to the root's after its name; and `halted`, OpenVMM's lines when it stops a child;
+- `oops`: the root's kernel oops, if any.
+
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.
