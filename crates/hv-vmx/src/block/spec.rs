@@ -3,8 +3,11 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::block::spec::Placement;
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, set_int_range};
 
@@ -161,8 +164,9 @@ pub proof fn lemma_regs(r: Reg)
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
-/// before, and the rest of the shadow that hv-virt sees is unchanged. Opaque, so that callers
-/// frame a register by name rather than by the view's cases.
+/// before, and the rest of the shadow that hv-virt sees is unchanged; only the interrupt shadow's
+/// kind may change (`same_blocking`). Opaque, so that callers frame a register by name rather
+/// than by the view's cases.
 #[verifier::opaque]
 pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -174,12 +178,84 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.region == old.vmcs.region && new.vmcs.launched == old.vmcs.launched
     &&& new.vmcs.checked.controls == old.vmcs.checked.controls
     &&& new.vmcs.checked.guest.activity == old.vmcs.checked.guest.activity
-    &&& new.vmcs.checked.guest.interruptibility == old.vmcs.checked.guest.interruptibility
+    &&& same_blocking(
+        old.vmcs.checked.guest.interruptibility,
+        new.vmcs.checked.guest.interruptibility,
+    )
     &&& new.vmcs.unchecked.exception_bitmap == old.vmcs.unchecked.exception_bitmap
     &&& new.vmcs.unchecked.cr0_mask == old.vmcs.unchecked.cr0_mask
     &&& new.vmcs.unchecked.cr0_read_shadow == old.vmcs.unchecked.cr0_read_shadow
     &&& new.vmcs.unchecked.cr4_mask == old.vmcs.unchecked.cr4_mask
     &&& new.vmcs.unchecked.cr4_read_shadow == old.vmcs.unchecked.cr4_read_shadow
+    &&& new.vmcs.unchecked.tsc_offset == old.vmcs.unchecked.tsc_offset
+    &&& new.filter == old.filter && new.timer == old.timer
+    &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
+    &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+}
+
+/// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and
+/// differ at most in the shadow's kind: blocking by STI (bit 0) or by MOV SS (bit 1).
+pub open spec fn same_blocking(old: u32, new: u32) -> bool {
+    &&& view::shadow(new) == view::shadow(old) && view::nmi_blocked(new) == view::nmi_blocked(old)
+    &&& new & !3 == old & !3
+}
+
+/// What the VM-entry checks read of guest state `g` beyond hv-virt's view follows from the view,
+/// so that the checks read only the view (`ControlBlock::canonical`): no shadow VMCS linked; an
+/// activity state that the view names; blocking by STI only with RFLAGS.IF and never with
+/// blocking by MOV SS, and none by SMI or by enclave interruption; no pending debug exception but
+/// the view's and the enabled-breakpoint bit (12), which the checks read only with RTM's (bit 16);
+/// access rights that `canonical_rights` describes; and no descriptor-table limit bit above bit
+/// 15. Opaque, so that only the proofs that read its parts carry them.
+#[verifier::opaque]
+pub open spec fn canonical_guest(g: VmcsGuest) -> bool {
+    &&& g.link_pointer == u64::MAX
+    &&& g.activity <= 3
+    &&& g.interruptibility & !0xb == 0 && g.interruptibility & 3 != 3
+    &&& g.interruptibility & 1 != 0 ==> g.rflags & 0x200 != 0
+    &&& g.pending_debug & !0x500f == 0
+    &&& canonical_rights(g.es.access_rights) && canonical_rights(g.cs.access_rights)
+    &&& canonical_rights(g.ss.access_rights) && canonical_rights(g.ds.access_rights)
+    &&& canonical_rights(g.fs.access_rights) && canonical_rights(g.gs.access_rights)
+    &&& canonical_rights(g.ldtr.access_rights) && canonical_rights(g.tr.access_rights)
+    &&& g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff
+}
+
+/// Access rights `ar` are what `view::access_rights` makes of the attributes that the view reads:
+/// no bit above the unusable bit (16), which is set exactly when P (bit 7) isn't.
+pub open spec fn canonical_rights(ar: u32) -> bool {
+    ar < 0x2_0000 && (ar & 0x1_0000 != 0) == (ar & 0x80 == 0)
+}
+
+/// What the guest-state checks read of controls `c` beyond hv-virt's view is what hv sets
+/// (`canonical_guest` for the guest state): unrestricted guest; loading the debug controls,
+/// IA32_PAT, and IA32_EFER at entries; virtual NMIs exactly with NMI exiting; and no injected
+/// event that the view doesn't name (`view::injection`).
+pub open spec fn canonical_controls(c: VmcsControls) -> bool {
+    &&& c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0
+    &&& c.entry & 0xc004 == 0xc004
+    &&& (c.pin & 0x20 != 0) == (c.pin & 8 != 0)
+    &&& view::injection(c.event, c.event_error_code, c.entry_instruction_length) is None ==> c.event
+        & 0x8000_0000 == 0
+}
+
+/// Block `new`, which a setter made of `old`, is canonical if `old` was (`Block::is_canonical`).
+pub open(crate) spec fn keeps_canonical(old: Block, new: Block) -> bool {
+    old.is_canonical() ==> new.is_canonical()
+}
+
+/// Physical address `a` starts a 4-KByte frame below 2^`width`, as the VM-entry checks want a
+/// bitmap's (`hv_hwspec::vmx::controls::page_addr_ok`, for that physical-address width).
+pub open spec fn frame_ok(a: u64, width: u64) -> bool {
+    a & 0xfff == 0 && a >> width == 0
+}
+
+/// The bitmaps of a filter at `pa`, I/O bitmaps A and B and the MSR bitmap in the three frames
+/// from `pa`, lie below 2^`width` (`ControlBlock::filter_wf`).
+pub open spec fn filter_frames_ok(pa: u64, width: u64) -> bool {
+    &&& frame_ok(pa, width)
+    &&& frame_ok((pa + 0x1000) as u64, width)
+    &&& frame_ok((pa + 0x2000) as u64, width)
 }
 
 impl Block {
@@ -220,6 +296,58 @@ impl Block {
             Reg::IdtrBase => g.idtr_base,
             Reg::IdtrLimit => (g.idtr_limit & 0xffff) as u64,
         }
+    }
+
+    /// hv-virt's view of the block (`ControlBlock::guest`).
+    pub open(crate) spec fn guest_view(&self) -> Guest {
+        let c = self.vmcs.checked.controls;
+        let g = self.vmcs.checked.guest;
+        let u = self.vmcs.unchecked;
+        Guest {
+            regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            activity: view::activity(g.activity),
+            shadow: view::shadow(g.interruptibility),
+            nmi_blocked: view::nmi_blocked(g.interruptibility),
+            injection: view::injection(c.event, c.event_error_code, c.entry_instruction_length),
+            interrupt_window: view::interrupt_window(c.proc1),
+            nmi_window: view::nmi_window(c.proc1),
+            intercepts: view::intercepts(c.pin, c.proc1, c.proc2, u.exception_bitmap),
+            filter: self.filter@,
+            cr0_owned: Owned { mask: u.cr0_mask, shadow: u.cr0_read_shadow },
+            cr4_owned: Owned { mask: u.cr4_mask, shadow: u.cr4_read_shadow },
+            timer: self.timer,
+            nested_root: self.nested_root,
+            vp_tag: self.vp_tag,
+            tsc_offset: u.tsc_offset,
+        }
+    }
+
+    /// Where the block stands (`ControlBlock::placement`): its VMCS's address names it.
+    pub open(crate) spec fn placed(&self) -> Placement {
+        Placement {
+            id: self.vmcs.region,
+            cpu: match self.cpu {
+                Some(cpu) => Some(cpu as nat),
+                None => None,
+            },
+            launched: self.launched,
+            child: self.child,
+        }
+    }
+
+    /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
+    /// `canonical_controls`).
+    pub open(crate) spec fn is_canonical(&self) -> bool {
+        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+    }
+
+    /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
+    pub open(crate) spec fn bitmaps_ok(&self, width: u64) -> bool {
+        let c = self.vmcs.checked.controls;
+        frame_ok(c.io_bitmap_a, width) && frame_ok(c.io_bitmap_b, width) && frame_ok(
+            c.msr_bitmap,
+            width,
+        )
     }
 }
 
