@@ -26,6 +26,7 @@ use crate::state::{CpuidKey, Vp};
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod registers;
 pub mod xsave;
 
 verus! {
@@ -278,21 +279,17 @@ pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
     }
 }
 
-/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it sets
-/// no reserved bit, and only features that the table reports. The checks that tie registers
-/// together wait for DispatchVp (`hypercall::vp::state_valid`). world-switch defines it, against
-/// hv-hwspec and the platform's fixed bits.
+/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it fits
+/// the register's format, sets no reserved bit, and uses only features that the table reports
+/// (`registers::valid`). The checks that tie registers together wait for DispatchVp
+/// (`hypercall::vp::state_valid`).
 #[verifier::opaque]
 pub open spec fn register_value_valid(
     cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
     id: RegId,
     value: int,
 ) -> bool {
-    arbitrary::<spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, RegId, int) -> bool>()(
-        cpuid,
-        id,
-        value,
-    )
+    registers::valid(cpuid, id, value)
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,

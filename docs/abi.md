@@ -259,6 +259,20 @@ have limit FFFFh. The TSC reads as it always does, the host's plus the partition
 zero, RDX included: it holds the processor signature, CPUID.01H:EAX, which a new VP's empty CPUID table gives as 0.
 The XSAVE state starts in its initial configuration.
 
+`SetVpRegisters`, `SetVpState`, and the register page's dirty fields at `DispatchVp` take a value only if it fits
+its register, sets no reserved bit, and uses only features that the VP's CPUID table reports; otherwise the call
+fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
+FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
+features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
+table enables, in combinations that XSETBV takes; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; the MTRRs
+are zero without the MTRR feature. The table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit
+physical without that leaf), bound addresses: the MSRs that hold linear addresses, the GDTR and IDTR bases, and the
+bases of present FS, GS, LDTR, and TR segments are canonical, present ES, CS, SS, and DS segments have bases below
+4 GiB, and CR3 and the variable-range MTRRs stay below MAXPHYADDR. A pending interruption or pending event 0 is one
+that VM entry can inject: a vector that fits its type, an error code below 2^16 and only for an exception that
+pushes one, an instruction length from 1 to 15 for the software types, and in pending event 0 an exception, with a
+parameter only for #DB and #PF. Every reset value passes under the empty table.
+
 ## The run page
 
 Each VP has a run page: two root pages that `CreateVp` registers and `DeleteVp` releases, which hv, hvdrv, and the
