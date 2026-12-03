@@ -257,7 +257,13 @@ every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
 kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
-until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. `Stats`
+until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
+and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
+boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
+own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
+marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
+breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
+this boot. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).
@@ -381,11 +387,20 @@ no kick call.
 ## The boot protocol
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
-number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, hv's deposit-pool limit, and
-the most partitions that hv hosts, the root's included (from 1 to 16,384; 256 unless `hv.toml` sets it); the address
-space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose
-magic or version it doesn't know.
+number, a version, and a size; hv's console settings, among them how long hv shows its panic screen before it resets
+the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.toml` sets `panic_seconds`); the
+firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
+hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
+16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; and
+the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it doesn't know.
+
+The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
+([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim
+it, and then hv keeps its log in memory only. hv validates it as one of its own ranges: page-aligned, exactly
+17 pages, in RAM, and disjoint from every other range in BootInfo, so it's hv's memory and the root never gets it.
+Its contents are untrusted, since firmware, other systems, or another hv version may have written it: hv checks its
+header's magic, layout version, size, and checksum, and bounds the ring's byte counter, before it reads any of it,
+and starts a new, empty ring on any mismatch.
 
 ## Versioning
 
