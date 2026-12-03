@@ -155,6 +155,48 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
     }
 
+    /// The high-water marks still bound the VPs' slots after a change that keeps them and the
+    /// partition slots, and adds no VP.
+    pub(super) proof fn lemma_bounds_kept(before: Self, after: Self)
+        requires
+            before.bounds_wf(),
+            after.phases@.len() == before.phases@.len(),
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
+            forall|p: nat, i: nat| #[trigger] after.present(p, i) ==> before.present(p, i),
+        ensures
+            after.bounds_wf(),
+    {
+    }
+
+    /// The high-water marks bound the VPs' slots after VP `i` of partition `p` gets an entry, once
+    /// they cover its slot.
+    pub(super) proof fn lemma_bounds_grown(before: Self, after: Self, p: nat, i: nat)
+        requires
+            before.bounds_wf(),
+            after.phases@.len() == before.phases@.len(),
+            after.entries@.len() == before.entries@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+            after.tops@.len() == before.tops@.len(),
+            forall|q: int| q != p ==> #[trigger] after.tops@[q] == before.tops@[q],
+            before.tops@[p as int] <= after.tops@[p as int] <= MAX_VPS,
+            i < after.tops@[p as int],
+            before.ptop <= after.ptop <= after.phases@.len(),
+            p < after.ptop,
+        ensures
+            after.bounds_wf(),
+    {
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies q < after.ptop && j
+            < after.tops@[q as int] by {
+            if key(q, j) == key(p, i) {
+                lemma_key(q, j, p, i);
+            } else {
+                assert(after.entries@[key(q, j) as int] == before.entries@[key(q, j) as int]);
+                assert(before.present(q, j));
+            }
+        }
+    }
+
     /// The invariant holds after a change to the entry and the view of VP `i` of partition `p`
     /// alone that keeps the entry's frames, when the new entry agrees with the new view and the
     /// lock holder's VP stays valid.
@@ -165,6 +207,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@ == before.offsets@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
             after.owners@ == before.owners@,
             after.entries@.len() == before.entries@.len(),
             forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
@@ -228,6 +272,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 assert(after.part_wf(q));
             }
         }
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {
+            if key(q, j) == key(p, i) {
+                lemma_key(q, j, p, i);
+            } else {
+                assert(after.entries@[key(q, j) as int] == before.entries@[key(q, j) as int]);
+            }
+        }
+        Self::lemma_bounds_kept(before, after);
     }
 
     /// The lock holder's VP stays valid while it, the phases, and whether it exists stay.
@@ -266,6 +321,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.phases@ == before.phases@,
             after.offsets@.len() == before.offsets@.len(),
             after.entries@ == before.entries@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
             after.held == before.held,
             after.vps@ == before.vps@,
             after.owners@ == before.owners@,
@@ -277,6 +334,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Self::lemma_part_frame(before, after, q);
         }
         Self::lemma_held_frame(before, after);
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {}
+        Self::lemma_bounds_kept(before, after);
     }
 
     /// The invariant holds after a new VP `i` of partition `p`, in setup, gets an entry that agrees
@@ -311,6 +373,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 &&& !before.owners_of(p).contains_key(t[3] as nat)
             }),
             after.entry_wf(p, i),
+            after.bounds_wf(),
         ensures
             after.inv(),
     {
@@ -396,6 +459,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@ == before.offsets@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
             after.held == before.held,
             after.entries@.len() == before.entries@.len(),
             forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
@@ -484,6 +549,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
             assert(after.owners_of(p).dom() =~= Set::empty());
         }
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {
+            if key(q, j) != key(p, i) {
+                assert(after.entries@[key(q, j) as int] == before.entries@[key(q, j) as int]);
+            }
+        }
+        Self::lemma_bounds_kept(before, after);
     }
 }
 
