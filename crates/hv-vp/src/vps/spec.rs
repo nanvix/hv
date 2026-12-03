@@ -103,7 +103,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
 
     /// The entry of VP `i` of partition `p`, which exists, agrees with its view: its slot is the
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
-    /// the port owns the record, which can then be parked and agrees with the view.
+    /// the port owns the record, which can then be parked and agrees with the view. While the VP is
+    /// parked shut, the entry holds the slot's token for the parked record, which agrees with the
+    /// view unless the view is stale. A VP of a child in setup isn't shut down, and a finalized
+    /// child's VP that the view shows shut down, and that the lock holder doesn't hold, is parked
+    /// shut by the port, so its view isn't stale.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -131,6 +135,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.owns_frame(p, e.frames[2], i)
         &&& self.owns_frame(p, e.frames[3], i)
         &&& forall|ev: Event| #[trigger] vp.events.contains(ev) ==> ev.source is Vmm
+        &&& e.shut == (e.token@ is Some)
+        &&& e.shut ==> phase == directory::Phase::Finalized && !self.holds_vp(p, i)
+        &&& (e.token@ matches Some(t) ==> {
+            &&& e.slot.redeems(t)
+            &&& M::parked(t.value().1)
+            &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
+        })
+        &&& phase == directory::Phase::Setup ==> !(vp.activity is Shutdown)
+        &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown
+            ==> e.shut && !e.stale
     }
 
     /// Frame `f` of partition `p`'s metadata is one of its VP's frames.

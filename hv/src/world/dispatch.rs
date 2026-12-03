@@ -39,7 +39,7 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
-use hv_vp::directory::slot::{Observed, Slot};
+use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
@@ -50,10 +50,10 @@ use hv_vp::vps::policy;
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
-use super::{Frames, Xsave, capacity, directory, la57, xsave};
+use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{memory, mitigation, root, shootdown, stop};
+use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`).
 struct Bindings([UnsafeCell<Binding>; MAX_CPUS]);
@@ -104,6 +104,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     let index = cpu.index as usize;
     let slot = vps.slot(partition, vp);
     let mut host = Child {
+        vps,
         slot,
         partition: partition as u16,
         vp: vp as u32,
@@ -129,16 +130,11 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
     binding.cpu = u64::from(cpu.index);
     let key = partition * MAX_VPS + vp;
-    let offset = vps.tsc_offset(partition);
-    match dispatch(
-        vmx,
-        binding,
-        slot,
-        key,
-        offset,
-        &mut host,
-        Ghost::assume_new(),
-    ) {
+    let (outcome, shut) = dispatch(vmx, binding, slot, key, &mut host, Ghost::assume_new());
+    if let Some(claim) = shut {
+        park_shut(partition, vp, claim);
+    }
+    match outcome {
         Ok(stop) => Ok(host.end(stop)),
         Err(refusal) => {
             host.refused();
@@ -152,6 +148,18 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
             })
         }
     }
+}
+
+/// Parks VP `vp` of child `partition` shut under the partition table's lock, with `claim`, what
+/// the dispatch that found it shut down, or that it shut down in, kept of it: no dispatch takes it
+/// until a call revives it.
+fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames>) {
+    let mut guard = hypercall::PARTITIONS.lock();
+    match guard.get_mut() {
+        Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
+        None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
+    }
+    guard.unlock();
 }
 
 /// The root's state that hv switches in software, while a child runs.
@@ -234,6 +242,7 @@ impl Snapshot {
 
 /// The host of one dispatch of a child's VP.
 struct Child<'a> {
+    vps: &'a Vps,
     slot: &'a Slot<Record<Block>, Frames>,
     partition: u16,
     vp: u32,
@@ -285,6 +294,13 @@ impl Child<'_> {
         let message = match stop {
             Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
+            Stop::MachineCheck => stop::fatal(|| {
+                error!(
+                    "world: a machine check while VP {} of partition {} ran",
+                    self.vp, self.partition
+                );
+                mce::report();
+            }),
             Stop::Exit(info) => self.exit_message(info),
             Stop::Shutdown => message(
                 MessageType::UNRECOVERABLE_EXCEPTION,
@@ -646,6 +662,16 @@ impl Host<Block> for Child<'_> {
 
     fn refresh(&mut self) -> bool {
         shootdown::enter(self.partition)
+    }
+
+    fn tsc_offset(&self) -> u64 {
+        self.vps.tsc_offset(u64::from(self.partition))
+    }
+
+    fn entering(&mut self) {}
+
+    fn exited(&mut self, reason: u32) {
+        stats::exit(false, reason);
     }
 
     fn nmi(&mut self) {

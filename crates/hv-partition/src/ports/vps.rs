@@ -45,6 +45,8 @@ use vstd::prelude::*;
 use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
+use crate::partition::vp::page::{reads, shows};
+#[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
 
 #[cfg(test)]
@@ -139,6 +141,13 @@ pub trait Vps: Sized {
     spec fn value_valid(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, name: nat, value: int) -> bool;
 
     spec fn wf(&self) -> bool;
+
+    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down in its run: its claim on
+    /// the VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
+    type Shut;
+
+    /// `c` is what a dispatch kept of VP `i` of the child in slot `p` (`Shut`).
+    spec fn shut_claim(&self, p: nat, i: nat, c: Self::Shut) -> bool;
 
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
     /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
@@ -319,6 +328,7 @@ pub trait Vps: Sized {
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
     /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
+    /// A VP that a triple fault shut down doesn't run.
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -359,6 +369,7 @@ pub trait Vps: Sized {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                     &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
                     &&& final(frames)@ == old(frames)@
+                    &&& !(old(self).vps(p as nat)[i as nat].activity is Shutdown)
                 },
             },
     ;
@@ -368,7 +379,9 @@ pub trait Vps: Sized {
     /// briefly, and the hold waits for it. The VP's view is then exact: its registers, activity,
     /// and pending events are refreshed from its record, and its pending events come from the
     /// VMM. If the VP runs, nothing changes, and the CPU that runs it isn't `me`, the caller's,
-    /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold.
+    /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold. A
+    /// VP that a triple fault shut down doesn't run: no dispatch takes it until a call revives it
+    /// under the lock, so its hold keeps its view and can only add pending events.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -396,11 +409,16 @@ pub trait Vps: Sized {
                         ..before[i as nat]
                     })
                     &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+                    &&& before[i as nat].activity is Shutdown ==> {
+                        &&& vp == (Vp { events: vp.events, ..before[i as nat] })
+                        &&& before[i as nat].events.subset_of(vp.events)
+                    }
                 },
                 Err(Running { cpu }) => {
                     &&& final(self).held() is None
                     &&& cpu < old(self).cpus() && cpu != me
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
+                    &&& !(old(self).vps(p as nat)[i as nat].activity is Shutdown)
                 },
             },
     ;
@@ -410,6 +428,29 @@ pub trait Vps: Sized {
         requires
             old(self).wf(),
             old(self).held() is Some,
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).wf(),
+            final(self).held() is None,
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+    ;
+
+    /// Parks VP `i` of child `p`, which a dispatch ran until a triple fault shut it down, with what
+    /// the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the
+    /// lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until then a hold
+    /// finds the VP running on the dispatching CPU. The lock holder's view doesn't change, since
+    /// the model's DispatchVp already took effect.
+    fn park_shut(&mut self, p: u16, i: u32, c: Self::Shut)
+        requires
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(Phase::Finalized),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).shut_claim(p as nat, i as nat, c),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).wf(),
@@ -431,6 +472,22 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
+    ;
+
+    /// Rewrites the register page of VP `i` of child `p`, which is still, from the VP's state, with
+    /// no field dirty (docs/abi.md, "Page 1, registers"), and returns the bytes that it wrote
+    /// there: each register as `get` reads it. A call that changes the VP's state does it when it
+    /// succeeds, so that the VMM's copy of the registers is current and the dirty bits that the
+    /// call took are clear. The page is the root's, which the view doesn't hold.
+    fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+        ensures
+            shows(r@, reads(self.vps(p as nat)[i as nat].regs)),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:

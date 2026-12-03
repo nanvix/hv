@@ -69,6 +69,10 @@ pub struct Policy {
     pub xcr0: u64,
     /// hv's discovery leaves, 4000_0000H to 4000_0005H (hv-abi's `discovery`).
     pub discovery: [Regs; 6],
+    /// Whether the backend enters a vCPU in the HLT activity state (hv-virt's `Caps::halt_state`).
+    /// Without it, the root's HLT leaves its vCPU active, past the HLT, and the root's idle loop
+    /// halts again: nested VMX under WHPX fails entries in that state.
+    pub halt_state: bool,
 }
 
 /// What the CPU answered while hv handled an exit: CPUID's results, whether it took a WRMSR, and
@@ -166,18 +170,56 @@ pub fn gp_injection<B: ControlBlock>(block: &B) -> (i: Injection)
     Injection::Exception { vector: 13, error_code }
 }
 
-fn gp<B: ControlBlock>(block: &B) -> (n: Next)
+/// Raises #GP (`gp_injection`) in the root VP of `block` as the processor delivers a fault: with
+/// RFLAGS.RF in the image that it pushes (`spec::faulted`), so that the instruction's retry after
+/// IRET skips an instruction breakpoint on it. VM entry pushes the guest's RFLAGS as it is.
+pub fn raise_gp<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
-        n == spec::gp(block.guest()),
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        i == spec::gp_injection(old(block).guest()),
 {
-    Next::Enter { raise: Some(gp_injection(block)) }
+    let i = gp_injection(block);
+    set_rf(block);
+    i
 }
 
-fn ud() -> (n: Next)
+/// Raises #UD in the root VP of `block` as a fault, as `raise_gp` does.
+pub fn raise_ud<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        i == spec::ud_injection(),
+{
+    set_rf(block);
+    Injection::Exception { vector: 6, error_code: None }
+}
+
+fn set_rf<B: ControlBlock>(block: &mut B)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+{
+    let rflags = block.reg(Reg::Rflags);
+    block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
+}
+
+fn gp<B: ControlBlock>(block: &mut B) -> (n: Next)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        n == spec::gp(old(block).guest()),
+{
+    Next::Enter { raise: Some(raise_gp(block)) }
+}
+
+fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
         n == spec::ud(),
 {
-    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+    Next::Enter { raise: Some(raise_ud(block)) }
 }
 
 fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
@@ -293,13 +335,19 @@ pub fn handle<B: ControlBlock, P: Platform>(
             },
             _ => (Next::Reset, none),
         },
-        Exit::Invd => decided(block, len, exits::Exit::Invd, platform),
-        Exit::Getsec => decided(block, len, exits::Exit::Getsec, platform),
-        Exit::VirtInstruction => decided(block, len, exits::Exit::Vmx, platform),
-        Exit::Hlt => decided(block, len, exits::Exit::Hlt, platform),
-        Exit::Monitor => decided(block, len, exits::Exit::Monitor, platform),
-        Exit::Mwait => decided(block, len, exits::Exit::Mwait, platform),
-        Exit::TripleFault => decided(block, len, exits::Exit::TripleFault, platform),
+        Exit::Invd => decided(block, len, exits::Exit::Invd, policy.halt_state, platform),
+        Exit::Getsec => decided(block, len, exits::Exit::Getsec, policy.halt_state, platform),
+        Exit::VirtInstruction => decided(block, len, exits::Exit::Vmx, policy.halt_state, platform),
+        Exit::Hlt => decided(block, len, exits::Exit::Hlt, policy.halt_state, platform),
+        Exit::Monitor => decided(block, len, exits::Exit::Monitor, policy.halt_state, platform),
+        Exit::Mwait => decided(block, len, exits::Exit::Mwait, policy.halt_state, platform),
+        Exit::TripleFault => decided(
+            block,
+            len,
+            exits::Exit::TripleFault,
+            policy.halt_state,
+            platform,
+        ),
         Exit::Wbinvd => {
             platform.wbinvd();
             complete(block, len);
@@ -374,22 +422,26 @@ fn lmsw<B: ControlBlock>(block: &mut B, len: u8, source: u16) -> (n: Next)
     Next::Enter { raise: None }
 }
 
-/// Applies what `hv_partition::root::exits::decide` says about exit `e`.
+/// Applies what `hv_partition::root::exits::decide` says about exit `e`, where the backend enters
+/// a vCPU in the HLT activity state if `halt_state`: the root's HLT halts its vCPU there, and
+/// otherwise leaves it active, past the HLT, so that every state that this returns with
+/// `Next::Enter` is one that the backend enters.
 fn decided<B: ControlBlock, P: Platform>(
     block: &mut B,
     len: u8,
     e: exits::Exit,
+    halt_state: bool,
     platform: &mut P,
 ) -> (r: (Next, Ghost<Observed>))
     ensures
-        (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e),
+        (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e, halt_state),
         final(block).placement() == old(block).placement(),
 {
     let none = Ghost(
         Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
     );
     match exits::decide(e) {
-        Effect::Ud => (ud(), none),
+        Effect::Ud => (ud(block), none),
         Effect::Wbinvd => {
             platform.wbinvd();
             complete(block, len);
@@ -397,7 +449,13 @@ fn decided<B: ControlBlock, P: Platform>(
         },
         Effect::Halt => {
             complete(block, len);
-            block.set_activity(Activity::Halted);
+            block.set_activity(
+                if halt_state {
+                    Activity::Halted
+                } else {
+                    Activity::Active
+                },
+            );
             (Next::Enter { raise: None }, none)
         },
         Effect::Reset => (Next::Reset, none),

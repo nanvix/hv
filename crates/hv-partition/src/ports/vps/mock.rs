@@ -14,6 +14,8 @@ use std::vec::Vec;
 
 use super::*;
 use crate::partition::Phase;
+use hv_abi_verus::register::RegisterName;
+use hv_abi_verus::register::register_name as name;
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -38,8 +40,9 @@ pub struct Directory {
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
-    /// The VPs' register pages, as the VMM wrote them; a VP without one has a zeroed page.
-    pub register_pages: BTreeMap<(u16, u32), Page>,
+    /// The VPs' register pages, as the VMM and hv last wrote them; a VP without one has a zeroed
+    /// page. hv writes them through a shared reference to the directory.
+    pub register_pages: RefCell<BTreeMap<(u16, u32), Page>>,
     /// The host's TSC.
     pub tsc: u64,
     /// The children's TSC offsets.
@@ -234,14 +237,68 @@ impl Vps for Directory {
         assert!(self.held.take().is_some());
     }
 
+    type Shut = ();
+
+    fn park_shut(&mut self, p: u16, i: u32, _: ()) {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+        assert!(self.exists(p, i) && self.held.is_none());
+        // The dispatch that kept the VP ends.
+        self.running.remove(&(p, i));
+    }
+
     fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         *page = self
             .register_pages
+            .borrow()
             .get(&(p, i))
             .copied()
             .unwrap_or([0; 4096]);
+    }
+
+    fn rewrite_page(&self, p: u16, i: u32) -> Ghost<Seq<u8>> {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let get = |name: RegisterName| self.get(p, i, name.0);
+        let mut page = [0; 4096];
+        let mut put =
+            |off: usize, bytes: &[u8]| page[off..off + bytes.len()].copy_from_slice(bytes);
+        // Version 1, valid, VTL 0, and no field dirty.
+        put(0, &[1, 0, 1, 0]);
+        for k in 0..16 {
+            put(
+                8 + 8 * k,
+                &(get(RegisterName(name::RAX.0 + k as u32)) as u64).to_le_bytes(),
+            );
+        }
+        put(136, &(get(name::RIP) as u64).to_le_bytes());
+        put(144, &(get(name::RFLAGS) as u64).to_le_bytes());
+        for k in 0..6 {
+            put(
+                160 + 16 * k,
+                &get(RegisterName(name::XMM0.0 + k as u32)).to_le_bytes(),
+            );
+            put(
+                256 + 16 * k,
+                &get(RegisterName(name::ES.0 + k as u32)).to_le_bytes(),
+            );
+        }
+        let tail = [
+            name::CR0,
+            name::CR3,
+            name::CR4,
+            name::CR8,
+            name::EFER,
+            name::DR7,
+            name::PENDING_INTERRUPTION,
+            name::INTERRUPT_STATE,
+        ];
+        for (k, n) in tail.into_iter().enumerate() {
+            put(352 + 8 * k, &(get(n) as u64).to_le_bytes());
+        }
+        self.register_pages.borrow_mut().insert((p, i), page);
+        Ghost::assume_new()
     }
 
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {

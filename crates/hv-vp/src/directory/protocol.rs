@@ -7,8 +7,10 @@
 //! what the owner of a VP's record knows of the word while the VP isn't idle: the partition calls
 //! own it while the VP's partition is in setup or while they hold the VP, and so does the CPU that
 //! dispatches it. Only the owner changes the word then. `parked` holds the record of each idle VP,
-//! which nobody uses. Plain builds compile this module too, with its ghost code erased, because
-//! the directory's fields name the tokens.
+//! which nobody uses. `shut` is the frame and record of each VP that a triple fault shut down,
+//! while it's parked: whoever parked it keeps that token, and only the token's holder holds the
+//! VP again, so the record that it gets back is the one that it parked. Plain builds compile this
+//! module too, with its ghost code erased, because the directory's fields name the tokens.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -31,7 +33,8 @@ pub enum Status {
     /// The VP is idle in a finalized partition, and the directory keeps its record.
     Idle,
     /// The VP is idle in a finalized partition after a triple fault shut it down, and the
-    /// directory keeps its record: the partition calls may hold it, but no dispatch runs it.
+    /// directory keeps its record: no dispatch takes it, and only the holder of its `shut` token
+    /// holds it again.
     Shut,
     /// A partition call, or a dispatch that checks the VP before it runs it, holds its record.
     Held,
@@ -72,6 +75,10 @@ tokenized_state_machine! {
             /// The record of each idle VP.
             #[sharding(storage_map)]
             pub parked: Map<nat, PointsTo<R>>,
+
+            /// The frame and record of each VP that a triple fault shut down, while it's parked.
+            #[sharding(map)]
+            pub shut: Map<nat, (nat, R)>,
         }
 
         init! {
@@ -80,6 +87,7 @@ tokenized_state_machine! {
                 init word = Map::new(slots, |k: nat| Word { frame: 0, status: Status::Empty });
                 init holder = Map::empty();
                 init parked = Map::empty();
+                init shut = Map::empty();
             }
         }
 
@@ -94,22 +102,9 @@ tokenized_state_machine! {
             }
         }
 
-        // A partition call holds the idle VP in slot `k`, shut down or not, and takes its record.
+        // A partition call, or a dispatch, holds the idle VP in slot `k`, and takes its record.
         transition! {
             hold(k: nat) {
-                remove word -= [k => let w];
-                require w.status is Idle || w.status is Shut;
-                add word += [k => Word { frame: w.frame, status: Status::Held }];
-                add holder += [k => Word { frame: w.frame, status: Status::Held }];
-                birds_eye let perm = pre.parked[k];
-                withdraw parked -= [k => perm];
-                assert fits::<R, M>(w.frame, perm);
-            }
-        }
-
-        // A dispatch holds the idle VP in slot `k`, which isn't shut down, and takes its record.
-        transition! {
-            hold_idle(k: nat) {
                 remove word -= [k => let w];
                 require w.status is Idle;
                 add word += [k => Word { frame: w.frame, status: Status::Held }];
@@ -143,8 +138,9 @@ tokenized_state_machine! {
             }
         }
 
-        // The owner of the VP in slot `k`, which a triple fault shut down, parks its record so that
-        // no dispatch runs it until a partition call makes it active again.
+        // The owner of the VP in slot `k`, which a triple fault shut down, parks its record, and
+        // keeps its frame and record as the `shut` token: no dispatch takes the VP, and only the
+        // token's holder holds it again.
         transition! {
             park_shut(k: nat, perm: PointsTo<R>) {
                 remove holder -= [k => let h];
@@ -152,6 +148,21 @@ tokenized_state_machine! {
                 remove word -= [k => let _w];
                 add word += [k => Word { frame: h.frame, status: Status::Shut }];
                 deposit parked += [k => perm];
+                add shut += [k => (h.frame, perm.value())];
+            }
+        }
+
+        // The holder of the `shut` token of the VP in slot `k` holds it, and takes the record that
+        // it parked.
+        transition! {
+            hold_shut(k: nat) {
+                remove shut -= [k => let s];
+                remove word -= [k => let w];
+                add word += [k => Word { frame: w.frame, status: Status::Held }];
+                add holder += [k => Word { frame: w.frame, status: Status::Held }];
+                birds_eye let perm = pre.parked[k];
+                withdraw parked -= [k => perm];
+                assert fits::<R, M>(w.frame, perm) && w.frame == s.0 && perm.value() == s.1;
             }
         }
 
@@ -166,11 +177,12 @@ tokenized_state_machine! {
             }
         }
 
-        /// Only slots have owners and parked records.
+        /// Only slots have owners, parked records, and `shut` tokens.
         #[invariant]
         pub fn slots(&self) -> bool {
             &&& forall|k: nat| #[trigger] self.holder.contains_key(k) ==> self.word.contains_key(k)
             &&& forall|k: nat| #[trigger] self.parked.contains_key(k) ==> self.word.contains_key(k)
+            &&& forall|k: nat| #[trigger] self.shut.contains_key(k) ==> self.word.contains_key(k)
         }
 
         /// A slot is owned exactly while it's set up, held, or running, and its owner knows its
@@ -198,6 +210,20 @@ tokenized_state_machine! {
             }
         }
 
+        /// A slot has a `shut` token exactly while its VP is shut down, and the token holds the
+        /// frame and the parked record.
+        #[invariant]
+        pub fn shut_records(&self) -> bool {
+            forall|k: nat| #[trigger] self.word.contains_key(k) ==> {
+                &&& self.shut.contains_key(k) <==> self.word[k].status is Shut
+                &&& self.shut.contains_key(k) ==> {
+                    &&& self.shut[k].0 == self.word[k].frame
+                    &&& self.parked.contains_key(k)
+                    &&& self.shut[k].1 == self.parked[k].value()
+                }
+            }
+        }
+
         #[inductive(initialize)]
         fn initialize_inductive(post: Self, slots: Set<nat>) {}
 
@@ -207,9 +233,6 @@ tokenized_state_machine! {
         #[inductive(hold)]
         fn hold_inductive(pre: Self, post: Self, k: nat) {}
 
-        #[inductive(hold_idle)]
-        fn hold_idle_inductive(pre: Self, post: Self, k: nat) {}
-
         #[inductive(run)]
         fn run_inductive(pre: Self, post: Self, k: nat, cpu: nat) {}
 
@@ -218,6 +241,9 @@ tokenized_state_machine! {
 
         #[inductive(park_shut)]
         fn park_shut_inductive(pre: Self, post: Self, k: nat, perm: PointsTo<R>) {}
+
+        #[inductive(hold_shut)]
+        fn hold_shut_inductive(pre: Self, post: Self, k: nat) {}
 
         #[inductive(discard)]
         fn discard_inductive(pre: Self, post: Self, k: nat) {}
