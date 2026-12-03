@@ -1,0 +1,16 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's VT-d driver (docs/PLAN.md §4.2, §4.5): it finds the DMA-remapping hardware units,
+//! takes them over from firmware, and confines the root's devices to the root's identity
+//! domain, which leaves out hv's frames.
+//!
+//! The proofs refine the trusted VT-d models of hv-hwspec (`hv_hwspec::vtd`,
+//! `hv_hwspec::iotlb`). Section numbers refer to the Intel Virtualization Technology for
+//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
+#![cfg_attr(not(test), no_std)]
+
+// Only ghost code uses hv-hwspec, and plain builds erase it.
+use hv_hwspec as _;
+
+pub mod caps;
