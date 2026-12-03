@@ -108,18 +108,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#558). hv-virt's controls for those policies, which a run keeps: intercept filters, CR0 and CR4 ownership, and the
   instructions that guests execute natively (#233); hv-vmx's encoding of the filters as VMX bitmaps (#342); and
   hv-vp's root exit dispatcher (#506). hv-acpi's root ACPI view, proved against its own byte-level specification.
-- **In review.** The intercept filter (#608), one root VMCS per CPU with that EPT and filter (#610), and the glue
-  that applies the root's MTRR writes (#758), root-vmx. The intercepts' share of T3 in the model (#1074,
-  acpi-root-view): hv-spec's platform records the root's intercepts, and the invariant and T3 require that they
-  confine the root: default-deny MSRs, no write to the APIC base, VMX and SMX, the MTRRs or the range registers,
-  no branch-trace store or Processor Trace state, CR4.VMXE, SMXE and UINTR owned, VMX instructions and GETSEC
-  refused, INVD as WBINVD, the ICR emulated, and sleep policed. The VT-d side, as in T2.
+- **In review.** The intercept filter, with boot's refusal of sleep registers that hv doesn't police: a sleep
+  control register, or a PM1 control register outside I/O space (#608); one root VMCS per CPU with that EPT and
+  filter (#610); and the glue that applies the root's MTRR writes (#758), root-vmx. The intercepts' share of T3 in
+  the model (#1074, acpi-root-view): hv-spec's platform records the root's intercepts, and the invariant and T3
+  require that they confine the root: default-deny MSRs, no write to the APIC base, VMX and SMX, the MTRRs or the
+  range registers, no branch-trace store or Processor Trace state, CR4.VMXE, SMXE and UINTR owned, VMX instructions
+  and GETSEC refused, INVD as WBINVD, the ICR emulated, and sleep policed. The VT-d side, as in T2.
 - **Open.**
   - The root EPT's runs come from trusted boot glue (#607), and the adapter from hv-partition's root port to hv-ept
     is trusted glue too (#680).
   - The proofs that hv-partition's root policies meet #1074's `confines`, and that hv-vp's ICR emulation sends no
-    INIT or SIPI and reaches only root vCPUs (`ipi_confined`), and boot's refusal of sleep registers that hv doesn't
-    police (acpi-root-view, root-vmx).
+    INIT or SIPI and reaches only root vCPUs (`ipi_confined`), acpi-root-view.
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
