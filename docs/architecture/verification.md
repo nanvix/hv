@@ -30,6 +30,58 @@ flowchart TB
    - **freedom from panics, overflow, and undefined behavior**;
    - **concurrency safety**, for the protocols below.
 
+## The abstract model
+
+`hv-spec` describes the whole system as one abstract state, and every hypercall, exit, and hardware step as a
+transition of that state. The implementation crates refine it: their tables, read through `hv-hwspec`, equal its
+maps, and each of their handlers is one of its transitions.
+
+```mermaid
+flowchart LR
+    subgraph S["Abstract state"]
+        F["Frame table<br/>Hv · HvPool · Root · Shared(child) · Reserved"]
+        P["Partitions<br/>address space · VPs · EPT generation"]
+        D["Device domains<br/>DMA translations · devices · interrupt routes"]
+        C["CPUs<br/>root or child VP · flushed generations · ghost TLB"]
+        I["IOTLBs"]
+        B["Platform<br/>lock bits · SMT · cores"]
+    end
+    H["Hypercalls from the root kernel:<br/>simple calls and single reps"] --> S
+    X["Exits and event injection"] --> S
+    E["Hardware steps: guest execution,<br/>TLB fills, interrupts, NMIs"] --> S
+```
+
+- **Frames.** Every frame of RAM and MMIO has one owner: hv (`Hv`); hv's pool of deposited frames (`HvPool`, free
+  or holding one partition's metadata); the root (`Root`); the root, with the frame also mapped into exactly one
+  child (`Shared`); or the root through passthrough (`Reserved`: the root-accessible ACPI and RMRR ranges, and
+  device MMIO). Frames are never shared between children. VP run pages, where hv writes exit messages, are always
+  `Root`.
+- **Address spaces.** The root's is the identity map over the frames it may access. A child's translates only to
+  frames shared with it, each from a single guest frame.
+- **Device domains.** A domain translates DMA for its devices, never beyond its owner's address space. The root's
+  identity domain covers the same frames as its address space, child memory included: children trust the root, so
+  its devices are kept only from hv's frames and its pool.
+- **Run ownership.** A child VP runs on at most one CPU, and each CPU runs its root VP or the one child VP that root
+  VP dispatched.
+- **Invalidation.** CPUs cache translations under their partition's tag. A call that removes translations or rights
+  renews the partition's EPT generation: CPUs running the partition flush at once, the others when they next enter
+  it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
+  tag is reused only after every CPU has dropped its entries.
+- **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
+  partition's VPs. hv injects an event only once the VP can take it.
+- **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
+  goes to its VMM. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
+  preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
+  the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
+  A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
+  call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
+
+The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
+the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
+enabled explicitly. Operations that later todos design, such as the register effects of exits, VP-state
+validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
+whatever they turn out to be.
+
 ## The theorems and where they're proven
 
 | # | Theorem | Main components |
@@ -115,9 +167,17 @@ Each protocol is a state machine whose global state is split into tokens, held b
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
 say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+The protocol's ghost TLB refines hv-spec's CPUs: each of its pairs, a partition and the generation that the CPU
+had flushed for it, stands for every translation that the partition's EPT held from that generation to its current
+one, so with no unmap or retirement in progress, the protocol's invariant gives hv-spec's invariant for the CPUs'
+caches.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
+
+VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
+write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
+maps only frames that the root's devices may reach at that point (owner decision, 2026-12-02).
 
 ## What the proofs don't cover
 
@@ -134,9 +194,38 @@ EPT root (EPTRTA), which tags every guest-physical and combined translation, kee
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification has a
   TRUSTED.md entry, and so does every other trusted item. The trust report inventories them in CI, so the trusted
-  base doesn't grow without review.
+  base doesn't grow without review and approval ([below](#growing-the-trusted-base)).
 - Per-crate rlimit budgets and proof-stability checks.
 - Verus is pinned to one release and bumped weekly, through a dedicated PR.
+
+## Growing the trusted base
+
+The trusted base grows only by explicit approval. A PR that adds a trusted item, or widens what an entry trusts,
+records the approval in its description, and it doesn't merge before then ([TRUSTED.md](../TRUSTED.md#policy)). Who
+approves depends on what the change adds (owner decision, 2026-12-02):
+
+```mermaid
+flowchart TD
+    PR["A PR adds a trusted item,<br/>or widens what an entry trusts"] --> K{"What does it add?"}
+    K -- "a routine kind of trust" --> ORC["The orchestrator approves,<br/>as the owner delegated"]
+    K -- "a new kind of assumption" --> OWN["The owner approves"]
+    ORC --> REC["The PR records the approval,<br/>and only then merges"]
+    OWN --> REC
+    REC --> DIG["The owner's daily digest lists<br/>the entries added on main"]
+```
+
+- **Routine:** assembly entry and exit paths, and trampolines; thin wrappers for hardware access, such as MSRs, port
+  I/O, control registers, VMX and SVM instructions, atomic physical-memory accesses, and MMIO; hv wiring that only
+  connects verified components; boot glue and the linker layout; specifications that make plain-data types usable
+  in verified code; and test-only items. Each covers something that review and tests check directly, such as an
+  instruction, a layout, wiring between verified parts, or a test, and verified code still makes every isolation
+  decision.
+- **New kinds of assumption:** a new axiom, or a specification assumed for a library function; a new or changed
+  hardware model; and trusted code that makes an isolation or security decision by itself. The proofs build on
+  these: a wrong axiom or model can make a theorem vacuous or false without any check failing, and a decision made
+  in trusted code lies outside the theorems altogether. So the owner reviews each one.
+- **Widened entries** are judged by what they add, since entries widen as hv's wiring grows: a widening is routine
+  if the trust it adds is of a routine kind, and goes to the owner otherwise.
 
 ## Design rationale
 
@@ -145,10 +234,6 @@ guarantees hold only if every component that touches the tables, the world switc
 The cost is managed with early specifications, a layered invariant, per-module verification, and proof budgets.
 Prior art includes VeriSMo, Atmosphere, HyperEnclave's page-table verification, COCONUT-SVSM, and Verus's own
 page-table work.
-
-## Open points
-
-- The precise statements of T1–T10 as Verus predicates (`spec-model`, reviewed by the owner).
 
 Related: [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
 [threat model](../threat-model.md).
