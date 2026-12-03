@@ -54,6 +54,7 @@ impl NestedPaging for Ept {
             execute: rights.execute,
             memtype: code,
             ipat: !guest_pat,
+            mark: false,
         }
     }
 }

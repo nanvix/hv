@@ -221,7 +221,7 @@ proof fn lemma_no_reserved(addr: u64, flags: u64, m: u64, align: u64)
 }
 
 /// Hardware reads entry `i` of the table at `table` at `table + 8 * i`.
-proof fn lemma_entry_addr(table: u64, la: u64, level: nat)
+pub(crate) proof fn lemma_entry_addr(table: u64, la: u64, level: nat)
     requires
         table % 0x1000 == 0,
         table < 0x10_0000_0000_0000,
@@ -398,7 +398,7 @@ pub proof fn lemma_offset(level: nat, va: u64)
 }
 
 /// What a processor caches for hv's entry for a page that a table can hold: the page's address
-/// and size, the rights of its attributes, its PAT index, and its global flag.
+/// and size, the rights of its attributes, its PAT index, its global flag, and protection key 0.
 pub proof fn lemma_translation(leaf: Leaf<Attrs>)
     requires
         page_ok::<X64>(leaf, 3, MAX_PHYS),
@@ -409,6 +409,7 @@ pub proof fn lemma_translation(leaf: Leaf<Attrs>)
             rights: rights(leaf.attrs),
             pat_index: leaf.attrs.pat as u64,
             global: leaf.attrs.global,
+            pkey: 0,
         }),
 {
     let (addr, attrs, level) = (leaf.addr, leaf.attrs, leaf.level as nat);
@@ -437,6 +438,8 @@ pub proof fn lemma_translation(leaf: Leaf<Attrs>)
     hv_hwspec::bits::proofs::lemma_address_masks();
     assert(mask(4, 3) == (u64::MAX >> 59u64) & (u64::MAX << 3u64));
     assert((u64::MAX >> 59u64) & (u64::MAX << 3u64) == 0x18u64) by (bit_vector);
+    assert(mask(62, 59) == (u64::MAX >> 1u64) & (u64::MAX << 59u64));
+    assert((u64::MAX >> 1u64) & (u64::MAX << 59u64) == 0x7800_0000_0000_0000u64) by (bit_vector);
     assert(e & (1u64 << 8u64) != 0 <==> e & 0x100 != 0) by (bit_vector);
     if level == 1 {
         let s = (pat & 4) << 5;
@@ -455,6 +458,17 @@ pub proof fn lemma_translation(leaf: Leaf<Attrs>)
                 g == 0x100 || g == 0,
                 n == 0x8000_0000_0000_0000 || n == 0,
         ;
+        assert((e & 0x7800_0000_0000_0000) >> 59u64 == 0) by (bit_vector)
+            requires
+                e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                s == (pat & 4) << 5,
+                addr < 0x10_0000_0000_0000,
+                pat < 8,
+                w == 0x2 || w == 0,
+                u == 0x4 || u == 0,
+                g == 0x100 || g == 0,
+                n == 0x8000_0000_0000_0000 || n == 0,
+        ;
     } else {
         let s = 0x80 | ((pat & 4) << 10);
         assert(mask(12, 12) == (u64::MAX >> 51u64) & (u64::MAX << 12u64));
@@ -465,6 +479,17 @@ pub proof fn lemma_translation(leaf: Leaf<Attrs>)
                 e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
                 s == 0x80 | ((pat & 4) << 10),
                 addr % 0x20_0000 == 0,
+                pat < 8,
+                w == 0x2 || w == 0,
+                u == 0x4 || u == 0,
+                g == 0x100 || g == 0,
+                n == 0x8000_0000_0000_0000 || n == 0,
+        ;
+        assert((e & 0x7800_0000_0000_0000) >> 59u64 == 0) by (bit_vector)
+            requires
+                e == addr | (0x61 | w | u | ((pat & 3) << 3) | s | g | n),
+                s == 0x80 | ((pat & 4) << 10),
+                addr < 0x10_0000_0000_0000,
                 pat < 8,
                 w == 0x2 || w == 0,
                 u == 0x4 || u == 0,
