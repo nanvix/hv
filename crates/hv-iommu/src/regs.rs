@@ -37,6 +37,10 @@ pub const RTADDR: usize = 0x20;
 
 pub const FSTS: usize = 0x34;
 
+pub const FECTL: usize = 0x38;
+
+pub const IQH: usize = 0x80;
+
 pub const IQT: usize = 0x88;
 
 pub const IQA: usize = 0x90;
@@ -56,6 +60,12 @@ pub const SRTP: u32 = 1 << 30;
 
 /// GCMD_REG.QIE and GSTS_REG.QIES: queued invalidation enable.
 pub const QIE: u32 = 1 << 26;
+
+/// GCMD_REG.IRE and GSTS_REG.IRES: interrupt remapping enable.
+pub const IRE: u32 = 1 << 25;
+
+/// FECTL_REG.IM: the unit's fault events are masked.
+pub const IM: u32 = 1 << 31;
 
 /// The number of descriptors in an invalidation queue of one 4-KByte frame (IQA_REG.QS = 0, with
 /// 128-bit descriptors).
@@ -100,12 +110,16 @@ pub struct Hw {
     /// GCMD_REG.QIE as last written, and GSTS_REG.QIES, which follows it.
     pub qie: bool,
     pub qies: bool,
+    /// GCMD_REG.IRE as last written, and GSTS_REG.IRES, which follows it. hv never sets IRE.
+    pub ire: bool,
+    pub ires: bool,
     /// IQA_REG's base: the frame of the invalidation queue.
     pub iqa: u64,
     /// IQT_REG: the slot after the last descriptor submitted.
     pub tail: u64,
-    /// The descriptors that hv has submitted since it enabled queued invalidation, in order, and
-    /// how many of them the unit has completed, which it does in order (§6.5.2).
+    /// The descriptors that hv has submitted through these registers, in order, and how many of
+    /// them the unit has completed, which it does in order (§6.5.2). Turning queued invalidation
+    /// off keeps them, so that the status words that their waits wrote stay accounted for.
     pub submitted: Seq<Descriptor>,
     pub completed: nat,
 }
@@ -171,6 +185,7 @@ impl<B: Bus> Regs<B> {
             (gsts & TE != 0) == final(self).hw().tes,
             (gsts & SRTP != 0) == final(self).hw().rtps,
             (gsts & QIE != 0) == final(self).hw().qies,
+            (gsts & IRE != 0) == final(self).hw().ires,
     {
         self.bus.read32(GSTS)
     }
@@ -252,6 +267,55 @@ impl<B: Bus> Regs<B> {
             final(self).hw() == old(self).hw(),
     {
         self.bus.write32(FSTS, PFO)
+    }
+
+    /// Masks the unit's fault events (FECTL_REG.IM), which firmware may have pointed anywhere:
+    /// hv polls the fault-recording registers instead.
+    #[verifier::external_body]
+    pub fn mask_fault_events(&mut self)
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write32(FECTL, IM)
+    }
+
+    /// Clears GCMD_REG.IRE, which firmware may have set: hv doesn't remap interrupts.
+    /// GSTS_REG.IRES follows.
+    #[verifier::external_body]
+    pub fn clear_ire(&mut self)
+        requires
+            spec::idle(old(self).hw()),
+        ensures
+            final(self).hw() == (Hw { ire: false, ..old(self).hw() }),
+    {
+        self.enables &= !IRE;
+        self.bus.write32(GCMD, self.enables)
+    }
+
+    /// Reads IQH_REG and IQT_REG: the queue's head, the next descriptor that the unit fetches,
+    /// and its tail, as byte offsets into the queue.
+    #[verifier::external_body]
+    pub fn queue_ends(&self) -> (u64, u64) {
+        (self.bus.read64(IQH), self.bus.read64(IQT))
+    }
+
+    /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and
+    /// fetched every descriptor of firmware's (`queue_ends`). A unit may still keep its queue on
+    /// unless the last descriptor that it fetched was a wait, as QEMU's does: GSTS_REG.QIES then
+    /// stays set, which the model allows, since QIES follows QIE only as the unit progresses.
+    /// Otherwise QIES follows. The model keeps the descriptors that hv submitted, so that a
+    /// status word that one of their waits wrote stays accounted for (`waited`); a new queue
+    /// starts only on registers that have submitted none (`set_qie`).
+    #[verifier::external_body]
+    pub fn clear_qie(&mut self)
+        requires
+            spec::idle(old(self).hw()),
+            old(self).hw().completed == old(self).hw().submitted.len(),
+        ensures
+            final(self).hw() == (Hw { qie: false, ..old(self).hw() }),
+    {
+        self.enables &= !QIE;
+        self.bus.write32(GCMD, self.enables)
     }
 
     /// Writes IQA_REG, while queued invalidation is off: a queue of [`SLOTS`] 128-bit
