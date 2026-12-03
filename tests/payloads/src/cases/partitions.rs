@@ -114,12 +114,18 @@ fn full_table(h: &mut Harness) {
     let mut children = [0; CHILDREN];
     let mut made = 0;
     let refused = loop {
-        match hypercall::create(0) {
+        let result = hypercall::create(0);
+        match result {
             Ok(child) if made < CHILDREN => {
                 children[made] = child;
                 made += 1;
             }
-            result => break result,
+            // A child past the cap fails the checks below; it mustn't outlive the case.
+            Ok(child) => {
+                delete(child);
+                break result;
+            }
+            Err(_) => break result,
         }
     };
     h.check(
@@ -156,7 +162,9 @@ fn full_table(h: &mut Harness) {
         "WithdrawMemory returns every page, then fails with NO_RESOURCES",
         withdrawn == Status::NO_RESOURCES
             && usize::from(reps) == cap
-            && (0..cap).all(|i| pages.contains(&hypercall::output(i))),
+            && pages
+                .iter()
+                .all(|&page| (0..cap).any(|i| hypercall::output(i) == page)),
     );
 }
 
