@@ -31,10 +31,35 @@ pub open spec fn advance(rip: u64, len: u8, long: bool) -> u64 {
     }
 }
 
-/// The guest once hv has completed its instruction of `len` bytes: RIP past it, and the blocking
-/// by STI or MOV SS that it was under over.
+/// The processor raises a single-step trap after the guest's instruction: RFLAGS.TF (bit 8) is
+/// set, and IA32_DEBUGCTL.BTF (bit 1), which keeps single steps for branches, is clear. hv
+/// completes no branch.
+pub open spec fn single_steps(g: Guest) -> bool {
+    g.reg(Reg::Rflags) & 0x100 != 0 && g.reg(Reg::DebugCtl) & 0x2 == 0
+}
+
+/// The pending debug exceptions once an instruction completes: B0 to B3 stay, and single step
+/// (bit 4) is pending exactly when the instruction raises it.
+pub open spec fn stepped(pending: u64, steps: bool) -> u64 {
+    (pending & 0xf) | if steps {
+        0x10u64
+    } else {
+        0u64
+    }
+}
+
+/// The guest once hv has completed its instruction of `len` bytes: RIP past it, the blocking by
+/// STI or MOV SS that it was under over, the single-step trap that it raises pending, and
+/// RFLAGS.RF clear.
 pub open spec fn completed(g: Guest, len: u8) -> Guest {
-    Guest { shadow: false, ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))) }
+    let pending = stepped(g.reg(Reg::PendingDebug), single_steps(g));
+    Guest {
+        shadow: false,
+        ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))).with_reg(
+            Reg::PendingDebug,
+            pending,
+        ).with_reg(Reg::Rflags, g.reg(Reg::Rflags) & !RFLAGS_RF)
+    }
 }
 
 /// EDX:EAX, the operand of WRMSR and XSETBV.
@@ -79,8 +104,27 @@ pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p
     }
 }
 
-pub open spec fn gp() -> Next {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+/// Whether the guest runs in real mode: CR0.PE (bit 0) clear. hv's VMCSs use unrestricted guest,
+/// so the guest's CR0.PE is its own.
+pub open spec fn real_mode(g: Guest) -> bool {
+    g.reg(Reg::Cr0) & 1 == 0
+}
+
+/// #GP for the guest `g`: with error code 0, except in real mode, where exceptions push no error
+/// code and VM entry refuses to deliver one with unrestricted guest (SDM Vol. 3C §27.2.1.3).
+pub open spec fn gp_injection(g: Guest) -> Injection {
+    Injection::Exception {
+        vector: 13,
+        error_code: if real_mode(g) {
+            None
+        } else {
+            Some(0)
+        },
+    }
+}
+
+pub open spec fn gp(g: Guest) -> Next {
+    Next::Enter { raise: Some(gp_injection(g)) }
 }
 
 pub open spec fn ud() -> Next {
@@ -122,11 +166,11 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
                 done(g, len)
             } else {
-                (g, gp())
+                (g, gp(g))
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
-            hv_partition::root::msr::Outcome::Gp => (g, gp()),
+            hv_partition::root::msr::Outcome::Gp => (g, gp(g)),
         }
     }
 }
@@ -153,7 +197,7 @@ pub open spec fn io_step(
         };
         let out = io::handle(port, size, value, string, p.io);
         if out is Gp {
-            (g, gp())
+            (g, gp(g))
         } else if string {
             (g, Next::Other)
         } else {
@@ -168,7 +212,7 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
-                hv_partition::root::io::Outcome::Gp => (g, gp()),
+                hv_partition::root::io::Outcome::Gp => (g, gp(g)),
             }
         }
     }
@@ -184,7 +228,7 @@ pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
             Next::Enter { raise: None },
         ),
         Effect::Reset => (g, Next::Reset),
-        _ => (g, gp()),
+        _ => (g, gp(g)),
     }
 }
 
@@ -213,7 +257,7 @@ pub open spec fn mov_to_cr0(g: Guest, len: u8, gpr: u8) -> (Guest, Next) {
         source & 0xffff_ffff
     };
     match cr::spec::cr0_write(cr_state(g), value) {
-        Cr0Write::Gp => (g, gp()),
+        Cr0Write::Gp => (g, gp(g)),
         Cr0Write::Unsupported => (g, Next::Reset),
         Cr0Write::Write { cr0, efer } => (
             completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(Reg::Efer, efer),
@@ -252,7 +296,7 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             o,
         ),
         Exit::Xsetbv => if xsetbv_faults(g.reg(Reg::Gpr(1)) as u32, edx_eax(g), p.xcr0) {
-            (g, gp())
+            (g, gp(g))
         } else {
             done(g, len)
         },
@@ -260,7 +304,7 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             CrOp::Write { gpr } => if cr == 0 && gpr < 16 {
                 mov_to_cr0(g, len, gpr)
             } else if cr == 4 {
-                (g, gp())
+                (g, gp(g))
             } else {
                 (g, Next::Reset)
             },

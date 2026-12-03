@@ -1,0 +1,48 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's fuzz targets (docs/architecture/build-and-test.md, "Fuzzing"), for cargo-fuzz. A workspace of
+# its own, out of the root's, so that `cargo xtask build`, `test`, and `verify` and the trust report
+# never see it: `cargo xtask fuzz` builds and runs the targets in the build container, with the
+# nightly that rust-toolchain.toml pins here, and `cargo xtask lint` checks them with the root's
+# toolchain.
+[package]
+name = "hv-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+default = ["libfuzzer"]
+# Links libFuzzer, which a target needs to run. `cargo xtask lint` checks the targets without it,
+# so that it compiles no C++.
+libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
+
+[dependencies]
+hv-abi-verus = { path = "../crates/hv-abi-verus" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
+hv-mm = { path = "../crates/hv-mm" }
+hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
+libfuzzer-sys = { version = "=0.4.13", default-features = false }
+# The root workspace's vstd, which an xtask test checks this against.
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# Only the fuzz targets use libfuzzer-sys, and `cargo test` builds the library and its tests alone.
+[lints.cargo]
+unused_dependencies = "allow"

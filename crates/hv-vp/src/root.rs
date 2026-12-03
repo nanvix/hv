@@ -25,6 +25,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::reflect::RFLAGS_RF;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -105,7 +106,10 @@ pub enum Next {
 }
 
 /// Completes the root's instruction of `len` bytes: RIP moves past it, which wraps at 32 bits
-/// outside 64-bit mode, and the blocking by STI or MOV SS that it was under is over.
+/// outside 64-bit mode; the blocking by STI or MOV SS that it was under is over; the single-step
+/// trap that the processor raises after it is pending (`spec::single_steps`), as VM entry needs it
+/// under the HLT that hv completes; and RFLAGS.RF is clear, so the next instruction's breakpoint
+/// isn't suppressed. hv completes children's instructions this way too.
 pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     ensures
         final(block).guest() == spec::completed(old(block).guest(), len),
@@ -114,6 +118,9 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
     let long = efer & 0x400 != 0 && cs & 0x2000 != 0;
+    let rflags = block.reg(Reg::Rflags);
+    let steps = rflags & 0x100 != 0 && block.reg(Reg::DebugCtl) & 0x2 == 0;
+    let pending = stepped(block.reg(Reg::PendingDebug), steps);
     let rip = block.reg(Reg::Rip);
     let next = (rip as u128 + len as u128) as u64;
     let next = if long {
@@ -122,15 +129,48 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
         next & 0xffff_ffff
     };
     block.set_reg(Reg::Rip, next);
+    block.set_reg(Reg::PendingDebug, pending);
+    block.set_reg(Reg::Rflags, rflags & !RFLAGS_RF);
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
 }
 
-fn gp() -> (n: Next)
+fn stepped(pending: u64, steps: bool) -> (v: u64)
     ensures
-        n == spec::gp(),
+        v == spec::stepped(pending, steps),
+        v < 0x20,
 {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+    let step: u64 = if steps {
+        0x10
+    } else {
+        0
+    };
+    assert((pending & 0xf) | step < 0x20) by (bit_vector)
+        requires
+            step == 0x10 || step == 0,
+    ;
+    (pending & 0xf) | step
+}
+
+/// #GP for the root VP of `block`: with error code 0, except in real mode, where exceptions push no
+/// error code and VM entry refuses to deliver one (`spec::gp_injection`).
+pub fn gp_injection<B: ControlBlock>(block: &B) -> (i: Injection)
+    ensures
+        i == spec::gp_injection(block.guest()),
+{
+    let error_code = if block.reg(Reg::Cr0) & 1 == 0 {
+        None
+    } else {
+        Some(0)
+    };
+    Injection::Exception { vector: 13, error_code }
+}
+
+fn gp<B: ControlBlock>(block: &B) -> (n: Next)
+    ensures
+        n == spec::gp(block.guest()),
+{
+    Next::Enter { raise: Some(gp_injection(block)) }
 }
 
 fn ud() -> (n: Next)
@@ -235,14 +275,14 @@ pub fn handle<B: ControlBlock, P: Platform>(
                     complete(block, len);
                     (Next::Enter { raise: None }, none)
                 },
-                _ => (gp(), none),
+                _ => (gp(block), none),
             }
         },
         Exit::CrAccess { cr, op } => match op {
             CrOp::Write { gpr } => if cr == 0 && gpr < 16 {
                 (mov_to_cr0(block, len, gpr), none)
             } else if cr == 4 {
-                (gp(), none)
+                (gp(block), none)
             } else {
                 (Next::Reset, none)
             },
@@ -307,7 +347,7 @@ fn mov_to_cr0<B: ControlBlock>(block: &mut B, len: u8, gpr: u8) -> (n: Next)
         tr_16bit: tr == 1 || tr == 3,
     };
     match cr::cr0_write(s, value) {
-        Cr0Write::Gp => gp(),
+        Cr0Write::Gp => gp(block),
         Cr0Write::Unsupported => Next::Reset,
         Cr0Write::Write { cr0, efer } => {
             complete(block, len);
@@ -361,7 +401,7 @@ fn decided<B: ControlBlock, P: Platform>(
             (Next::Enter { raise: None }, none)
         },
         Effect::Reset => (Next::Reset, none),
-        _ => (gp(), none),
+        _ => (gp(block), none),
     }
 }
 
@@ -418,12 +458,12 @@ fn handle_msr<B: ControlBlock, P: Platform>(
                 complete(block, len);
                 (Next::Enter { raise: None }, observed)
             } else {
-                (gp(), observed)
+                (gp(block), observed)
             }
         },
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
         msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
-        msr::Outcome::Gp => (gp(), none),
+        msr::Outcome::Gp => (gp(block), none),
     }
 }
 
@@ -465,7 +505,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
     };
     let out = io::handle(port, size, value, string, &policy.io);
     if matches!(out, io::Outcome::Gp) {
-        return (gp(), none);
+        return (gp(block), none);
     }
     if string {
         return (Next::Other, none);
@@ -493,7 +533,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
                 Ghost(Observed { native: none@.native, taken: false, input }),
             )
         },
-        io::Outcome::Gp => (gp(), none),
+        io::Outcome::Gp => (gp(block), none),
     }
 }
 
