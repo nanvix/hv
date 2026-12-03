@@ -1,0 +1,188 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Control blocks (VMX: the VMCS, with the general registers that hv saves beside it; SVM: the
+//! VMCB): one VP's guest state and controls, which hv reads and writes through typed accessors,
+//! and where the block stands with the CPUs, which `Processor` changes.
+
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::caps::Caps;
+use crate::caps::Intercepts;
+use crate::event::{Interruptibility, Plan};
+#[cfg(verus_only)]
+use crate::filter::spec::Filter;
+#[cfg(verus_only)]
+use crate::guest::spec::Guest;
+use crate::guest::{Activity, Owned, Reg};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+#[cfg(verus_only)]
+use spec::Placement;
+
+verus! {
+
+/// A VP's control block. The setters don't keep the block valid for an entry: hv checks a block
+/// that it changed before it enters it (`Processor::check`).
+pub trait ControlBlock {
+    /// An intercept filter that the backend built from a `filter::FilterPolicy` (VMX: the MSR and
+    /// I/O bitmaps' frames). Blocks share filters, which don't change once built.
+    type Filter;
+
+    /// The guest state and controls.
+    spec fn guest(&self) -> Guest;
+
+    spec fn placement(&self) -> Placement;
+
+    /// What `filter` intercepts. A backend builds a filter from a policy as `filter::spec::built`
+    /// states.
+    spec fn filter_view(filter: &Self::Filter) -> Filter;
+
+    /// `filter` is usable on every CPU with `caps` (VMX: its bitmaps' frames are 4-KByte aligned
+    /// and below 2^`caps.phys_width`).
+    spec fn filter_wf(filter: &Self::Filter, caps: Caps) -> bool;
+
+    /// The filter that the block holds is usable on every CPU with `caps`: `set_filter` makes it
+    /// `filter_wf` of the new filter, and every other operation keeps it (`spec::controls_wf`).
+    spec fn filter_ok(&self, caps: Caps) -> bool;
+
+    /// A filter can let accesses to `msr` run natively (VMX: MSRs 0 to 1FFFh and C000_0000h to
+    /// C000_1FFFh; SVM adds C001_0000h to C001_1FFFh). Accesses to other MSRs always exit.
+    spec fn msr_covered(msr: u32) -> bool;
+
+    /// The block's state beyond the view is the backend's canonical form of it, which follows from
+    /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug
+    /// exceptions that `Reg::PendingDebug` leaves out from it and DR7, the link pointer, and the
+    /// reserved bits of the access rights and the descriptor-table limits). Every operation keeps
+    /// it, so the entry checks on a canonical block's guest read only its view
+    /// (`Processor::lemma_valid_splits`).
+    spec fn canonical(&self) -> bool;
+
+    /// Every register of the view fits its width (`Reg::fits`), as the setters and the backend's
+    /// fields keep them.
+    proof fn lemma_regs_fit(&self)
+        ensures
+            forall|r: Reg| r.wf() ==> #[trigger] r.fits(self.guest().reg(r)),
+    ;
+
+    fn reg(&self, r: Reg) -> (v: u64)
+        requires
+            r.wf(),
+        ensures
+            v == self.guest().reg(r),
+            r.fits(v),
+    ;
+
+    fn set_reg(&mut self, r: Reg, v: u64)
+        requires
+            r.wf(),
+            r.fits(v),
+        ensures
+            final(self).guest() == old(self).guest().with_reg(r, v),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    fn activity(&self) -> (a: Activity)
+        ensures
+            a == self.guest().activity,
+    ;
+
+    /// Sets the activity. hv sets `WaitForSipi` only when it emulates an INIT, so that setting
+    /// also discards what INIT discards and the view doesn't hold (VMX: blocking by SMI and by
+    /// enclave interruption, and the pending debug exceptions that `Reg::PendingDebug` leaves out,
+    /// an enabled breakpoint and RTM). INIT's registers, `Reg::PendingDebug` among them, hv sets
+    /// itself.
+    fn set_activity(&mut self, a: Activity)
+        ensures
+            final(self).guest() == (Guest { activity: a, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    fn interruptibility(&self) -> (i: Interruptibility)
+        ensures
+            i == self.guest().interruptibility(),
+    ;
+
+    /// Sets the blocking that the guest's last instruction leaves (`shadow`), and NMI blocking:
+    /// hv clears the shadow when it completes an instruction for the guest.
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool)
+        ensures
+            final(self).guest() == (Guest { shadow, nmi_blocked, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// Sets the injection and the windows of the next entry (`event::plan`).
+    fn set_plan(&mut self, p: Plan)
+        ensures
+            final(self).guest() == old(self).guest().with_plan(p),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    fn set_intercepts(&mut self, x: Intercepts)
+        ensures
+            final(self).guest() == (Guest { intercepts: x, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    fn set_filter(&mut self, filter: &Self::Filter)
+        ensures
+            final(self).guest() == (Guest {
+                filter: Self::filter_view(filter),
+                ..old(self).guest()
+            }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == Self::filter_wf(filter, c),
+    ;
+
+    /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
+        ensures
+            final(self).guest() == (Guest { cr0_owned: cr0, cr4_owned: cr4, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// Arms the guest timer for `deadline`, in the CPU's TSC ticks, or disarms it.
+    fn set_timer(&mut self, deadline: Option<u64>)
+        ensures
+            final(self).guest() == (Guest { timer: deadline, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// Sets the guest's TSC offset: its TSC then reads as the CPU's plus `offset`, modulo 2^64.
+    fn set_tsc_offset(&mut self, offset: u64)
+        ensures
+            final(self).guest() == (Guest { tsc_offset: offset, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// Sets the root of the partition's nested tables and the VP's tag.
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64)
+        ensures
+            final(self).guest() == (Guest { nested_root, vp_tag, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+}
+
+} // verus!

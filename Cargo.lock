@@ -220,8 +220,11 @@ dependencies = [
  "hv-console",
  "hv-intrinsics",
  "hv-paging",
+ "hv-partition",
  "hv-smp",
+ "hv-virt",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]
@@ -284,6 +287,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-hypercall"
+version = "0.1.0"
+dependencies = [
+ "hv-abi-verus",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
@@ -295,6 +307,8 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
+ "hv-paging",
  "vstd",
 ]
 
@@ -319,8 +333,12 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "hv-hwspec",
+ "hv-hypercall",
  "hv-mm",
+ "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -347,6 +365,7 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "vstd",
 ]
 
@@ -364,6 +383,8 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -374,6 +395,8 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -382,6 +405,10 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
+ "hv-partition",
+ "hv-virt",
+ "verus_state_machines_macros",
  "vstd",
 ]
 
@@ -496,6 +523,10 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
 ]
+
+[[package]]
+name = "perf-payload"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

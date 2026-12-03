@@ -3,11 +3,11 @@
 
 use std::io::{self, Write};
 
-use libhv::Hv;
-use libhv::hv_abi::diag::LOG_READ_MAX;
+use libhv::hv_abi::diag::{ExitCounts, ExitStats, FrameStats, LOG_READ_MAX};
+use libhv::{Hv, uapi};
 use libhv_fake::FakeHv;
 
-use super::{log, stats};
+use super::{exit_stats, frame_stats, log, room, stats};
 
 #[test]
 fn log_writes_the_whole_log_across_reads() {
@@ -90,13 +90,98 @@ fn log_stops_quietly_at_a_closed_pipe() {
 fn stats_writes_hvs_counters() {
     let fake = FakeHv::new();
     fake.log("hv: started\n");
-    let hv = Hv::with_device(fake);
+    let hv = Hv::with_device(fake.clone());
     let _partition = hv.create_partition().unwrap();
     let mut out = Vec::new();
     stats(&hv, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
+    let counters = "pool_frames    0\npool_free      0\nlog_bytes      12\n";
     assert_eq!(
         text,
-        "partitions  1\npool_frames 0\npool_free   0\nlog_bytes   12\n"
+        format!("partitions     1\npartitions_max 255\n{counters}")
     );
+    // Without a partition limit from hv, there's no `partitions_max`.
+    fake.set_info(uapi::Info::default());
+    let mut out = Vec::new();
+    stats(&hv, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text, format!("partitions     1\n{counters}"));
+}
+
+#[test]
+fn room_refuses_a_child_beyond_hvs_limit() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    // The root and one child.
+    fake.set_info(uapi::Info {
+        max_partitions: 2,
+        ..Default::default()
+    });
+    room(&hv).unwrap();
+    let _child = hv.create_partition().unwrap();
+    let error = room(&hv).unwrap_err().to_string();
+    assert!(error.contains("as many children as it can (1,"), "{error}");
+    // Without a partition limit from hv, hvctl leaves the VMM to find out.
+    fake.set_info(uapi::Info::default());
+    room(&hv).unwrap();
+}
+
+#[test]
+fn exit_stats_writes_the_reasons_that_vps_exited_for() {
+    let fake = FakeHv::new();
+    let mut exits = ExitStats::default();
+    exits.reasons[30] = ExitCounts {
+        root: 7,
+        children: 0,
+    };
+    exits.reasons[48] = ExitCounts {
+        root: 0,
+        children: 3,
+    };
+    // A reason that the SDM doesn't name, which hv counts all the same.
+    exits.reasons[100] = ExitCounts {
+        root: 1,
+        children: 2,
+    };
+    fake.set_exit_stats(exits);
+    let mut out = Vec::new();
+    exit_stats(&Hv::with_device(fake), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let rows: Vec<Vec<&str>> = (text.lines())
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let expected = [
+        vec!["reason", "name", "root", "children"],
+        vec!["30", "IO_INSTRUCTION", "7", "0"],
+        vec!["48", "EPT_VIOLATION", "0", "3"],
+        vec!["100", "1", "2"],
+    ];
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn frame_stats_writes_hvs_census() {
+    let fake = FakeHv::new();
+    fake.set_frame_stats(FrameStats {
+        frames: 1000,
+        hv: 100,
+        root: 600,
+        shared: 50,
+        pool_free: 40,
+        pool_used: 10,
+        reserved: 200,
+    });
+    let mut out = Vec::new();
+    frame_stats(&Hv::with_device(fake), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let expected = [
+        "frames         1000",
+        "hv             100",
+        "root           600",
+        "shared         50",
+        "pool_free      40",
+        "pool_used      10",
+        "reserved       200",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
