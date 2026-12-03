@@ -37,7 +37,7 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
                     &&& valid(pre, call)
                     &&& out.len() == 1
                     &&& output(pre, call, out[0])
-                    &&& post == effect(pre, 0, call, out[0])
+                    &&& post == effect(pre, 0, call, out[0], 0)
                 },
                 Some(Status::Invalid { code }) => {
                     &&& !valid(pre, call)
@@ -221,7 +221,7 @@ pub open spec fn simple_mid(
     out: Output,
 ) -> State {
     if hc is Simple && s.0 == hv_abi_verus::hypercall::status::SUCCESS.0 {
-        effect(pre, 0, hc->call, out)
+        effect(pre, 0, hc->call, out, 0)
     } else {
         pre
     }
