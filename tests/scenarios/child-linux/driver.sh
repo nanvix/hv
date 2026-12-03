@@ -2,17 +2,18 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml, and
-# child-azurelinux.toml; docs/PLAN.md section 9.4, `linux-child`). The root's command line starts it
-# from hv's ESP, which it mounts at /run/hv-esp, as a unit of its own. Once the root has booted, the
-# driver checks that the root has hvctl and OpenVMM and that hvdrv found hv (/dev/hv), then creates
-# and starts the scenario's child through hvctl, whose service runs OpenVMM with hv's backend. It
-# relays the child's console, as `hvctl console` follows it, to the root's console through the
-# kernel log, a line at a time, after the partition's name, as "<name>: <line>". It ends the run
-# through isa-debug-exit: "r" (0x72) once the child is up and, if it powers off, OpenVMM has
-# exited, or else `hvctl stop` has stopped it; "f" (0x66) after a line that says what failed.
+# The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
+# child-linux-concurrent.toml, and child-azurelinux.toml; docs/PLAN.md section 9.4, `linux-child`).
+# The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
+# own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
+# hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
+# services run OpenVMM with hv's backend. It relays each child's console, as `hvctl console`
+# follows it, to the root's console through the kernel log, a line at a time, after the
+# partition's name, as "<name>: <line>". It ends the run through isa-debug-exit: "r" (0x72) once
+# every child is up and, if it powers off, OpenVMM has exited, or else `hvctl stop` has stopped
+# it; "f" (0x66) after a line that says what failed.
 #
-# Usage: driver.sh child-linux|child-linux-smp|child-azurelinux
+# Usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux
 set -uo pipefail
 
 scenario=${1-}
@@ -37,22 +38,30 @@ fail() {
     finish f
 }
 
-# The scenario's partition, from its manifest on hv's ESP; the line that its child prints once it's
-# up, and the start of the line that it prints instead when something failed; whether the child
-# then powers off, which ends OpenVMM, or runs until `hvctl stop`; and how long it may take to be
-# up, in seconds. The Azure Linux child reports its boot as "HV_CHILD_READY: <state>"
-# (images/azurelinux/child.yaml), after a "failed unit" line for each unit that failed.
+# The scenario's partitions, which run at once; the manifest that they share on hv's ESP, if any,
+# in which each one's name replaces @NAME@, or else each one's own, <name>.toml; the line that each
+# child prints once it's up, and the start of the line that it prints instead when something
+# failed; whether the children then power off, which ends OpenVMM, or run until `hvctl stop`; and
+# how long they may take to be up, in seconds. The Azure Linux child reports its boot as
+# "HV_CHILD_READY: <state>" (images/azurelinux/child.yaml), after a "failed unit" line for each
+# unit that failed.
+shared=
 case $scenario in
 child-linux)
-    name=minimal up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
 child-linux-smp)
-    name=minimal-smp up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+child-linux-concurrent)
+    children=(minimal-1 minimal-2 minimal-3) shared=concurrent
+    up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
     ;;
 child-azurelinux)
-    name=azurelinux up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off= timeout=600
+    children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600
     ;;
-*) fail "usage: driver.sh child-linux|child-linux-smp|child-azurelinux" ;;
+*) fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux" ;;
 esac
 
 state=$(systemctl is-system-running --wait)
@@ -77,94 +86,147 @@ if [[ ! -c /dev/hv ]]; then
 fi
 say "/dev/hv is there"
 
-hvctl create "$esp/$name.toml" || fail "hvctl create $name.toml failed"
-hvctl start "$name" || fail "hvctl start $name failed"
-say "started $name"
-# The relay drops the carriage returns that end the child's serial lines.
-hvctl console "$name" | while IFS= read -r line; do
-    printf '%s: %s\n' "$name" "${line%$'\r'}" >/dev/kmsg
-done &
+for name in "${children[@]}"; do
+    manifest=$esp/$name.toml
+    if [[ -n $shared ]]; then
+        manifest=/run/hv-test/$name.toml
+        mkdir -p /run/hv-test
+        sed "s/@NAME@/$name/g" "$esp/$shared.toml" >"$manifest" || fail "can't write $manifest"
+    fi
+    hvctl create "$manifest" || fail "hvctl create $name failed"
+done
+for name in "${children[@]}"; do
+    hvctl start "$name" || fail "hvctl start $name failed"
+    say "started $name"
+done
 
-# output: what the partition's service logged in its latest run, the VMM's output and so the
-# child's console among it, without carriage returns. The journal keeps it once systemd has
+# relay <name>: relays the partition's console, as `hvctl console` follows it, to the root's
+# console, a line at a time, after the partition's name, without the carriage returns that end the
+# child's serial lines.
+relay() {
+    hvctl console "$1" | while IFS= read -r line; do
+        printf '%s: %s\n' "$1" "${line%$'\r'}" >/dev/kmsg
+    done
+}
+for name in "${children[@]}"; do
+    relay "$name" &
+done
+
+# output <name>: what the partition's service logged in its latest run, the VMM's output and so
+# the child's console among it, without carriage returns. The journal keeps it once systemd has
 # unloaded the stopped service, as for `hvctl console`.
 output() {
-    journalctl --no-pager --quiet --output cat --unit "hv-partition@$name.service" --invocation=0 |
+    journalctl --no-pager --quiet --output cat --unit "hv-partition@$1.service" --invocation=0 |
         tr -d '\r'
 }
 
-# status: the partition's state as `hvctl list` shows it, such as "running (pid 42)" or "failed
-# (status 3)". The root image has no awk.
+# status <name>: the partition's state as `hvctl list` shows it, such as "running (pid 42)" or
+# "failed (status 3)". The root image has no awk.
 status() {
     local partition vmm state
     hvctl list | while read -r partition vmm state; do
-        if [[ $partition == "$name" ]]; then
+        if [[ $partition == "$1" ]]; then
             echo "$state"
         fi
     done
 }
 
-# last: the VMM's last three lines, without systemd's about the service, on one line.
+# last <name>: the VMM's last three lines in `out`, without systemd's about the service, on one
+# line.
 last() {
-    grep -v -F "hv-partition@$name.service" <<<"$out" | tail -n 3 | paste -s -d '|'
+    grep -v -F "hv-partition@$1.service" <<<"$out" | tail -n 3 | paste -s -d '|'
 }
 
-# relayed: whether the child's line has reached the root's console after the partition's name,
-# which the relay writes independently of this loop, within 10 s.
+# relayed <name>: what the relay wrote to the root's kernel log after the partition's name.
 relayed() {
-    for _ in {1..10}; do
-        # Without -q, each grep reads all of its input, which pipefail needs.
-        dmesg | grep -F "] $name: " | grep -F "$up" >/dev/null && return 0
-        sleep 1
-    done
-    return 1
+    dmesg | grep -F "] $1: "
 }
 
+# Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
+# child, also one that's up already, so that one that fails while the others come up shows at once.
 deadline=$((SECONDS + timeout))
 while :; do
-    # The state first: the output read after it holds whatever the VMM wrote before it ended.
-    now=$(status)
-    out=$(output)
-    case $now in
-    failed* | stopped)
-        # journald can take the VMM's last lines after systemd has seen it end.
-        for _ in {1..5}; do
-            [[ $out == *"$up"* || $out == *"$failed"* ]] && break
-            sleep 1
-            out=$(output)
-        done
-        ;;
-    esac
-    if [[ $out == *"$up"* ]]; then
-        if [[ -n $powers_off ]]; then
-            [[ $now == stopped ]] && break
-            [[ $now == failed* ]] && fail "OpenVMM failed after the child was up ($now): $(last)"
-        else
-            # A child that runs until `hvctl stop` must still run, so that the stop ends it.
-            [[ $now == running* ]] && break
-            fail "the child ended by itself after it was up ($now): $(last)"
-        fi
-    elif [[ $out == *"$failed"* ]]; then
-        fail "the child failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
-    else
+    # The children not up yet.
+    left=()
+    for name in "${children[@]}"; do
+        # The state first: the output read after it holds whatever the VMM wrote before it ended.
+        now=$(status "$name")
+        out=$(output "$name")
         case $now in
-        failed* | stopped) fail "OpenVMM ended before the child was up ($now): $(last)" ;;
+        failed* | stopped)
+            # journald can take the VMM's last lines after systemd has seen it end.
+            for _ in {1..5}; do
+                [[ $out == *"$up"* || $out == *"$failed"* ]] && break
+                sleep 1
+                out=$(output "$name")
+            done
+            ;;
         esac
-    fi
-    ((SECONDS < deadline)) || fail "the child wasn't up after $timeout s ($now)"
+        if [[ $out == *"$up"* ]]; then
+            if [[ -n $powers_off ]]; then
+                [[ $now == stopped ]] && continue
+                [[ $now == failed* ]] &&
+                    fail "$name: OpenVMM failed after the child was up ($now): $(last "$name")"
+            else
+                # A child that runs until `hvctl stop` must still run, so that the stop ends it.
+                [[ $now == running* ]] && continue
+                fail "$name ended by itself after it was up ($now): $(last "$name")"
+            fi
+        elif [[ $out == *"$failed"* ]]; then
+            fail "$name failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
+        else
+            case $now in
+            failed* | stopped)
+                fail "$name: OpenVMM ended before the child was up ($now): $(last "$name")"
+                ;;
+            esac
+        fi
+        left+=("$name")
+    done
+    ((${#left[@]})) || break
+    ((SECONDS < deadline)) || fail "not up after $timeout s: ${left[*]}"
     sleep 1
 done
-relayed || fail "the child's line didn't reach the root's console"
-say "the child is up${powers_off:+, and powered off}"
 
+for name in "${children[@]}"; do
+    # The relay writes independently of this loop: its copy of the child's line must be on the
+    # root's console before the driver goes on. Without -q, grep reads all of its input, which
+    # pipefail needs.
+    for _ in {1..10}; do
+        relayed "$name" | grep -F "$up" >/dev/null && break
+        sleep 1
+    done
+    relayed "$name" | grep -F "$up" >/dev/null || fail "$name's line didn't reach the root's console"
+    # The kernel prints its command line, in which a shared manifest names the child: each child's
+    # console must name that child, and no other.
+    if [[ -n $shared ]]; then
+        names=$(relayed "$name" | grep -o 'hv_test\.child=[^ ]*' | sort -u | paste -s -d ' ')
+        [[ $names == "hv_test.child=$name" ]] ||
+            fail "$name's console names ${names:-no child} (hv_test.child=)"
+    fi
+    say "$name is up${powers_off:+, and powered off}"
+done
+
+# Children that run until `hvctl stop` must all run now, at once, right before it stops them.
 if [[ -z $powers_off ]]; then
-    now=$(status)
-    [[ $now == running* ]] || fail "the child ended by itself after it was up ($now)"
-    hvctl stop "$name" || fail "hvctl stop $name failed"
-    now=$(status)
-    [[ $now == stopped ]] || fail "hvctl stop left $name $now"
-    say "stopped $name"
+    for name in "${children[@]}"; do
+        now=$(status "$name")
+        [[ $now == running* ]] || fail "$name ended by itself after it was up ($now)"
+    done
+    ((${#children[@]} == 1)) || say "${#children[@]} children run at once"
+    for name in "${children[@]}"; do
+        # Each one must still run right before its own stop, which is otherwise a no-op that
+        # leaves it stopped too.
+        now=$(status "$name")
+        [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
+        hvctl stop "$name" || fail "hvctl stop $name failed"
+        now=$(status "$name")
+        [[ $now == stopped ]] || fail "hvctl stop left $name $now"
+        say "stopped $name"
+    done
 fi
-hvctl destroy "$name" || fail "hvctl destroy $name failed"
+for name in "${children[@]}"; do
+    hvctl destroy "$name" || fail "hvctl destroy $name failed"
+done
 say passed
 finish r
