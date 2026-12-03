@@ -187,8 +187,9 @@ How each case is handled:
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
-VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope counts the VM exits by VMX
+basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
+them ([hvctl](../hvctl.md)).
 
 Each CPU counts its own exits (`hv/src/stats.rs`): the root's and the children's run loops call `stats::exit` with
 the exit-reason field at each VM exit, and only that CPU writes its counts, so counting takes no locked
