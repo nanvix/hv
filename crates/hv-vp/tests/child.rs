@@ -16,6 +16,7 @@ use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
+use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
@@ -111,6 +112,14 @@ struct Hv {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
+    /// The entries made.
+    entries: u32,
+    /// The raw reasons of the exits that reached the processor.
+    reasons: Vec<u32>,
+    /// The partition's TSC offset.
+    offset: u64,
+    /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
+    retsc: Option<u64>,
 }
 
 impl Host<Block> for Hv {
@@ -165,6 +174,18 @@ impl Host<Block> for Hv {
         !self.closing
     }
 
+    fn tsc_offset(&self) -> u64 {
+        self.offset
+    }
+
+    fn entering(&mut self) {
+        self.entries += 1;
+    }
+
+    fn exited(&mut self, reason: u32) {
+        self.reasons.push(reason);
+    }
+
     fn nmi(&mut self) {
         self.nmis += 1;
     }
@@ -180,6 +201,9 @@ impl Host<Block> for Hv {
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
         match info.exit {
             Exit::Cpuid => {
+                if let Some(offset) = self.retsc.take() {
+                    self.offset = offset;
+                }
                 rec.block.set_reg(Reg::Gpr(0), 0x1f);
                 complete(&mut rec.block, info.insn_len);
                 Handled::Done
@@ -231,6 +255,41 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
     );
 }
 
+/// The port write that ends the runs below.
+const IO: Exit = Exit::PortIo {
+    port: 0x3f8,
+    size: 1,
+    write: true,
+    string: false,
+    rep: false,
+};
+
+#[test]
+fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        offset: 0x1000,
+        retsc: Some(0x2000),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(rec.block.tsc_offset, 0x2000);
+}
+
+#[test]
+fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    assert_eq!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_ne!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
+}
+
 #[test]
 fn physical_interrupts_and_nmis_return_to_the_root() {
     let script = [
@@ -260,6 +319,42 @@ fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
     assert_eq!(
         (rec.block.injected.as_slice(), rec.redo),
         ([interrupt].as_slice(), None)
+    );
+}
+
+#[test]
+fn hv_learns_of_each_entry_and_of_each_exit_that_reached_the_processor() {
+    let mut cpuid = Run::exit(Exit::Cpuid, 2);
+    cpuid.exit.reason = 10;
+    let mut hlt = Run::exit(Exit::Hlt, 1);
+    hlt.exit.reason = 12;
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), cpuid, hlt]);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+    assert_eq!(
+        (hv.entries, hv.reasons.as_slice()),
+        (1, [].as_slice()),
+        "a held-back entry never left hv"
+    );
+    assert!(matches!(
+        run(&mut cpu, &mut rec, &mut hv).0,
+        Stop::Exit(ExitInfo {
+            exit: Exit::Hlt,
+            ..
+        })
+    ));
+    assert_eq!(
+        (hv.entries, hv.reasons.as_slice()),
+        (3, [10, 12].as_slice())
+    );
+}
+
+#[test]
+fn a_machine_check_stops_hv() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck, 0)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        Stop::MachineCheck
     );
 }
 
@@ -344,27 +439,6 @@ fn a_triple_fault_shuts_the_vp_down() {
         Stop::Shutdown
     );
     assert_eq!(rec.block.activity(), Activity::Shutdown);
-}
-
-#[test]
-fn a_dispatch_parks_a_vp_that_shuts_down_where_no_dispatch_takes_it() {
-    let dir = idle(|_| {});
-    let mut cpu = Cpu::new(0, caps());
-    let mut binding = Binding { cpu: 0, last: None };
-    cpu.script([Run::exit(Exit::TripleFault, 0)]);
-    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Shutdown));
-    let slot = dir.slot(0, 0);
-    assert_eq!(slot.hold_idle(0).err(), Some(Observed::Shutdown));
-    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
-    let mut call = slot.hold(0).expect("a partition call holds it");
-    call.get_mut().block.set_activity(Activity::Active);
-    slot.park(call);
-    cpu.script([Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(
-        go(&mut cpu, &mut binding, &dir),
-        Ok(exit(Exit::Hlt, 1)),
-        "the VP runs again once a call made it active"
-    );
 }
 
 #[test]
@@ -502,31 +576,32 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     dir
 }
 
-/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+/// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000, and parks shut a VP
+/// that comes back shut down.
 fn go(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
 ) -> Result<Stop, Refusal> {
-    go_with(cpu, binding, dir, &mut Hv::default())
+    let mut hv = Hv {
+        offset: 0x1000,
+        ..Hv::default()
+    };
+    go_with(cpu, binding, dir, &mut hv)
 }
 
-/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000, with `hv` as hv's side.
+/// `go`, with `hv` as hv's side.
 fn go_with(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
     hv: &mut Hv,
 ) -> Result<Stop, Refusal> {
-    dispatch(
-        cpu,
-        binding,
-        dir.slot(0, 0),
-        0,
-        0x1000,
-        hv,
-        Ghost::assume_new(),
-    )
+    let (outcome, shut) = dispatch(cpu, binding, dir.slot(0, 0), 0, hv, Ghost::assume_new());
+    if let Some(claim) = shut {
+        let _token = dir.slot(0, 0).park_shut(claim);
+    }
+    outcome
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
@@ -589,17 +664,6 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     slot.park(running);
     let shut = idle(|rec| rec.block.set_activity(Activity::Shutdown));
     assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
-    assert_eq!(
-        shut.slot(0, 0).hold_idle(0).err(),
-        Some(Observed::Shutdown),
-        "parked shut"
-    );
-    assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
-    assert_eq!(
-        held(&shut, |rec| rec.block.tsc_offset),
-        0,
-        "the refusals change nothing in the record"
-    );
     let invalid = idle(|rec| rec.block.set_reg(Reg::Rip, 0x8000_0000_0000));
     assert_eq!(go(&mut cpu, &mut binding, &invalid), Err(Refusal::Invalid));
     assert!(held(&invalid, |rec| rec.block.cpu.is_none()), "still idle");
@@ -708,4 +772,34 @@ fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
         held(&event, |rec| (rec.event0, rec.block.injected.clone())),
         (0, vec![pf])
     );
+}
+
+#[test]
+fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::TripleFault, 0)]);
+    let (outcome, shut) = dispatch(
+        &mut cpu,
+        &mut binding,
+        slot,
+        0,
+        &mut Hv::default(),
+        Ghost::assume_new(),
+    );
+    assert_eq!(outcome, Ok(Stop::Shutdown));
+    let claim = shut.expect("the dispatch hands the shut-down VP back");
+    assert_eq!(
+        slot.hold(1).err(),
+        Some(Observed::Running { cpu: 0 }),
+        "until its caller parks it, the VP is the dispatching CPU's"
+    );
+    let token = slot.park_shut(claim);
+    assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
+    let mut claim = slot.hold_shut(token);
+    assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
+    let _token = slot.park_shut(claim);
 }
