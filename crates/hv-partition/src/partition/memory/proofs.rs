@@ -2,7 +2,10 @@
 // Licensed under the MIT License.
 
 use hv_mm::frames::spec::moved;
-use hv_spec::hypercall::memory::{in_page, large_page, map, map_large, protect, unmap};
+use hv_spec::hypercall::memory::proofs::lemma_large;
+use hv_spec::hypercall::memory::{
+    in_page, large_page, map, map_large, protect, protect_large, unmap,
+};
 use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
@@ -598,6 +601,84 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
     let post = protect(pre, p, g, perms);
     assert(pre.partitions[p] == before.child_view(p));
     assert(post.partitions[p] == after.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert(post.domains =~= pre.domains);
+}
+
+/// A protect rep with the large-page flag, which gives the large mapping from guest frame `g` of
+/// child `p` rights `perms`, refines hv-spec's `protect_large`: `p` has the next generation, and
+/// the CPUs that run `p` flush once the pending invalidation is done.
+pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    before: Partitions<A, S, E, I>,
+    mid: Partitions<A, S, E, I>,
+    after: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+    g: Gfn,
+    perms: Perms,
+)
+    requires
+        before.refines_reps(pre),
+        inv(pre),
+        before.live(p),
+        before.child(p).space.large().contains(g),
+        perms.read,
+        mid.frames == before.frames,
+        mid.root == before.root,
+        mid.cpus == before.cpus,
+        mid.pending == before.pending,
+        mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        mid.live(p),
+        mid.child(p).phase == before.child(p).phase,
+        mid.child(p).tsc_offset == before.child(p).tsc_offset,
+        mid.child(p).space.wf(),
+        mid.child(p).space.tables() == before.child(p).space.tables(),
+        mid.child(p).space.large() == before.child(p).space.large(),
+        mid.child(p).space.view() == before.child(p).space.view().union_prefer_right(
+            large_pages(g, before.child(p).space.view()[g].frame, perms),
+        ),
+        after.frames == mid.frames,
+        after.children == mid.children,
+        after.root == mid.root,
+        after.pending == Some(p as u16),
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(p) == Some(after.cpus.last()),
+        forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+    ensures
+        rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: true }, Output::None),
+        after.refines_reps(protect_large(pre, p, g, perms)),
+{
+    let post = protect_large(pre, p, g, perms);
+    let a = pre.aspace(p);
+    assert(pre.partitions[p] == before.child_view(p));
+    lemma_large(a, g);
+    assert(mid.child(p).space.view() =~= Map::new(
+        a.dom(),
+        |x: Gfn|
+            if in_page(g, x) {
+                Mapping { perms, ..a[x] }
+            } else {
+                a[x]
+            },
+    ));
+    assert(post.partitions[p] =~= after.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
