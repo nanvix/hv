@@ -349,6 +349,7 @@ dependencies = [
 name = "hv-spec"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "vstd",
 ]
 
