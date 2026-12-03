@@ -24,6 +24,8 @@ them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.
 calls with hv-abi's encodings, through one input and one output page. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
 finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more
+child fails with NO_RESOURCES, even with a page in the pool, until a deletion frees a slot.
 The `memory` case deposits pages and maps them into a child, 4 KiB and 2 MiB at a time, then
 queries, protects, and unmaps them, with the frames and guest pages that hv refuses, and rep calls
 that run from a rep start index, as after hv returns early from a long one. Its pages lie in
