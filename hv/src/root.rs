@@ -321,14 +321,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
             Next::Hypercall => {
-                interrupted = hypercall::vmcall(
-                    &hypercall::PARTITIONS,
-                    cpu,
-                    vmx,
-                    &mut block,
-                    info.insn_len,
-                )
-                .or(interrupted)
+                interrupted =
+                    hypercall::vmcall(&hypercall::PARTITIONS, cpu, vmx, &mut block, info.insn_len)
+                        .or(interrupted)
             }
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
