@@ -258,14 +258,15 @@ fn mapping_refuses_frames_that_are_not_the_roots_ram() {
 #[test]
 fn mapping_refuses_bad_rights_guest_frames_and_partitions() {
     let mut t = table();
-    let read_only = Rights {
+    let execute_only = Rights {
         read: false,
         write: false,
         execute: true,
     };
     let bad = Err(Error::Invalid(Reason::Parameter));
     assert_eq!(
-        t.map_gpa(1, 0x10, 0x20, read_only, Ghost::assume_new()).0,
+        t.map_gpa(1, 0x10, 0x20, execute_only, Ghost::assume_new())
+            .0,
         bad
     );
     assert_eq!(map_rw(&mut t, 1, MAX_GFN, 0x20), bad);
