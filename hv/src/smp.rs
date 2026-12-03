@@ -30,6 +30,10 @@ use crate::percpu::{self, PerCpu};
 pub mod kind {
     /// Nothing to do: the round trip itself is the point.
     pub const PING: u16 = 1 << 0;
+    /// The CPU's root vCPU has INIT or SIPI in its latch (`sipi::latch`). Serving it is only the
+    /// ack: the CPU applies the latch after the NMI exit that the kick causes, or in its parked
+    /// loop, which the kick finds spinning.
+    pub const ROOT_SIGNAL: u16 = 1 << 1;
 }
 
 /// The TSC ticks after which a sender kicks again: a few milliseconds at the TSC rates of current
@@ -64,14 +68,14 @@ pub fn send(cpu: &PerCpu, kinds: u16) {
     }
 }
 
-/// Handles an NMI that this CPU took: consumes its kick flag, then serves its mailbox. Returns
-/// whether a kick explains the NMI; one that doesn't is the root's or the platform's. hv's NMI
-/// handler calls it, and so will the NMI exits of the partitions that the CPU runs: once for each
-/// NMI, and never otherwise, or the flag would no longer count kicks.
-pub fn nmi() -> bool {
-    let kicked = percpu::current().kick.swap(false, Ordering::AcqRel);
-    serve();
-    kicked
+/// Consumes this CPU's kick flag, for an NMI that it took, and returns whether a kick explains the
+/// NMI; one that doesn't is the root's or the platform's. hv's NMI handler calls it, and so will
+/// the NMI exits of the partitions that the CPU runs, each then serving the mailbox (`serve`):
+/// once for each NMI, and never otherwise, or the flag would no longer count kicks. The swap makes
+/// what the kicker stored before the kick, such as a post or the watchdog's request to report,
+/// visible to what this CPU reads after it, whether the kick sent this NMI or found one in flight.
+pub fn take_kick() -> bool {
+    percpu::current().kick.swap(false, Ordering::AcqRel)
 }
 
 /// Serves this CPU's mailbox: takes rounds until one comes back empty. If a service is already
@@ -80,7 +84,7 @@ pub fn serve() {
     let mailbox = &percpu::current().mailbox;
     while let Some(mut service) = mailbox.begin() {
         loop {
-            // PING, the only kind so far, needs nothing but the ack.
+            // PING and ROOT_SIGNAL need nothing but the ack.
             let (round, kinds) = service.take();
             service = round.ack();
             if kinds == 0 {
