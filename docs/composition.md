@@ -255,7 +255,8 @@ Nothing checks:
 ## The child run loop: DispatchVp (in review)
 
 `hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): #729 and #774,
-with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
+with hv-vp's dispatcher in #632 to #682, #748 and #881, and the token that parks a shut-down VP (#1031, merged into
+the integration branch).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -294,8 +295,9 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  A T6 refinement would close that. #912, which maps a parked VP's record to hv-spec's model of the VP, is a
-  prerequisite for it;
+  #1013 (in review, on #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  must load, `loaded`, and proves that it is the model's VP for every register that a child reaches, so a
+  postcondition of `enter` that it loads `loaded` would close that;
 - the capabilities assumption above;
 - that a dispatch refused at the entry checks leaves the dirty fields and the pending event alone (#774
   follow-up);
@@ -305,10 +307,10 @@ Nothing checks:
 
 ## Hypercall entry (in review)
 
-`hv/src/hypercall.rs`: the glue is #679, hooked up in #749. The pieces it composes are in review too:
-- the dispatcher: #375 to #589, and #755;
-- the forwarders: #609 and #611, and vp-calls' #789 to #793;
-- the ports: #678, #680, #691/#701, #727/#729, and #810;
+`hv/src/hypercall.rs`: the glue is #679, hooked up in #749. Of the pieces it composes, the dispatcher (#375 to #589,
+and #755) and the partition and memory calls' forwarders (#609, #611) are on main. In review:
+- vp-calls' forwarders: #789 to #793;
+- the ports: #678, #680, #691/#701, #727/#729, and #810 (merged into `world-switch/blocks-glue`);
 - DispatchVp (#774) and the MTRR arm (#758).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
