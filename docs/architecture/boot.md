@@ -205,7 +205,7 @@ page's place below 1 MiB allows.
 The AP then:
 - moves onto hv's page tables, with the protections that their entries assume, before it touches anything
   outside hv's image;
-- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set where CPUID reports machine-check exceptions;
 - switches its local APIC to x2APIC mode;
 - marks itself online.
 
