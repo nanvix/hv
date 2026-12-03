@@ -229,11 +229,31 @@ pub const HYPERVISOR_MSRS: MsrRange = MsrRange {
     last: 0x4fff_ffff,
 };
 
-/// `HV_X64_MSR_GUEST_OS_ID`: the guest's identity, which it sets before it enables its hypercall
-/// page. Clearing it disables the page.
+/// `HV_X64_MSR_GUEST_OS_ID`: the guest's identity, a plain value that it sets before it enables
+/// its hypercall page.
 pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
-/// `HV_X64_MSR_HYPERCALL`: the hypercall page's guest page, and whether it's enabled.
+/// `HV_X64_MSR_HYPERCALL`: the hypercall page's guest page, and whether it's enabled, as a
+/// [`HypercallMsr`].
 pub const MSR_HYPERCALL: u32 = 0x4000_0001;
+
+/// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
+/// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
+/// enables the page, or moves it, writes the page into the frame that the child maps at its guest
+/// page, and raises #GP without a change if the child maps none there.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HypercallMsr(pub u64);
+
+impl HypercallMsr {
+    /// The page is enabled.
+    pub const ENABLE: u64 = 1 << 0;
+    /// The guest's writes to the MSR raise #GP while it's set.
+    pub const LOCKED: u64 = 1 << 1;
+    /// The bits that must be zero.
+    pub const RESERVED: u64 = 0xffc;
+    /// The page's guest page number is the value shifted right by this.
+    pub const PAGE_SHIFT: u32 = 12;
+}
 
 /// A Hyper-V enlightenment fast path: TLFS hypercalls and synthetic MSRs that hv handles for a
 /// child, all of them or none, once its VMM puts them into the partition's hypercall and MSR
@@ -444,6 +464,7 @@ const _: () = {
     assert!(size_of::<MsrRange>() == 8);
     assert!(size_of::<HypercallPolicyHeader>() == 16);
     assert!(size_of::<TlfsCallCode>() == 2);
+    assert!(size_of::<HypercallMsr>() == 8);
     assert!(SUPPORTED_CPUID_MAX == 256 && SET_CPUID_MAX == 127 && MSR_POLICY_MAX == 510);
     assert!(HYPERCALL_POLICY_MAX == 2040);
 };
