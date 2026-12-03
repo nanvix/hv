@@ -82,6 +82,7 @@ pub open spec fn intercepts(pin: u32, proc1: u32, proc2: u32, exceptions: u32) -
         monitor: proc1 & 0x2000_0000 != 0,
         pause: proc1 & 0x4000_0000 != 0,
         wbinvd: proc2 & 0x40 != 0,
+        rdpmc: proc1 & 0x800 != 0,
         exceptions,
     }
 }
@@ -96,6 +97,28 @@ pub open spec fn interrupt_window(proc1: u32) -> bool {
 /// breakpoint (bit 12) and RTM (bit 16) bits have no ABI bit.
 pub open spec fn pending_debug(pending: u64) -> u64 {
     (pending & 0xf) | (pending >> 14 & 1) << 4
+}
+
+/// The breakpoints that DR7 value `dr7` enables, locally or globally, as B0 to B3 would report
+/// them.
+pub open spec fn enabled_breakpoints(dr7: u64) -> u64 {
+    (if dr7 & 3 != 0 {
+        1u64
+    } else {
+        0
+    }) | (if dr7 & 0xc != 0 {
+        2u64
+    } else {
+        0
+    }) | (if dr7 & 0x30 != 0 {
+        4u64
+    } else {
+        0
+    }) | (if dr7 & 0xc0 != 0 {
+        8u64
+    } else {
+        0
+    })
 }
 
 /// NMI-window exiting (primary bit 22).

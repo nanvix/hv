@@ -7,7 +7,8 @@ use hv_hwspec::addr::PageSize;
 use hv_hwspec::bits::mask;
 use hv_hwspec::table::{level_shift, table_index};
 use hv_paging::format::{Entry, page_size};
-use hv_paging::table::spec::{low, walk};
+use hv_paging::table::spec::{low, same_page, walk};
+use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -98,13 +99,130 @@ pub proof fn lemma_frame_addr(f: nat)
     ensures
         frame_addr(f) as nat == f * 0x1000,
         low(frame_addr(f)) == f * 0x1000,
+        frame_addr(f) & 0xfff == 0,
+        frame_addr(f) < 0x1_0000_0000_0000,
 {
     let a = frame_addr(f);
     assert(a as nat == f * 0x1000);
-    assert(a & 0xffff_ffff_ffffu64 == a) by (bit_vector)
+    lemma_mod_multiples_basic(f as int, 0x1000);
+    assert(a % 0x1000 == 0);
+    assert(a & 0xffff_ffff_ffffu64 == a && a & 0xfff == 0) by (bit_vector)
         requires
             a < 0x1_0000_0000_0000u64,
+            a % 0x1000 == 0,
     ;
+}
+
+/// The bits of `v` that select its entries at levels 1 to 4 are those of `w`.
+proof fn lemma_same_entries(v: u64, w: u64)
+    requires
+        same_page(v, w, 1, 4),
+    ensures
+        (v >> 12) & 0x1ff == (w >> 12) & 0x1ff,
+        (v >> 21) & 0x1ff == (w >> 21) & 0x1ff,
+        (v >> 30) & 0x1ff == (w >> 30) & 0x1ff,
+        (v >> 39) & 0x1ff == (w >> 39) & 0x1ff,
+{
+    assert(table_index(v, 1) == table_index(w, 1) && table_index(v, 2) == table_index(w, 2));
+    assert(table_index(v, 3) == table_index(w, 3) && table_index(v, 4) == table_index(w, 4));
+}
+
+/// Distinct frames below 2^48 select distinct 4 KiB pages.
+pub proof fn lemma_distinct(f: nat, g: nat)
+    requires
+        f < FRAMES,
+        g < FRAMES,
+        f != g,
+    ensures
+        !same_page(frame_addr(f), frame_addr(g), 1, 4),
+{
+    lemma_frame_addr(f);
+    lemma_frame_addr(g);
+    let a = frame_addr(f);
+    let b = frame_addr(g);
+    if same_page(a, b, 1, 4) {
+        lemma_same_entries(a, b);
+        assert(a == b) by (bit_vector)
+            requires
+                (a >> 12) & 0x1ff == (b >> 12) & 0x1ff,
+                (a >> 21) & 0x1ff == (b >> 21) & 0x1ff,
+                (a >> 30) & 0x1ff == (b >> 30) & 0x1ff,
+                (a >> 39) & 0x1ff == (b >> 39) & 0x1ff,
+                a & 0xfff == 0,
+                b & 0xfff == 0,
+                a < 0x1_0000_0000_0000u64,
+                b < 0x1_0000_0000_0000u64,
+        ;
+    }
+}
+
+/// A 4 KiB page at `va`, below 2^48, holds each address `v` of its page at `v`.
+pub proof fn lemma_page(va: u64, v: u64)
+    requires
+        va & 0xfff == 0,
+        va < 0x1_0000_0000_0000,
+        same_page(v, va, 1, 4),
+    ensures
+        va as nat + v as nat % page_size(1) == low(v),
+{
+    lemma_same_entries(v, va);
+    assert(va + v % 0x1000 == v & 0xffff_ffff_ffffu64) by (bit_vector)
+        requires
+            (v >> 12) & 0x1ff == (va >> 12) & 0x1ff,
+            (v >> 21) & 0x1ff == (va >> 21) & 0x1ff,
+            (v >> 30) & 0x1ff == (va >> 30) & 0x1ff,
+            (v >> 39) & 0x1ff == (va >> 39) & 0x1ff,
+            va & 0xfff == 0,
+            va < 0x1_0000_0000_0000u64,
+    ;
+}
+
+/// Splitting a page at `level`, 2 or 3, at `a`, that holds `va` at `va`, gives pages one level
+/// down that hold each address `v` of the page at `v`.
+pub proof fn lemma_split(a: u64, va: u64, v: u64, level: nat)
+    requires
+        2 <= level <= 3,
+        a as nat + va as nat % page_size(level) == low(va),
+        same_page(v, va, level, 4),
+    ensures
+        ((a + table_index(v, (level - 1) as nat) * page_size((level - 1) as nat)) as u64) as nat
+            + v as nat % page_size((level - 1) as nat) == low(v),
+{
+    assert(va & 0xffff_ffff_ffffu64 < 0x1_0000_0000_0000u64) by (bit_vector);
+    let i = table_index(v, (level - 1) as nat);
+    assert(table_index(v, 4) == table_index(va, 4) && table_index(v, 3) == table_index(va, 3));
+    if level == 3 {
+        assert(i == (v >> 21) & 0x1ff);
+        assert((a + va % 0x4000_0000) as u64 == va & 0xffff_ffff_ffffu64);
+        assert((a + i * 0x20_0000 + v % 0x20_0000) as u64 == v & 0xffff_ffff_ffffu64)
+            by (bit_vector)
+            requires
+                (a + va % 0x4000_0000) as u64 == va & 0xffff_ffff_ffffu64,
+                i == (v >> 21) & 0x1ff,
+                (v >> 30) & 0x1ff == (va >> 30) & 0x1ff,
+                (v >> 39) & 0x1ff == (va >> 39) & 0x1ff,
+        ;
+        assert(i < 512) by (bit_vector)
+            requires
+                i == (v >> 21) & 0x1ff,
+        ;
+    } else {
+        assert(table_index(v, 2) == table_index(va, 2));
+        assert(i == (v >> 12) & 0x1ff);
+        assert((a + va % 0x20_0000) as u64 == va & 0xffff_ffff_ffffu64);
+        assert((a + i * 0x1000 + v % 0x1000) as u64 == v & 0xffff_ffff_ffffu64) by (bit_vector)
+            requires
+                (a + va % 0x20_0000) as u64 == va & 0xffff_ffff_ffffu64,
+                i == (v >> 12) & 0x1ff,
+                (v >> 21) & 0x1ff == (va >> 21) & 0x1ff,
+                (v >> 30) & 0x1ff == (va >> 30) & 0x1ff,
+                (v >> 39) & 0x1ff == (va >> 39) & 0x1ff,
+        ;
+        assert(i < 512) by (bit_vector)
+            requires
+                i == (v >> 12) & 0x1ff,
+        ;
+    }
 }
 
 /// A page that holds `addr` at `addr`'s offset within a page at `level`, plus that offset, is

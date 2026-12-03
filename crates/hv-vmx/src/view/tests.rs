@@ -49,6 +49,7 @@ fn injections_have_the_sdm_layout() {
 fn a_new_shadow_blocks_by_sti_only_with_interrupts_enabled() {
     assert_eq!(blocking(0, true, true, false), 1);
     assert_eq!(blocking(0, false, true, false), 2);
+    assert_eq!(blocking(1, false, true, false), 2);
     assert_eq!(blocking(2, true, true, true), 0xa);
     assert_eq!(blocking(0x1b, true, false, false), 0x10);
 }
@@ -63,11 +64,12 @@ fn intercepts_turn_their_controls_on_and_off() {
         monitor: true,
         pause: false,
         wbinvd: true,
+        rdpmc: true,
         exceptions: 0,
     };
     // Nested VMX's forced primary controls, with interrupt-window exiting on.
     let (pin, proc1, proc2) = intercept_controls(0x17, 0x2400_65f6, 0xa2, x);
     assert_eq!((pin, proc2), (0x3e, 0xe2));
-    assert_eq!(proc1, 0x2400_61f6);
-    assert_eq!(window_controls(proc1, false, true), 0x2440_61f2);
+    assert_eq!(proc1, 0x2400_69f6);
+    assert_eq!(window_controls(proc1, false, true), 0x2440_69f2);
 }
