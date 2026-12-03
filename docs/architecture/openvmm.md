@@ -120,19 +120,24 @@ flowchart TB
   to inject, and the window requests. A run returns at an exit for the VMM, or cancelled, at a kick. Interruptions
   that carry nothing for the VMM, such as a physical interrupt, loop inside `hvdrv`
   ([run loop](partitions-and-world-switch.md#the-run-loop)).
-- **Exits:** the backend decodes hv's exit messages, which use the Hyper-V layouts that OpenVMM already reads:
+- **Exits:** the backend decodes hv's exit messages, which use the Hyper-V layouts that OpenVMM already reads.
+  These are handled now:
   - plain port I/O completes in the backend, without the emulator: the devices get the access, and an `IN`'s data
     goes into RAX;
   - string port I/O, and MMIO, either to an unmapped address or without the access right, go to the instruction
-    emulator, which reaches the devices or the APIC;
+    emulator, which reaches the devices or the APIC. It walks the child's page tables in user mode, starting from
+    the translation in hv's message when it has one, and it raises the exceptions that it finds through hv's
+    pending-event register;
+  - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
+
+  These come with the user-mode APIC and `hv1`, and until then, each ends the run with an error that names it:
   - MSRs go to the user-mode APIC or `hv1`'s emulator, or get #GP, and VMCALLs go to `hv1`'s hypercall dispatcher;
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
-  - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
-  - a triple fault halts the VP, an invalid VP state or a message that ABI v0 doesn't define is a fatal error, and
-    an exit that the backend doesn't handle yet ends the run with an error that names it.
-- **Completion:** the VMM changes registers in the run page and marks them dirty, and hv takes them at the next run.
-  RIP moves past an instruction only once the instruction completes, which also ends an STI or MOV SS interrupt
-  shadow; a fault or a `REP` that stops early leaves RIP on the instruction.
+  - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts)).
+- **Completion:** the VMM changes registers in the run page and marks them dirty. hv takes them at the next run, or
+  first in a call that sets the VP's registers or state, below the values that the call names; a call that reads
+  them sees the dirty values. RIP moves past an instruction only once the instruction completes, which also ends an
+  STI or MOV SS interrupt shadow; a fault or a `REP` that stops early leaves RIP on the instruction.
 
 ## Kicks
 
@@ -147,7 +152,9 @@ state. The protocol is OpenVMM's KVM backend's:
   forces the child to exit, and `hvdrv` returns, cancelled
   ([run cancellation](exits-and-interrupts.md#run-cancellation)).
 - The thread clears `immediate_exit` before each run, and a kick lost to that clear is still seen through what the
-  kicker set first. So no kick is lost, and hv needs no kick call: only `hvdrv` reads the flag.
+  kicker set first. The thread also unblocks the kick's signal while it runs the loop, and restores its mask
+  afterwards, since a thread may inherit a mask that blocks it and would then hold every kick pending. So no kick is
+  lost, and hv needs no kick call: only `hvdrv` reads the flag.
 
 ## Interrupts
 
