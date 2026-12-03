@@ -1,0 +1,21 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Reports on the console, through the kernel log, that the Azure Linux child has finished booting,
+# and how: "HV_CHILD_READY: running", or another state, such as "degraded", after a line for each
+# failed unit. A test driver waits for it (docs/linux-images.md).
+[Unit]
+Description=Report the end of the boot on the console
+# multi-user.target wants this unit, but mustn't wait for it, since it waits for the boot to end.
+# A target is ordered after the units it wants only when they have default dependencies.
+DefaultDependencies=no
+After=sysinit.target
+
+[Service]
+# Not oneshot: the boot ends only once no start job is pending, so this unit's own job must end
+# when the shell starts, not when it exits.
+Type=exec
+ExecStart=/usr/bin/sh -c 'state=$$(systemctl is-system-running --wait); systemctl --failed --no-legend --plain | while read -r unit _; do echo "hv-child: failed unit: $$unit" >/dev/kmsg; done; echo "HV_CHILD_READY: $$state" >/dev/kmsg'
+
+[Install]
+WantedBy=multi-user.target
