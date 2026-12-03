@@ -113,7 +113,17 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-mm",
+ "hv-shootdown",
  "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-shootdown"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "verus_state_machines_macros",
  "vstd",
 ]
 
