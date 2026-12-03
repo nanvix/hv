@@ -3,21 +3,40 @@
 
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
 //! its value: the control block's registers, the record's own fields, and the XSAVE area's XMM
-//! registers.
+//! registers. A new VP's record starts in the reset state (`build`).
 
 use vstd::prelude::*;
-use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write, ptr_ref};
 
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
+use hv_partition::ports::vps::CpuidEntry;
+#[cfg(verus_only)]
+use hv_partition::ports::vps::TSC;
 use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
+#[cfg(verus_only)]
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
+use super::blocks::{Blocks, child_block};
+#[cfg(verus_only)]
+use super::policy::value_valid;
+#[cfg(verus_only)]
+use super::xsave::spec::features_ok;
+use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
-use crate::record::{Record, XsaveArea};
+use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
+#[cfg(verus_only)]
+use spec::{agrees, reset_vp};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 
@@ -326,6 +345,165 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
             v & interrupt_state::NMI_MASKED != 0,
         );
     }
+}
+
+/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
+/// `reset_value` gives it) but CR0 and CR4, which `Blocks::block` sets.
+#[verifier::external_body]
+fn reset<B: ControlBlock>(b: &mut B) {
+    b.set_reg(Reg::Rip, 0xfff0);
+    b.set_reg(Reg::Rflags, 2);
+    b.set_reg(Reg::Dr6, 0xffff_0ff0);
+    b.set_reg(Reg::Dr7, 0x400);
+    b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
+    let segments = [
+        (Segment::Es, 0x93),
+        (Segment::Cs, 0x9b),
+        (Segment::Ss, 0x93),
+        (Segment::Ds, 0x93),
+        (Segment::Fs, 0x93),
+        (Segment::Gs, 0x93),
+        (Segment::Ldtr, 0x82),
+        (Segment::Tr, 0x8b),
+    ];
+    let mut k: usize = 0;
+    while k < 8 {
+        let (s, attributes) = segments[k];
+        b.set_reg(Reg::Limit(s), 0xffff);
+        b.set_reg(Reg::Attributes(s), attributes);
+        k += 1;
+    }
+    b.set_reg(Reg::Selector(Segment::Cs), 0xf000);
+    b.set_reg(Reg::Base(Segment::Cs), 0xffff_0000);
+    b.set_reg(Reg::GdtrLimit, 0xffff);
+    b.set_reg(Reg::IdtrLimit, 0xffff);
+    b.set_activity(Activity::Active);
+}
+
+/// The record of a new VP of the partition whose nested tables' root is at physical address
+/// `ept`: its control block in the frame at physical address `region`, from `Blocks::block`, in
+/// the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
+/// addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area in its
+/// reset state for x87 and SSE, and the table empty.
+///
+/// # Safety
+///
+/// `region` is a frame that the caller just took from hv's pool for the block.
+#[verifier::external_body]
+pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    region: u64,
+    ept: u64,
+    run_page: [u64; 2],
+    xsave: u64,
+    xsave_perm: Tracked<PointsTo<XsaveArea>>,
+    cpuid: u64,
+    cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+) -> (r: Record<B>)
+    requires
+        xsave_perm@.ptr() == M::page::<XsaveArea>(xsave as nat),
+        xsave_perm@.is_uninit(),
+        cpuid_perm@.ptr() == M::page::<CpuidTable>(cpuid as nat),
+        cpuid_perm@.is_uninit(),
+    ensures
+        r.idle(M::caps()),
+        r.areas::<M>(),
+        r.run_page == run_page,
+        agrees(reset_vp(run_page), RESET_FEATURES, r),
+{
+    let Tracked(mut xsave_perm) = xsave_perm;
+    ptr_mut_write(
+        M::exec_page::<XsaveArea>(xsave),
+        Tracked(&mut xsave_perm),
+        reset_area(RESET_FEATURES),
+    );
+    let Tracked(mut cpuid_perm) = cpuid_perm;
+    let none = CpuidEntry { leaf: 0, subleaf: 0, significant: false, result: [0;4] };
+    ptr_mut_write(
+        M::exec_page::<CpuidTable>(cpuid),
+        Tracked(&mut cpuid_perm),
+        [none;CPUID_ENTRIES],
+    );
+    // SAFETY: the caller took `region` from hv's pool for the block.
+    let mut block = unsafe { child_block::<B, M>(region, ept) };
+    reset(&mut block);
+    Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm))
+}
+
+/// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
+/// and whose XSAVE components are `features`: its value in the view, or its reset value if the
+/// view doesn't hold it.
+#[verifier::external_body]
+pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &Record<B>,
+    features: u64,
+    n: u32,
+    Ghost(vp): Ghost<Vp>,
+) -> (value: u128)
+    requires
+        agrees(vp, features, *rec),
+        rec.areas::<M>(),
+        known_register(n as nat),
+        n != TSC,
+    ensures
+        value as int == if vp.regs.contains_key(n as nat) {
+            vp.regs[n as nat]
+        } else {
+            abi::reset_value(n as nat)
+        },
+{
+    let _ = features;
+    read::<B, M>(rec, n)
+}
+
+/// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
+/// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
+/// that any CPU may load.
+#[verifier::external_body]
+pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    n: u32,
+    value: u128,
+    Ghost(vp): Ghost<Vp>,
+)
+    requires
+        agrees(vp, features, *old(rec)),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+        features_ok(vp.cpuid, features),
+        known_register(n as nat),
+        n != TSC,
+        value_valid(vp.cpuid, n as nat, value as int),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+{
+    let _ = features;
+    write::<B, M>(rec, n, value);
+    rec.last_cpu = None;
+}
+
+/// Makes VP `vp`, whose record is `rec` and whose XSAVE components are `features`, active, as
+/// writing its internal activity state does. The record stays one that any CPU may load.
+#[verifier::external_body]
+pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    Ghost(vp): Ghost<Vp>,
+)
+    requires
+        agrees(vp, features, *old(rec)),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+{
+    let _ = features;
+    rec.block.set_activity(Activity::Active);
+    rec.last_cpu = None;
 }
 
 } // verus!
