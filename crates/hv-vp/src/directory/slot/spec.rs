@@ -13,7 +13,7 @@ verus! {
 pub open spec fn valid(v: u64) -> bool {
     let s = v & STATUS;
     &&& v & RESERVED == 0
-    &&& s <= HELD || RUNNING <= s
+    &&& s <= SHUT || RUNNING <= s
     &&& s == EMPTY ==> v == 0
 }
 
@@ -36,6 +36,8 @@ pub open spec fn decode(v: u64) -> Word {
             Status::Idle
         } else if s == HELD {
             Status::Held
+        } else if s == SHUT {
+            Status::Shut
         } else {
             Status::Running { cpu: (s - RUNNING) as nat }
         },

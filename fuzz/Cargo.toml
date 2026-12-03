@@ -1,0 +1,140 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's fuzz targets (docs/architecture/build-and-test.md, "Fuzzing"), for cargo-fuzz. A workspace of
+# its own, out of the root's, so that `cargo xtask build`, `test`, and `verify` and the trust report
+# never see it: `cargo xtask fuzz` builds and runs the targets in the build container, with the
+# nightly that rust-toolchain.toml pins here, and `cargo xtask lint` checks them with the root's
+# toolchain.
+[package]
+name = "hv-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# The libFuzzer flags that `cargo xtask fuzz` adds to a target's runs.
+[package.metadata.flags]
+# An input is 64 words of memory and about 50 values for the scenario: at most 1 KiB, from the start.
+walker = ["-max_len=1024", "-len_control=0"]
+
+# Seeds that live elsewhere in the repository, which `cargo xtask fuzz` adds to those in
+# corpus/<target>/: paths from the repository's root, where a `*` component matches any name.
+[package.metadata.seeds]
+# hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md): each target's table from every
+# configuration.
+acpi-dmar = ["crates/hv-acpi/tests/fixtures/*/DMAR.dat"]
+acpi-fadt = ["crates/hv-acpi/tests/fixtures/*/FACP.dat"]
+acpi-hpet = ["crates/hv-acpi/tests/fixtures/*/HPET.dat"]
+acpi-madt = ["crates/hv-acpi/tests/fixtures/*/APIC.dat"]
+acpi-mcfg = ["crates/hv-acpi/tests/fixtures/*/MCFG.dat"]
+acpi-rsdp = ["crates/hv-acpi/tests/fixtures/*/RSDP.dat"]
+acpi-rsdt = ["crates/hv-acpi/tests/fixtures/*/RSDT.dat"]
+acpi-srat = ["crates/hv-acpi/tests/fixtures/*/SRAT.dat"]
+acpi-xsdt = ["crates/hv-acpi/tests/fixtures/*/XSDT.dat"]
+
+[features]
+default = ["libfuzzer"]
+# Links libFuzzer, which a target needs to run. `cargo xtask lint` checks the targets without it,
+# so that it compiles no C++.
+libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
+
+[dependencies]
+hv-abi-verus = { path = "../crates/hv-abi-verus" }
+hv-acpi = { path = "../crates/hv-acpi" }
+hv-guest = { path = "../crates/hv-guest" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
+hv-mm = { path = "../crates/hv-mm" }
+hv-paging = { path = "../crates/hv-paging" }
+hv-partition = { path = "../crates/hv-partition" }
+libfuzzer-sys = { version = "=0.4.13", default-features = false }
+# The root workspace's vstd, which an xtask test checks this against.
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
+
+[[bin]]
+name = "acpi-dmar"
+path = "fuzz_targets/acpi-dmar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-fadt"
+path = "fuzz_targets/acpi-fadt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-hpet"
+path = "fuzz_targets/acpi-hpet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-madt"
+path = "fuzz_targets/acpi-madt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-mcfg"
+path = "fuzz_targets/acpi-mcfg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-rsdp"
+path = "fuzz_targets/acpi-rsdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-rsdt"
+path = "fuzz_targets/acpi-rsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-srat"
+path = "fuzz_targets/acpi-srat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-xsdt"
+path = "fuzz_targets/acpi-xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "walker"
+path = "fuzz_targets/walker.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# Only the fuzz targets use libfuzzer-sys, and `cargo test` builds the library and its tests alone.
+[lints.cargo]
+unused_dependencies = "allow"

@@ -33,6 +33,9 @@ pub const QEMU_FRCD: usize = 0x220;
 /// FSTS_REG.PPF.
 const PPF: u32 = 1 << 1;
 
+/// FECTL_REG.IP: a fault event is pending. Software can't write it.
+pub const IP: u32 = 1 << 30;
+
 #[derive(Default)]
 pub struct Sim {
     pub gsts: Cell<u32>,
@@ -50,6 +53,9 @@ pub struct Sim {
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
     pub tail: Cell<u64>,
+    /// Whether the last descriptor that the unit fetched was a wait, which QEMU requires before
+    /// it turns its queue off.
+    pub last_wait: Cell<bool>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
@@ -109,7 +115,7 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
-            FECTL => self.fectl.set(value),
+            FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             PMEN => {
                 assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
                 // PRS follows EPM, unless the unit is stuck.
@@ -170,8 +176,9 @@ impl Sim {
             self.head.set(0);
         }
         if changed & QIE != 0 && value & QIE == 0 {
-            // QEMU keeps a queue with descriptors that it hasn't fetched.
-            if self.head.get() != self.tail.get() {
+            // QEMU keeps a queue on unless it has fetched every descriptor, the last of them a
+            // wait.
+            if self.head.get() != self.tail.get() || !self.last_wait.get() {
                 return;
             }
             self.head.set(0);
@@ -212,6 +219,7 @@ impl Sim {
                 }
                 _ => panic!("descriptor {d:x?}"),
             }
+            self.last_wait.set(d.lo & 0xf == 5);
             self.completed.borrow_mut().push(d);
             self.head.set((self.head.get() + 1) % SLOTS);
         }

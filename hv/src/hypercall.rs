@@ -38,7 +38,6 @@ use vstd::prelude::Ghost;
 
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::root::UD;
 use crate::{log, memory, stop, tsc};
 
 /// How long one execution of a rep call may run before it continues, in microseconds.
@@ -115,7 +114,7 @@ pub fn vmcall<T: Table>(
     );
     components.release();
     match ret {
-        Return::Ud => return Some(UD),
+        Return::Ud => return Some(exits::raise_ud(block)),
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {

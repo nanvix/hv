@@ -53,6 +53,16 @@ fn a_debug_exception_records_its_conditions_in_dr6() {
     // BLD and RTM are active low in DR6.
     let (_, after) = reflect(exception(1, None, (1 << 16) | (1 << 11) | 1), 0, CLEAN);
     assert_eq!(after.dr6, 0xfffe_07f1);
+    // A bus lock's report (BLD clear) stays through a later #DB.
+    let (_, after) = reflect(
+        exception(1, None, bs),
+        0,
+        Recorded {
+            dr6: 0xffff_07f0,
+            ..CLEAN
+        },
+    );
+    assert_eq!(after.dr6, 0xffff_47f0);
 }
 
 #[test]
@@ -138,6 +148,7 @@ fn info(vector: u8, interrupted: Option<Injection>) -> ExitInfo {
         exit: exception(vector, Some(0), 0),
         insn_len: 0,
         interrupted,
+        reason: 0,
     }
 }
 
@@ -208,4 +219,33 @@ fn a_double_fault_records_nothing_and_a_fault_in_its_delivery_shuts_down() {
         error_code: Some(0),
     });
     assert_eq!(reflection(info(17, df), CLEAN, false), Reflection::Shutdown);
+}
+
+#[test]
+fn the_root_takes_its_machine_check_as_mc_and_a_second_one_shuts_it_down() {
+    let mc = Injection::Exception {
+        vector: 18,
+        error_code: None,
+    };
+    let entry = |interrupted| ExitInfo {
+        exit: Exit::MachineCheck,
+        insn_len: 0,
+        interrupted,
+        reason: 41 | 1 << 31,
+    };
+    // A machine check during the entry that would have injected an interrupt: #MC goes first.
+    let interrupt = Some(Injection::Interrupt { vector: 0x30 });
+    assert_eq!(
+        reflection(entry(interrupt), CLEAN, true),
+        Reflection::Inject {
+            now: mc,
+            after: interrupt,
+            recorded: CLEAN,
+            to_root: false,
+        }
+    );
+    assert_eq!(
+        reflection(entry(Some(mc)), CLEAN, true),
+        Reflection::Shutdown
+    );
 }

@@ -271,6 +271,7 @@ fn well_formed(info: &ExitInfo) -> bool {
             software,
         } => {
             vector < 32
+                && vector != 18
                 && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
                 && (matches!(vector, 1 | 14) || payload == 0)
                 && (!software
@@ -289,6 +290,7 @@ impl Run {
                 exit,
                 insn_len,
                 interrupted: None,
+                reason: 0,
             },
         }
     }
@@ -378,6 +380,7 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
@@ -391,8 +394,19 @@ impl Processor for Cpu {
         let injected = block.injection.take();
         block.injected.extend(injected);
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
         for (r, v) in run.writes {
             block.set_reg(r, v);
+        }
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
         }
         // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
         // blocking when an exit cut the delivery short.
@@ -403,7 +417,6 @@ impl Processor for Cpu {
             block.nmi_blocked = false;
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
         block.launched = true;
         run.exit
     }

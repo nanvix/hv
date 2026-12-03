@@ -169,6 +169,29 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
 }
 
 #[test]
+fn reps_that_take_pool_frames_carry_out_the_pending_invalidation_first() {
+    let mut t = table();
+    map(&mut t, 1, 0x1000, 0x20);
+    assert_eq!(unmap(&mut t, 1, 0x1000), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    map(&mut t, 2, 0x1000, 0x21);
+    let first = Flush::Invalidate {
+        partition: 1,
+        generation: 3,
+    };
+    assert_eq!(t.cpus.flushes, [first]);
+    assert_eq!(unmap(&mut t, 2, 0x1000), Ok(()));
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    let second = Flush::Invalidate {
+        partition: 2,
+        generation: 4,
+    };
+    assert_eq!(t.cpus.flushes, [first, second]);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.cpus.flushes, [first, second]);
+}
+
+#[test]
 fn unmapping_and_protecting_refuse_pages_inside_a_large_mapping() {
     let mut t = table();
     let space = &mut t.children[1].as_mut().unwrap().space;
@@ -454,6 +477,8 @@ fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
     let mut t = table();
     map(&mut t, 1, 0x400, 0x22);
     assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    // The last aligned page of the guest frames' range, whose run of 512 doesn't fit in a u64.
+    assert_eq!(unmap_large(&mut t, 1, 0xffff_ffff_ffff_fe00), Ok(()));
     assert_eq!(
         unmap_large(&mut t, 1, 0x401),
         Err(Error::Invalid(Reason::Parameter))

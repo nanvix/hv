@@ -8,6 +8,8 @@
 //! role runs its root vCPU for good (`run`): a VMCS of its own with the root's policies, entered
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
+//! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
+//! and hv counts each exit (`stats`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -39,11 +41,12 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
-use hv_virt::exit::Exit;
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
+use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
@@ -55,21 +58,11 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stop, vmx};
+use crate::{apic, sipi, stats, stop, vmx};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
 const VPID: u64 = 1;
-
-/// The exceptions that hv raises in the root.
-pub(crate) const UD: Injection = Injection::Exception {
-    vector: 6,
-    error_code: None,
-};
-const GP: Injection = Injection::Exception {
-    vector: 13,
-    error_code: Some(0),
-};
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
@@ -281,12 +274,16 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     vmx.load(&mut block);
     let mut interrupted: Option<Injection> = None;
     let mut shadow = 0;
+    // An external interrupt whose delivery a machine check cut short, until the vCPU takes it
+    // (`machine_check`).
+    let mut held: Option<u8> = None;
     loop {
         GATES[index].swap(0, Ordering::SeqCst);
         let pending = latch.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
             interrupted = None;
+            held = None;
             // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
             vmx.flush(Flush::Vp(VPID));
         }
@@ -312,16 +309,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
-        // A halted vCPU enters in the HLT activity state where the CPUs offer it, or else as
-        // active, past its HLT, and the root's idle loop halts again: hv-vmx offers no HLT state
-        // under a hypervisor, whose nested VMX may fail entries in it (docs/nested-probe.md,
-        // fallback 4).
-        if block.activity() == Activity::Halted && !caps.halt_state {
-            block.set_activity(Activity::Active);
-        }
-        let plan = event::plan(interrupted, local.nmi, None, block.interruptibility());
-        if interrupted.is_none() && plan.inject == Some(Injection::Nmi) {
-            local.nmi = false;
+        let plan = event::plan(interrupted, local.nmi, held, block.interruptibility());
+        if interrupted.is_none() {
+            match plan.inject {
+                Some(Injection::Nmi) => local.nmi = false,
+                Some(Injection::Interrupt { .. }) => held = None,
+                _ => {}
+            }
         }
         block.set_plan(plan);
         // The read shadow of the CR0 bits that hv owns follows the vCPU's own, which INIT, the
@@ -339,20 +333,26 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
+        stats::exit(true, info.reason);
+        if info.exit == Exit::MachineCheck {
+            interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
+            continue;
+        }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
             Next::Flush => vmx.flush(Flush::Vp(VPID)),
-            Next::Hypercall => interrupted = Some(hypercall()),
+            // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
+            Next::Hypercall => interrupted = Some(exits::raise_ud(&mut block)),
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => interrupted = Some(GP),
+                    Err(_) => interrupted = Some(exits::raise_gp(&mut block)),
                 }
             }
             Next::Mtrr { msr, value } => {
                 if !mtrr(&mut block, msr, value) {
-                    interrupted = Some(GP);
+                    interrupted = Some(exits::raise_gp(&mut block));
                 } else {
                     exits::complete(&mut block, info.insn_len);
                 }
@@ -418,11 +418,6 @@ fn cr4_owned() -> Owned {
     }
 }
 
-/// The root's VMCALL, which no dispatcher serves yet: #UD, as on a processor without hv.
-fn hypercall() -> Injection {
-    UD
-}
-
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR
 /// shadow, for the vCPU of `block`: a read returns the shadow's value in EDX:EAX. Returns whether
 /// the access completes, rather than raising #GP.
@@ -447,6 +442,45 @@ fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
 /// Resets the platform after the root vCPU on the CPU with index `index` failed as `why` says.
 fn reset(index: usize, why: &str) -> ! {
     stop::fatal(|| error!("root vCPU {index}: {why}: resetting"))
+}
+
+/// Reflects the machine check that failed the entry `info` to the root vCPU of `block`, on the CPU
+/// with index `index`, into the vCPU: the root handles its own machine checks, as on bare metal
+/// (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code, for the
+/// next entry. The event that the entry would have delivered follows it, as
+/// `hv_virt::reflect::reflection` combines them: an NMI is owed again, and an external interrupt is
+/// `held` until the vCPU can take it. A machine check while the vCPU took a double fault or another
+/// machine check would shut the processor down, so hv resets the platform.
+fn machine_check(
+    index: usize,
+    block: &Block,
+    info: ExitInfo,
+    local: &mut Local,
+    held: &mut Option<u8>,
+) -> Injection {
+    // Delivering #MC records nothing of this state, so the reflection's `recorded` is `before`,
+    // and the block keeps it.
+    let before = Recorded {
+        rflags: block.reg(Reg::Rflags),
+        dr6: block.reg(Reg::Dr6),
+        dr7: block.reg(Reg::Dr7),
+        cr2: block.reg(Reg::Cr2),
+    };
+    match reflect::reflection(info, before, true) {
+        Reflection::Inject { now, after, .. } => {
+            error!("root vCPU {index}: a machine check failed its entry: reflecting it as #MC");
+            match after {
+                Some(Injection::Nmi) => local.nmi = true,
+                Some(Injection::Interrupt { vector }) => *held = Some(vector),
+                _ => {}
+            }
+            now
+        }
+        Reflection::Shutdown => reset(
+            index,
+            "a machine check while it took a double fault or a machine check",
+        ),
+    }
 }
 
 /// Logs where a SIPI started the root vCPU of `block`, on the CPU with index `index`.

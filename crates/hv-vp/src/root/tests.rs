@@ -14,7 +14,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 
-use super::{Next, Platform, Policy, handle};
+use super::{Next, Platform, Policy, complete, handle};
 
 /// A control block that only records the guest state.
 struct Block {
@@ -129,6 +129,14 @@ const GP: Next = Next::Enter {
     }),
 };
 
+/// #GP in real mode, where exceptions push no error code.
+const REAL_GP: Next = Next::Enter {
+    raise: Some(Injection::Exception {
+        vector: 13,
+        error_code: None,
+    }),
+};
+
 const UD: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 6,
@@ -150,6 +158,7 @@ fn root() -> Block {
     for (r, v) in [
         (Reg::Rip, RIP),
         (Reg::Rflags, 0x246),
+        (Reg::Cr0, 0x8005_0033),
         (Reg::Cr4, 0x0034_06f0),
         (Reg::Efer, 0xd01),
         (Reg::Attributes(Segment::Cs), 0xa09b),
@@ -203,6 +212,7 @@ fn policy() -> Policy {
         io,
         xcr0: 0x2e7,
         discovery,
+        halt_state: true,
     }
 }
 
@@ -211,6 +221,7 @@ fn run(block: &mut Block, exit: Exit, len: u8, cpu: &mut Cpu) -> Next {
         exit,
         insn_len: len,
         interrupted: None,
+        reason: 0,
     };
     handle(block, info, &policy(), cpu).0
 }
@@ -377,6 +388,43 @@ fn xsetbv_and_cr4() {
 }
 
 #[test]
+fn gp_in_real_mode_has_no_error_code() {
+    let gp = Next::Enter {
+        raise: Some(Injection::Exception {
+            vector: 13,
+            error_code: None,
+        }),
+    };
+    let mut cpu = Cpu::default();
+    // A root AP's vCPU after its SIPI: CR0.PE clear, so VM entry refuses an error code.
+    let mut block = root();
+    block.set_reg(Reg::Cr0, 0x6000_0010);
+    block.set_reg(Reg::Efer, 0);
+    block.set_reg(Reg::Attributes(Segment::Cs), 0x9b);
+    assert_eq!(run(&mut block, msr_exit(0x480, false), 2, &mut cpu), gp);
+    assert_eq!(
+        run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
+        gp
+    );
+    block.set_reg(Reg::Gpr(0), 0x1f);
+    assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), gp);
+    assert_eq!(block.reg(Reg::Rip), RIP);
+}
+
+#[test]
+fn faults_push_rf() {
+    let mut cpu = Cpu::default();
+    // #GP for an unlisted MSR, and #UD for a VMX instruction: RIP stays at the instruction, and
+    // RFLAGS.RF goes into the image that the fault pushes.
+    for (exit, fault) in [(msr_exit(0x480, false), GP), (Exit::VirtInstruction, UD)] {
+        let mut block = root();
+        assert_eq!(run(&mut block, exit, 3, &mut cpu), fault, "{exit:?}");
+        assert_eq!(block.reg(Reg::Rip), RIP);
+        assert_eq!(block.reg(Reg::Rflags), 0x1_0246);
+    }
+}
+
+#[test]
 fn instructions() {
     let mut cpu = Cpu::default();
     let mut block = root();
@@ -400,6 +448,64 @@ fn instructions() {
         Next::Hypercall
     );
     assert_eq!(run(&mut block, Exit::Nmi, 0, &mut cpu), Next::Other);
+}
+
+#[test]
+fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
+    let mut cpu = Cpu::default();
+    // RFLAGS.TF, with B1 still pending from a MOV SS before the CPUID.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::PendingDebug, 0x2);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0x12);
+    // A HLT halts with the trap pending, as VM entry in the HLT state needs it.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    assert_eq!(run(&mut block, Exit::Hlt, 1, &mut cpu), ENTER);
+    assert_eq!(
+        (block.activity, block.reg(Reg::PendingDebug)),
+        (Activity::Halted, 0x10)
+    );
+    // The caller completes an ICR write the same way.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::Gpr(0), 0x4500);
+    assert_eq!(
+        run(&mut block, msr_exit(0x830, true), 2, &mut cpu),
+        Next::Icr(0x4500)
+    );
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+    complete(&mut block, 2);
+    assert_eq!(block.reg(Reg::PendingDebug), 0x10);
+    // IA32_DEBUGCTL.BTF keeps single steps for branches: neither the CPUID nor the HLT raises one,
+    // and VM entry in the HLT state needs none pending.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+    assert_eq!(run(&mut block, Exit::Hlt, 1, &mut cpu), ENTER);
+    assert_eq!(
+        (block.activity, block.reg(Reg::PendingDebug)),
+        (Activity::Halted, 0)
+    );
+    // Without RFLAGS.TF, nothing is pending.
+    let mut block = root();
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+}
+
+#[test]
+fn a_completed_instruction_clears_rf() {
+    // `complete` clears RF whatever the exit saved: an EPT violation outside event delivery saves
+    // RF set (SDM Vol. 3C §28.3.3), and an instruction that hv emulates after one mustn't suppress
+    // the next instruction's breakpoint.
+    let mut cpu = Cpu::default();
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x1_0246);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Rflags), 0x246);
 }
 
 /// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and
@@ -458,7 +564,11 @@ fn cr0_writes_fault_as_on_the_processor() {
         (0x11, "NE clear"),
     ] {
         let mut block = real_mode(rax);
-        assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP, "{why}");
+        assert_eq!(
+            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
+            REAL_GP,
+            "{why}"
+        );
         assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
     }
     // Activating IA-32e mode without CR4.PAE.
@@ -506,4 +616,25 @@ fn lmsw_sets_pe_but_never_clears_it() {
     assert_eq!(block.reg(Reg::Cr0), 0x6000_003b);
     assert_eq!(run(&mut block, lmsw(0x4), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x6000_0035);
+}
+
+#[test]
+fn hlt_leaves_the_vp_active_without_the_halt_state() {
+    // Where the backend doesn't enter a vCPU in the HLT activity state, as under nested VMX on
+    // WHPX, the root's HLT completes, and its vCPU stays active, past it, for the next entry.
+    let mut block = root();
+    let mut cpu = Cpu::default();
+    let policy = Policy {
+        halt_state: false,
+        ..policy()
+    };
+    let info = ExitInfo {
+        exit: Exit::Hlt,
+        insn_len: 1,
+        interrupted: None,
+        reason: 0,
+    };
+    assert_eq!(handle(&mut block, info, &policy, &mut cpu).0, ENTER);
+    assert_eq!(block.activity, Activity::Active);
+    assert_eq!(block.reg(Reg::Rip), RIP + 1);
 }
