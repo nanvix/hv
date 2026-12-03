@@ -25,7 +25,7 @@ use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{le_bytes, register_values};
 #[cfg(verus_only)]
-use hv_spec::abi::reset_value;
+use hv_spec::abi::{U64_RANGE, reset_value};
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
@@ -241,6 +241,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         == hv_spec::abi::reg_value(_out@, le_u32(input@, 16 + 4 * j) as nat) by {
                         assert(names@[j] == le_u32(input@, 16 + 4 * j));
                     }
+                    assert forall|j: int|
+                        0 <= j < count && le_u32(input@, 16 + 4 * j) as nat
+                            == tsc_register() implies #[trigger] values@[j] < U64_RANGE by {
+                        assert(names@[j] == le_u32(input@, 16 + 4 * j));
+                    }
                 }
                 let mut k: usize = 0;
                 while k < count as usize
@@ -254,6 +259,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 _out@,
                                 le_u32(input@, 16 + 4 * j) as nat,
                             ),
+                        forall|j: int|
+                            0 <= j < count && le_u32(input@, 16 + 4 * j) as nat == tsc_register()
+                                ==> #[trigger] values@[j] < U64_RANGE,
                         output@.take(16 * k) == register_values(input@, _out@, k as nat),
                     decreases count - k,
                 {
