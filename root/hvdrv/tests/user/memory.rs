@@ -22,7 +22,7 @@ use crate::{
 };
 
 unsafe extern "C" {
-    fn mmap(
+    pub(crate) fn mmap(
         addr: *mut c_void,
         len: usize,
         prot: c_int,
@@ -30,14 +30,14 @@ unsafe extern "C" {
         fd: c_int,
         off: i64,
     ) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    pub(crate) fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
 }
 
-const PROT_READ: c_int = 1;
-const PROT_WRITE: c_int = 2;
-const MAP_PRIVATE: c_int = 0x02;
+pub(crate) const PROT_READ: c_int = 1;
+pub(crate) const PROT_WRITE: c_int = 2;
+pub(crate) const MAP_PRIVATE: c_int = 0x02;
 const MAP_ANONYMOUS: c_int = 0x20;
 const MAP_HUGETLB: c_int = 0x40000;
 /// 2 MiB huge pages, whatever the system's default size: log2 of the size, from `MAP_HUGE_SHIFT`.
@@ -127,31 +127,44 @@ fn map_read_only(
     address: u64,
     size: u64,
 ) -> Result<(io::Result<()>, u16), String> {
-    let memory = Memory::small(2 * PAGE)?;
-    let offset = PAGE as usize - offset_of!(uapi::MapGpa, access);
-    let arg: *mut uapi::MapGpa = memory.address.wrapping_byte_add(offset).cast();
-    // SAFETY: The argument is in the test's memory, aligned, and nothing else uses it.
-    unsafe {
-        arg.write(uapi::MapGpa {
-            partition,
-            guest_address: guest,
-            user_address: address,
-            size,
-            access: (Access::READ.0 | Access::WRITE.0) as u32,
-            ..Default::default()
-        })
+    let arg = uapi::MapGpa {
+        partition,
+        guest_address: guest,
+        user_address: address,
+        size,
+        access: (Access::READ.0 | Access::WRITE.0) as u32,
+        ..Default::default()
     };
+    let read_only = offset_of!(uapi::MapGpa, access);
+    let (result, arg) = call_read_only(file, uapi::MAP_GPA, arg, read_only)?;
+    Ok((result, arg.status))
+}
+
+/// Makes ioctl `request` with `arg` where its first `read_only` bytes end a read-only page, and the
+/// rest starts a writable one, as a VMM's argument may be; `read_only` keeps the argument aligned.
+/// Returns the result, and the argument as the ioctl left it.
+pub(crate) fn call_read_only<T>(
+    file: &File,
+    request: u32,
+    arg: T,
+    read_only: usize,
+) -> Result<(io::Result<()>, T), String> {
+    let memory = Memory::small(2 * PAGE)?;
+    let offset = PAGE as usize - read_only;
+    let at: *mut T = memory.address.wrapping_byte_add(offset).cast();
+    // SAFETY: The argument is in the test's memory, aligned, and nothing else uses it.
+    unsafe { at.write(arg) };
     // SAFETY: The page is the test's.
     if unsafe { mprotect(memory.address, PAGE as usize, PROT_READ) } != 0 {
         return Err(format!("mprotect: {}", io::Error::last_os_error()));
     }
-    // SAFETY: `arg` is valid for reads of a `MapGpa`, as large as `MAP_GPA` says.
-    let result = match unsafe { ioctl(file.as_raw_fd(), uapi::MAP_GPA.into(), arg) } {
+    // SAFETY: `at` is valid for reads of a `T`, as large as `request` says.
+    let result = match unsafe { ioctl(file.as_raw_fd(), request.into(), at) } {
         0.. => Ok(()),
         _ => Err(io::Error::last_os_error()),
     };
     // SAFETY: The argument is readable, and the ioctl is over.
-    Ok((result, unsafe { arg.read() }.status))
+    Ok((result, unsafe { at.read() }))
 }
 
 /// Unmaps the mappings in the `size` bytes of guest memory from `guest`; returns the result and

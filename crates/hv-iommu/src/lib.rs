@@ -22,3 +22,4 @@ pub mod mem;
 pub mod qi;
 pub mod regs;
 pub mod second_stage;
+pub mod tables;
