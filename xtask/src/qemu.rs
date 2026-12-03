@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use self::scenario::{Exit, Kernel, Root, Scenario, Serial};
+use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
+use crate::esp::RootBoot;
 use crate::workspace::Workspace;
-use crate::{build, elf, esp, process, tools};
+use crate::{build, elf, esp, image, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
@@ -241,8 +242,9 @@ fn built(workspace: &Workspace, path: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`, and
-/// its root disk, if any, whose writes QEMU discards.
+/// Boots the scenario's ESP under OVMF, with a fresh copy of OVMF's variables in `dir`: from an
+/// ESP disk, next to its root disk, if any, whose writes QEMU discards; or, with `[usb]`, from one
+/// disk laid out as the bare-metal USB image, which the run writes to `dir`.
 fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
@@ -251,7 +253,7 @@ fn boot_esp(
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
-    write_esp(workspace, scenario, release, dir)?;
+    let esp = esp::build(&esp_files(workspace, scenario, release)?)?;
     let firmware = qemu.join("share");
     fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
         .context("failed to copy the OVMF variables")?;
@@ -260,15 +262,29 @@ fn boot_esp(
     let code = format!("if=pflash,format=raw,readonly=on,file={code}");
     command.args(["-drive", &code]);
     command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    if let Some(usb) = &scenario.usb {
+        let root = scenario
+            .root
+            .as_ref()
+            .context("a [usb] scenario needs a [root] disk")?;
+        image::write_usb(&dir.join("usb.raw"), &esp, &root_disk(workspace, root)?)?;
+        command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
+        match usb.bus {
+            Bus::Usb => command.args([
+                "-device",
+                "qemu-xhci,id=xhci",
+                "-device",
+                "usb-storage,bus=xhci.0,drive=usb",
+            ]),
+            Bus::Nvme => command.args(["-device", "nvme,serial=hvusb,drive=usb"]),
+        };
+        return Ok(());
+    }
+    fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
     command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     if let Some(root) = &scenario.root {
-        let disk = workspace.root.join(&root.disk);
-        ensure!(
-            disk.is_file(),
-            "{} is missing: cargo xtask images builds it",
-            disk.display()
-        );
+        let disk = root_disk(workspace, root)?;
         let disk = disk.to_string_lossy().replace(',', ",,");
         command.args([
             "-drive",
@@ -279,8 +295,23 @@ fn boot_esp(
     Ok(())
 }
 
-/// Writes the scenario's ESP image to `dir/esp.img`.
-fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
+/// The `[root]` disk's path, which must exist.
+fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
+    let disk = workspace.root.join(&root.disk);
+    ensure!(
+        disk.is_file(),
+        "{} is missing: cargo xtask images builds it",
+        disk.display()
+    );
+    Ok(disk)
+}
+
+/// The files of the scenario's ESP.
+fn esp_files(
+    workspace: &Workspace,
+    scenario: &Scenario,
+    release: bool,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
@@ -304,32 +335,20 @@ fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Pa
             .with_context(|| format!("failed to flatten {}", image.display()))?;
         files.push((esp_path(path), flat));
     }
-    fs::write(dir.join("esp.img"), esp::build(&files)?).context("failed to write the ESP image")
+    Ok(files)
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
 /// passes them the disk's command line and the scenario's arguments.
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
-    let boot = workspace.root.join(&root.boot);
-    let read = |name: &str| {
-        let path = boot.join(name);
-        fs::read(&path).with_context(|| {
-            format!(
-                "failed to read {}: cargo xtask images builds it",
-                path.display()
-            )
-        })
-    };
-    let cmdline = String::from_utf8(read("cmdline")?).context("the root's cmdline isn't UTF-8")?;
-    let cmdline = [cmdline.trim(), root.cmdline.as_deref().unwrap_or_default()].join(" ");
-    Ok(vec![
-        ("EFI/hv/vmlinuz".to_owned(), read("vmlinuz")?),
-        ("EFI/hv/initramfs.img".to_owned(), read("initramfs.img")?),
-        (
-            "EFI/hv/hv.toml".to_owned(),
-            hv_toml(cmdline.trim())?.into_bytes(),
-        ),
-    ])
+    let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
+    let cmdline = [
+        boot.cmdline.as_str(),
+        root.cmdline.as_deref().unwrap_or_default(),
+    ]
+    .join(" ");
+    let toml = hv_toml(cmdline.trim())?;
+    Ok(boot.files(toml))
 }
 
 /// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It

@@ -17,38 +17,6 @@ impl View for Rights {
     }
 }
 
-/// The partition that a CPU in state `cpu` runs.
-pub open spec fn running(cpu: Cpu) -> PartitionId {
-    match cpu.mode {
-        CpuMode::Root => ROOT,
-        CpuMode::Child { vp } => vp.partition,
-    }
-}
-
-/// `cpus` once every CPU that runs partition `p` has flushed it, recording `generation`.
-pub open spec fn invalidated(cpus: Map<CpuId, Cpu>, p: PartitionId, generation: nat) -> Map<
-    CpuId,
-    Cpu,
-> {
-    Map::new(
-        cpus.dom(),
-        |c: CpuId|
-            if running(cpus[c]) == p {
-                cpus[c].flush(p, generation)
-            } else {
-                cpus[c]
-            },
-    )
-}
-
-/// `cpus` once every CPU has flushed partition `p`, recording `generation`.
-pub open spec fn retired(cpus: Map<CpuId, Cpu>, p: PartitionId, generation: nat) -> Map<
-    CpuId,
-    Cpu,
-> {
-    Map::new(cpus.dom(), |c: CpuId| cpus[c].flush(p, generation))
-}
-
 /// The pool frames of `m` that hold metadata of partition `p`.
 pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame> {
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))

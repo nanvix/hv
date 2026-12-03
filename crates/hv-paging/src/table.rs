@@ -1708,6 +1708,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 final(self).contents(),
             ),
             r is Err ==> final(self).history() == old(self).history(),
+            old(self).synced() ==> final(self).synced(),
     {
         proof {
             self.lemma_keeps(self.contents());

@@ -35,6 +35,9 @@ pub struct Scenario {
     pub kernel: Option<Kernel>,
     /// The root partition's disk, whose kernel hv boots from the ESP.
     pub root: Option<Root>,
+    /// Boots one disk laid out as the bare-metal USB image, instead of an ESP disk and the root
+    /// disk.
+    pub usb: Option<Usb>,
     #[serde(default)]
     pub serial: Serial,
 }
@@ -96,6 +99,25 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+}
+
+/// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
+/// scenario's ESP in place of its own, as one disk.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Usb {
+    /// The bus that QEMU attaches the disk to.
+    #[serde(default)]
+    pub bus: Bus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bus {
+    /// A USB stick, on an xHCI controller.
+    #[default]
+    Usb,
+    Nvme,
 }
 
 /// How a run that passes ends.
@@ -168,6 +190,10 @@ impl Scenario {
         ensure!(
             scenario.kernel.is_none() || scenario.root.is_none(),
             "a [kernel] scenario boots without a root disk"
+        );
+        ensure!(
+            scenario.usb.is_none() || scenario.root.is_some(),
+            "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
         for feature in &scenario.hv_features {
             ensure!(

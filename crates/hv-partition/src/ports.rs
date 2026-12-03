@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The interfaces through which the partition and memory calls change what other components own:
-//! a child's address space (its EPT), and what the CPUs cache of the address spaces.
+//! a child's address space (its EPT), the root's EPT and identity device domain, and what the CPUs
+//! and IOMMUs cache of them.
 //!
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
@@ -11,9 +12,7 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::prim::{CpuId, Frame, Gfn, Mapping};
-#[cfg(verus_only)]
-use hv_spec::state::Cpu;
+use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
 #[cfg(test)]
@@ -27,9 +26,14 @@ verus! {
 /// guest-physical addresses have 48 bits.
 pub const MAX_GFN: u64 = 1 << 36;
 
-/// hv's pool has no free frame for a table that a change needs.
+/// hv has no free frame for a table that a change needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoMemory;
+
+/// An IOMMU didn't complete an invalidation in time, so hv can't show that DMA through the
+/// translations it removed has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeout;
 
 /// The access rights of a guest page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +106,16 @@ pub trait AddressSpace: Sized {
             self.wf(),
         ensures
             empty == self.view().is_empty(),
+    ;
+
+    /// An address space that maps nothing holds only its root table, since unmapping returns the
+    /// tables that empty to the pool. So deleting a child, which maps nothing, frees one table.
+    proof fn lemma_empty(&self)
+        requires
+            self.wf(),
+            self.view().is_empty(),
+        ensures
+            self.tables().len() == 1,
     ;
 
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
@@ -198,7 +212,8 @@ pub trait AddressSpace: Sized {
             ),
     ;
 
-    /// Returns every table of child `p`'s address space, which maps nothing, to the pool.
+    /// Returns the tables of child `p`'s address space, which maps nothing, to the pool: its root
+    /// table alone (`lemma_empty`).
     fn destroy(self, frames: &mut Frames, p: u16)
         requires
             self.wf(),
@@ -213,28 +228,197 @@ pub trait AddressSpace: Sized {
     ;
 }
 
-/// What the CPUs cache of the address spaces, and the cross-CPU invalidation that keeps it safe
-/// (§4.5, T4): hv's mailboxes and NMI kicks, and each CPU's comparison of generations when it
-/// enters a partition.
-pub trait Shootdown {
-    /// The CPUs: what each runs, the generation that it last flushed for each partition, and the
-    /// translations that it may cache.
-    spec fn cpus(&self) -> Map<CpuId, Cpu>;
+/// The root's EPT: the identity map, with every right, over the frames that the root may access
+/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again.
+///
+/// Hiding a frame may split a large page, with a table from hv's own memory rather than the pool,
+/// whose frames the root may still reach until the invalidation that ends a deposit. Revealing a
+/// frame that it hid needs no memory: the split left the table. It never invalidates what CPUs
+/// cache: its callers do that once a hide.
+pub trait RootEpt: Sized {
+    /// The translations, by guest frame.
+    spec fn view(&self) -> Map<Gfn, Mapping>;
 
-    /// Has every CPU that runs partition `p` (for the root, every CPU in root mode) flush `p`'s
-    /// translations and record `generation`, and returns once each one has. The others flush
-    /// `p` when they next enter it, because the generation that they recorded is behind.
-    fn invalidate(&mut self, p: u16, generation: u64)
+    /// The frames that it hid, which it can reveal without memory.
+    spec fn hidden(&self) -> Set<Frame>;
+
+    spec fn wf(&self) -> bool;
+
+    /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
+    fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(frame as nat),
         ensures
-            final(self).cpus() == spec::invalidated(old(self).cpus(), p as nat, generation as nat),
+            final(self).wf(),
+            match r {
+                Ok(()) => {
+                    &&& final(self).view() == old(self).view().remove(frame as nat)
+                    &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                },
+                Err(_) => {
+                    &&& final(self).view() == old(self).view()
+                    &&& final(self).hidden() == old(self).hidden()
+                },
+            },
     ;
 
-    /// Has every CPU flush partition `p`'s translations and record `generation`, and returns once
-    /// each one has. A partition's identifier and its EPT root are the tags under which CPUs
-    /// cache its translations, so hv reuses them only after this (T4).
-    fn retire(&mut self, p: u16, generation: u64)
+    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with every right.
+    fn reveal(&mut self, frame: u64)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame as nat),
         ensures
-            final(self).cpus() == spec::retired(old(self).cpus(), p as nat, generation as nat),
+            final(self).wf(),
+            final(self).view() == old(self).view().insert(
+                frame as nat,
+                Mapping { frame: frame as nat, perms: Perms::all() },
+            ),
+            final(self).hidden() == old(self).hidden().remove(frame as nat),
+    ;
+}
+
+/// The root's identity device domain, which every device uses: the identity map, with DMA rights,
+/// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
+/// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
+/// hidden frame's translation until a drain.
+pub trait Iommu: Sized {
+    /// The translations, by guest frame.
+    spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// The frames that it hid, which it can reveal without memory.
+    spec fn hidden(&self) -> Set<Frame>;
+
+    /// The hidden frames whose translations the IOTLBs may still cache.
+    spec fn stale(&self) -> Set<Frame>;
+
+    spec fn wf(&self) -> bool;
+
+    /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
+    fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(frame as nat),
+        ensures
+            final(self).wf(),
+            match r {
+                Ok(()) => {
+                    &&& final(self).view() == old(self).view().remove(frame as nat)
+                    &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                    &&& final(self).stale() == old(self).stale().insert(frame as nat)
+                },
+                Err(_) => {
+                    &&& final(self).view() == old(self).view()
+                    &&& final(self).hidden() == old(self).hidden()
+                    &&& final(self).stale() == old(self).stale()
+                },
+            },
+    ;
+
+    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with DMA rights.
+    fn reveal(&mut self, frame: u64)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame as nat),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view().insert(
+                frame as nat,
+                Mapping { frame: frame as nat, perms: Perms::dma() },
+            ),
+            final(self).hidden() == old(self).hidden().remove(frame as nat),
+            final(self).stale() == old(self).stale().remove(frame as nat),
+    ;
+
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
+    fn drain(&mut self) -> (r: Result<(), Timeout>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+    ;
+}
+
+/// The EPT generations, and the cross-CPU invalidation that keeps what the CPUs cache of the
+/// address spaces safe (§4.5, T4): hv-shootdown's protocol, over hv's mailboxes and NMI kicks, and
+/// each CPU's comparison of generations when it enters a partition. What the CPUs cache is the
+/// protocol's to relate to hv-spec, when each call returns (hv-spec's `caches_settle`).
+/// Generations are never reused; if they run out, at 2^48 of them, the implementation stops hv,
+/// since no call may fail for that.
+pub trait Shootdown {
+    /// The last generation issued.
+    spec fn last(&self) -> nat;
+
+    /// The generation of partition `p`, while a partition holds identifier `p`.
+    spec fn generation(&self, p: nat) -> Option<nat>;
+
+    /// A CPU that runs partition `p` may still use translations that `p`'s last generation
+    /// removed or narrowed, until a wait.
+    spec fn pending(&self, p: nat) -> bool;
+
+    /// Takes identifier `p`, which is free, for a new partition with the next generation.
+    fn create(&mut self, p: u16) -> (generation: u64)
+        requires
+            old(self).generation(p as nat) is None,
+        ensures
+            final(self).last() == old(self).last() + 1,
+            generation == final(self).last(),
+            final(self).generation(p as nat) == Some(generation as nat),
+            !final(self).pending(p as nat),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).pending(q) == old(self).pending(q),
+    ;
+
+    /// Gives partition `p` the next generation, after a change removed or narrowed one of its
+    /// translations: a CPU that enters `p` from then on flushes it first.
+    fn bump(&mut self, p: u16) -> (generation: u64)
+        requires
+            old(self).generation(p as nat) is Some,
+        ensures
+            final(self).last() == old(self).last() + 1,
+            generation == final(self).last(),
+            final(self).generation(p as nat) == Some(generation as nat),
+            final(self).pending(p as nat),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).pending(q) == old(self).pending(q),
+    ;
+
+    /// Has every CPU that runs partition `p` (for the root, every CPU in root mode) flush `p` at
+    /// its generation, and returns once each one has: the acked unmap. The others flush `p` when
+    /// they next enter it, because the generation that they flushed is behind.
+    fn wait(&mut self, p: u16)
+        requires
+            old(self).pending(p as nat),
+        ensures
+            final(self).last() == old(self).last(),
+            forall|q: nat| #[trigger] final(self).generation(q) == old(self).generation(q),
+            forall|q: nat| #[trigger] final(self).pending(q) == (old(self).pending(q) && q != p),
+    ;
+
+    /// Has every CPU drop what it caches of partition `p`, and frees identifier `p`. A
+    /// partition's identifier and its EPT root are the tags under which CPUs cache its
+    /// translations, so hv reuses them only after this (T4).
+    fn retire(&mut self, p: u16)
+        requires
+            old(self).generation(p as nat) is Some,
+            !old(self).pending(p as nat),
+        ensures
+            final(self).last() == old(self).last(),
+            forall|q: nat| #[trigger]
+                final(self).generation(q) == if q == p {
+                    None
+                } else {
+                    old(self).generation(q)
+                },
+            forall|q: nat| #[trigger] final(self).pending(q) == old(self).pending(q),
     ;
 }
 
