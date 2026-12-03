@@ -15,7 +15,7 @@ use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
 };
 use hv_spec::prim::{CpuId, Regs};
-use hv_spec::state::State;
+use hv_spec::state::{Cpu, State, TlbEntry};
 
 use super::{Return, VmcallRegs};
 use crate::control::{Decoded, Form};
@@ -197,6 +197,12 @@ pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
         Return::Continue { rcx } => regs.insert(abi::reg(register_name::RCX), rcx as int),
         _ => regs,
     }
+}
+
+/// State `s` with the CPUs' real caches `reads` in place of the ones that it models: T4 for hv's
+/// CPUs is hv-spec's T4 (`t4_tlb_safety`) of this state.
+pub open spec fn with_caches(s: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) -> State {
+    State { cpus: Map::new(s.cpus.dom(), |c: CpuId| Cpu { tlb: reads(c), ..s.cpus[c] }), ..s }
 }
 
 /// `d` is what the control word's decoding gives for `regs`, and the VMCALL passes all the

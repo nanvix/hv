@@ -1,0 +1,14 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's virtual local APIC for children (docs/PLAN.md §4.6, stage B): a state machine per VP,
+//! verified against hv-hwspec's local-APIC models, that hv drives from a child's APIC
+//! accesses, its VMM's interrupts, IPIs within the partition, and timers. So far: sets of
+//! interrupt vectors.
+
+#![no_std]
+
+// The specs and proofs use hv-hwspec, and plain builds erase them.
+use hv_hwspec as _;
+
+pub mod vectors;
