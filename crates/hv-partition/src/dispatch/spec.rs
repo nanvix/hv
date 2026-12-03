@@ -64,7 +64,8 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
 pub open spec fn rep_refused(s: State, r: Rep, reason: Reason) -> bool {
     match r {
         Rep::Deposit { frame } => match reason {
-            Reason::InUse => s.frames.contains_key(frame) && s.frames[frame] is Shared,
+            Reason::InUse => (s.frames.contains_key(frame) && s.frames[frame] is Shared)
+                || s.in_run_page(frame),
             Reason::Access => !root_ram(s, frame),
             _ => false,
         },
