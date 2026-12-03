@@ -27,6 +27,7 @@ use crate::{
     memory::STALE,
     open,
     partitions::{create, delete, finalize},
+    state::{XSAVE, state},
     uapi,
     vps::{RunPage, create_vp, delete_vp, run_page},
 };
@@ -159,6 +160,9 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
                     return Err("the run stopped by itself".into());
                 }
                 fails(delete_vp(file, id, 0), EBUSY, "deleting a running VP")?;
+                let mut buffer = [0; 2 * uapi::PAGE_SIZE];
+                let get = state(file, id, 0, XSAVE, &mut buffer, false).0;
+                fails(get, EBUSY, "the state of a running VP")?;
                 // A second run that the claim wrongly let in would spin for good, and joining it
                 // would hang the test, so it runs on a thread of its own that the test can leave.
                 let second = file.try_clone().map_err(|e| format!("dup: {e}"))?;
