@@ -228,10 +228,11 @@ translates to such a frame; no IOTLB caches one either. So a call takes pool fra
 root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
 for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
 The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
-protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
-that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
-the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
-holds, and what each CPU really caches is within what hv-spec's CPU caches.
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the
+table's, which only its calls change, under its lock (CPUs read the generations without it), with hv-spec's CPUs
+the protocol's and each CPU reading a partition's EPT only from the memories from the one at which a generation
+that it flushed began, hv-spec's invariant for the CPUs' caches holds, and what each CPU really caches is within
+what hv-spec's CPU caches.
 The cache model discharges that last hypothesis (#971, with the steps in review in #986). A CPU's pair is at its
 last flush of the partition (O2). For each live pair, one that's current or whose partition the CPU runs or may
 enter without a flush, each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches

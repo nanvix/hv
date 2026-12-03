@@ -270,6 +270,12 @@ pub struct HostFrames {
     limit: usize,
 }
 
+/// Whether the host has `clflush` (CPUID.01H:EDX\[19\]), which a `VtdMem` that flushes its
+/// writes needs.
+pub fn host_clflush() -> bool {
+    hv_intrinsics::cpu::cpuid(1, 0).edx & (1 << 19) != 0
+}
+
 impl HostFrames {
     pub fn new(limit: usize) -> HostFrames {
         HostFrames {
