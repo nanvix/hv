@@ -293,8 +293,8 @@ pub proof fn lemma_t6_step(s1: State, s2: State, p: PartitionId, step: Step, t1:
         agree(t1, t2, p),
 {
     match step {
-        Step::Hypercall { cpu, call, outcome } => {
-            reps::lemma_t6_hypercall(s1, s2, p, cpu, call, outcome, t1, t2);
+        Step::Hypercall { cpu, call, outcome, len } => {
+            reps::lemma_t6_hypercall(s1, s2, p, cpu, call, outcome, len, t1, t2);
         },
         Step::Exit { .. } | Step::Inject { .. } => exits::lemma_t6_exit(s1, s2, p, step, t1, t2),
         _ => lemma_t6_env(s1, s2, p, step, t1, t2),

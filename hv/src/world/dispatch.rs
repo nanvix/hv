@@ -46,7 +46,7 @@ use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd}
 use hv_vp::record::{CPUID_ENTRIES, Record};
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
-use hv_vp::vps::policy::{self, RESET_LIMITS};
+use hv_vp::vps::policy;
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
@@ -546,11 +546,12 @@ impl Host<Block> for Child<'_> {
         let (fields, n) = unsafe { read_dirty(registers, dirty) };
         let fields = &fields[..n];
         // The values must be ones that SetVpRegisters would take, which the port's verified check
-        // decides (docs/abi.md, the register page). Until the record carries the VP's own limits
-        // (vp-calls-2), it checks them against a new VP's: 48-bit linear addresses, the narrowest.
+        // decides for the limits of the VP's CPUID table, which its record keeps (docs/abi.md,
+        // the register page).
+        let limits = rec.limits;
         if !fields
             .iter()
-            .all(|&(name, value)| policy::check(&RESET_LIMITS, name, value, Ghost::assume_new()))
+            .all(|&(name, value)| policy::check(&limits, name, value, Ghost::assume_new()))
         {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return false;
