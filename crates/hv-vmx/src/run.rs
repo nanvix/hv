@@ -514,7 +514,7 @@ fn read_exit() -> Result<Exit, VmFail> {
 /// `run` also switches the guest's soft registers through `soft`, the processor's: it loads a
 /// child's (`child`) before the entry and saves them after the guest ran, and for the root, it
 /// loads the ones that hv set since the root last ran, after the root's own come back from a
-/// child's (module docs).
+/// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
 /// # Safety
 ///
@@ -540,6 +540,7 @@ pub unsafe fn run(
         ),
         r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
             ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
+        r matches Err(NotRun::Gated) ==> final(vmcs).soft == old(vmcs).soft,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
