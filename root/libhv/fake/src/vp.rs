@@ -21,6 +21,7 @@ use libhv::hv_abi::message::{
     PAYLOAD_SIZE,
 };
 use libhv::hv_abi::run_page::RegisterPage;
+use libhv::hv_abi::vp::StateType;
 use libhv::uapi;
 
 use crate::fail;
@@ -41,12 +42,35 @@ pub(crate) struct Vp {
     pub(crate) runs: VecDeque<Run>,
     /// The runs that entered the VP.
     pub(crate) dispatches: u64,
+    /// The runs that ended with an exit for the VMM.
+    pub(crate) vmm_exits: u64,
     /// The registers that libhv set, by name.
     pub(crate) registers: BTreeMap<u32, u128>,
-    /// The state that libhv set, by type.
-    states: BTreeMap<u32, Vec<u8>>,
+    /// The XSAVE state.
+    xsave: Vec<u8>,
     /// Whether a thread runs the VP.
     running: Arc<AtomicBool>,
+}
+
+/// The size of a VP's XSAVE state in the fake, which keeps it fixed: hv's follows the features
+/// that the VP's CPUID enables, and holds more than a page with AVX-512's.
+const XSAVE_SIZE: usize = 5096;
+
+/// Fails a state request for a type other than XSAVE: v0's APIC state needs hv's APIC.
+fn xsave_only(status: &mut u16, state: u32) -> io::Result<()> {
+    match StateType(state) {
+        StateType::XSAVE => Ok(()),
+        StateType::APIC => fail(
+            status,
+            io::ErrorKind::Unsupported,
+            Status::FEATURE_UNAVAILABLE,
+        ),
+        _ => fail(
+            status,
+            io::ErrorKind::InvalidInput,
+            Status::INVALID_PARAMETER,
+        ),
+    }
 }
 
 impl Vp {
@@ -55,34 +79,41 @@ impl Vp {
             run_page,
             runs: VecDeque::new(),
             dispatches: 0,
+            vmm_exits: 0,
             registers: BTreeMap::new(),
-            states: BTreeMap::new(),
+            xsave: vec![0; XSAVE_SIZE],
             running: Arc::default(),
         }
     }
 
     pub(crate) fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
-        let data = self.states.get(&arg.state).map_or(&[][..], Vec::as_slice);
+        xsave_only(&mut arg.status, arg.state)?;
         // hvdrv reports the state's size even when the buffer is too small for it, to the byte,
         // and then copies nothing.
-        let size = mem::replace(&mut arg.size, data.len() as u64);
-        if data.len() as u64 > size {
+        let size = mem::replace(&mut arg.size, XSAVE_SIZE as u64);
+        if XSAVE_SIZE as u64 > size {
             let full = io::ErrorKind::StorageFull;
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
-        if !data.is_empty() {
-            let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
-            // SAFETY: libhv passes a buffer that's valid for writes of its size.
-            unsafe { slice::from_raw_parts_mut(buffer, data.len()) }.copy_from_slice(data);
-        }
+        let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
+        // SAFETY: libhv passes a buffer that's valid for writes of its size.
+        unsafe { slice::from_raw_parts_mut(buffer, XSAVE_SIZE) }.copy_from_slice(&self.xsave);
         Ok(())
     }
 
-    pub(crate) fn set_state(&mut self, arg: &uapi::VpState) {
+    /// Restores the XSAVE state. Its size follows the VP's CPUID, which a restore doesn't change,
+    /// so hv refuses a state of another size as malformed.
+    pub(crate) fn set_state(&mut self, arg: &mut uapi::VpState) -> io::Result<()> {
+        xsave_only(&mut arg.status, arg.state)?;
+        if arg.size != XSAVE_SIZE as u64 {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(&mut arg.status, invalid, Status::INVALID_PARAMETER);
+        }
         let buffer = ptr::with_exposed_provenance(arg.buffer as usize);
         // SAFETY: libhv passes a buffer that's valid for reads of its size.
-        let data = unsafe { slice::from_raw_parts(buffer, arg.size as usize) };
-        self.states.insert(arg.state, data.to_vec());
+        self.xsave
+            .copy_from_slice(unsafe { slice::from_raw_parts(buffer, XSAVE_SIZE) });
+        Ok(())
     }
 
     /// Claims the VP for a run: as in hvdrv, a VP runs on one thread at a time, and another run
