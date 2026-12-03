@@ -9,6 +9,24 @@ use super::*;
 
 verus! {
 
+/// Whether a present entry sets a reserved bit, as `reserved(mode)(entry, level)`.
+pub open spec fn reserved(mode: PagingMode) -> spec_fn(u64, nat) -> bool {
+    |entry: u64, level: nat| reserved_bit_set(mode, entry, level)
+}
+
+/// Whether the walk of `la` through the paging structures that `cr3` locates reads the entry at
+/// `gpa`.
+pub open spec fn walk_reads(mem: PhysMem, mode: PagingMode, cr3: u64, la: u64, gpa: u64) -> bool {
+    is_canonical(mode, la) && crate::table::proofs::walk_from_reads(
+        mem,
+        reserved(mode),
+        la,
+        levels(mode),
+        cr3,
+        gpa,
+    )
+}
+
 /// Values that agree outside the accessed and dirty flags agree on every mask that excludes them.
 proof fn lemma_and_ignores_accessed_dirty(e1: u64, e2: u64, m: u64)
     requires

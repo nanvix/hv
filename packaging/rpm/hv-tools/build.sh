@@ -23,7 +23,8 @@ cargo build --locked --release -j "$jobs" -p child-payload --target x86_64-unkno
 
 rm -rf "$top"
 mkdir -p "$top/SOURCES"
-cp "$CARGO_TARGET_DIR"/release/{hvctl,hv-testvmm} root/hvctl/hv-partition@.service "$top/SOURCES/"
+cp "$CARGO_TARGET_DIR"/release/{hvctl,hv-testvmm} root/hvctl/{hv-partition@.service,hv-tools.conf} \
+    "$top/SOURCES/"
 # hv-testvmm loads the payload's flat image, which starts at its first loadable byte.
 llvm-objcopy -O binary "$CARGO_TARGET_DIR/x86_64-unknown-none/release/child-payload" \
     "$top/SOURCES/child-payload.bin"
