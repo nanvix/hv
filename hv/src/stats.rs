@@ -16,12 +16,14 @@ use crate::percpu::{self, MAX_CPUS};
 const BASIC_REASON: u32 = 0xffff;
 
 /// One CPU's counts: for each basic exit reason below [`EXIT_REASONS`], the root's VPs' exits, then
-/// the children's. Only that CPU writes them.
-type Counts = [[AtomicU64; 2]; EXIT_REASONS];
+/// the children's. Only that CPU writes them, and they start on a cache line of their own, so that
+/// no other CPU's writes share their lines.
+#[repr(C, align(64))]
+struct Counts([[AtomicU64; 2]; EXIT_REASONS]);
 
 /// Each CPU's counts, at its index. They start at zero, so the array lives in `.bss`.
 static COUNTS: [Counts; MAX_CPUS] =
-    [const { [const { [const { AtomicU64::new(0) }; 2] }; EXIT_REASONS] }; MAX_CPUS];
+    [const { Counts([const { [const { AtomicU64::new(0) }; 2] }; EXIT_REASONS]) }; MAX_CPUS];
 
 /// Counts a VM exit on this CPU, whose exit-reason field is `reason`, under its basic reason: a
 /// VM-entry failure counts under its basic reason too. It's the root's VP's exit if `root`, and a
@@ -31,7 +33,7 @@ static COUNTS: [Counts; MAX_CPUS] =
     reason = "the root's and the children's run loops call it, on the integration line"
 )]
 pub fn exit(root: bool, reason: u32) {
-    let counts = &COUNTS[percpu::current().index as usize];
+    let counts = &COUNTS[percpu::current().index as usize].0;
     let Some(pair) = counts.get((reason & BASIC_REASON) as usize) else {
         return;
     };
@@ -53,7 +55,7 @@ pub fn exit(root: bool, reason: u32) {
 pub fn exits() -> ExitStats {
     let mut stats = ExitStats::default();
     for cpu in percpu::cpus() {
-        let counts = &COUNTS[cpu.index as usize];
+        let counts = &COUNTS[cpu.index as usize].0;
         for (sum, pair) in stats.reasons.iter_mut().zip(counts) {
             sum.root = sum.root.wrapping_add(pair[0].load(Ordering::Relaxed));
             sum.children = sum.children.wrapping_add(pair[1].load(Ordering::Relaxed));
