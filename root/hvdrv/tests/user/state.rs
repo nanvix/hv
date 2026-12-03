@@ -7,13 +7,12 @@
 use std::{fs::File, io};
 
 use crate::{
-    EINVAL, ENOENT, Outcome, call, fails, open,
+    EINVAL, ENOENT, ENOSPC, Outcome, call, fails, open,
     partitions::{create, delete},
     uapi,
     vps::create_vp,
 };
 
-const ENOSPC: i32 = 28;
 const EOPNOTSUPP: i32 = 95;
 /// hv's `INVALID_PARAMETER`, `FEATURE_UNAVAILABLE`, and `INSUFFICIENT_BUFFER` statuses.
 const INVALID_PARAMETER: u16 = 0x0005;
