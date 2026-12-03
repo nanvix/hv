@@ -168,15 +168,16 @@ pub fn prepare() -> Result<Caps, Unusable> {
         Ok(FeatureControl::Ready) => {},
         Ok(FeatureControl::Lock(locked)) => {
             // SAFETY: the MSR is unlocked, so it takes the write, which only enables VMX outside
-            // SMX and locks the MSR.
+            // SMX and locks the MSR; it holds none of hv's running state.
             unsafe { msr::write(IA32_FEATURE_CONTROL, locked) };
         },
         Err(blocked) => return Err(Unusable::Blocked(blocked)),
     }
     match control_registers(&caps, cr::read_cr0(), cr::read_cr4()) {
         Ok((cr0, cr4)) => {
-            // SAFETY: the new values only add CR0.NE (native x87 error reporting) and CR4.VMXE,
-            // which change nothing that hv's code relies on.
+            // SAFETY: CPUID reports VMX, so the processor supports CR4.VMXE, and the new values
+            // only add CR0.NE (native x87 error reporting) and CR4.VMXE, which change none of hv's
+            // running state.
             unsafe {
                 cr::write_cr0(cr0);
                 cr::write_cr4(cr4);
