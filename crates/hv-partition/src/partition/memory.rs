@@ -518,6 +518,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 && pre@.frames[h] is Root && !pre@.in_run_page(h) by {
                 assert(frame <= h < frame + LARGE_PAGE);
             }
+            // The rep is valid whatever comes next: the large page's frames are the root's alone.
+            assert(rep_valid(
+                pre@,
+                Rep::MapGpa {
+                    partition: p,
+                    gfn: gfn as nat,
+                    frame: frame as nat,
+                    perms: rights@,
+                    large: true,
+                },
+            ));
         }
         // The rep may take pool frames, so the pending invalidation, if any, is done first.
         self.finish_pending();
