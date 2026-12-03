@@ -15,7 +15,8 @@ OpenVMM paths below are relative to the OpenVMM tree at the pinned upstream comm
 | Fork | [`nanvix/openvmm`](https://github.com/nanvix/openvmm) (public), branch `hv/main` |
 | Upstream base | `microsoft/openvmm` `main` at `0f1f0f08d3010e83a1e102f59b67dc032dde3088` (2026-12-01) |
 | Submodule | `third_party/openvmm` in hv, pinned to a commit on `hv/main` |
-| Pins | `[openvmm]` in `tools/versions.toml`: the submodule commit and the upstream base |
+| Pins | `[openvmm]` in `tools/versions.toml`: the submodule commit, the upstream base, OpenVMM's toolchain, and the mu_msvm firmware release |
+| Package | `openvmm-hv`, the root's OpenVMM and UEFI firmware (`packaging/rpm/openvmm-hv`) |
 
 `hv/main` starts at the upstream commit, not at `nanvix/openvmm`'s `main`. That `main` has diverged
 from upstream (319 commits ahead and 339 behind; merge base from 2026-10-16) and carries
@@ -37,14 +38,22 @@ commits", which is what a future upstreaming proposal needs.
   (owner decision, 2026-12-01).
 - Upstream's pull-request workflows run only for `main` and `release/*`, so pull requests against
   `hv/main` don't start OpenVMM's CI. hv's CI builds the submodule (the fork is public, so the
-  checkout needs no token).
+  checkout needs no token). GitHub doesn't run the fork's own workflows either, so hv's
+  `virt-hv.yml` checks `virt_hv` at a pull request's head on demand (`docs/ci.md`), and the pull
+  request links the run.
 
 **Syncing with upstream:**
 - Never rewrite `hv/main`: hv commits reference its commits through the submodule, so a rewrite
   would orphan old pins. Syncs are merges.
 - A sync is a pull request from `hv/sync-<date>` that merges an upstream commit into `hv/main`,
   fixes `virt_hv` for any `virt` trait changes, and builds OpenVMM in hv's build image. The
-  matching hv pull request bumps the submodule and both `[openvmm]` pins.
+  matching hv pull request bumps the submodule and the `[openvmm]` pins: the commit, the upstream
+  base, and, if upstream moved them, the toolchain and mu_msvm (flowey's `MU_MSVM`, with its asset's
+  SHA-256). It also increments `rpm-release`, as any change to `openvmm-hv` does, so that the RPM's
+  version increases.
+- A `virt_hv` pull request that lands on `hv/main` gets an hv pull request that bumps the
+  submodule, `[openvmm] commit`, and `rpm-release`, so that `openvmm-hv` builds it. `cargo xtask rpms`
+  builds only a clean submodule at the pinned commit; `cargo xtask openvmm` builds any checkout.
 - Sync monthly, and also when hv needs an upstream fix. Each sync also adopts upstream's Rust
   toolchain (§3).
 
@@ -111,8 +120,12 @@ a reference (owner decision, 2026-12-01): `openvmm-virt-hv` (M5) rebuilds `virt_
 | Target | `x86_64-unknown-linux-gnu` (glibc 2.42 on Azure Linux 4) |
 
 hv's build image (`docker/Dockerfile`) has `protobuf-compiler`, `protobuf-devel`, and OpenVMM's
-toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `docker/scripts/openvmm.sh`, behind
-`cargo xtask openvmm`, builds OpenVMM there (`docker/README.md`).
+toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `cargo xtask rpms` builds the
+`openvmm-hv` RPM there. It installs `/usr/bin/openvmm`, which `hvctl` starts, and mu_msvm's UEFI
+firmware as `/usr/share/openvmm/MSVM.fd`, the path that UEFI children's manifests name. OpenVMM
+builds with its default features and `virt_hv`: under hv, the root has no `/dev/kvm` or
+`/dev/mshv`, so the other backends' probes just fail. `cargo xtask openvmm` builds only the binary,
+the same way (`docker/README.md`). Both check first that the submodule is at the pinned commit.
 
 The spike built in a container of `mcr.microsoft.com/azurelinux/core:4-2026113001` with rustup,
 named volumes for `CARGO_HOME`, `RUSTUP_HOME`, and the target directory, and `-j 8`. A cold

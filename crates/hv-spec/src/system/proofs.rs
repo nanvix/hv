@@ -72,7 +72,14 @@ pub proof fn lemma_init_exists()
         cpus: map![cpu => Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() }],
         iotlb: Set::empty(),
         last_gen: 0,
-        platform: Platform { locked: true, smt: false, cores: map![cpu => core] },
+        platform: Platform {
+            locked: true,
+            smt: false,
+            cores: map![cpu => core],
+            tsc_frequency: 1_000_000_000,
+            partition_cap: 256,
+            enterable: Set::empty(),
+        },
     };
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
@@ -90,12 +97,13 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         inv(post),
 {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::proofs::lemma_hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::proofs::lemma_hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
@@ -121,6 +129,23 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
         Step::Invalidate { partition } => env::proofs::lemma_invalidate(pre, post, partition),
+    }
+}
+
+/// Every run of steps preserves the invariant.
+pub proof fn lemma_runs_inv(s: State, steps: Seq<Step>, t: State)
+    requires
+        inv(s),
+        runs(s, steps, t),
+    ensures
+        inv(t),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let mid = choose|mid: State| #[trigger]
+            next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
+        lemma_next(s, mid, steps[0]);
+        lemma_runs_inv(mid, steps.drop_first(), t);
     }
 }
 

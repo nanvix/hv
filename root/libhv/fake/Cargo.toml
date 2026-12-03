@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "libhv-fake"
+description = "A fake of hvdrv's /dev/hv, and of hv, for the tests of libhv and its users"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.97.1"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libhv = { path = ".." }
+
+[lints]
+workspace = true

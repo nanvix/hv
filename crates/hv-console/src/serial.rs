@@ -76,16 +76,16 @@ pub unsafe fn write(port: u16, bytes: &[u8]) {
     }
 }
 
-} // verus!
-
 /// Sends `byte` once the transmitter has room, or after [`POLLS`] polls.
 ///
 /// # Safety
 ///
 /// `port` must be the base of a 16550-compatible UART's eight registers, or of no device.
+#[verifier::external]
 unsafe fn put(port: u16, byte: u8) {
     for _ in 0..POLLS {
-        // SAFETY: reading LSR has no side effects.
+        // SAFETY: the caller guarantees a UART at `port`, or no device; reading its LSR only
+        // clears the LSR's error bits, which touches no memory.
         if unsafe { port::read_u8(port + LSR) } & LSR_THR_EMPTY != 0 {
             break;
         }
@@ -93,3 +93,5 @@ unsafe fn put(port: u16, byte: u8) {
     // SAFETY: writing THR only sends `byte`.
     unsafe { port::write_u8(port + THR, byte) };
 }
+
+} // verus!
