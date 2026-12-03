@@ -144,8 +144,9 @@ pub struct IrqRoute {
 pub enum CpuMode {
     /// Its root VP: root VP `c` on CPU `c`.
     Root,
-    /// A child VP, dispatched by the CPU's root VP.
-    Child { vp: VpRef },
+    /// A child VP, which the CPU's root VP dispatched with a VMCALL `vmcall_len` bytes long. hv
+    /// completes that VMCALL once the VP exits to the root, so the root VP resumes past it.
+    Child { vp: VpRef, vmcall_len: nat },
 }
 
 /// A translation that a CPU may have cached for a partition. It's cached under the partition's
