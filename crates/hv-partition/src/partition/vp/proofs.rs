@@ -799,6 +799,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
             assert(post.partitions[q].vps =~= after.vps.vps(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
