@@ -252,6 +252,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     vmx.share(caps);
     vmx.set_gate(&GATES[index]);
     let policy = policy::new(cpu, &record.facts, &caps);
+    let mut native = platform::Native {
+        io: record.facts.io,
+    };
     let mut block = block(index, vmx, &record);
     let mut ids = [None; MAX_CPUS];
     let root = sipi::root_cpus(&mut ids);
@@ -320,7 +323,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
-        let (next, _) = exits::handle(&mut block, info, &policy, &mut platform::Native);
+        let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
             Next::Hypercall => interrupted = Some(hypercall()),
