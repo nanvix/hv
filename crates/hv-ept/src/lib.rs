@@ -13,4 +13,5 @@
 use hv_hwspec as _;
 
 pub mod child;
+pub mod mtrr;
 pub mod root;
