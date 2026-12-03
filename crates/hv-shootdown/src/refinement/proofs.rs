@@ -106,13 +106,25 @@ pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
     }
 }
 
-/// A generation's coverage starts with the memories that hv writes from the moment it comes: none
-/// yet.
+/// A generation's coverage starts with the memory that is current when it comes, which a CPU that
+/// flushes at once still reads: if that memory translates as the address space that `h` holds at
+/// the generation, every memory from it on is covered, as long as no other is written.
 pub proof fn lemma_covered_start(mems: Memories, h: History, p: PartitionId, t: nat, g: nat)
+    requires
+        0 < mems.len(),
+        mems.last() == h[(p, t)],
+        t <= g,
     ensures
-        covered(mems, mems.len() as int, h, p, t, g),
+        covered(mems, mems.len() - 1, h, p, t, g),
 {
     reveal(covered);
+    assert forall|k: int, gfn: Gfn|
+        mems.len() - 1 <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) implies exists|
+        u: nat,
+    |
+        t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]) by {
+        assert(holds(h[(p, t)], gfn, mems[k][gfn]));
+    }
 }
 
 /// A translation that covered memories hold, from their first covered one on, is one that the
@@ -182,9 +194,10 @@ pub proof fn lemma_covered_grow(
     }
 }
 
-/// An unmap or a change of rights keeps the memories covered, when the next generation, `g + 1`,
-/// comes once its writes are done: `h` then holds the address space that it left at `g + 1`, and
-/// the one before it still at `g`.
+/// An unmap or a change of rights keeps the memories covered, when the partition's next
+/// generation, `next_g`, comes once its writes are done: `h` then holds the address space that it
+/// left at `next_g`, and the one before it still at `g`. Generations are global, so `next_g` is
+/// the protocol's next one, which may lie more than one past `g`.
 pub proof fn lemma_covered_shrink(
     mems: Memories,
     next: Memories,
@@ -193,22 +206,23 @@ pub proof fn lemma_covered_shrink(
     p: PartitionId,
     t: nat,
     g: nat,
+    next_g: nat,
     after: Map<Gfn, Mapping>,
 )
     requires
         covered(mems, from, h, p, t, g),
         0 <= from,
-        t <= g,
+        t <= g < next_g,
         old_or_new(mems, next, h[(p, g)], after),
     ensures
-        covered(next, from, h.insert((p, g + 1), after), p, t, g + 1),
+        covered(next, from, h.insert((p, next_g), after), p, t, next_g),
 {
     reveal(covered);
     reveal(old_or_new);
-    let shrunk = h.insert((p, g + 1), after);
+    let shrunk = h.insert((p, next_g), after);
     assert forall|k: int, gfn: Gfn|
         from <= k < next.len() && #[trigger] next[k].contains_key(gfn) implies exists|u: nat|
-        t <= u <= g + 1 && #[trigger] holds(shrunk[(p, u)], gfn, next[k][gfn]) by {
+        t <= u <= next_g && #[trigger] holds(shrunk[(p, u)], gfn, next[k][gfn]) by {
         let mapping = next[k][gfn];
         let u = if k < mems.len() {
             assert(next[k] == mems[k]);
@@ -216,7 +230,7 @@ pub proof fn lemma_covered_shrink(
         } else if holds(h[(p, g)], gfn, mapping) {
             g
         } else {
-            g + 1
+            next_g
         };
         assert(holds(shrunk[(p, u)], gfn, mapping));
     }
@@ -251,8 +265,8 @@ pub proof fn lemma_covered_other(
 }
 
 /// What CPU `c` reads from the partitions' EPTs is among the translations that its pairs stand for,
-/// if, for each pair `(p, t)`, it reads `p`'s memories only from `from(p, t)` on, where generation
-/// `t` came, and those memories are covered.
+/// if, for each pair `(p, t)`, it reads `p`'s memories only from `from(p, t)` on, the memory that
+/// was current when generation `t` came, and those memories are covered.
 pub proof fn lemma_reads_within(
     s: ShootdownProtocol::State,
     h: History,
