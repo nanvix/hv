@@ -80,6 +80,71 @@ pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: 
     true
 }
 
+/// Whether VP `i` of child `p` may hold each register that a call that sets its state takes from
+/// its register page, whatever the call sets over them: the dirty fields `dirty`, and the
+/// interrupt state `state` that a dirty RIP takes (hv-spec's `decode::vp::merged`).
+pub fn taken_ok<V: Vps>(vps: &V, p: u16, i: u32, dirty: &[(u32, u128)], state: Option<u128>) -> (ok:
+    bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        lists::<V>(Seq::empty(), dirty@),
+    ensures
+        ok == valid_all::<V>(
+            vps.vps(p as nat)[i as nat].cpuid,
+            written(regs_of(dirty@), state, Map::empty()),
+        ),
+{
+    let ghost cpuid = vps.vps(p as nat)[i as nat].cpuid;
+    let ghost d = regs_of(dirty@);
+    let ghost w = written(d, state, Map::empty());
+    let mut k: usize = 0;
+    while k < dirty.len()
+        invariant
+            k <= dirty@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            lists::<V>(Seq::empty(), dirty@),
+            d == regs_of(dirty@),
+            w == written(d, state, Map::empty()),
+            forall|m: int|
+                #![trigger dirty@[m]]
+                0 <= m < k ==> V::value_valid(cpuid, dirty@[m].0 as nat, dirty@[m].1 as int),
+        decreases dirty@.len() - k,
+    {
+        let (name, value) = dirty[k];
+        if !vps.check(p, i, name, value) {
+            proof {
+                super::proofs::lemma_regs_of_last(dirty@, k as int, name as nat);
+                assert(w.contains_key(name as nat) && w[name as nat] == value as int);
+            }
+            return false;
+        }
+        k += 1;
+    }
+    if let Some(value) = state {
+        if !vps.check(p, i, INTERRUPT_STATE, value) {
+            proof {
+                assert(w.contains_key(INTERRUPT_STATE as nat));
+            }
+            return false;
+        }
+    }
+    proof {
+        assert forall|n: RegId| #[trigger] w.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            w[n],
+        ) by {
+            if !(n == INTERRUPT_STATE as nat && state is Some) {
+                let m = super::proofs::lemma_regs_of_present(dirty@, n);
+            }
+        }
+    }
+    true
+}
+
 /// Whether VP `i` of child `p` may hold each register that SetVpRegisters writes, with its value:
 /// the input's `pairs`, over the register page's dirty fields `dirty` and the interrupt state
 /// `state` that a dirty RIP takes.

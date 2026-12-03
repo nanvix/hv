@@ -56,7 +56,7 @@ use crate::partition::Partitions;
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{pairs_valid, regs_of, set_registers, valid_all};
+use crate::partition::vp::spec::{pairs_valid, regs_of, set_registers, taken, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
 #[cfg(verus_only)]
@@ -438,13 +438,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (r, post, lin, out) = self.set_vp_registers(p, index, pairs, &mut page, me, pre);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost regs = decode::vp::written(lin@.vp(v), input@, count as nat);
+        let ghost low = if lin@.has_vp(v) {
+            decode::vp::taken(page@, lin@.vp(v))
+        } else {
+            Map::empty()
+        };
         let ghost call = Call::SetVpState {
             vp: v,
-            regs: if lin@.has_vp(v) {
-                decode::vp::taken(page@, lin@.vp(v))
-            } else {
-                Map::empty()
-            }.union_prefer_right(regs),
+            regs: decode::vp::merged(lin@.vp(v), low, regs),
             activity: if regs.contains_key(INTERNAL_ACTIVITY_STATE as nat) {
                 Activity::Active
             } else {
@@ -454,11 +455,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             proofs::lemma_pairs_valid::<V>(lin@.vp(v), input@, pairs@, count as nat);
             decode::vp::lemma_written(lin@.vp(v), input@, count as nat);
+            decode::vp::lemma_merged(lin@.vp(v), low, regs);
         }
         match r {
             Ok(()) => {
                 proof {
                     assert(lin@.has_vp(v));
+                    assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
                     assert(regs == decode::vp::assocs(input@, count as nat));
                     assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
                     hv_spec::env::proofs::lemma_pool_moves_refl(post@);
@@ -476,7 +479,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if e == Error::Invalid(Reason::RegisterValue) {
                         assert(lin@.has_vp(v));
-                        if pairs_valid::<V>(lin@.vp(v).cpuid, pairs@) {
+                        assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
+                        if pairs_valid::<V>(lin@.vp(v).cpuid, pairs@) && valid_all::<V>(
+                            lin@.vp(v).cpuid,
+                            low,
+                        ) {
                             assert(regs == decode::vp::assocs(input@, count as nat));
                             assert(call == set_registers::<V>(
                                 lin@,
@@ -484,12 +491,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 regs_of(pairs@),
                                 dirty(page@),
                             ));
-                        } else {
-                            proofs::lemma_union_invalid(
-                                lin@.vp(v),
-                                decode::vp::taken(page@, lin@.vp(v)),
-                                regs,
-                            );
                         }
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if e == Error::Invalid(Reason::Parameter) {
