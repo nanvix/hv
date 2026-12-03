@@ -209,7 +209,10 @@ the checks that tie registers together, as VM entry's do, wait for `DispatchVp`,
 (`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
 output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
 asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size follows only from the VP's CPUID
-table, which the VMM set.
+table, which the VMM set. A new VP's CPUID table is empty and reports no features, so a VMM sets a VP's CPUID before
+its registers: until then, a value that needs a feature, such as CR4.OSXSAVE, EFER.LME, or an XCR0 component beyond
+x87 and SSE, fails with `INVALID_REGISTER_VALUE`. A `SetVpCpuid` that changes the XSAVE components that the table
+enables resets the VP's XSAVE state, but XMM0 to XMM15, to its reset value.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
@@ -224,10 +227,24 @@ table, all or none, during setup. An entry has KVM's subleaf-significant flag: w
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
 leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
 follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
-(EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry that sets a feature that
-hv doesn't support fails.
-The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
-MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
+(EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry may set only the
+features that `GetSupportedCpuid` reports for the entry's subleaf, or for subleaf 0 if the entry answers every
+subleaf, and otherwise `SetVpCpuid` fails with `CPUID_FEATURE_VALIDATION_ERROR`:
+
+- the feature bits that hv-abi's `feature_bits` names: ECX and EDX of leaves 1 and 8000_0001h (but OSXSAVE, and the
+  hypervisor bit, which the VMM sets), EBX, ECX, and EDX of leaf 7's subleaf 0 (but OSPKE), every bit of its other
+  subleaves, EDX of leaf 8000_0007h, and EBX of leaf 8000_0008h. An entry for leaf 7 names its subleaf;
+- leaf 8000_0008h's physical and linear address widths, which an entry may narrow but not widen;
+- in leaf 0Dh, whose entries name their subleaf and fail with `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` instead: only
+  the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU: hv-abi's `XSAVE_COMPONENTS`), no
+  supervisor component and no XFD, and the CPU's size, offset, and alignment for each of those components.
+
+Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
+The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
+hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
+the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
+CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. A new child's policy holds all of them, and
+`SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
