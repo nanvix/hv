@@ -3,9 +3,21 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::interrupt_state;
+use hv_abi_verus::register::register_name as name;
+use hv_partition::ports::vps::TSC;
+use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::decode::{le_u64, le_u128};
+use hv_spec::abi::reg_value;
+use hv_spec::abi::xsave::{XSAVE_REST, rest};
+use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::guest::{Reg, Segment};
 
+use super::Loc;
+use crate::exits::OWNED_CR4;
 use crate::record::Record;
 
 verus! {
@@ -23,18 +35,431 @@ pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
     }
 }
 
+/// The bytes of record `rec`'s XSAVE area.
+pub open spec fn area<B>(rec: Record<B>) -> Seq<u8> {
+    rec.xsave_perm@.value()@
+}
+
+/// The segment register `k` places after ES in the TLFS order: ES, CS, SS, DS, FS, GS, LDTR, and
+/// TR.
+pub open spec fn segment_at(k: int) -> Segment {
+    if k == 0 {
+        Segment::Es
+    } else if k == 1 {
+        Segment::Cs
+    } else if k == 2 {
+        Segment::Ss
+    } else if k == 3 {
+        Segment::Ds
+    } else if k == 4 {
+        Segment::Fs
+    } else if k == 5 {
+        Segment::Gs
+    } else if k == 6 {
+        Segment::Ldtr
+    } else {
+        Segment::Tr
+    }
+}
+
+/// Where a VP's record holds register `n`, by its TLFS name (`regs::locate`). The registers that
+/// v0 holds at zero, and the names that it doesn't know, are nowhere (`Loc::Zero`).
+pub open spec fn loc(n: nat) -> Loc {
+    if n == name::CR0.0 {
+        Loc::Cr0
+    } else if n == name::CR4.0 {
+        Loc::Cr4
+    } else if name::RAX.0 <= n <= name::R15.0 {
+        Loc::Block(Reg::Gpr((n - name::RAX.0) as u8))
+    } else if n == name::RIP.0 {
+        Loc::Block(Reg::Rip)
+    } else if n == name::RFLAGS.0 {
+        Loc::Block(Reg::Rflags)
+    } else if n == name::CR2.0 {
+        Loc::Block(Reg::Cr2)
+    } else if n == name::CR3.0 {
+        Loc::Block(Reg::Cr3)
+    } else if name::DR0.0 <= n <= name::DR3.0 {
+        Loc::Block(Reg::Dr((n - name::DR0.0) as u8))
+    } else if n == name::DR6.0 {
+        Loc::Block(Reg::Dr6)
+    } else if n == name::DR7.0 {
+        Loc::Block(Reg::Dr7)
+    } else if n == name::EFER.0 {
+        Loc::Block(Reg::Efer)
+    } else if n == name::PAT.0 {
+        Loc::Block(Reg::Pat)
+    } else if n == name::SYSENTER_CS.0 {
+        Loc::Block(Reg::SysenterCs)
+    } else if n == name::SYSENTER_EIP.0 {
+        Loc::Block(Reg::SysenterEip)
+    } else if n == name::SYSENTER_ESP.0 {
+        Loc::Block(Reg::SysenterEsp)
+    } else if name::ES.0 <= n <= name::TR.0 {
+        Loc::Segment(segment_at(n - name::ES.0))
+    } else if n == name::IDTR.0 {
+        Loc::Table(false)
+    } else if n == name::GDTR.0 {
+        Loc::Table(true)
+    } else if n == name::INTERRUPT_STATE.0 {
+        Loc::Interrupt
+    } else if n == name::STAR.0 {
+        Loc::Msr(0)
+    } else if n == name::LSTAR.0 {
+        Loc::Msr(1)
+    } else if n == name::CSTAR.0 {
+        Loc::Msr(2)
+    } else if n == name::SFMASK.0 {
+        Loc::Msr(3)
+    } else if n == name::KERNEL_GS_BASE.0 {
+        Loc::Msr(4)
+    } else if n == name::TSC_AUX.0 {
+        Loc::Msr(5)
+    } else if n == name::XSS.0 {
+        Loc::Msr(6)
+    } else if n == name::MTRR_DEF_TYPE.0 {
+        Loc::Mtrr(0)
+    } else if name::MTRR_PHYS_BASE0.0 <= n <= name::MTRR_PHYS_BASE0.0 + 7 {
+        Loc::Mtrr((1 + n - name::MTRR_PHYS_BASE0.0) as usize)
+    } else if name::MTRR_PHYS_MASK0.0 <= n <= name::MTRR_PHYS_MASK0.0 + 7 {
+        Loc::Mtrr((9 + n - name::MTRR_PHYS_MASK0.0) as usize)
+    } else if name::MTRR_FIX64K_00000.0 <= n <= name::MTRR_FIX64K_00000.0 + 10 {
+        Loc::Mtrr((17 + n - name::MTRR_FIX64K_00000.0) as usize)
+    } else if name::XMM0.0 <= n <= name::XMM0.0 + 15 {
+        Loc::Xmm((n - name::XMM0.0) as usize)
+    } else if n == name::CR8.0 {
+        Loc::Cr8
+    } else if n == name::XFEM.0 {
+        Loc::Xcr0
+    } else if n == name::PENDING_INTERRUPTION.0 {
+        Loc::Pending
+    } else if n == name::PENDING_EVENT0.0 {
+        Loc::Event
+    } else {
+        Loc::Zero
+    }
+}
+
+/// The control block's registers that `Loc::Block` names: the general registers, RIP, RFLAGS,
+/// CR2, CR3, the debug registers, EFER, PAT, and the SYSENTER MSRs, but none that another kind of
+/// place reaches.
+pub open spec fn plain(r: Reg) -> bool {
+    match r {
+        Reg::Gpr(k) => k < 16,
+        Reg::Dr(k) => k < 4,
+        Reg::Rip
+        | Reg::Rflags
+        | Reg::Cr2
+        | Reg::Cr3
+        | Reg::Dr6
+        | Reg::Dr7
+        | Reg::Efer
+        | Reg::Pat
+        | Reg::SysenterCs
+        | Reg::SysenterEip
+        | Reg::SysenterEsp => true,
+        _ => false,
+    }
+}
+
+/// `l` is a place where `loc` puts some register.
+pub open spec fn placed(l: Loc) -> bool {
+    match l {
+        Loc::Block(r) => plain(r),
+        Loc::Msr(k) => k < 7,
+        Loc::Mtrr(k) => k < 28,
+        Loc::Xmm(k) => k < 16,
+        _ => true,
+    }
+}
+
+/// A segment register's TLFS value (hv-abi's `SegmentRegister`): `base` in bits 63:0, `limit` in
+/// bits 95:64, `selector` in bits 111:96, and `attributes` in bits 127:112.
+pub open spec fn segment_bits(base: u64, limit: u64, selector: u64, attributes: u64) -> u128 {
+    (base as u128) | ((limit as u128) << 64u128) | ((selector as u128) << 96u128) | ((
+    attributes as u128) << 112u128)
+}
+
+/// A table register's TLFS value (hv-abi's `TableRegister`): `limit` in bits 63:48, and `base` in
+/// bits 127:64.
+pub open spec fn table_bits(base: u64, limit: u64) -> u128 {
+    ((limit as u128) << 48u128) | ((base as u128) << 64u128)
+}
+
+/// The TLFS interrupt state for the interrupt shadow `shadow` and NMI blocking `nmi`.
+pub open spec fn interrupt_bits(shadow: bool, nmi: bool) -> u64 {
+    (if shadow {
+        interrupt_state::INTERRUPT_SHADOW
+    } else {
+        0u64
+    }) | (if nmi {
+        interrupt_state::NMI_MASKED
+    } else {
+        0u64
+    })
+}
+
+/// XMM register `k` in XSAVE area `area`: its bytes if XSTATE_BV has SSE's state, else zero, its
+/// initial configuration (hv-spec's `xsave::xmms`).
+pub open spec fn xmm_bits(area: Seq<u8>, k: int) -> u128 {
+    if le_u64(area, 512) & 2 != 0 {
+        le_u128(area, 160 + 16 * k)
+    } else {
+        0
+    }
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
+/// and no error code.
+pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
+    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
+/// instruction length `insn_len`.
+pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
+    match error_code {
+        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
+        None => event_bits(kind, vector, insn_len),
+    }
+}
+
+/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
+/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
+pub open spec fn interruption(redo: Option<Injection>) -> u64 {
+    match redo {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
+        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
+        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
+        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
+            if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            },
+            vector,
+            None,
+            insn_len,
+        ),
+    }
+}
+
+/// The delivery that TLFS pending-interruption value `v` asks for (`regs::pending_of`).
+pub open spec fn delivery(v: u64) -> Option<Injection> {
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
+        None
+    } else if kind == 0 {
+        Some(Injection::Interrupt { vector })
+    } else if kind == 2 {
+        Some(Injection::Nmi)
+    } else if kind == 3 {
+        Some(
+            Injection::Exception {
+                vector,
+                error_code: if v & 0x10 != 0 {
+                    Some((v >> 32u64) as u32)
+                } else {
+                    None
+                },
+            },
+        )
+    } else {
+        Some(
+            Injection::Software {
+                vector,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != 4,
+            },
+        )
+    }
+}
+
+/// TLFS pending-interruption value `v` is one that a delivery gives (`interruption`): zero, or
+/// pending with bits 15:9 clear, an 8-bit vector, a type but 1 and 7, vector 2 for an NMI, an
+/// error code only for an exception that delivers one, an instruction length only for the
+/// software types, and vector 1, and only it, for a privileged software exception.
+pub open spec fn pending_wf(v: u64) -> bool {
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) & 0xff;
+    if v & 1 == 0 {
+        v == 0
+    } else {
+        &&& (v >> 9u64) & 0x7f == 0
+        &&& (v >> 24u64) & 0xff == 0
+        &&& kind != 1 && kind != 7
+        &&& kind == 2 ==> vector == 2
+        &&& v & 0x10 != 0 ==> kind == 3
+        &&& v & 0x10 == 0 ==> v >> 32u64 == 0
+        &&& kind < 4 ==> (v >> 5u64) & 0xf == 0
+        &&& kind == 5 ==> vector == 1
+        &&& kind == 6 ==> vector != 1
+    }
+}
+
+/// XSAVE area `after` is `before` with SSE's state in XSTATE_BV: unchanged if it was there, else
+/// with the XMM registers' bytes zeroed, their initial configuration, and SSE's bit set.
+pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
+    &&& before.len() == 4096 ==> after.len() == 4096
+    &&& le_u64(after, 512) & 2 != 0
+    &&& le_u64(before, 512) & 2 != 0 ==> after == before
+    &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int| 160 <= i < 416 ==> after[i] == 0
+    &&& forall|i: int| 0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> after[i] == before[i]
+    &&& after[512] & 0xfd == before[512] & 0xfd
+}
+
+/// The value that place `l` of record `rec` holds, in the TLFS format. CR0 and CR4 read as the
+/// child reads them: the bits that hv owns from their shadows.
+pub open spec fn at<B: ControlBlock>(rec: Record<B>, l: Loc) -> int {
+    let g = rec.block.guest();
+    match l {
+        Loc::Cr0 => g.cr0_owned.visible(g.reg(Reg::Cr0)) as int,
+        Loc::Cr4 => g.cr4_owned.visible(g.reg(Reg::Cr4)) as int,
+        Loc::Block(r) => g.reg(r) as int,
+        Loc::Segment(s) => segment_bits(
+            g.reg(Reg::Base(s)),
+            g.reg(Reg::Limit(s)),
+            g.reg(Reg::Selector(s)),
+            g.reg(Reg::Attributes(s)),
+        ) as int,
+        Loc::Table(gdtr) => if gdtr {
+            table_bits(g.reg(Reg::GdtrBase), g.reg(Reg::GdtrLimit)) as int
+        } else {
+            table_bits(g.reg(Reg::IdtrBase), g.reg(Reg::IdtrLimit)) as int
+        },
+        Loc::Interrupt => interrupt_bits(g.shadow, g.nmi_blocked) as int,
+        Loc::Msr(k) => rec.msrs[k as int] as int,
+        Loc::Mtrr(k) => rec.mtrrs[k as int] as int,
+        Loc::Xmm(k) => xmm_bits(area(rec), k as int) as int,
+        Loc::Cr8 => rec.cr8 as int,
+        Loc::Xcr0 => rec.xcr0 as int,
+        Loc::Pending => interruption(rec.redo) as int,
+        Loc::Event => rec.event0 as int,
+        Loc::Zero => 0,
+    }
+}
+
+/// The value of register `n`, by its TLFS name, in record `rec`.
+pub open spec fn value<B: ControlBlock>(rec: Record<B>, n: nat) -> int {
+    at(rec, loc(n))
+}
+
+/// Place `l` can hold `value` as it is: a 64-bit place holds 64 bits, a control-block register
+/// what it fits, CR4 none of the bits that hv owns, a table register no bits below its limit,
+/// CR8 four bits, the interruption state two, the pending interruption what a delivery gives
+/// (`pending_wf`), and the registers that v0 holds at zero only zero.
+pub open spec fn fits(l: Loc, value: int) -> bool {
+    match l {
+        Loc::Cr0 | Loc::Msr(_) | Loc::Mtrr(_) | Loc::Xcr0 => 0 <= value < 0x1_0000_0000_0000_0000,
+        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & OWNED_CR4 == 0,
+        Loc::Block(r) => 0 <= value < 0x1_0000_0000_0000_0000 && r.fits(value as u64),
+        Loc::Segment(_) | Loc::Xmm(_) | Loc::Event => 0 <= value
+            < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+        Loc::Table(_) => 0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000 && value
+            % 0x1_0000_0000_0000 == 0,
+        Loc::Interrupt => 0 <= value < 4,
+        Loc::Cr8 => 0 <= value < 16,
+        Loc::Pending => 0 <= value < 0x1_0000_0000_0000_0000 && pending_wf(value as u64),
+        Loc::Zero => value == 0,
+    }
+}
+
+/// The record's parts that a register write keeps: where its control block stands, its
+/// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
+/// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
+/// XSTATE_BV, which only turns on.
+pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
+    let (g, h) = (old.block.guest(), new.block.guest());
+    &&& new.block.placement() == old.block.placement()
+    &&& h.activity == g.activity
+    &&& h.intercepts == g.intercepts
+    &&& g.child_owned() ==> h.child_owned()
+    &&& old.cr8 < 16 ==> new.cr8 < 16
+    &&& new.run_page == old.run_page
+    &&& new.last_cpu == old.last_cpu
+    &&& new.keeps_areas(old)
+    &&& area(new).len() == area(old).len()
+    &&& forall|k: int|
+        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 ==> #[trigger] area(new)[k]
+            == area(old)[k]
+    &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
+}
+
+/// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
+/// before.
+pub open spec fn moved<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    l: Loc,
+    value: int,
+) -> bool {
+    &&& at(new, l) == value
+    &&& forall|m: Loc| #![trigger at(new, m)] placed(m) && m != l ==> at(new, m) == at(old, m)
+    &&& kept(old, new)
+}
+
+/// Record `new` is `old` with register `n` set to `value`, which its place fits.
+pub open spec fn written<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    n: nat,
+    value: int,
+) -> bool {
+    moved(old, new, loc(n), value)
+}
+
+/// The names of the registers that a record holds: every register of v0's but the TSC, whose
+/// value is its partition's, and the XSAVE state but its XMM registers (`xsave::XSAVE_REST`).
+pub open spec fn names() -> Set<RegId> {
+    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(XSAVE_REST)
+}
+
+/// The registers that record `rec`, whose XSAVE area holds components `features`, holds.
+pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
+    Map::new(
+        names(),
+        |n: RegId|
+            if n == XSAVE_REST {
+                rest(features, area(rec)) as int
+            } else {
+                value(rec, n)
+            },
+    )
+}
+
+/// Record `rec`, whose XSAVE area holds components `features`, holds registers `regs`: each
+/// register of v0's but the TSC, and the rest of the XSAVE state, reads from it as `regs` has it,
+/// or as its reset value if `regs` doesn't hold it.
+pub open spec fn holds<B: ControlBlock>(rec: Record<B>, features: u64, regs: Regs) -> bool {
+    &&& forall|n: nat| #[trigger]
+        known_register(n) && n != TSC ==> value(rec, n) == reg_value(regs, n)
+    &&& rest(features, area(rec)) == reg_value(regs, XSAVE_REST)
+}
+
 /// VP `vp`'s registers and activity are those of record `rec`, whose XSAVE area holds components
 /// `features`: each register of v0 but the TSC reads from the record as the view has it (its
 /// value, or its reset value if the view doesn't hold it), and the record's activity is the
 /// view's.
 pub closed spec fn agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> bool {
-    true
+    holds(rec, features, vp.regs) && rec.block.guest().activity@ == vp.activity
 }
 
 /// View `vp` of a VP whose record is `rec`, refreshed from the record: its registers and activity
 /// are the record's.
 pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> Vp {
-    vp
+    Vp { regs: held(rec, features), activity: rec.block.guest().activity@, ..vp }
+}
+
+/// What `agrees` says.
+pub proof fn lemma_agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>)
+    ensures
+        agrees(vp, features, rec) == (holds(rec, features, vp.regs) && rec.block.guest().activity@
+            == vp.activity),
+{
 }
 
 /// A refreshed view agrees with its record, and differs from the view only in its registers and
@@ -48,6 +473,12 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
             ..vp
         }),
 {
+    let regs = held(rec, features);
+    assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(rec, n)
+        == reg_value(regs, n) by {
+        assert(names().contains(n));
+    }
+    assert(names().contains(XSAVE_REST));
 }
 
 /// Whether a view agrees with its record doesn't depend on its pending events, which the VP's
