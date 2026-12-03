@@ -1,0 +1,31 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The root test payloads (tests/payloads) run as hv's root partition, with hv's expectations
+# (docs/PLAN.md sections 8.2 and 9.4, `root-test-payloads`). hvloader loads hv, and the payloads'
+# flat image as the root kernel, which hv boots through the Linux boot protocol, with the root's
+# console on COM2. payloads-native runs the same checks natively.
+#
+# This needs `root-vmx`: until hv enters its root, the run ends without the payloads' exit value,
+# and the scenario fails.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 4
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "payloads: passed",
+]
