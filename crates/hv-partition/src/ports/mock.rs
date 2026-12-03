@@ -109,6 +109,12 @@ impl AddressSpace for Space {
         self.large.contains(&base).then_some(base)
     }
 
+    fn maps_any(&self, gfn: u64) -> bool {
+        assert!(gfn.is_multiple_of(LARGE_PAGE));
+        // Nothing maps a guest frame from MAX_GFN on, and the run past it may not fit in a u64.
+        gfn < MAX_GFN && Self::run(gfn).any(|g| self.translations.contains_key(&g))
+    }
+
     fn map_large(
         &mut self,
         frames: &mut Frames,
