@@ -2,9 +2,9 @@
 # Licensed under the MIT License.
 
 # Every CPU enters VMX operation (VMXON), each AP as it starts and the bootstrap processor once it's
-# on hv's page tables, and runs a trivial real-mode guest under an identity EPT: VMLAUNCH until the
-# guest's CPUID exits, then VMRESUME past it until its VMCALL exits (docs/PLAN.md section 9.4,
-# vmx-enable). It needs VT-x, so it runs only on WHPX.
+# on hv's page tables, and runs a trivial real-mode guest under an EPT that maps only its code page:
+# VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL exits (docs/PLAN.md
+# section 9.4, vmx-enable). It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true

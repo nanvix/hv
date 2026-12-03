@@ -3,11 +3,11 @@
 
 //! The VMX smoke test, the test hook of the `vmx-smoke` scenario: every CPU in VMX root operation
 //! runs a trivial real-mode guest that exits at a CPUID (VMLAUNCH) and, resumed past it, at a
-//! VMCALL (VMRESUME). The CPUs share the guest's code page, an identity EPT that maps only that
-//! page, and empty I/O and MSR bitmaps, all in hv's image, and each CPU has a VMCS of its own, with
-//! the host state that the CPU took as it entered VMX operation. The bootstrap processor builds the
-//! shared pages before it starts the APs, which run the guest as they start, one at a time, and
-//! runs the guest itself once it's on hv's page tables.
+//! VMCALL (VMRESUME). The CPUs share the guest's code page, an EPT that maps only that page, at a
+//! low guest-physical address, and empty I/O and MSR bitmaps, all in hv's image, and each CPU has a
+//! VMCS of its own, with the host state that the CPU took as it entered VMX operation. The
+//! bootstrap processor builds the shared pages before it starts the APs, which run the guest as
+//! they start, one at a time, and runs the guest itself once it's on hv's page tables.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,6 +46,10 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 /// The guest's code, at the start of its page: CPUID, VMCALL, then a loop.
 const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
 
+/// The guest-physical address of the guest's code page, which is its real-mode CS base: VM entry
+/// requires that base to fit in 32 bits, and hv's image may be anywhere.
+const CODE_GPA: u64 = 0x1000;
+
 /// The basic exit reasons that the guest causes (SDM Vol. 3D Appendix C).
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
@@ -56,17 +60,17 @@ fn page(i: usize) -> u64 {
     physical(unsafe { &raw const PAGES[i] } as u64)
 }
 
-/// Builds the guest's code page and its EPT: a 4-level walk that maps the code page to itself,
-/// readable, writable, executable, and write-back. The bitmaps stay empty, so nothing that the
-/// guest does exits but its CPUID and its VMCALL. The bootstrap processor calls this once, after
-/// `vmx::locate` and before it starts the APs.
+/// Builds the guest's code page and its EPT: a 4-level walk that maps guest-physical `CODE_GPA` to
+/// the code page, readable, writable, executable, and write-back. The bitmaps stay empty, so
+/// nothing that the guest does exits but its CPUID and its VMCALL. The bootstrap processor calls
+/// this once, after `vmx::locate` and before it starts the APs.
 pub fn build() {
     let code = page(CODE);
     let entries = [
-        (EPT_PML4, (code >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
-        (EPT_PDPT, (code >> 30) & 0x1ff, page(EPT_PD) | 0x7),
-        (EPT_PD, (code >> 21) & 0x1ff, page(EPT_PT) | 0x7),
-        (EPT_PT, (code >> 12) & 0x1ff, code | 0x37),
+        (EPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
+        (EPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(EPT_PD) | 0x7),
+        (EPT_PD, (CODE_GPA >> 21) & 0x1ff, page(EPT_PT) | 0x7),
+        (EPT_PT, (CODE_GPA >> 12) & 0x1ff, code | 0x37),
     ];
     let pages = &raw mut PAGES;
     for (table, index, entry) in entries {
@@ -112,7 +116,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     let checked = Checked {
         controls: vmcs::controls(caps, &choice),
         host,
-        guest: vmcs::real_mode_guest(caps, page(CODE), 0),
+        guest: vmcs::real_mode_guest(caps, CODE_GPA, 0),
     };
     let unchecked = Unchecked {
         rsp: 0,
