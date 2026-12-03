@@ -40,14 +40,23 @@ validated BootInfo and the linker's symbols:
 
 | Part | Where | Mapping |
 |---|---|---|
-| Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global |
-| Other segments | Fixed addresses, such as the AP trampoline at its identity address, and stacks between unmapped guard pages | As each segment says |
-| Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM without the image's frames, and the MMIO that hv drives | R W, not executable, not global; WB for RAM, UC for MMIO |
+| Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
+| Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB (PAT entry 0, as on the entry tables, so the framebuffer keeps the type that the MTRRs give it), UC for the IOMMU's registers |
+| Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
 Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
 direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
 go through IA32_PAT, which hv sets to its power-up default (`hv::PAT`) before it loads the tables: entry 0 is WB
-and entry 3 UC.
+and entry 3 UC. The entry tables map everything through entry 0 too, so the MTRRs keep deciding the types of
+the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
+type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
+start-up tables run them.
+
+hv builds the tables from the boot pool once it has validated BootInfo, and moves each processor onto them, the
+bootstrap processor first and every AP on its way in. A processor sets IA32_PAT and EFER.NXE, which the entries
+assume, loads CR3, then sets CR0.WP and, where the processor has them, CR4.SMEP and CR4.SMAP, and enables
+global pages last, so that no translation of the entry tables survives the switch. Until the switch, hv reaches
+physical memory through the entry tables' identity map; after it, through the direct map.
 
 What's verified:
 - `check` accepts exactly the layouts that `build` can map, and that keep W^X across aliases:
@@ -86,6 +95,16 @@ unmaps its page, which leaves an absent entry, its slot, in the last table. A wi
 maps the page back into its slot, so it needs no memory and can't fail. Both keep `RootEpt`'s invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
 keeps its slot. Neither invalidates what processors cache; their callers do.
+
+The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
+variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
+undefined, and MMIO takes only UC or WC. The map comes in runs of frames with one type each, as long as the MTRRs
+allow, so the EPT keeps its large pages. When the root writes an MTRR, its runs are retyped in two steps, each
+followed by an invalidation of the root's translations on every processor. First, only the large pages that cross a
+run's ends are split, with tables from hv's own memory, and every frame keeps its type. Then the leaves in between
+are rewritten. No processor may hold a split page's translation together with translations of its parts of another
+type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
+type when they come back.
 
 ## Children's address spaces
 
@@ -324,6 +343,10 @@ sequenceDiagram
 
 - Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
+- Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
+  between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
+  guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
+  `smp-bringup`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).
