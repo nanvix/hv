@@ -297,19 +297,21 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let pages = (uapi::RUN_PAGE_SIZE / PAGE_SIZE) as u64;
         let offset = self.next_offset.fetch_add(pages, Ordering::Relaxed);
-        let result = partition.create_vp(VpIndex(arg.vp), offset);
-        let created = matches!(result, Ok(Status::SUCCESS));
+        let (result, created) = match partition.create_vp(VpIndex(arg.vp), offset) {
+            Ok((status, created)) => (Ok(status), created),
+            Err(error) => (Err(error), None),
+        };
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        arg.run_page_offset = if created {
+        arg.run_page_offset = if created.is_some() {
             offset * PAGE_SIZE as u64
         } else {
             0
         };
         let replied = reply(writer, &arg, result);
-        // A caller that can't learn the run page's offset can't use the VP, so it goes again,
-        // unless a DELETE_VP got to it first.
-        if created && replied.is_err() {
-            let _ = partition.delete_vp_at(offset);
+        // A caller that can't learn the run page's offset can't use the VP, so it goes again. Until
+        // then, the creation keeps it claimed, so no other thread runs or deletes it meanwhile.
+        if let (Some(created), Err(_)) = (created, &replied) {
+            let _ = created.undo();
         }
         replied
     }
