@@ -114,10 +114,10 @@ pub open spec fn clear(value: int, mask: u64) -> bool {
 }
 
 /// `value` is a 64-bit address that is canonical for linear-address width `width`: its bits 63
-/// down to `width - 1` are all equal.
+/// down to `width - 1` are all equal. It fits in 64 bits whatever width a VMM's table claims.
 pub open spec fn canonical(value: int, width: nat) -> bool {
     let half = pow2((width - 1) as nat);
-    0 <= value < half || U64_RANGE - half <= value < U64_RANGE
+    fits64(value) && (value < half || U64_RANGE - half <= value)
 }
 
 /// RFLAGS: bit 1 set, and the reserved bits 63:22, 15, 5, and 3 clear.
