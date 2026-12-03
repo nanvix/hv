@@ -33,6 +33,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
         t.root.iommu.iotlb() == s.iotlb,
         t.root.generation == 0,
+        !t.root.drain,
+        t.root.undrained@.is_empty(),
         s.last_gen == 0,
         t.generation == 0,
         t.pending is None,

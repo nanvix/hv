@@ -99,6 +99,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]
             self.frames@.contains_key(f) && self.frames@[f] is HvPool ==> self.hides(f)
+        &&& !self.root.drain ==> self.root.undrained@.is_empty()
     }
 
     /// The root's EPT and identity domain hid frame `f`.
@@ -123,7 +124,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
-    /// invalidation is pending.
+    /// invalidation or drain is pending.
     pub open spec fn refines(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
@@ -132,14 +133,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& self.quiet()
     }
 
-    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs are as they will
-    /// be once the invalidation that the reps left pending is done, which `end_reps` does before
-    /// the call returns.
+    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs and IOTLBs are as
+    /// they will be once the invalidation and the drain that the reps left pending are done,
+    /// which `end_reps` does before the call returns.
     pub open spec fn refines_reps(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
         &&& s.cpus == self.cpus_view()
-        &&& s.iotlb == self.iotlb_now()
+        &&& s.iotlb == self.iotlb_view()
     }
 
     /// The CPUs as they are.
@@ -152,6 +153,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.root.iommu.iotlb()
     }
 
+    /// What the IOTLBs cache once the pending drain is done.
+    pub open(super) spec fn iotlb_view(&self) -> Set<IotlbEntry> {
+        self.root.iommu.iotlb().filter(
+            |e: IotlbEntry| !self.root.undrained@.contains(e.mapping.frame),
+        )
+    }
+
     /// The CPUs once the pending invalidation is done.
     pub open(super) spec fn cpus_view(&self) -> Map<CpuId, Cpu> {
         match self.pending {
@@ -160,9 +168,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         }
     }
 
-    /// No invalidation is pending.
+    /// No invalidation or drain is pending.
     pub open(super) spec fn quiet(&self) -> bool {
-        self.pending is None
+        self.pending is None && !self.root.drain
     }
 
     /// The table's frames, children, and last generation are `s`'s, as are the root's address

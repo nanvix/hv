@@ -5,9 +5,96 @@ use hv_mm::table::Owner;
 
 use super::*;
 use crate::partition::tests::{Table, table};
+use crate::ports::mock::Flush;
+use crate::ports::{Rights, Timeout};
+
+fn deposit(t: &mut Table, frame: u64) -> Result<(), Error> {
+    t.deposit_memory(frame, Ghost::assume_new()).0
+}
 
 fn withdraw(t: &mut Table) -> Result<u64, Error> {
     t.withdraw_memory(Ghost::assume_new()).0
+}
+
+/// Whether the root's EPT and identity domain hide `frame`.
+fn hidden(t: &Table, frame: u64) -> bool {
+    let ept = t.root.ept.hidden.contains(&frame);
+    assert_eq!(t.root.iommu.map.hidden.contains(&frame), ept);
+    ept
+}
+
+#[test]
+fn deposits_hide_frames_and_invalidate_the_root_once_the_reps_end() {
+    let mut t = table(4, 0);
+    assert_eq!(deposit(&mut t, 0x10), Ok(()));
+    assert_eq!(deposit(&mut t, 0x11), Ok(()));
+    for frame in [0x10, 0x11] {
+        assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: None });
+        assert!(hidden(&t, frame));
+    }
+    assert!(t.cpus.flushes.is_empty());
+    assert_eq!(t.root.iommu.drains, 0);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 0,
+            generation: 2
+        }]
+    );
+    assert_eq!(t.root.iommu.drains, 1);
+    assert_eq!(t.root_generation(), 2);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert!([0x10, 0x11].contains(&t.child_at(1).space.root));
+}
+
+#[test]
+fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
+    let mut t = table(4, 2);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    let rights = Rights {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    assert_eq!(t.map_gpa(1, 0, 0x20, rights, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(deposit(&mut t, 0x20), Err(Error::Invalid(Reason::InUse)));
+    for frame in [0x80, 0x100, 0x1ff, 1 << 24, u64::MAX] {
+        assert_eq!(deposit(&mut t, frame), Err(Error::Invalid(Reason::Access)));
+    }
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    assert_eq!(t.root.iommu.drains, 0);
+}
+
+#[test]
+fn a_deposit_that_needs_memory_changes_nothing() {
+    let mut t = table(4, 0);
+    t.root.ept.full = true;
+    assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
+    t.root.ept.full = false;
+    t.root.iommu.map.full = true;
+    assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
+    assert!(!hidden(&t, 0x10));
+    assert_eq!(t.frames.table().owner(0x10), Owner::Root);
+    let mut t = table(4, 16);
+    assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
+    assert!(!hidden(&t, 0x10));
+    assert_eq!(t.frames.table().owner(0x10), Owner::Root);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    assert_eq!(t.root.iommu.drains, 0);
+}
+
+#[test]
+fn a_drain_that_times_out_fails_the_end_of_the_reps() {
+    let mut t = table(4, 0);
+    t.root.iommu.stuck = true;
+    assert_eq!(deposit(&mut t, 0x10), Ok(()));
+    assert_eq!(t.end_reps(), Err(Timeout));
 }
 
 #[test]
