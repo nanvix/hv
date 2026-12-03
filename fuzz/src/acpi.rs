@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Input fix-ups for the hv-acpi fuzz targets.
+//! Input fix-ups for the ACPI parsers' targets, `acpi-<table>`: hv-acpi's parsers, on the tables
+//! that the firmware hands hv.
 //!
 //! Every target parses the fuzzer's input twice: as it is, and fixed up into a table whose
 //! signature, length, and checksum are right, so that the parser gets past its header checks and
