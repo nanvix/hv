@@ -23,6 +23,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
 'hv-test/concurrent.toml' = "tests/scenarios/child-linux/concurrent.toml"
 'child/vmlinuz' = "target/images/minimal/vmlinuz"
 'child/initramfs.img' = "target/images/minimal/initramfs.img"

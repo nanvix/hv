@@ -283,6 +283,39 @@ selects: erased for plain builds, and through the Verus driver for verification,
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
 
+## Unsafe code
+
+Verus checks a verified function against its specification, but not the obligations that Rust's `unsafe`
+puts on callers. How hv checks those obligations today:
+
+- **Lints:** the workspace denies `unsafe_op_in_unsafe_fn`, so every unsafe operation sits in an `unsafe`
+  block, even inside an `unsafe fn`. It also denies clippy's `undocumented_unsafe_blocks`, so every block and
+  `unsafe impl` has a `// SAFETY:` comment. Clippy's `missing_safety_doc`, which `-D warnings` makes an
+  error, requires a `# Safety` section on every public `unsafe fn`.
+- **Not linted:** a private `unsafe fn`'s contract, `unsafe extern` blocks (the assembly's and the linker
+  script's symbols), and `#[unsafe(...)]` attributes (`link_section`, `naked`). Their
+  [TRUSTED.md](TRUSTED.md) rows cover them by review.
+- **Review:** nothing checks that a `SAFETY:` comment discharges every obligation of its callee's
+  `# Safety` section. Reviewers check each call site against the callee's contract. A contract says
+  concretely what it requires, never "valid" or "sound" alone. For example, #1075 makes the CR4 and MSR
+  writes name hv's running state: its page tables and protections, memory types, descriptor tables and
+  TSS, stacks, and GS base.
+
+The first audit of these obligations, on 2026-12-03 at `main` fcf0c469, checked every `unsafe` block,
+`unsafe fn`, and `unsafe impl` in hv, hvloader, and the crates, outside tests and proofs: 184 blocks and
+68 `unsafe fn`s in 41 files. It found no unsound call on `main`.
+
+- Three gaps were latent: hv's GOP console would keep drawing once the root owns the framebuffer, and CR4.MCE
+  and the VT-d tables' CLFLUSH went without a CPUID check.
+- The other findings were comments that missed an obligation, had gone stale, or rested on a vague contract.
+
+The owning lines fix them.
+
+Eight `unsafe` constructors have no caller in production code yet: `VtdMem::new`, `Status::new`,
+`Mmio::new`, `Unit::start`, `DirectMem::loads`, `DirectRam::new`, `Block::new`, and `Filter::new`. Their
+callers come with the glue for VT-d, the hypercalls, and the world switch. Whoever reviews those PRs checks
+each call site against these contracts.
+
 ## Timings
 
 Measured on 2026-12-01 with the sample crate (24 functions) and `-j 8`, on a 20-thread Intel Alder Lake
