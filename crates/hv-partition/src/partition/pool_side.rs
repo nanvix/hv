@@ -138,10 +138,12 @@ pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, 
     }
 }
 
-/// A table whose root keeps its EPT, its generation, and where its generations began, whose
-/// IOTLBs cache no frame that they didn't, and none of whose frames holds metadata that didn't
-/// before, keeps the pool hidden. The root stays flushed at the same generation, or at its own
-/// once its invalidation is no longer pending.
+/// A table keeps the pool hidden when:
+/// - its root keeps its EPT, its generation, and where its generations began;
+/// - `root_flushed` doesn't go back, and is the root's generation unless the root's invalidation
+///   is pending;
+/// - the IOTLBs cache no frame that they didn't (`stale` only shrinks);
+/// - no frame holds metadata that didn't before.
 pub(super) proof fn lemma_hidden_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     before: Partitions<A, S, E, I>,
     after: Partitions<A, S, E, I>,
