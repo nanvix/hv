@@ -172,12 +172,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             iommu.spec_root() == tables.spec_root(),
             iommu.limit() == limit@,
             iommu.max_leaf() == domain.spec_max_leaf(),
-<<<<<<< HEAD
-||||||| merged common ancestors
-=======
             iommu.tables_contents() == tables.contents(),
             iommu.domain_contents() == domain.contents(),
->>>>>>> origin/main
     {
         Iommu { tables, domain, units: Vec::new(), limit, stale: Ghost(Set::empty()) }
     }
@@ -216,12 +212,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).spec_root() == old(self).spec_root(),
             final(self).limit() == old(self).limit(),
             final(self).max_leaf() == old(self).max_leaf(),
-<<<<<<< HEAD
-||||||| merged common ancestors
-=======
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
->>>>>>> origin/main
     {
         self.units.push(unit);
     }
@@ -235,16 +227,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
-<<<<<<< HEAD
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
-||||||| merged common ancestors
-            final(self).units().len() == old(self).units().len(),
-=======
-            final(self).units().len() == old(self).units().len(),
             final(self).tables_contents() == old(self).tables_contents(),
->>>>>>> origin/main
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
                 &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
@@ -272,16 +258,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-<<<<<<< HEAD
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
-||||||| merged common ancestors
-            final(self).units().len() == old(self).units().len(),
-=======
-            final(self).units().len() == old(self).units().len(),
             final(self).tables_contents() == old(self).tables_contents(),
->>>>>>> origin/main
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
