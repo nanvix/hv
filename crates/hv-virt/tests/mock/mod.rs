@@ -14,6 +14,7 @@ use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg};
 use hv_virt::processor::Processor;
+use hv_virt::reflect::DEBUG_CONDITIONS;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
@@ -238,7 +239,8 @@ pub struct Run {
 }
 
 /// An exit as `Processor::enter` promises it (`ExitInfo::wf`): general registers 0 to 15, port
-/// I/O of 1, 2, or 4 bytes, and an instruction of at most 15 bytes.
+/// I/O of 1, 2, or 4 bytes, exceptions as `Exit::wf` bounds their vectors and payloads, and an
+/// instruction of at most 15 bytes.
 fn well_formed(info: &ExitInfo) -> bool {
     let exit = match info.exit {
         Exit::CrAccess {
@@ -246,6 +248,18 @@ fn well_formed(info: &ExitInfo) -> bool {
             ..
         } => gpr < 16,
         Exit::PortIo { size, .. } => matches!(size, 1 | 2 | 4),
+        Exit::Exception {
+            vector,
+            error_code,
+            payload,
+            software,
+        } => {
+            vector < 32
+                && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
+                && (matches!(vector, 1 | 14) || payload == 0)
+                && (!software
+                    || (matches!(vector, 1 | 3 | 4) && error_code.is_none() && payload == 0))
+        }
         _ => true,
     };
     exit && info.insn_len <= 15
