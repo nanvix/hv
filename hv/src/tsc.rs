@@ -3,15 +3,16 @@
 
 //! TSC calibration (docs/PLAN.md §9.4): CPUID leaves 0x15 and 0x16 where they give the TSC's
 //! frequency, else a measurement against the ACPI PM timer, else against the HPET. The arithmetic
-//! is `hv_smp::tsc`'s; this module reads the counters.
+//! is `hv_smp::tsc`'s; this module reads the counters, and times waits with the frequency.
 
 use core::ptr;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas;
 use hv_acpi::hpet::Hpet;
 use hv_intrinsics::{cpu, port};
-use hv_smp::tsc::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed};
+use hv_smp::tsc::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks};
 
 /// How long a measurement lasts, in microseconds.
 const MEASUREMENT_US: u64 = 10_000;
@@ -49,21 +50,47 @@ pub enum Source {
     Hpet,
 }
 
+/// The TSC's frequency in Hz, once calibrated.
+static HZ: AtomicU64 = AtomicU64::new(0);
+
 /// The TSC's frequency in Hz, from CPUID or measured against the PM timer that `fadt` describes or
 /// the HPET that `hpet` describes, and where it came from. The HPET's registers must lie on the
-/// entry identity map, which ends at `identity_end`.
+/// entry identity map, which ends at `identity_end`. [`wait`] and [`delay`] use the frequency from
+/// then on.
 pub fn calibrate(
     fadt: Option<&Fadt>,
     hpet: Option<&Hpet>,
     identity_end: u64,
 ) -> Option<(u64, Source)> {
-    cpuid()
+    let (hz, source) = cpuid()
         .map(|hz| (hz, Source::Cpuid))
         .or_else(|| Some((measure_pm_timer(pm_timer(fadt?)?)?, Source::PmTimer)))
         .or_else(|| {
             let registers = hpet_registers(hpet?, identity_end)?;
             Some((measure_hpet(registers)?, Source::Hpet))
-        })
+        })?;
+    HZ.store(hz, Ordering::Relaxed);
+    Some((hz, source))
+}
+
+/// Waits until `done` holds, for at most `microseconds`. Returns whether `done` held.
+pub fn wait(microseconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let limit = ticks(HZ.load(Ordering::Relaxed), microseconds);
+    let start = cpu::read_tsc();
+    loop {
+        if done() {
+            return true;
+        }
+        if cpu::read_tsc().wrapping_sub(start) >= limit {
+            return false;
+        }
+        cpu::pause();
+    }
+}
+
+/// Waits for `microseconds`.
+pub fn delay(microseconds: u64) {
+    wait(microseconds, || false);
 }
 
 /// The frequency that CPUID leaves 0x15 and 0x16 give, if they exist and give one.
