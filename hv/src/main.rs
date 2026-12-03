@@ -11,10 +11,16 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
-#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-mce"
+))]
 mod hooks;
 mod idt;
 mod log;
+mod mce;
 mod memory;
 mod nmi;
 mod paging;
@@ -100,6 +106,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
+    #[cfg(feature = "test-mce")]
+    hooks::raise_machine_check();
     // The first address past the entry identity map is mapped nowhere, on the entry page tables
     // or on hv's.
     #[cfg(feature = "test-pf")]

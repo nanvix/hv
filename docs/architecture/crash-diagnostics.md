@@ -152,11 +152,27 @@ The policy is provisional (the orchestrator's choice, which the owner may overri
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
-- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank,
-  and stops through the fatal path: persistent log, panic screen, reset.
+- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank
+  that holds an error, and stops through the fatal path: persistent log, panic screen, reset.
 
 So a recoverable error that hits a child, or a CPU while it runs hv, takes the machine down. Forwarding recoverable
 errors to the root is to be revisited on the bare-metal test machine.
+
+How each case is handled:
+
+- **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack. The exception handler
+  reports the frame as for any exception, then the machine-check registers (`hv/src/mce.rs`): IA32_MCG_STATUS, the
+  bank count from IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and
+  IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
+  architecture. The `exception-mc` scenario checks the report: hv's `test-mce` hook runs the #MC handler through
+  `int 18`, as a machine check would, though no bank holds an error.
+- **In a child** (the world-switch line): the child's exception bitmap includes #MC. hv-virt decodes an exception
+  exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check event"), as a machine-check exit,
+  which goes neither to the child nor to its VMM: the child's run stops hv through the fatal path, with the
+  partition and the VP in the report, followed by the machine-check registers.
+- **At a VM entry to the root** (the root-vmx line): exit reason 41 injects #MC into the root, whose handler sees it
+  as on bare metal. If the entry that delivers it fails the same way, hv stops through the fatal path instead of
+  retrying forever.
 
 ## Counters
 
