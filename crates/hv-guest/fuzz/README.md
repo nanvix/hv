@@ -4,10 +4,11 @@ A [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) target, `differential`, 
 hv-guest's translation and instruction fetch with the reference model of the differential tests
 (`../tests/reference`). The guest's memory is the input's first 64 8-byte words, repeated through the
 guest-physical address space, so the fuzzer writes the paging-structure entries itself. The rest of the
-input drives the differential tests' scenario generator, then picks the PDPTE registers and the address
-where readable memory ends. Verus proves the walker against hv-hwspec's models; fuzzing checks both the
-models and the code against an independent reading of the SDM, with overflow checks and AddressSanitizer
-on.
+input drives the differential tests' scenario generator, then picks the PDPTE registers, the address
+where readable memory ends, and how the words repeat: all 64 every 512 bytes, or 8 per frame every 64
+bytes, by the frame's number modulo 8, so that a walk or a fetch that reads the wrong frame reads other
+values. Verus proves the walker against hv-hwspec's models; fuzzing checks both the models and the code
+against an independent reading of the SDM, with overflow checks and AddressSanitizer on.
 
 cargo-fuzz needs a nightly toolchain and Linux, so the target runs in a container of the pinned Azure
 Linux 4 image. `run.sh` installs the nightly toolchain and cargo-fuzz pinned in `[fuzz]` of
