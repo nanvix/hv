@@ -219,6 +219,7 @@ What the requirements mean here:
 | The root's CR0.PE and CR0.PG (2026-12-02) | hv owns them on every machine: only a MOV to CR0 that toggles one of them, or an LMSW that sets PE, exits, and hv applies it as the processor would, with the IA-32e-mode entry control following EFER.LMA. A switch to legacy PAE paging resets the platform (§4.3) | Owning them only under nesting; leaving CR0 to the hardware | Under WHPX, a root AP's `mov cr0` that sets PG with EFER.LME set kills the VP at L0 unless hv intercepts it. One KVM-style path serves bare metal and nesting, and with it the SMP root payload passes under WHPX (509 tests, 4 PKU skips). Orchestrator ruling on #684 and #685 |
 | Nested HLT activity state (2026-12-02) | hv resumes a halted vCPU in the HLT activity state only when no hypervisor runs below it (CPUID.1:ECX[31] clear). Under nesting, a halted root vCPU re-enters active past its HLT, and the root's idle loop spins through HLT exits (§4.3, §7.5) | Resuming in that state wherever `IA32_VMX_MISC` bit 6 advertises it (the 2026-12-01 fallback); probing each CPU at VMXON | WHPX fails every VM entry in that state as invalid guest state (exit reason 0x80000021). A probe would rely on a failed entry being harmless and would need a scratch VMCS on every CPU. Only development and test runs spin, and bare metal keeps the HLT state (#614) |
 | Table-backed large mappings (2026-12-02) | Protect and unmap rewrite the 512 entries one at a time. While a protect that widens rights runs, a child's EPT violation can therefore be spurious: hv's child exit path re-checks the current EPT and resumes the VP when it now allows the access, instead of reporting the violation to the VMM (§4.5) | An atomic swap to a new table | A swap would need a pool frame, and protect can't fail. Every translation is the old one or the new one, so T4 holds after the final invalidation. As `ept-manager` recommended on #578 |
+| Root security policies (2026-12-02, owner) | MSRs are default-deny: a root access to an MSR outside hv's reviewed table (about 70 ranges) gets #GP. A root triple fault, or a root EPT violation (an access to hv's frames or the IOMMU's registers), resets the platform. A root write that changes `IA32_MISC_ENABLE` bit 18, 22, or 34 gets #GP, and the other bits pass through. The root's XSAVE allowlist stays XCR0 `0x602E7` (x87, SSE, AVX, AVX-512, PKRU, AMX) and `IA32_XSS` `0x11800` (CET user and supervisor, HWP). ENCLS stays untrapped in v0, since SGX is hidden from the root (§4.3) | Native access to unlisted MSRs, with a denylist of the risky ones (the "minimal intercepts" reading of §4.3); injecting a fault, so that the root might recover; letting the root change those bits; a smaller allowlist; trapping ENCLS with #UD now | Some MSRs take addresses that EPT doesn't confine, such as Processor Trace's output, the PEBS debug-store area, and the hardware-feedback pointer: through them, the root could make the CPU write hv's or a child's memory. New CPUs keep adding such MSRs, so a denylist would leave each new one open until someone listed it, and Linux tolerates #GP on MSR accesses. A working root never triple-faults or touches those regions, and children depend on the root anyway. Bits 18 (MONITOR/MWAIT) and 22 (the CPUID maximum-leaf limit) change the CPUID results that hv reads, and bit 34 would turn off no-execute paging for hv too. ENCLS exiting with #UD, already in the hardware model, comes with `perf-hardening`. As `root-vmx` recommended |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -429,21 +430,35 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - hv builds a normalized host physical-type map from the fixed, variable, and default MTRRs plus firmware
     resources. RAM is WB and MMIO is UC unless the MTRRs say otherwise.
   - EPT IPAT is 0, so the root's PAT still applies: EPT UC combined with PAT WC gives WC, so WC framebuffers work.
-  - The root's MTRR reads and writes are virtualized, and changes go through a rendezvous on all CPUs followed by
-    INVEPT.
+  - The root's MTRR reads and writes are virtualized in one shadow for the whole root, since Linux programs the same
+    MTRRs on every CPU, and changes go through a rendezvous on all CPUs followed by INVEPT.
 - **CPUID:** native, minus VMX and any feature hv can't support. The hypervisor bit is hidden by default, so the
   root behaves as on bare metal. hv's discovery leaves at `0x4000_0000..` are always present, for the root only
   (§4.8).
-- **Intercepts are minimal:**
+- **MSRs are default-deny** (owner, 2026-12-02): the root reaches only the MSRs in hv's reviewed table (about 70
+  ranges), most of them natively, and any other MSR access gets #GP, which Linux tolerates. Some MSRs take
+  addresses that EPT doesn't confine: Processor Trace's output and the hardware-feedback pointer are physical
+  addresses, and PEBS can keep writing to its debug-store area, a linear address, while hv runs. Through them, the
+  root could make the CPU write hv's or a child's memory, and new CPUs keep adding such MSRs.
+- **Intercepts are otherwise minimal:**
   - VMX and feature-control MSRs;
   - MTRR reads and writes (virtualized and folded into EPT memory types);
   - `IA32_APIC_BASE` writes, reads of `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS`, and the x2APIC
     ICR (the LAPIC contract);
   - microcode loads (blocked; hv-managed early microcode comes later);
+  - `IA32_MISC_ENABLE` writes: bits 18 (MONITOR/MWAIT) and 22 (the CPUID maximum-leaf limit), which change the
+    CPUID results that hv reads, and bit 34, which would turn off no-execute paging for hv too, keep their boot
+    values. A write that changes one gets #GP, and the other bits pass through (owner, 2026-12-02);
   - ACPI sleep requests: only S5 (poweroff) passes, and S3 and S4 are refused; without an S5 value in the DSDT,
     hv refuses every sleep request (fails closed);
   - VMCALL: hypercalls from the root kernel, and #UD from root user mode (CPL 3);
-  - CR, XSETBV, INVD, and GETSEC.
+  - XSETBV and `IA32_XSS` writes: the root may enable only the XSAVE states that hv supports and switches, XCR0
+    `0x602E7` (x87, SSE, AVX, AVX-512, PKRU, and AMX) and `IA32_XSS` `0x11800` (the CET user and supervisor
+    states, and HWP). Enabling any other state gets #GP, so Processor Trace, PASID, user interrupts,
+    architectural LBRs, and HDC stay hidden (owner, 2026-12-02);
+  - CR accesses, GETSEC, and INVD, which hv runs as WBINVD, since INVD would also discard hv's dirty cache lines.
+    hv never intercepts the root's WBINVD, on any platform (`root-vmx`), nor, in v0, ENCLS, since SGX is hidden
+    from the root; `perf-hardening` adds ENCLS exiting, answered with #UD (owner, 2026-12-02).
 - **CR0.PE and CR0.PG belong to hv** on every machine, not only under nesting (2026-12-02, #684). Through the CR0
   guest/host mask, only a MOV to CR0 that toggles one of them exits, and so does an LMSW that sets PE. hv applies
   the write as the processor would, to CR0 and EFER.LMA, and the IA-32e-mode entry control follows LMA (#623). It
@@ -458,8 +473,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     (exit reason 0x80000021), although `IA32_VMX_MISC` bit 6 advertises it. So under nesting, a halted root vCPU
     re-enters active past its HLT, and the root's idle loop spins through HLT exits, which is acceptable for
     development and testing (2026-12-02, #614).
-  - There's no WBINVD exiting, so hv can't intercept WBINVD there.
-- **Root triple fault:** hv panics. hv's panic path always resets the platform explicitly (port 0xcf9), or, when
+- **Root failures:** a root triple fault, or a root EPT violation (an access to hv's frames or to the IOMMU's
+  registers, which the identity EPT doesn't map), is a platform failure: hv panics instead of injecting a fault
+  into the root (owner, 2026-12-02). hv's panic path always resets the platform explicitly (port 0xcf9), or, when
   CPUID reports a hypervisor, ends QEMU through `isa-debug-exit`, because under QEMU/WHPX a triple fault of hv
   itself hangs the VM.
 
@@ -1534,16 +1550,18 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     pages even on CPUs affected by iTLB multihit, an accepted risk because the root is trusted for availability;
   - the LAPIC contract;
   - the NMI policy, with NMI exiting and virtual NMIs, and the restartable VM entry (§4.3);
-  - virtualized MTRR reads and writes, with a rendezvous plus INVEPT;
+  - virtualized MTRR reads and writes, in one shadow for the whole root, with a rendezvous plus INVEPT;
   - the CPUID policy: VMX and the hypervisor bit hidden (MONITOR/MWAIT too under nested VMX); the discovery leaves
-    present;
-  - MSR and I/O bitmaps: microcode loads blocked, sleep requests other than S5 refused, COM1 hidden (§4.3, §4.7);
+    present; the XSAVE allowlist;
+  - the MSR policy, default-deny, with `IA32_MISC_ENABLE`'s pinned bits and microcode loads blocked; the I/O
+    bitmap: sleep requests other than S5 refused, COM1 hidden (§4.3, §4.7);
   - the x2APIC switch, its lock, and the ICR intercept, and the verified INIT/SIPI state machine with parked APs
     on every platform, re-INIT included (§4.2);
   - hv's ownership of CR0.PE and CR0.PG, with the writes that toggle them, and LMSW, applied as the processor
     would (§4.3);
-  - exit handlers for CPUID, MSR, CR, XSETBV, INVD/WBINVD, GETSEC, VMX instructions (#UD), VMCALL from root user
-    mode (#UD), HLT under nested VMX (§4.3), and triple faults (an explicit platform reset).
+  - exit handlers for CPUID, MSR, CR, XSETBV, INVD (run as WBINVD), GETSEC, VMX instructions (#UD), VMCALL from
+    root user mode (#UD), HLT under nested VMX (§4.3), and triple faults and EPT violations (an explicit platform
+    reset).
 - **Done when:**
   - All CPUs run a root context in VMX non-root mode with these policies in place.
   - The INIT/SIPI state machine and the exit handlers verify.
@@ -1808,6 +1826,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The SMT opt-in (`[hv] smt` in `hv.toml`), together with Linux core scheduling of the VP threads, which isolates
     siblings when SMT is on (§4.4).
   - Fuzzing of hypercall inputs and of the guest-visible surfaces.
+  - ENCLS exiting for the root, answered with #UD (the hardware model already has it): in v0, ENCLS runs untrapped,
+    with SGX hidden from the root (owner, 2026-12-02; §4.3).
 - **Done when:**
   - The results are recorded in `docs/perf.md`.
   - Lazy VMCLEAR lands with its proofs.
@@ -2009,14 +2029,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 
 ### 11.3 Inconsistencies and unspecified behavior (found 2026-12-01, not yet resolved)
 `design-docs` found these while it wrote `docs/architecture/`. Each needs a decision, usually in the todo named.
-- **WBINVD:** `root-vmx` lists a WBINVD exit handler, but §4.3 doesn't intercept WBINVD, and nested VMX can't
-  (§7.5). Does hv intercept it on bare metal?
 - **The RSDP copy:** §4.2 builds root-owned copies of the RSDT and XSDT only, while `acpi-root-view` also copies
   the RSDP.
 - **Unspecified behavior:**
-  - what happens when the root touches the hidden IOMMU registers (`root-vmx`, `vtd-iommu`);
   - physical INITs that arrive while a child runs (`world-switch`);
-  - whether the root's virtual MTRRs are per vCPU or partition-wide (`root-vmx`);
   - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
@@ -2026,13 +2042,18 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   SIPI are hv-level signals on every platform, so bare metal has no wait-for-SIPI path (owner, 2026-12-01). The
   root's MADT copy drops the local APIC and local x2APIC structures of every processor that isn't a root vCPU,
   such as the SMT siblings that hv parks, and its list of root vCPUs is the one the ICR intercept uses
-  (`docs/architecture/boot.md`). A rep call's time bound is a TSC deadline about 50 µs after the exit
+  (`docs/architecture/boot.md`). A root CPU that hv fails to start is the exception in v0: the MADT copy still
+  lists it, but it runs no root vCPU, and the root's INIT and SIPI to it start nothing (#398), so Linux gives up
+  on it after its start-up timeout. A rep call's time bound is a TSC deadline about 50 µs after the exit
   (`docs/architecture/hypercall-interface.md`, and §4.8). The root uses x2APIC physical destination mode, from
   `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3). v0 uses VPIDs: all children share one,
   with a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02, §4.4). An NMI that arrives while a
   child runs ends the dispatch, since hv owns the physical NMIs: hv serves the requests that its kicks carry, and
   an NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3,
-  `docs/architecture/partitions-and-world-switch.md`).
+  `docs/architecture/partitions-and-world-switch.md`). hv never intercepts the root's WBINVD, on any platform,
+  while INVD always exits and runs as WBINVD; the root's virtual MTRRs are partition-wide, one shadow, since Linux
+  programs the same MTRRs on every CPU (`root-vmx`, §4.3). A root access to the hidden IOMMU registers, or to hv's
+  frames, is an EPT violation, which resets the platform (owner, 2026-12-02, §4.3).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 

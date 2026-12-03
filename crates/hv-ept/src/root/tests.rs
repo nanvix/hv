@@ -204,3 +204,55 @@ fn new_maps_the_runs_with_nothing_hidden() {
     let r = RootEpt::new(&[b, a], CAPS, arena.mem(), &mut bump);
     assert_eq!(r.err(), Some(Error::InvalidRuns));
 }
+
+#[test]
+fn hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory() {
+    let arena = Arena::new(7);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    assert_eq!(ept.root(), BASE);
+    let frame = 0x4012_3000;
+    assert_eq!(translate(&ept.table, frame), Some((frame, WB, 3)));
+    ept.hide(&mut bump, frame).unwrap();
+    assert_eq!(bump.left(), 0);
+    assert_eq!(translate(&ept.table, frame), None);
+    assert_eq!(translate(&ept.table, frame + 0xfff), None);
+    assert_eq!(
+        translate(&ept.table, frame + 0x1000),
+        Some((frame + 0x1000, WB, 1))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x4000_0000),
+        Some((0x4000_0000, WB, 1))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x4020_0000),
+        Some((0x4020_0000, WB, 2))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x7fff_ffff),
+        Some((0x7fff_ffff, WB, 2))
+    );
+    ept.reveal(frame, UC);
+    assert_eq!(
+        translate(&ept.table, frame + 0x10),
+        Some((frame + 0x10, UC, 1))
+    );
+    ept.hide(&mut bump, frame).unwrap();
+    assert_eq!(translate(&ept.table, frame), None);
+}
+
+#[test]
+fn hide_without_memory_changes_nothing() {
+    let arena = Arena::new(6);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let frame = 0x4012_3000;
+    assert_eq!(ept.hide(&mut bump, frame), Err(Error::OutOfMemory));
+    assert_eq!(translate(&ept.table, frame), Some((frame, WB, 2)));
+    let apic = 0xfee0_0000;
+    ept.hide(&mut bump, apic).unwrap();
+    assert_eq!(translate(&ept.table, apic), None);
+    ept.reveal(apic, UC);
+    assert_eq!(translate(&ept.table, apic), Some((apic, UC, 1)));
+}

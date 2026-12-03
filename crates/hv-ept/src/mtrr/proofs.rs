@@ -182,4 +182,142 @@ pub proof fn lemma_mtrr_type(
     }
 }
 
+/// The end of the fixed range that holds `pa` lies after it, by 1 MiB, on a frame boundary, and
+/// every address up to it lies in that fixed range.
+pub proof fn lemma_fixed_end(pa: u64)
+    requires
+        pa < 0x10_0000,
+    ensures
+        pa < fixed_end(pa) <= 0x10_0000,
+        fixed_end(pa) % 0x1000 == 0,
+        forall|x: u64| pa <= x < fixed_end(pa) ==> #[trigger] same_fixed(x, pa),
+{
+    assert forall|x: u64| pa <= x < fixed_end(pa) implies #[trigger] same_fixed(x, pa) by {
+        if pa < 0x8_0000 {
+            assert(x / 0x1_0000 == pa / 0x1_0000);
+        } else if pa < 0xc_0000 {
+            assert(x / 0x4000 == pa / 0x4000);
+        } else {
+            assert(x / 0x1000 == pa / 0x1000);
+        }
+    }
+}
+
+/// With the fixed ranges on, the addresses in the fixed range of `pa` get its memory type.
+pub proof fn lemma_same_fixed(m: Mtrrs, x: u64, pa: u64)
+    requires
+        bit(m.def_type, 10),
+        pa < 0x10_0000,
+        same_fixed(x, pa),
+    ensures
+        mtrr_memory_type(m, x) == mtrr_memory_type(m, pa),
+{
+}
+
+/// Where `mask & field`, the bits of a mask that `field` selects, isn't empty, it ends the block
+/// of `pa`: the bits below its lowest bit are bits 11:0 and more, so the block's last address,
+/// `pa` with them set, lies below 2^52 and just before a frame boundary.
+pub proof fn lemma_block_end(pa: u64, mask: u64, field: u64, maxphyaddr: u64)
+    requires
+        13 <= maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((maxphyaddr - 1) as u64, 12),
+        mask & field != 0,
+        pa < 0x10_0000_0000_0000,
+    ensures
+        pa <= pa | ((((mask & field) - 1) as u64) & !(mask & field)) < 0x10_0000_0000_0000,
+        (pa | ((((mask & field) - 1) as u64) & !(mask & field))) % 0x1000 == 0xfff,
+{
+    let hi = (maxphyaddr - 1) as u64;
+    let mm = mask & field;
+    let last = pa | (((mm - 1) as u64) & !mm);
+    assert(field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64));
+    assert(pa <= last && last < 0x10_0000_0000_0000u64 && last % 0x1000 == 0xfff) by (bit_vector)
+        requires
+            field == (u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 12u64),
+            12 <= hi <= 51,
+            mm == mask & field,
+            mm != 0,
+            pa < 0x10_0000_0000_0000u64,
+            last == pa | (((mm - 1) as u64) & !mm),
+    ;
+}
+
+/// The addresses in the block of `pa` that the lowest bit of `mask & field` selects agree with
+/// `pa` in every bit of `mask & field`.
+pub proof fn lemma_block(x: u64, pa: u64, mask: u64, field: u64)
+    requires
+        mask & field != 0,
+        pa <= x <= pa | ((((mask & field) - 1) as u64) & !(mask & field)),
+    ensures
+        x & mask & field == pa & mask & field,
+{
+    let mm = mask & field;
+    let last = pa | (((mm - 1) as u64) & !mm);
+    assert(x & mask & field == pa & mask & field) by (bit_vector)
+        requires
+            mm == mask & field,
+            mm != 0,
+            pa <= x <= last,
+            last == pa | (((mm - 1) as u64) & !mm),
+    ;
+}
+
+/// A variable range that isn't valid, or whose mask selects no bit, maps every address or none.
+pub proof fn lemma_no_block(m: Mtrrs, n: int, pa: u64, field: u64)
+    requires
+        0 <= n < m.variable.len(),
+        field == mask((m.maxphyaddr - 1) as u64, 12),
+        !(m.variable[n].1 & (1u64 << 11) != 0 && m.variable[n].1 & field != 0),
+    ensures
+        forall|x: u64| #[trigger] maps_at(m, n, x) == maps_at(m, n, pa),
+{
+    let (base, mask_n) = m.variable[n];
+    assert forall|x: u64| #[trigger] maps_at(m, n, x) == maps_at(m, n, pa) by {
+        assert(mask_n & field == 0 ==> x & mask_n & field == 0 && pa & mask_n & field == 0 && base
+            & mask_n & field == 0) by (bit_vector);
+    }
+}
+
+/// What a pass over the variable ranges finds for `pa`.
+proof fn lemma_flags(m: Mtrrs, pa: u64) -> (r: (bool, bool, u64, bool, bool))
+    ensures
+        scanned(m, pa, r.0, r.1, r.2, r.3, r.4),
+{
+    let any = exists|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa);
+    let uc = exists|j: int|
+        0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa) && type_at(m, j) == 0;
+    let first = if any {
+        type_at(m, choose|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa))
+    } else {
+        0
+    };
+    let same = forall|j: int|
+        0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa) ==> type_at(m, j) == first;
+    let wt_wb = forall|j: int|
+        0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa) ==> type_at(m, j) == 4 || type_at(
+            m,
+            j,
+        ) == 6;
+    (any, uc, first, same, wt_wb)
+}
+
+/// Addresses that the same variable ranges map, outside the fixed ranges, get the same memory
+/// type.
+pub proof fn lemma_same_type(m: Mtrrs, pa: u64, x: u64)
+    requires
+        !(pa < 0x10_0000 && bit(m.def_type, 10)),
+        !(x < 0x10_0000 && bit(m.def_type, 10)),
+        forall|j: int|
+            #![trigger maps_at(m, j, x)]
+            #![trigger maps_at(m, j, pa)]
+            0 <= j < m.variable.len() ==> maps_at(m, j, x) == maps_at(m, j, pa),
+    ensures
+        mtrr_memory_type(m, x) == mtrr_memory_type(m, pa),
+{
+    let (any, uc, first, same, wt_wb) = lemma_flags(m, pa);
+    assert(scanned(m, x, any, uc, first, same, wt_wb));
+    lemma_mtrr_type(m, pa, any, uc, first, same, wt_wb);
+    lemma_mtrr_type(m, x, any, uc, first, same, wt_wb);
+}
+
 } // verus!

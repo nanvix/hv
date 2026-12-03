@@ -6,6 +6,10 @@
 
 use vstd::prelude::*;
 
+use crate::root::Run;
+
+#[cfg(verus_only)]
+use crate::root::spec::size;
 #[cfg(verus_only)]
 use hv_hwspec::memtype::{fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps};
 
@@ -17,6 +21,9 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// The end of physical addresses: MAXPHYADDR is at most 52 bits.
+pub const PHYS_END: u64 = 0x10_0000_0000_0000;
 
 /// The values of a processor's MTRRs, which hv-hwspec models as `memtype::Mtrrs`.
 pub struct MtrrValues<'a> {
@@ -229,6 +236,173 @@ pub fn memtype(kind: Kind, t: Option<u8>) -> (r: u8)
         },
         _ => t.unwrap_or(0),
     }
+}
+
+/// A range of frames that firmware describes: `pages` frames of `kind` from `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub start: u64,
+    pub pages: u64,
+    pub kind: Kind,
+}
+
+/// The end of the fixed range that holds `pa`, below 1 MiB.
+fn fixed_end(pa: u64) -> (e: u64)
+    requires
+        pa < 0x10_0000,
+    ensures
+        pa < e <= 0x10_0000,
+        e % 0x1000 == 0,
+        forall|x: u64| pa <= x < e ==> spec::same_fixed(x, pa),
+{
+    proof {
+        proofs::lemma_fixed_end(pa);
+    }
+    if pa < 0x8_0000 {
+        (pa / 0x1_0000 + 1) * 0x1_0000
+    } else if pa < 0xc_0000 {
+        (pa / 0x4000 + 1) * 0x4000
+    } else {
+        (pa / 0x1000 + 1) * 0x1000
+    }
+}
+
+/// The end of the block of addresses from `pa` to which the MTRRs give the memory type of `pa`:
+/// the end of its fixed range, or the nearest end of an aligned block of the size that the
+/// lowest bit of a valid range's mask selects.
+fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
+    requires
+        13 <= m.maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((m.maxphyaddr - 1) as u64, 12),
+        pa < PHYS_END,
+    ensures
+        pa < b <= PHYS_END,
+        b % 0x1000 == 0,
+        forall|x: u64|
+            pa <= x < b ==> #[trigger] mtrr_memory_type(m@, x) == mtrr_memory_type(m@, pa),
+{
+    if m.def_type & (1u64 << 11) == 0 {
+        return PHYS_END;
+    }
+    if pa < 0x10_0000 && m.def_type & (1u64 << 10) != 0 {
+        let e = fixed_end(pa);
+        proof {
+            assert forall|x: u64| pa <= x < e implies #[trigger] mtrr_memory_type(m@, x)
+                == mtrr_memory_type(m@, pa) by {
+                proofs::lemma_same_fixed(m@, x, pa);
+            }
+        }
+        return e;
+    }
+    let mut b = PHYS_END;
+    let mut n: usize = 0;
+    while n < m.variable.len()
+        invariant
+            field == hv_hwspec::bits::mask((m.maxphyaddr - 1) as u64, 12),
+            13 <= m.maxphyaddr <= 52,
+            pa < b <= PHYS_END,
+            b % 0x1000 == 0,
+            n <= m.variable@.len(),
+            forall|j: int, x: u64|
+                0 <= j < n && pa <= x < b ==> #[trigger] spec::maps_at(m@, j, x) == spec::maps_at(
+                    m@,
+                    j,
+                    pa,
+                ),
+        decreases m.variable@.len() - n,
+    {
+        let mask = m.variable[n].1;
+        let mm = mask & field;
+        if mask & (1u64 << 11) != 0 && mm != 0 {
+            proof {
+                proofs::lemma_block_end(pa, mask, field, m.maxphyaddr);
+            }
+            let end = (pa | ((mm - 1) & !mm)) + 1;
+            if end < b {
+                b = end;
+            }
+            proof {
+                assert forall|x: u64| pa <= x < b implies #[trigger] spec::maps_at(m@, n as int, x)
+                    == spec::maps_at(m@, n as int, pa) by {
+                    proofs::lemma_block(x, pa, mask, field);
+                }
+            }
+        } else {
+            proof {
+                proofs::lemma_no_block(m@, n as int, pa, field);
+            }
+        }
+        n += 1;
+    }
+    proof {
+        assert forall|x: u64| pa <= x < b implies #[trigger] mtrr_memory_type(m@, x)
+            == mtrr_memory_type(m@, pa) by {
+            proofs::lemma_same_type(m@, pa, x);
+        }
+    }
+    b
+}
+
+/// The run of frames of `region` from `start`, one of its frames, that the root's mappings give
+/// the memory type of `start`'s frame: as far as the MTRRs give the same type, up to the
+/// region's end, so that the root's EPT can map it with pages as large as its alignment allows.
+pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
+    requires
+        13 <= m.maxphyaddr <= 52,
+        spec::region_ok(*region),
+        region.start <= start < spec::region_end(*region),
+        start % 0x1000 == 0,
+    ensures
+        r.start == start,
+        r.pages > 0,
+        start + size(r.pages) <= spec::region_end(*region),
+        forall|pa: u64|
+            start <= pa < start + size(r.pages) ==> #[trigger] spec::root_type(m@, region.kind, pa)
+                == r.memtype,
+{
+    let field = (u64::MAX >> (63 - (m.maxphyaddr - 1))) & (u64::MAX << 12u64);
+    let end = region.start + region.pages * 0x1000;
+    let t = memtype(region.kind, mtrr_type_at(m, start));
+    let b = boundary(m, field, start);
+    let mut next = if b < end {
+        b
+    } else {
+        end
+    };
+    while next < end && memtype(region.kind, mtrr_type_at(m, next)) == t
+        invariant
+            13 <= m.maxphyaddr <= 52,
+            field == hv_hwspec::bits::mask((m.maxphyaddr - 1) as u64, 12),
+            end == spec::region_end(*region),
+            end <= PHYS_END,
+            end % 0x1000 == 0,
+            start < next <= end,
+            next % 0x1000 == 0,
+            forall|pa: u64|
+                start <= pa < next ==> #[trigger] spec::root_type(m@, region.kind, pa) == t,
+        decreases end - next,
+    {
+        let b = boundary(m, field, next);
+        let ghost from = next;
+        next =
+        if b < end {
+            b
+        } else {
+            end
+        };
+        proof {
+            assert forall|pa: u64| start <= pa < next implies #[trigger] spec::root_type(
+                m@,
+                region.kind,
+                pa,
+            ) == t by {
+                if pa >= from {
+                    assert(mtrr_memory_type(m@, pa) == mtrr_memory_type(m@, from));
+                }
+            }
+        }
+    }
+    Run { start, pages: (next - start) / 0x1000, memtype: t }
 }
 
 } // verus!
