@@ -39,7 +39,7 @@ fn deposits_while_the_call_moves_on() {
 
 #[test]
 fn gives_up_when_deposits_leave_the_call_where_it_was() {
-    // A call that no deposit helps, such as CreatePartition with every partition slot taken.
+    // A call that no deposit helps.
     assert_eq!(
         run(1, u32::MAX),
         (Status::INSUFFICIENT_MEMORY, STALLED_DEPOSITS)

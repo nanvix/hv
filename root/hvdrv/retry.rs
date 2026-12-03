@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! When hvdrv deposits pages for a call that hv refuses for lack of memory, and when it gives up.
-//! hv's ABI lets any call that needs metadata fail with `INSUFFICIENT_MEMORY`, and not every such
-//! failure ends with more pages: `CreatePartition` fails so while every partition slot is taken.
-//! So hvdrv deposits only as long as its deposits let the call move on.
+//! hv's ABI lets any call that needs metadata fail with `INSUFFICIENT_MEMORY`, but nothing promises
+//! that deposits end such failures, and deposits that don't would only fill hv's pool. So hvdrv
+//! deposits only as long as its deposits let the call move on.
 
 use crate::hv_abi::hypercall::{CallResult, Status};
 

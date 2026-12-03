@@ -101,13 +101,13 @@ version of the interface adds ioctls, and `GET_INFO` reports the version.
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
 It deposits 64 pages at a time, which the VMM's memory cgroup pays for. A deposit that fails with
 `INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead, and so does a call that is still where it was after 4
-deposits in a row: hv refuses some calls for a lack that pages don't fix (`CreatePartition` while every partition
-slot is taken), and more deposits would only fill its pool. hv's pool is shared by all the partitions, and hv picks
-the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every page that it deposited,
-and how many it deposited for each partition. A teardown withdraws up to that many, and stops early when hv has no
-free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest,
-which later teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each
-page that it withdraws before it frees it, since the page may hold a child's state.
+deposits in a row: hv's ABI doesn't promise that deposits end a call's `INSUFFICIENT_MEMORY`, and more deposits would
+only fill its pool. hv's pool is shared by all the partitions, and hv picks the frames that it gives back, so hvdrv
+accounts for its deposits globally: it tracks every page that it deposited, and how many it deposited for each
+partition. A teardown withdraws up to that many, and stops early when hv has no free pool frame left
+(`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest, which later
+teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each page that
+it withdraws before it frees it, since the page may hold a child's state.
 
 **Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
 the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
