@@ -22,7 +22,7 @@ All of them need root.
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
-| `hvctl stats` | Prints hv's counters: its children, the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
+| `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests

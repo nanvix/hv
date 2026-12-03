@@ -2,11 +2,13 @@
 //! sections 7.4 and 8.2).
 
 mod scenario;
+mod screen;
 
+use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::iter::Peekable;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::str::Chars;
 use std::thread;
@@ -14,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use self::scenario::{Kernel, Root, Scenario, Serial};
+use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
+use crate::esp::RootBoot;
 use crate::workspace::Workspace;
-use crate::{build, elf, esp, process, tools};
+use crate::{build, elf, esp, image, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
@@ -91,7 +94,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
-    command.args(["-display", "none", "-monitor", "none", "-no-reboot"]);
+    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
+    let mut screen = match &scenario.screen {
+        Some(screen) => Some(screen::Check::start(screen, &dir)?),
+        None => None,
+    };
+    let monitor = screen
+        .as_ref()
+        .map_or("none", |(_, monitor)| monitor.as_str());
+    command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
     command.args(&scenario.qemu_args);
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
@@ -99,14 +110,17 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
-    let outcome = match wait(child, Duration::from_secs(timeout))? {
-        Some(status) => check_exit(status.code(), scenario.debug_exit),
-        None => Err(anyhow!("timed out after {timeout}s")),
-    };
+    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+    let outcome = wait(child, Duration::from_secs(timeout), || {
+        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+    })
+    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
-    let outcome = outcome.and_then(|()| check_markers(&logs, &scenario.serial));
+    let outcome = outcome
+        .and_then(|()| check_markers(&logs, &scenario.serial))
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
@@ -187,8 +201,10 @@ fn skip_escape(chars: &mut Peekable<Chars>) {
     }
 }
 
-/// Boots `kernel`'s image with `-kernel`: QEMU's own firmware enters it through its PVH note. hv,
-/// if it's among the images, is built with the cargo features `hv_features`.
+/// Boots `kernel` with `-kernel` under QEMU's own firmware: a bare-metal package's image, which
+/// it enters through its PVH note, or a kernel image from the repository, which it boots through
+/// the Linux boot protocol. hv, if it's among the packages, is built with the cargo features
+/// `hv_features`.
 fn boot_kernel(
     command: &mut Command,
     workspace: &Workspace,
@@ -197,13 +213,21 @@ fn boot_kernel(
     release: bool,
     dir: &Path,
 ) -> Result<()> {
-    let images = build::build(workspace, release, hv_features)?;
+    let images = if kernel.package.is_some() || kernel.initrd.is_some() {
+        build::build(workspace, release, hv_features)?
+    } else {
+        BTreeMap::new()
+    };
     let image = |package: &str| {
         images
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))
     };
-    command.arg("-kernel").arg(image(&kernel.package)?);
+    match (&kernel.package, &kernel.image) {
+        (Some(package), _) => command.arg("-kernel").arg(image(package)?),
+        (None, Some(path)) => command.arg("-kernel").arg(built(workspace, path)?),
+        (None, None) => bail!("[kernel] needs package or image"),
+    };
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
     }
@@ -215,11 +239,26 @@ fn boot_kernel(
         fs::write(dir.join("initrd.img"), flat).context("failed to write the initrd")?;
         command.args(["-initrd", "initrd.img"]);
     }
+    if let Some(path) = &kernel.initrd_image {
+        command.arg("-initrd").arg(built(workspace, path)?);
+    }
     Ok(())
 }
 
-/// Boots the scenario's ESP image under OVMF, with a fresh copy of OVMF's variables in `dir`, and
-/// its root disk, if any, whose writes QEMU discards.
+/// The file at `path`, relative to the repository root, such as an image that `cargo xtask
+/// images` builds.
+fn built(workspace: &Workspace, path: &str) -> Result<PathBuf> {
+    let file = workspace.root.join(path);
+    ensure!(
+        file.is_file(),
+        "{path} doesn't exist: `cargo xtask images` builds the Linux images"
+    );
+    Ok(file)
+}
+
+/// Boots the scenario's ESP under OVMF, with a fresh copy of OVMF's variables in `dir`: from an
+/// ESP disk, next to its root disk, if any, whose writes QEMU discards; or, with `[usb]`, from one
+/// disk laid out as the bare-metal USB image, which the run writes to `dir`.
 fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
@@ -228,7 +267,7 @@ fn boot_esp(
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
-    write_esp(workspace, scenario, release, dir)?;
+    let esp = esp::build(&esp_files(workspace, scenario, release)?)?;
     let firmware = qemu.join("share");
     fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
         .context("failed to copy the OVMF variables")?;
@@ -237,15 +276,29 @@ fn boot_esp(
     let code = format!("if=pflash,format=raw,readonly=on,file={code}");
     command.args(["-drive", &code]);
     command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    if let Some(usb) = &scenario.usb {
+        let root = scenario
+            .root
+            .as_ref()
+            .context("a [usb] scenario needs a [root] disk")?;
+        image::write_usb(&dir.join("usb.raw"), &esp, &root_disk(workspace, root)?)?;
+        command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
+        match usb.bus {
+            Bus::Usb => command.args([
+                "-device",
+                "qemu-xhci,id=xhci",
+                "-device",
+                "usb-storage,bus=xhci.0,drive=usb",
+            ]),
+            Bus::Nvme => command.args(["-device", "nvme,serial=hvusb,drive=usb"]),
+        };
+        return Ok(());
+    }
+    fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
     command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     if let Some(root) = &scenario.root {
-        let disk = workspace.root.join(&root.disk);
-        ensure!(
-            disk.is_file(),
-            "{} is missing: cargo xtask images builds it",
-            disk.display()
-        );
+        let disk = root_disk(workspace, root)?;
         let disk = disk.to_string_lossy().replace(',', ",,");
         command.args([
             "-drive",
@@ -256,8 +309,23 @@ fn boot_esp(
     Ok(())
 }
 
-/// Writes the scenario's ESP image to `dir/esp.img`.
-fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Path) -> Result<()> {
+/// The `[root]` disk's path, which must exist.
+fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
+    let disk = workspace.root.join(&root.disk);
+    ensure!(
+        disk.is_file(),
+        "{} is missing: cargo xtask images builds it",
+        disk.display()
+    );
+    Ok(disk)
+}
+
+/// The files of the scenario's ESP.
+fn esp_files(
+    workspace: &Workspace,
+    scenario: &Scenario,
+    release: bool,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
@@ -281,32 +349,20 @@ fn write_esp(workspace: &Workspace, scenario: &Scenario, release: bool, dir: &Pa
             .with_context(|| format!("failed to flatten {}", image.display()))?;
         files.push((esp_path(path), flat));
     }
-    fs::write(dir.join("esp.img"), esp::build(&files)?).context("failed to write the ESP image")
+    Ok(files)
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
 /// passes them the disk's command line and the scenario's arguments.
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
-    let boot = workspace.root.join(&root.boot);
-    let read = |name: &str| {
-        let path = boot.join(name);
-        fs::read(&path).with_context(|| {
-            format!(
-                "failed to read {}: cargo xtask images builds it",
-                path.display()
-            )
-        })
-    };
-    let cmdline = String::from_utf8(read("cmdline")?).context("the root's cmdline isn't UTF-8")?;
-    let cmdline = [cmdline.trim(), root.cmdline.as_deref().unwrap_or_default()].join(" ");
-    Ok(vec![
-        ("EFI/hv/vmlinuz".to_owned(), read("vmlinuz")?),
-        ("EFI/hv/initramfs.img".to_owned(), read("initramfs.img")?),
-        (
-            "EFI/hv/hv.toml".to_owned(),
-            hv_toml(cmdline.trim())?.into_bytes(),
-        ),
-    ])
+    let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
+    let cmdline = [
+        boot.cmdline.as_str(),
+        root.cmdline.as_deref().unwrap_or_default(),
+    ]
+    .join(" ");
+    let toml = hv_toml(cmdline.trim())?;
+    Ok(boot.files(toml))
 }
 
 /// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
@@ -329,12 +385,22 @@ cmdline = "{cmdline}"
     ))
 }
 
-/// Waits for `child` to exit. Once `timeout` passes, kills it and returns `None`.
-fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
+/// Waits for `child` to exit, calling `poll` every 100 ms while it runs. Once `timeout` passes,
+/// kills it and returns `None`.
+fn wait(
+    mut child: Child,
+    timeout: Duration,
+    mut poll: impl FnMut() -> Result<()>,
+) -> Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
+        }
+        if let Err(error) = poll() {
+            child.kill()?;
+            child.wait()?;
+            return Err(error);
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -343,20 +409,36 @@ fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
     Ok(None)
 }
 
+/// Checks how QEMU ended, against `expected`: `exited` is its exit code, or `None` if it ran past
+/// `timeout` seconds.
+fn check_outcome(exited: Option<Option<i32>>, timeout: u64, expected: Exit) -> Result<()> {
+    match exited {
+        Some(code) => check_exit(code, expected),
+        None => Err(anyhow!("timed out after {timeout}s")),
+    }
+}
+
 /// Checks QEMU's exit code: a guest that writes `value` to isa-debug-exit makes QEMU exit with
-/// `(value << 1) | 1`. Codes from 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
-fn check_exit(code: Option<i32>, expected: u8) -> Result<()> {
+/// `(value << 1) | 1`, and one that powers off, or resets under `-no-reboot`, with 0. Codes from
+/// 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
+fn check_exit(code: Option<i32>, expected: Exit) -> Result<()> {
     const NTSTATUS_ERROR: u32 = 0xc000_0000;
-    let expected = u32::from(expected);
-    match code.map(i32::cast_unsigned) {
-        Some(code) if code == (expected << 1) | 1 => Ok(()),
-        Some(0) => bail!("the guest reset or powered off without writing isa-debug-exit"),
-        Some(code) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
-        Some(code) if code & 1 == 1 && code != 1 => bail!(
-            "the guest wrote {:#x} to isa-debug-exit, expected {expected:#x}",
+    let wanted = match expected {
+        Exit::DebugExit(value) => format!("{value:#x}"),
+        Exit::Shutdown => "a power-off or a reset".to_owned(),
+    };
+    match (code.map(i32::cast_unsigned), expected) {
+        (Some(0), Exit::Shutdown) => Ok(()),
+        (Some(code), Exit::DebugExit(value)) if code == (u32::from(value) << 1) | 1 => Ok(()),
+        (Some(0), Exit::DebugExit(_)) => {
+            bail!("the guest reset or powered off without writing isa-debug-exit")
+        }
+        (Some(code), _) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
+        (Some(code), _) if code & 1 == 1 && code != 1 => bail!(
+            "the guest wrote {:#x} to isa-debug-exit, expected {wanted}",
             code >> 1
         ),
-        code => bail!("QEMU failed (exit code {code:?})"),
+        (code, _) => bail!("QEMU failed (exit code {code:?})"),
     }
 }
 
