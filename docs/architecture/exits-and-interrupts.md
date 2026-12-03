@@ -158,7 +158,8 @@ sequenceDiagram
 
 ## Child interrupts, stage B
 
-Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths:
+Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths; the [vLAPIC](vlapic.md) page
+covers its state, its proofs, and how a child moves to it:
 - x2APIC and xAPIC modes, using the APIC-access page and APIC-write exits, with a verified MOV decoder as fallback;
 - TSC-deadline timers on the VMX preemption timer where the CPU offers it, and on another path under nested VMX,
   which doesn't;

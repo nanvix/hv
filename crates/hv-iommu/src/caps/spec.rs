@@ -31,6 +31,7 @@ pub open spec fn spec_caps(host_address_width: u8, ver: u32, cap: u64, ecap: u64
         drd: bit(cap, 55),
         dwd: bit(cap, 54),
         major_version: bits(ver as u64, 7, 4),
+        coherent: bit(ecap, 0),
         qi: bit(ecap, 1),
         device_tlb: bit(ecap, 2),
         pass_through: bit(ecap, 6),
