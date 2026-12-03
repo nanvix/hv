@@ -35,6 +35,9 @@ verus! {
 pub fn verified(x: u64) -> u64 { x }
 }
 
+r#verus! { pub fn raw_verified() {} }
+const _: () = r#assert!(true);
+
 tokenized_state_machine! { Lock { fields { #[sharding(variable)] pub held: bool } } }
 
 pub fn helper() -> u64 { 1 }
@@ -276,6 +279,8 @@ const _: () = {
 };
 const COMPARED: [fn() -> bool; 2] = [#[cfg(test)] || None::<u8> < Some(0), || { fn compared() {} false }];
 const CAST: S = S { #[cfg(test)] t: 0 as Word<0> | 1, live: { fn after_cast_field() {} after_cast_field } };
+const PATTERN: bool = matches!(s, S { #[cfg(test)] t: | 0, live: unchecked!(), tail: | 0 });
+const CALLBACK: fn() -> u8 = { {} || 7 };
 "#;
     // A field's or a parameter's type is a type, where every `<` opens generic arguments, so their
     // commas don't end a test-only one. An `if` ends at its last braces, past a struct pattern's,
@@ -326,6 +331,8 @@ const CAST: S = S { #[cfg(test)] t: 0 as Word<0> | 1, live: { fn after_cast_fiel
         "hv_x::{closure}",
         "hv_x::compared",
         "hv_x::after_cast_field",
+        "hv_x::unchecked!",
+        "hv_x::{closure}",
     ];
     assert_eq!(unverified(source), expected);
 }

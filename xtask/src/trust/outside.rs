@@ -238,12 +238,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
             || (!inline_const && ITEMS.contains(&keyword.as_str()))
             || (i..k).any(|q| text(q) == "extern");
         let end = if scope == Scope::Block && !declares {
-            // A test-only statement exempts no more than itself; another one may hold more code.
-            if test {
-                test_end(tokens, k)
-            } else {
-                statement_end(tokens, k)
-            }
+            statement_end(tokens, k)
         } else {
             end(
                 tokens,
@@ -559,12 +554,19 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
                     _ => scan_code(&inner, place, found, closures),
                 }
             }
-            // A test-only element of a list, such as a tuple's or an array's, up to its comma.
+            // A test-only element of a list, such as a tuple's or an array's, up to its comma. In a
+            // pattern, a `|` separates alternatives, as in a struct pattern's `t: | 0`, so only
+            // generic arguments hide a comma there.
             TokenTree::Punct(hash)
                 if hash.as_char() == '#'
                     && matches!(tokens.get(j + 1), Some(TokenTree::Group(attribute)) if attribute.delimiter() == Delimiter::Bracket && cfg_test(attribute)) =>
             {
-                j = list_comma(tokens, j + 2).unwrap_or(tokens.len());
+                let comma = if closures {
+                    list_comma(tokens, j + 2)
+                } else {
+                    outside_generics(tokens, j + 2, |c| is_punct(tokens, c, ','))
+                };
+                j = comma.unwrap_or(tokens.len());
             }
             // An item that a block's boundaries leave in a statement: a function with a body, an
             // impl, or a trait. A function without a body is a foreign block's declaration.
@@ -974,47 +976,16 @@ fn list_comma(tokens: &[TokenTree], start: usize) -> Option<usize> {
     }
 }
 
-/// Where the statement that starts at `start` in a block ends, at the latest: after its `;`, or
-/// else after braces that the expression doesn't go on from. So `x = { 1 } | 2;` ends at its `;`,
-/// and an `if` at its last braces, past a block or a struct pattern before its body, as in
-/// `if let S { x } = s { ... }`, and past an `else`. It may take in the next statement, which is
-/// scanned as code all the same.
-fn statement_end(tokens: &[TokenTree], start: usize) -> usize {
-    for j in start..tokens.len() {
-        match &tokens[j] {
-            TokenTree::Punct(punct) if punct.as_char() == ';' => return j + 1,
-            TokenTree::Group(group)
-                if group.delimiter() == Delimiter::Brace && !goes_on(tokens, j + 1) =>
-            {
-                return j + 1 + usize::from(is_punct(tokens, j + 1, ';'));
-            }
-            _ => {}
-        }
-    }
-    tokens.len()
-}
-
-/// Whether the token at `j` in `tokens`, after braces, may go on with the expression that they're
-/// in: an operator or other punctuation, apart from a `;` and the `#` and `'` that start the next
-/// statement; a group, such as a call's arguments or the body after a condition; or `as`, `else`,
-/// or `in`. Neither another identifier nor a literal can follow an operand.
-fn goes_on(tokens: &[TokenTree], j: usize) -> bool {
-    match tokens.get(j) {
-        Some(TokenTree::Punct(punct)) => !matches!(punct.as_char(), ';' | '#' | '\''),
-        Some(TokenTree::Group(_)) => true,
-        Some(TokenTree::Ident(ident)) => matches!(ident.to_string().as_str(), "as" | "else" | "in"),
-        Some(TokenTree::Literal(_)) | None => false,
-    }
-}
-
-/// Where the test-only statement that starts at `start` in a block ends, at the earliest, so that
-/// it never exempts the next one: after the braces of a macro invocation in braces, as in
-/// `m! { ... }`, or after the last braces of an expression with a block, as [`block_end`] reads it,
-/// past those of its condition, scrutinee, or iterator, as in `if let S { x } = s { ... }` and
+/// Where the statement that starts at `start` in a block ends, as rustc reads it, so that a
+/// test-only one never exempts the next, and the next is read from its own start, as a closure in
+/// `{} || 7` is: after the braces of a macro invocation in braces, as in `m! { ... }`, or after the
+/// last braces of an expression with a block, as [`block_end`] reads it, past those of its
+/// condition, scrutinee, or iterator, as in `if let S { x } = s { ... }` and
 /// `match match x { ... } { ... }`, and past each `else`. A method call or a `?` that goes on from
-/// them ([`postfix`]) takes the statement on to its `;`, where any other statement ends. Braces that
-/// [`block_end`] can't place end it at the first ones.
-fn test_end(tokens: &[TokenTree], start: usize) -> usize {
+/// them ([`postfix`]) takes the statement on to its `;`, where any other statement ends, as
+/// `x = { 1 } | 2;` does. Braces that [`block_end`] can't place end it at the first ones, the
+/// earliest end, since what follows is scanned as code all the same.
+fn statement_end(tokens: &[TokenTree], start: usize) -> usize {
     let braces = |j: usize| matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
     let past = |closing: usize| {
         if postfix(tokens, closing) {
@@ -1099,8 +1070,9 @@ fn macro_path(tokens: &[TokenTree], bang: usize) -> Option<usize> {
 }
 
 /// The macro that `tokens`, an item or a statement, invokes, if it's an invocation, `name!(...)` or
-/// `path::name! { ... }`: its path as written, without a leading `::`, and its body. Any identifier
-/// that the tokenizer accepts names a segment, as `q́` does, whatever its characters.
+/// `path::name! { ... }`: its path as written, without a leading `::` or any `r#`, and its body.
+/// Any identifier that the tokenizer accepts names a segment, as `q́` does, whatever its
+/// characters.
 fn invocation(tokens: &[TokenTree]) -> Option<(String, Vec<TokenTree>)> {
     let bang = (tokens.iter())
         .position(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == '!'))?;
@@ -1125,8 +1097,11 @@ fn invocation(tokens: &[TokenTree]) -> Option<(String, Vec<TokenTree>)> {
         }
     }
     let first = names.first()?;
-    (j == bang && !KEYWORDS.contains(&first.as_str()))
-        .then(|| (names.join("::"), body.stream().into_iter().collect()))
+    // A raw name is its name, `r#verus!` is `verus!`, once it's clear that it isn't a keyword.
+    (j == bang && !KEYWORDS.contains(&first.as_str())).then(|| {
+        let names: Vec<_> = names.iter().map(|name| unraw(name)).collect();
+        (names.join("::"), body.stream().into_iter().collect())
+    })
 }
 
 /// Whether `token` is the identifier `name`, raw or not: `r#path` is `path`.
