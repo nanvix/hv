@@ -4,9 +4,9 @@
 //! hvdrv's user-space test (docs/hvdrv.md, "Testing"). It drives `/dev/hv`'s ioctls on a root
 //! without hv, against hvdrv's test build, whose fake hv (`tests/fake_hv.rs`) answers them. With
 //! no argument, it runs every case; with `no-open`, it checks that opening `/dev/hv` fails with
-//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with `stress [--fake] [seconds]`, it
-//! runs the run-loop stress test (`stress.rs`) against hv, or the fake hv, for 60 seconds or
-//! `seconds`.
+//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with
+//! `stress [--fake] [--no-hotplug] [seconds]`, it runs the run-loop stress test (`stress.rs`)
+//! against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug if asked.
 
 use std::{
     env,
@@ -141,8 +141,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("stress") {
         let fake = args.iter().any(|arg| arg == "--fake");
+        let no_hotplug = args.iter().any(|arg| arg == "--no-hotplug");
         let seconds = args.iter().skip(2).find_map(|arg| arg.parse().ok());
-        return match stress::stress(fake, seconds.unwrap_or(60)) {
+        return match stress::stress(fake, no_hotplug, seconds.unwrap_or(60)) {
             Ok(()) => {
                 println!("stress: PASS");
                 ExitCode::SUCCESS
