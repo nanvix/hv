@@ -36,9 +36,9 @@ pub trait Processor {
     spec fn current(&self) -> Option<u64>;
 
     /// The nested-table tags (`Guest::nested_root`) under which the CPU may cache guest-physical
-    /// translations, or combined ones (VMX: EP4TAs). Each operation updates them exactly, so a
-    /// backend can't leave out a tag that the CPU may use: an entry adds the block's, and a flush
-    /// removes what it names.
+    /// translations, or combined ones (VMX: EPTRTAs, the EPT roots' addresses). Each operation
+    /// updates them exactly, so a backend can't leave out a tag that the CPU may use: an entry
+    /// adds the block's, and a flush removes what it names.
     spec fn cached(&self) -> Set<u64>;
 
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's

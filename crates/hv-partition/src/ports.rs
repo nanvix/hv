@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The interfaces through which the partition and memory calls change what other components own:
-//! a child's address space (its EPT), and what the CPUs cache of the address spaces.
+//! a child's address space (its EPT), the root's EPT and identity device domain, and what the CPUs
+//! and IOMMUs cache of them.
 //!
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
@@ -11,7 +12,7 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::prim::{CpuId, Frame, Gfn, Mapping};
+use hv_spec::prim::{CpuId, Frame, Gfn, Mapping, Perms};
 #[cfg(verus_only)]
 use hv_spec::state::Cpu;
 use vstd::prelude::*;
@@ -27,9 +28,14 @@ verus! {
 /// guest-physical addresses have 48 bits.
 pub const MAX_GFN: u64 = 1 << 36;
 
-/// hv's pool has no free frame for a table that a change needs.
+/// hv has no free frame for a table that a change needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoMemory;
+
+/// An IOMMU didn't complete an invalidation in time, so hv can't show that DMA through the
+/// translations it removed has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeout;
 
 /// The access rights of a guest page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +216,123 @@ pub trait AddressSpace: Sized {
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(old(frames)@, final(frames)@, p as nat, self.tables(), Set::empty()),
+    ;
+}
+
+/// The root's EPT: the identity map, with every right, over the frames that the root may access
+/// (§4.2). A deposit hides the frame from it, and a withdrawal reveals the frame again.
+///
+/// Hiding a frame may split a large page, with a table from hv's own memory rather than the pool,
+/// whose frames the root may still reach until the invalidation that ends a deposit. Revealing a
+/// frame that it hid needs no memory: the split left the table. It never invalidates what CPUs
+/// cache: its callers do that once a hide.
+pub trait RootEpt: Sized {
+    /// The translations, by guest frame.
+    spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// The frames that it hid, which it can reveal without memory.
+    spec fn hidden(&self) -> Set<Frame>;
+
+    spec fn wf(&self) -> bool;
+
+    /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
+    fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(frame as nat),
+        ensures
+            final(self).wf(),
+            match r {
+                Ok(()) => {
+                    &&& final(self).view() == old(self).view().remove(frame as nat)
+                    &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                },
+                Err(_) => {
+                    &&& final(self).view() == old(self).view()
+                    &&& final(self).hidden() == old(self).hidden()
+                },
+            },
+    ;
+
+    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with every right.
+    fn reveal(&mut self, frame: u64)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame as nat),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view().insert(
+                frame as nat,
+                Mapping { frame: frame as nat, perms: Perms::all() },
+            ),
+            final(self).hidden() == old(self).hidden().remove(frame as nat),
+    ;
+}
+
+/// The root's identity device domain, which every device uses: the identity map, with DMA rights,
+/// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
+/// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
+/// hidden frame's translation until a drain.
+pub trait Iommu: Sized {
+    /// The translations, by guest frame.
+    spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// The frames that it hid, which it can reveal without memory.
+    spec fn hidden(&self) -> Set<Frame>;
+
+    /// The hidden frames whose translations the IOTLBs may still cache.
+    spec fn stale(&self) -> Set<Frame>;
+
+    spec fn wf(&self) -> bool;
+
+    /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
+    fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
+        requires
+            old(self).wf(),
+            old(self).view().contains_key(frame as nat),
+        ensures
+            final(self).wf(),
+            match r {
+                Ok(()) => {
+                    &&& final(self).view() == old(self).view().remove(frame as nat)
+                    &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                    &&& final(self).stale() == old(self).stale().insert(frame as nat)
+                },
+                Err(_) => {
+                    &&& final(self).view() == old(self).view()
+                    &&& final(self).hidden() == old(self).hidden()
+                    &&& final(self).stale() == old(self).stale()
+                },
+            },
+    ;
+
+    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with DMA rights.
+    fn reveal(&mut self, frame: u64)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame as nat),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view().insert(
+                frame as nat,
+                Mapping { frame: frame as nat, perms: Perms::dma() },
+            ),
+            final(self).hidden() == old(self).hidden().remove(frame as nat),
+            final(self).stale() == old(self).stale().remove(frame as nat),
+    ;
+
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
+    fn drain(&mut self) -> (r: Result<(), Timeout>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
     ;
 }
 
