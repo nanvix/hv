@@ -20,7 +20,7 @@ use hv_virt::event::{Injection, plan};
 use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
-use hv_virt::reflect::{Recorded, Reflection, reflection};
+use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
 
 use crate::record::Record;
 use crate::root::complete;
@@ -58,7 +58,8 @@ pub struct Events {
 pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
-    /// hv raises this exception at the instruction, as for a VMX instruction (#UD).
+    /// hv raises this fault at the instruction, as for a VMX instruction (#UD), with RFLAGS.RF set
+    /// as delivering a fault sets it.
     Raise { vector: u8, error_code: Option<u32> },
     /// The exit needs the VMM after all.
     Vmm,
@@ -80,6 +81,11 @@ pub trait Host<B: ControlBlock> {
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
     /// shootdown protocol requires. False if the partition is closing.
     fn refresh(&mut self) -> bool;
+
+    /// The partition's TSC offset now: what its VPs read as their TSC, less the host's. A call may
+    /// set it while the VP runs, through any of the partition's VPs, so the run loads it before
+    /// each entry.
+    fn tsc_offset(&self) -> u64;
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -214,6 +220,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             None
         };
         rec.block.set_plan(mine);
+        rec.block.set_tsc_offset(host.tsc_offset());
         if !cpu.check(&rec.block) {
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
@@ -254,6 +261,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 match host.handle(rec, info) {
                     Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
                     Handled::Raise { vector, error_code } => {
+                        // Delivering a fault pushes RFLAGS with RF set, so that the instruction's
+                        // retry skips an instruction breakpoint on it, but an injection pushes
+                        // RFLAGS as it is (SDM Vol. 3A §6.12.1), so hv sets RF, as `reflection`
+                        // records it for the faults that hv reflects.
+                        let rflags = rec.block.reg(Reg::Rflags);
+                        rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);
                         rec.redo = Some(Injection::Exception { vector, error_code });
