@@ -250,7 +250,7 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
 | No table lock is held across the run; the slot's claim is the record's only owner | The slot protocol is verified; review of #749's release order |
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
-| The root's block is loaded again after a run, which leaves no block current | Review; root-smoke, vmx-root-payloads' `world` case |
+| The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
@@ -285,7 +285,8 @@ Nothing checks:
      world switch and the VP directory, and builds `Partitions` under the PARTITIONS ticket lock.
 - **At run time, on any CPU.** The root loop's VMCALL arm calls `hypercall::vmcall`. That calls
   `hv_hypercall::vmcall::handle` with the CPU's own input and output pages, drains the DMA fault log after a
-  completed LogRead or Stats, releases the lock, and applies the result. DispatchVp goes to the child run loop.
+  LogRead or Stats that completed, even with an error, releases the lock, and applies the result. DispatchVp goes
+  to the child run loop.
 - **Verified contracts.**
   - `hv_hypercall::vmcall::handle`, which requires that the table refines a state that keeps hv-spec's invariant,
     and ensures `handled`, which `lemma_t7` makes a step of hv-spec's system (T7).
@@ -294,7 +295,7 @@ Nothing checks:
 
 | Obligation | Checked by |
 |---|---|
-| PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included; DispatchVp and refused calls take no lock | Review; vmx-root-payloads' `memory` and `dispatch` cases |
+| PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included. DispatchVp, and a call that the dispatcher refuses from its registers alone, take none, but for LogRead and Stats: hv takes the lock for their DMA-fault drain after any completion, a refusal included. A call refused at its input frame has taken the lock for the `root_page` check | Review; vmx-root-payloads' `memory` and `dispatch` cases |
 | Root pages are copied through the direct map only after the verified `root_page` check, under the same hold, into per-CPU pages, with each word read once | Review; the `memory` case |
 | The result goes back as `lemma_return` says: RAX (and RDX/R8 for a fast call), RIP past the VMCALL, RCX for a rep call that continues, #UD from the root's user mode | Review; the `dispatch` case |
 | The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
