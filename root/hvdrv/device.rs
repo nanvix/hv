@@ -421,7 +421,8 @@ fn pages(address: u64, size: u64) -> Result<(u64, usize)> {
     Ok((address / page, usize::try_from(size / page)?))
 }
 
-/// Where the argument of ioctl `cmd` holds the status of the hypercall that failed, if it does.
+/// Where the argument of ioctl `cmd`, one that hvdrv answers, holds the status of the hypercall
+/// that failed, if it does.
 fn status_offset(cmd: u32) -> Option<usize> {
     Some(match cmd {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
