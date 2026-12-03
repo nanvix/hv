@@ -23,10 +23,20 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
+arbitrary = { version = "=1.5.0", features = ["derive"] }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
+# The root workspace's vstd, which an xtask test checks this against.
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
+
+[[bin]]
+name = "hypercalls"
+path = "fuzz_targets/hypercalls.rs"
+test = false
+doc = false
+bench = false
 
 [workspace]
 
