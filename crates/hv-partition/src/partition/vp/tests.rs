@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use hv_mm::table::Owner;
 
 use super::*;
+use crate::doubles::vps::{INVALID, RFLAGS, Record};
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
-use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
 
 fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
     t.create_vp(p, index, run_page, Ghost::assume_new()).0
