@@ -27,7 +27,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
     - test-only items.
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
-    - new or changed hardware models (`hv-hwspec`);
+    - new or changed hardware models: `hv-hwspec`'s, and the device models that hv's drivers are proven against,
+      such as `hv-iommu`'s VT-d models;
     - trusted code that makes an isolation or security decision by itself.
   - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
     added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
