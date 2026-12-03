@@ -27,8 +27,8 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 - CPUID's hypervisor range is the VMM's. hv answers it from the VP's CPUID table without an exit, and the VMM sets
   the hypervisor-present bit.
 
-**OpenVMM's hv backend** offers the interface through the emulator for a partition that has it (OpenVMM's `--hv`;
-`openvmm-virt-hv`):
+**OpenVMM's hv backend** is gaining the interface, through the emulator, for a partition that OpenVMM runs with its
+`--hv` option (in review in the fork, after APIC part 2):
 - the hypervisor leaves, with the hypervisor bit set;
 - the hypercall page, with the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`;
 - the synthetic MSRs of the VP index, the reference counter, the TSC and APIC frequencies, the SynIC and its
@@ -36,8 +36,10 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
-hypercalls that the VMM serves in this step are VMBus's. Without the interface, children run unenlightened: they get
-no hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs.
+hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
+hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. Until this
+work lands, the backend runs every child unenlightened, but stops the VP on a hypercall exit: it answers the MSRs
+that Linux reads at boot, and raises #GP for every other MSR exit, synthetic MSRs included.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
@@ -137,7 +139,7 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0:
-- **Synthetic MSRs.** hv-abi's list of the MSRs that hv can handle grows with the synthetic MSRs of each fast path
+- **Synthetic MSRs.** The ABI's list of the MSRs that hv can handle grows with the synthetic MSRs of each fast path
   that hv implements, but a new child's default MSR policy keeps holding only the architectural ones. So hv never
   handles a synthetic MSR for a VMM that didn't opt in, and hv and the emulator never split the interface's state. A
   VMM that opts in adds them to its child's policy with `SetMsrPolicy`.
