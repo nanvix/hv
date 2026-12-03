@@ -119,6 +119,14 @@ pub open spec fn pool_moves(pre: State, post: State) -> bool {
         }
 }
 
+/// `s` once the root wrote an MTRR: two invalidations of the root that keep its address space,
+/// one for the large pages that the new memory types split and one for the types, whatever the
+/// write's outcome, since hv-spec sees neither the MTRRs nor hv's memory.
+pub open spec fn retyped(s: State) -> State {
+    let a = s.aspace(ROOT);
+    s.shrunk(ROOT, a).shrunk(ROOT, a)
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
@@ -163,6 +171,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     /// The root's EPT and identity domain hid frame `f`.
     pub open(super) spec fn hides(&self, f: Frame) -> bool {
         self.root.ept.hidden().contains(f) && self.root.iommu.hidden().contains(f)
+    }
+
+    /// The root's MTRR values, which the memory types of its EPT follow.
+    pub open(super) spec fn mtrrs(&self) -> E::Mtrrs {
+        self.root.ept.mtrrs()
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
