@@ -1,10 +1,11 @@
 # The fuzz targets in fuzz/ (docs/architecture/build-and-test.md, "Fuzzing"): nightly, and on demand.
 # hv shares the organization's 20 hosted job slots (docs/ci.md), so no pull request runs them, and one
-# job runs the targets in turn, a few minutes each, in the build container (`cargo xtask fuzz`).
+# job runs the targets in turn, in the build container (`cargo xtask fuzz`): 20 minutes in all, shared
+# among them, so the job's length doesn't grow with each new target.
 #
 # The cache volume's fuzz/ directory, a host directory here (HV_CACHE_DIR), keeps the nightly
 # toolchain, cargo-fuzz, the build, and the corpora that the runs grow from the seeds. Only main saves
-# it. A run that fails uploads target/images/fuzz/: each target's failing inputs, which
+# them. A run that fails uploads target/images/fuzz/: each target's failing inputs, which
 # `cargo xtask fuzz <target> --tmin <artifact>` minimizes.
 name: Fuzz
 
@@ -13,9 +14,9 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
-      seconds:
-        description: How long to fuzz each target, in seconds
-        default: "240"
+      minutes:
+        description: How long to fuzz, in minutes, shared among the targets (a minute each at least)
+        default: "20"
 
 permissions:
   contents: read
@@ -35,26 +36,51 @@ jobs:
     timeout-minutes: 45
     env:
       HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
-      SECONDS_PER_TARGET: ${{ inputs.seconds || '240' }}
+      FUZZ_MINUTES: ${{ inputs.minutes || '20' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
 
-      - name: Restore the fuzzing cache
+      # Two caches. The nightly toolchain, cargo-fuzz, and the build depend only on [fuzz]'s pins and
+      # fuzz/Cargo.lock, so their entry changes with those alone. The corpora can't be rebuilt, so
+      # their entries keep a prefix that no pin changes, and each run on main saves them again.
+      - name: Key the fuzzing caches
+        id: key
+        run: |
+          pins=$(awk '/^\[/ { section = $0 } section == "[fuzz]" && !/^#/' tools/versions.toml)
+          echo "pins=$(sha256sum <<<"$pins" | cut -c1-16)" >>"$GITHUB_OUTPUT"
+
+      - name: Restore the fuzzing tools and build
+        id: tools
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hv-cache/fuzz
-          key: fuzz-${{ hashFiles('tools/versions.toml', 'fuzz/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: fuzz-${{ hashFiles('tools/versions.toml', 'fuzz/Cargo.lock') }}-
+          path: |
+            ${{ runner.temp }}/hv-cache/fuzz
+            !${{ runner.temp }}/hv-cache/fuzz/corpus
+          key: fuzz-tools-${{ steps.key.outputs.pins }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: fuzz-tools-${{ steps.key.outputs.pins }}-
+
+      - name: Restore the corpora
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
 
       - name: Fuzz each target
         run: |
+          # An assignment fails the step if --list fails; a `for` over $(...) would run no target.
+          targets=$(cargo xtask fuzz --list)
+          [[ -n $targets ]] || echo "::warning::fuzz/ has no targets"
+          count=$(wc -w <<<"$targets")
+          seconds=$(( FUZZ_MINUTES * 60 / (count > 0 ? count : 1) ))
+          (( seconds >= 60 )) || seconds=60
           status=0
-          for target in $(cargo xtask fuzz --list); do
+          for target in $targets; do
             echo "::group::$target"
-            if ! cargo xtask fuzz "$target" --time "$SECONDS_PER_TARGET"; then
+            if ! cargo xtask fuzz "$target" --time "$seconds"; then
               echo "::error::$target failed: target/images/fuzz/$target holds its failing inputs"
               status=1
             fi
@@ -62,12 +88,22 @@ jobs:
           done
           exit "$status"
 
-      - name: Save the fuzzing cache
+      # Only when the key is new: [fuzz] or fuzz/Cargo.lock changed.
+      - name: Save the fuzzing tools and build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/hv-cache/fuzz
+            !${{ runner.temp }}/hv-cache/fuzz/corpus
+          key: fuzz-tools-${{ steps.key.outputs.pins }}-${{ hashFiles('fuzz/Cargo.lock') }}
+
+      - name: Save the corpora
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hv-cache/fuzz
-          key: fuzz-${{ hashFiles('tools/versions.toml', 'fuzz/Cargo.lock') }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/hv-cache/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
 
       - name: Upload the failing inputs
         if: failure()
