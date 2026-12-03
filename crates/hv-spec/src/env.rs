@@ -168,11 +168,12 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// inject events, and cache and flush translations, and devices and IPIs make interrupts
 /// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
 /// and the IOTLBs change, and only for VPs that can run (`vps_run`). `cpu` keeps its mode. No
-/// other CPU runs its root VP, which is in the call, or the VP that `cpu` runs (after DispatchVp,
-/// the child VP that it entered), so both keep their run states, registers, and activities: the
-/// child keeps the VMM's inputs. The invariant holds of `actual`, as the implementation's
-/// protocols prove of the state at the call's linearization point. Settling caches is a special
-/// case (`proofs::lemma_caches_settle_runs`).
+/// other CPU runs its root VP, which is in the call, or the VP that `cpu` runs, if `cpu` is one of
+/// the state's CPUs (after DispatchVp, the child VP that it entered). So both keep their run
+/// states, registers, and activities, and their pending events, though IPIs and devices can add
+/// more: the child keeps the VMM's inputs, and the event that DispatchVp queued. The invariant
+/// holds of `actual`, as the implementation's protocols prove of the state at the call's
+/// linearization point. Settling caches is a special case (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     let r = VpRef { partition: ROOT, index: cpu };
     &&& actual == State {
@@ -188,15 +189,17 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     &&& actual.cpus.dom() == view.cpus.dom()
     &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
     &&& vp_kept(view, actual, r)
-    &&& vp_kept(view, actual, view.running(cpu))
+    &&& view.cpus.contains_key(cpu) ==> vp_kept(view, actual, view.running(cpu))
     &&& inv(actual)
 }
 
-/// VP `v` keeps its run state, registers, and activity from `view` to `actual`.
+/// VP `v` keeps its run state, registers, and activity from `view` to `actual`, and its pending
+/// events, though more can become pending.
 pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
     &&& actual.vp(v).run == view.vp(v).run
     &&& actual.vp(v).regs == view.vp(v).regs
     &&& actual.vp(v).activity == view.vp(v).activity
+    &&& view.vp(v).events.subset_of(actual.vp(v).events)
 }
 
 /// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
