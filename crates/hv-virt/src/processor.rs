@@ -52,11 +52,12 @@ pub trait Processor {
             caps == self.caps(),
     ;
 
-    /// Checks `block` for an entry on this CPU. A false result means only that hv mustn't enter
-    /// it.
+    /// Checks `block` for an entry on this CPU: the result is exactly the backend's entry checks
+    /// (`valid`), so hv refuses an entry only when it would fail them (DispatchVp's invalid-state
+    /// status, T7).
     fn check(&self, block: &Self::Block) -> (ok: bool)
         ensures
-            ok ==> self.valid(block),
+            ok == self.valid(block),
     ;
 
     /// Makes `block` current on this CPU (VMX: VMPTRLD), which needs it inactive or active here.
