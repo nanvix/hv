@@ -322,6 +322,7 @@ dependencies = [
  "hv-hwspec",
  "hv-mm",
  "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]

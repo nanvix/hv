@@ -12,6 +12,8 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_shootdown::refinement::old_or_new;
+#[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
@@ -61,9 +63,18 @@ pub struct Rights {
 /// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
 /// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
 /// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
+///
+/// CPUs walk the EPT while a change writes it, so each change says what they may read meanwhile:
+/// every memory that its writes leave translates each guest frame as before the change or as
+/// after it (hv-shootdown's `refinement::old_or_new`). With the generations, that's what keeps
+/// what CPUs cache within what hv-spec allows (T4).
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
 
     /// The first guest frames of its large mappings.
     spec fn large(&self) -> Set<Gfn>;
@@ -162,6 +173,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -194,6 +211,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -213,6 +236,7 @@ pub trait AddressSpace: Sized {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            r is None ==> final(self).tables() == old(self).tables(),
     ;
 
     /// Gives guest frame `gfn`, which is mapped and isn't in a large mapping, the rights
@@ -226,6 +250,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().insert(
                 gfn as nat,
@@ -284,6 +314,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -318,6 +354,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -341,6 +383,7 @@ pub trait AddressSpace: Sized {
                     &&& !old(self).large().contains(gfn as nat)
                     &&& final(self).view() == old(self).view()
                     &&& final(self).large() == old(self).large()
+                    &&& final(self).tables() == old(self).tables()
                 },
             },
     ;
@@ -355,6 +398,12 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights@),
