@@ -271,8 +271,9 @@ impl Trampoline {
     ///
     /// # Safety
     ///
-    /// No AP runs the trampoline, and `stack` is the top of a stack in hv's image, aligned to 16
-    /// bytes, that only that AP uses.
+    /// No AP runs the trampoline, and `stack` is the top of a stack that only that AP uses,
+    /// aligned to 16 bytes, in the upper half of hv's page tables, which the startup tables share:
+    /// hv's stack region (`stacks`), below its image.
     pub unsafe fn prepare(&self, entry: Entry, cpu: &'static PerCpu, stack: u64) {
         let parameters = memory::virt(self.page)
             .wrapping_add(PARAMETERS)
