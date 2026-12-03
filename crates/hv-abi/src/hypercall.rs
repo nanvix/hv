@@ -179,7 +179,8 @@ impl Status {
     /// What the call would create is in use: a mapped guest page, a frame shared with a child, a
     /// run page, or an existing VP.
     pub const OBJECT_IN_USE: Self = Self(0x0019);
-    /// hv has nothing left to give: no free pool frame to withdraw.
+    /// hv has nothing left to give, and depositing doesn't help: no free pool frame to withdraw,
+    /// or no room for another partition (the discovery leaf `LEAF_LIMITS`).
     pub const NO_RESOURCES: Self = Self(0x001d);
     /// The call or option isn't available: see the features in the discovery leaves.
     pub const FEATURE_UNAVAILABLE: Self = Self(0x001e);

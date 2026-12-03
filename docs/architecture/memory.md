@@ -106,6 +106,22 @@ are rewritten. No processor may hold a split page's translation together with tr
 type (CVE-2018-12207). If hv runs out of memory, no type changes. Hidden frames keep their slots and take the new
 type when they come back.
 
+## Children's address spaces
+
+Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, one 4 KiB
+page each, with the rights that the mapping call gives (always including read). Every page is write-back. The
+child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set and every access
+is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay coherent
+([ABI](../abi.md), "Memory").
+
+The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
+unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
+space that maps nothing holds only its root table, which deleting the partition returns, and no call does more
+than a fixed amount of work. What's verified: the address space's view, guest frame to host frame and rights,
+changes exactly as each call says; no table but the root is ever empty between calls; and the pool's accounting
+changes only by the tables that come and go. No call invalidates what processors cache: the partition's
+generation and the shootdown do (below).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.
@@ -290,8 +306,10 @@ sequenceDiagram
   left, the rep fails with `INSUFFICIENT_MEMORY` and has no effect. Unlike a full deposit pool, that
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
-- hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
-  stale IOTLB entry may still write it before the drain.
+- Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or any other metadata, is
+  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
+  page that hv never used included (owner decision, 2026-12-02). hv zeroes or clears a page that the root deposited
+  only after the drain, because until then DMA through a stale IOTLB entry may still write it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
   sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
@@ -310,10 +328,10 @@ sequenceDiagram
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
   nor the IOMMU caches non-present entries: hv refuses VT-d units in caching mode ([boot](boot.md#vt-d-first)).
-  hv doesn't scrub a withdrawn page that held a child's EPT tables, which only mirror the root's own mappings;
-  whether a page that held a VMCS or VP state must be cleared is still open (below).
+  Every page that a withdrawal returns is zero (above), so the root never gets back a child's state or hv's
+  metadata.
 - Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
-  metadata pages into the pool, not to the root, which withdraws them afterwards
+  metadata pages into the pool, zeroed, not to the root, which withdraws them afterwards
   ([teardown](hypercall-interface.md#tearing-down-a-child)).
 
 ## Design rationale
@@ -326,9 +344,7 @@ sequenceDiagram
 
 ## Open points
 
-- Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
-- The memory types of child mappings (`ept-manager`).
 - Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
   between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
   guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
