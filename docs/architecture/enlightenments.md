@@ -137,6 +137,8 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 ## Step 2: verified fast paths
 
+Step 2 is designed, not yet implemented ([ABI](../abi.md#enlightenment-fast-paths)).
+
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
 - **Synthetic MSRs.** The ABI's list of the MSRs that hv can handle grows with the synthetic MSRs of each fast path
