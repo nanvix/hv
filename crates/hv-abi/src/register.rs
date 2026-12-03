@@ -27,8 +27,8 @@ impl RegisterName {
     /// The [`InterruptState`].
     pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
     /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
-    /// It can't be pending along with [`Self::PENDING_INTERRUPTION`]: `DISPATCH_VP` fails with
-    /// `INVALID_REGISTER_VALUE` if both are, and hv never reports both.
+    /// `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` if it's pending along with
+    /// [`Self::PENDING_INTERRUPTION`], which the set calls accept and no exit leaves.
     pub const PENDING_EVENT0: Self = Self(0x0001_0004);
     /// The second half of a TLFS pending event, which an emulator writes along with
     /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this
