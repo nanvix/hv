@@ -14,7 +14,7 @@
 //! it in CI.
 use vstd::prelude::*;
 
-use crate::env::{pool_moves, runs_settle};
+use crate::env::{caches_settle, pool_moves, runs_settle};
 use crate::hypercall::*;
 use crate::invariant::*;
 use crate::prim::*;
@@ -173,8 +173,9 @@ pub open spec fn t6_cpu_state_isolation(
 /// that they take for metadata and return while they run, and up to what the other CPUs do
 /// meanwhile. hypercall-core proves it by refinement: with `abs` mapping hv's concrete state to
 /// this model, every VMCALL that hv handles (`handles`: on `cpu`, from concrete state `c1` to
-/// `c2`, with `outcome`) is a `hypercall` transition, one execution of a simple call or of a
-/// prefix of a rep call. It goes from the state `lin` at its linearization point, followed by
+/// `c2`, with `outcome`, for a VMCALL instruction `len` bytes long, as the VM exit reports) is a
+/// `hypercall` transition, one execution of a simple call or of a prefix of a rep call. It goes
+/// from the state `lin` at its linearization point, followed by
 /// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
 /// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
 /// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
@@ -190,10 +191,10 @@ pub open spec fn t6_cpu_state_isolation(
 /// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
-    handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
+    handles: spec_fn(C, CpuId, Hypercall, Outcome, nat, C) -> bool,
 ) -> bool {
-    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> exists|
+    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat, c2: C| #[trigger]
+        handles(c1, cpu, call, outcome, len, c2) && inv(abs(c1)) ==> exists|
             lin: State,
             mid: State,
             settled: State,
@@ -201,7 +202,7 @@ pub open spec fn t7_hypercall_correctness<C>(
             #![trigger runs_settle(abs(c1), lin, cpu), pool_moves(mid, settled)]
             {
                 &&& runs_settle(abs(c1), lin, cpu)
-                &&& hypercall(lin, mid, cpu, call, outcome)
+                &&& hypercall(lin, mid, cpu, call, outcome, len)
                 &&& pool_moves(mid, settled)
                 &&& runs_settle(settled, abs(c2), cpu)
             }
@@ -227,6 +228,54 @@ pub open spec fn t10_child_confinement(s: State) -> bool {
     forall|p: PartitionId, f: Frame| #[trigger]
         s.reaches(p, f) && s.is_child(p) ==> s.frames.contains_key(f) && s.frames[f] == (
         FrameState::Shared { child: p })
+}
+
+/// hv's end-to-end obligation: its execution is a run of the model's steps from an initial
+/// state. Each crate proves its own transitions against the model (T7 those of the hypercalls),
+/// and hv's wiring, which is trusted, composes them; this is what the composition must give. `C`
+/// is hv's concrete state, with every CPU's; `start` holds of the states in which hv's boot hands
+/// every CPU to its root VP, `step` is one transition of hv or the hardware, and `abs` maps a
+/// concrete state to the model's. Every start state abstracts to an initial state, and every
+/// transition, from a state whose abstraction satisfies the invariant, is a run of steps, possibly
+/// none, after which the caches may settle (`env::caches_settle`): hv's shootdown batches a
+/// call's invalidations, so the caches that it returns with needn't be the model's, as T7 allows.
+/// A transition may be coarse, such as a whole call under hv's lock, as the composition argues.
+/// Nothing proves this obligation yet. What it gives is proved: T1–T5 and T10 hold of every state
+/// that hv reaches (`proofs::lemma_end_to_end`), and every step of those runs follows T4's reuse
+/// rule (`proofs::lemma_next_t4_tag_reuse`). T6 compares two executions, so it also needs hv's
+/// choices to agree in both, as T6 says.
+pub open spec fn refines<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    abs: spec_fn(C) -> State,
+) -> bool {
+    &&& forall|c: C| #[trigger] start(c) ==> init(abs(c))
+    &&& forall|c1: C, c2: C| #[trigger]
+        step(c1, c2) && inv(abs(c1)) ==> exists|steps: Seq<Step>, t: State| #[trigger]
+            runs(abs(c1), steps, t) && caches_settle(t, abs(c2))
+}
+
+/// `c` is a state that a concrete system, with start states `start` and transitions `step`,
+/// reaches: the last of a sequence of states that begins in a start state, each one a transition
+/// from the one before.
+pub open spec fn reachable<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    c: C,
+) -> bool {
+    exists|trace: Seq<C>| #[trigger] trace_from(start, step, trace) && trace.last() == c
+}
+
+/// `trace` begins in a start state of the concrete system with start states `start` and
+/// transitions `step`, and goes by its transitions.
+pub open spec fn trace_from<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    trace: Seq<C>,
+) -> bool {
+    &&& trace.len() > 0
+    &&& start(trace[0])
+    &&& forall|i: int| #![trigger trace[i]] 0 < i < trace.len() ==> step(trace[i - 1], trace[i])
 }
 
 } // verus!
