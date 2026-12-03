@@ -349,6 +349,8 @@ pub unsafe fn run(cpu: &PerCpu) {
         exit: Exit::Hlt,
         insn_len: 1,
         interrupted: None,
+        // HLT's basic exit reason (SDM Vol. 3C, Appendix C).
+        reason: 12,
     };
     expect(index, vmx, &mut binding, Stop::Exit(hlt));
     info!("child: CPU {index}: exit for the VMM: HLT");
@@ -367,6 +369,8 @@ fn port_exit() -> ExitInfo {
         },
         insn_len: 2,
         interrupted: None,
+        // An I/O instruction's basic exit reason (SDM Vol. 3C, Appendix C).
+        reason: 30,
     }
 }
 
