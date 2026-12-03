@@ -351,9 +351,13 @@ fn map_large_without_memory_changes_nothing() {
         (None, None, 1)
     );
     let last = (1 << (MAXPHYADDR - 12)) - 512;
-    assert_eq!(ept.map_large(&mut pool, 0, last + 512, RW), Err(NoMemory));
     let mut pool = Pool::new(3);
     let mut ept = pool.child(true).unwrap();
+    assert_eq!(ept.map_large(&mut pool, 0, last + 512, RW), Err(NoMemory));
+    assert_eq!(
+        (ept.lookup(0), ept.large_base(0), pool.used()),
+        (None, None, 1)
+    );
     ept.map_large(&mut pool, 0, last, RW).unwrap();
     assert_eq!(ept.lookup(511), Some((last + 511, RW)));
 }
