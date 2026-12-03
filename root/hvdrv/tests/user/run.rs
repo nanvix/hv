@@ -155,7 +155,16 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
                 let mut buffer = [0; 2 * uapi::PAGE_SIZE];
                 let get = state(file, id, 0, XSAVE, &mut buffer, false).0;
                 fails(get, EBUSY, "the state of a running VP")?;
-                fails(run_vp(file, id, 0).0, EBUSY, "running a running VP")
+                // A second run that the claim wrongly let in would spin for good, and joining it
+                // would hang the test, so it runs on a thread of its own that the test can leave.
+                let second = file.try_clone().map_err(|e| format!("dup: {e}"))?;
+                let again = thread::spawn(move || run_vp(&second, id, 0).0);
+                if wait("a second run", || Ok(again.is_finished())).is_err() {
+                    println!("FAIL interruptions: a second run of a running VP doesn't return");
+                    process::exit(1);
+                }
+                let result = again.join().map_err(|_| "the second run panicked")?;
+                fails(result, EBUSY, "running a running VP")
             });
             if stop == "immediate_exit" {
                 page.write(IMMEDIATE_EXIT, 1u8);
