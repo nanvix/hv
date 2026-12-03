@@ -13,11 +13,12 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hv_intrinsics::dr;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::exit::Exit as VirtExit;
 use hv_virt::filter::FilterPolicy;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::caps::Caps;
@@ -53,11 +54,18 @@ static mut BITMAPS: Bitmaps = Bitmaps {
 /// The CPUs' VMCS regions, by CPU index.
 static mut VMCSS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
 
+/// The CPUs' VMCS regions for a child's block, by CPU index.
+static mut CHILD_VMCSS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
+
 /// The bootstrap processor has built the shared pages.
 static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The guest's code, at the start of its page: CPUID, VMCALL, then a loop.
 const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
+
+/// The code that reads DR0, at `SOFT_RIP` in the same page: MOV EAX, DR0, VMCALL, then a loop.
+const SOFT_CODE: [u8; 8] = [0x0f, 0x21, 0xc0, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
+const SOFT_RIP: u64 = 0x10;
 
 /// The guest-physical address of the guest's code page, which is its real-mode CS base: VM entry
 /// requires that base to fit in 32 bits, and hv's image may be anywhere.
@@ -111,6 +119,8 @@ pub fn build() {
     // SAFETY: as above.
     let bytes = unsafe { &mut *(&raw mut (*pages)[CODE]).cast::<[u8; 4096]>() };
     bytes[..GUEST_CODE.len()].copy_from_slice(&GUEST_CODE);
+    let soft = SOFT_RIP as usize;
+    bytes[soft..soft + SOFT_CODE.len()].copy_from_slice(&SOFT_CODE);
     let filters = &raw mut BITMAPS;
     // SAFETY: as above, for the filter's bitmaps.
     unsafe { (*filters).fill(&Native) };
@@ -133,6 +143,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     }
     run_vmcs(cpu.index, vmx);
     run_virt(cpu.index, vmx);
+    run_soft(cpu.index, vmx);
 }
 
 /// Runs the trivial guest from a VMCS shadow on the CPU with index `index`, `vmx`.
@@ -254,6 +265,87 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
         stop::fatal(|| error!("vmx: CPU {index}: hv-virt exits {exits:?}"));
     }
     info!("vmx: CPU {index}: hv-virt exits Cpuid, then Hypercall");
+}
+
+/// Checks that hv switches the soft registers (CR2, DR0 to DR3, and DR6) between the root and a
+/// child on the CPU with index `index`, `vmx`: a child's guest reads the DR0 that hv set for it,
+/// which comes back from the child's exit, and a root's guest then reads the root's own DR0 again.
+fn run_soft(index: u32, vmx: &mut Cpu) {
+    let root = dr::read_dr(0) & 0xffff_ffff;
+    let child = 0x5a5a_0000 | u64::from(index);
+    let regions = &raw mut CHILD_VMCSS;
+    // SAFETY: only this CPU uses its child VMCS region.
+    let region = unsafe { &mut (*regions)[index as usize] };
+    region.0[0] = vmx.caps().revision();
+    let pa = physical(region as *const Region as u64);
+    let (eax, saved) = read_dr0(index, vmx, pa, Some(child));
+    if eax != child || saved != child {
+        stop::fatal(|| {
+            error!(
+                "vmx: CPU {index}: a child reads DR0 {eax:#x} and keeps {saved:#x}, not {child:#x}"
+            )
+        });
+    }
+    let regions = &raw const VMCSS;
+    // SAFETY: only the address is taken.
+    let pa = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
+    let (eax, _) = read_dr0(index, vmx, pa, None);
+    if eax != root {
+        stop::fatal(|| error!("vmx: CPU {index}: the root reads DR0 {eax:#x}, not {root:#x}"));
+    }
+    info!("vmx: CPU {index}: a child reads its own DR0, then the root its own");
+}
+
+/// Runs the code at `SOFT_RIP` through hv-virt in a block on the VMCS region at `pa`: a child's,
+/// with DR0 set to the value in `child`, or else the root's. Returns what the guest read in DR0,
+/// and the block's DR0 after the exit.
+fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<u64>) -> (u64, u64) {
+    let filters = &raw const BITMAPS;
+    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
+    // hv's image, at `bitmaps()`.
+    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let (host, _) = vmx.host();
+    // SAFETY: the region is one of this CPU's VMCS regions, which starts with the revision
+    // identifier, and no other block uses it.
+    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &filter, child.is_some()) };
+    let intercepts = Intercepts {
+        nmi: true,
+        ..vmx.capabilities().forced
+    };
+    match child {
+        Some(dr0) => {
+            block.set_translation(page(EPT_PML4), 0x100 + u64::from(index));
+            block.set_intercepts(intercepts.for_child());
+            block.set_cr_ownership(
+                Owned {
+                    mask: CHILD_CR0,
+                    shadow: 0,
+                },
+                Owned {
+                    mask: CHILD_CR4,
+                    shadow: 0,
+                },
+            );
+            block.set_reg(Reg::Dr(0), dr0);
+        }
+        None => {
+            block.set_translation(page(EPT_PML4), 1 + u64::from(index));
+            block.set_intercepts(intercepts);
+        }
+    }
+    block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
+    block.set_reg(Reg::Rip, SOFT_RIP);
+    vmx.load(&mut block);
+    if !vmx.check(&block) {
+        stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
+    }
+    let info = vmx.enter(&mut block);
+    let read = (block.reg(Reg::Gpr(0)) & 0xffff_ffff, block.reg(Reg::Dr(0)));
+    vmx.clear(&mut block);
+    if info.exit != VirtExit::Hypercall {
+        stop::fatal(|| error!("vmx: CPU {index}: the DR0 guest exits {:?}", info.exit));
+    }
+    read
 }
 
 /// Adopts the capabilities that the CPUs share on the bootstrap processor, `cpu`, as every CPU
