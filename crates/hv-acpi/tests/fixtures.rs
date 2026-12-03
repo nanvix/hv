@@ -186,6 +186,8 @@ fn fadt_has_the_pm_timer_and_the_reset_register() {
     assert_eq!((fadt.header.revision, fadt.header.length), (3, 244));
     assert_eq!((fadt.dsdt, fadt.x_dsdt), (0x7fb7_a000, Some(0x7fb7_a000)));
     assert_eq!((fadt.pm1a_cnt_blk, fadt.pm1_cnt_len), (0x604, 2));
+    // The captured table names no SMI command port.
+    assert_eq!((fadt.smi_cmd, fadt.s4bios_req), (0, 0));
     assert_eq!((fadt.pm_tmr_blk, fadt.pm_tmr_len), (0x608, 4));
     assert_eq!(
         fadt.flags & (fadt::TMR_VAL_EXT | fadt::RESET_REG_SUP),
