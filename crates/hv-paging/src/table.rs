@@ -1131,6 +1131,11 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// frames back to `alloc`, so that after `unmap` or a failed `map` at `va`, every table but
     /// the root maps something again. It takes the slots in those tables away with them, so a
     /// table whose pages come back with `remap` doesn't prune.
+    ///
+    /// The frames go back to `alloc` at once, though processors may still cache the links to these
+    /// tables, or be walking them. If hardware uses the tables, the caller must keep anything from
+    /// reusing the frames until every processor that may cache or walk them has invalidated its
+    /// translations, as hv's unmaps do before they release hv's lock.
     pub fn prune<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64)
         requires
             old(self).wf(),
