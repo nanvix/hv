@@ -1,0 +1,139 @@
+# The vLAPIC
+
+Plan: §4.6 ("Child interrupts, stage B"), with details from the `vlapic-hv` entry in §9.4.
+
+hv's **vLAPIC** (`hv-vlapic`) is a verified virtual local APIC for each child VP, kept inside hv. In stage B it
+takes over the work that the VMM's user-mode APIC does in stage A: the child's APIC register accesses, its IPIs,
+its priorities and EOIs, and its timer. This page covers the vLAPIC's state, what drives it and what it produces,
+what is proven about it, and the choices it makes where the SDM leaves room.
+
+## Stage A and stage B
+
+- **Stage A** (M5, `openvmm-virt-hv`): OpenVMM's user-mode LAPIC (`virt_support_apic`) emulates every child APIC
+  in the VMM. The child's APIC accesses are forwarded exits, and the VMM picks the event that hv injects at each
+  dispatch ([exits and interrupts](exits-and-interrupts.md#child-interrupts-stage-a)). hv keeps no APIC state for
+  children.
+- **Stage B** (M6, `vlapic-hv`): hv keeps each child VP's APIC. hv handles the child's APIC accesses, its IPIs
+  between the partition's VPs, its EOIs, and its timers itself, without a round trip to the VMM. The VMM keeps
+  the IOAPIC, the PIC, and the device models, and asserts their interrupts into the vLAPIC.
+
+**Moving a child from stage A to stage B** goes through OpenVMM's APIC offload, the mode in which a backend's
+hypervisor keeps the APIC, as `virt_mshv` does. hv announces the vLAPIC in its discovery leaf (`4000_0002h`, EAX
+bit 0, clear in v0). The VMM then picks stage B for a partition when it creates it, and the partition keeps its
+stage for its lifetime. In stage B, `virt_hv` routes its device interrupts, MSIs and IOAPIC routes, into hv with
+`AssertInterrupt` instead of its user-mode APIC. It saves and restores each VP's APIC as the VP state's APIC
+component. APIC accesses no longer reach the VMM.
+
+## State, inputs, and outputs
+
+Each VP's vLAPIC holds the registers of a local APIC: the x2APIC and xAPIC IDs, the version, the IRR, ISR, and
+TMR, the TPR, the spurious-interrupt vector register with its software enable, the error status and the errors
+detected since its last write, the LDR, the DFR, the ICR, and the local vector table. It also holds the mode that
+IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC) and the timer's TSC deadline.
+
+```mermaid
+flowchart LR
+    subgraph CH["One child partition"]
+        VA["VP A"]
+        VB["VP B"]
+    end
+    subgraph HV["hv"]
+        EX["Exit handling"]
+        LA["VP A's vLAPIC"]
+        RS["IPI resolution, among<br/>the partition's VPs only"]
+        LB["VP B's vLAPIC"]
+        IJ["Event injection<br/>at VM entry"]
+    end
+    VMM["VMM: IOAPIC, PIC,<br/>device models"]
+    DRV["hvdrv"]
+    VA -- "APIC register access,<br/>ICR write, timer" --> EX --> LA
+    LA -- "IPI" --> RS --> LB
+    VMM -- "AssertInterrupt" --> LB
+    LB -- "highest pending vector<br/>above the processor priority" --> IJ --> VB
+    LA -- "EOI broadcast of a<br/>level-triggered vector" --> VMM
+    LB -. "wake-up of a halted VP<br/>(hv-ctl MSI-X)" .-> DRV
+```
+
+**Inputs:**
+- the child's accesses: RDMSR and WRMSR of the x2APIC MSRs, accesses to the xAPIC page, IA32_APIC_BASE, CR8,
+  and IA32_TSC_DEADLINE;
+- fixed interrupts and NMIs that the VMM asserts for its device models;
+- IPIs from the partition's other VPs, including INIT and SIPI;
+- the passage of time, against the TSC deadline.
+
+**Outputs:**
+- the next event for the VP: the highest pending vector whose priority class is above the processor priority, an
+  NMI, an INIT, or a SIPI;
+- IPIs to the partition's VPs, which hv wakes or kicks;
+- #GP for the x2APIC MSR accesses that the architecture faults;
+- EOI broadcasts of level-triggered vectors, which the VMM's IOAPIC takes;
+- wake-ups of halted VPs, which reach `hvdrv` through the hv-ctl device.
+
+## Invariants and theorems
+
+| Invariant | Why it holds | Theorem |
+|---|---|---|
+| An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
+| Each access, IPI, EOI, INIT, and mode switch takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
+
+The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
+The second makes the child see an architectural APIC, within the room that the SDM leaves; the next sections say
+how.
+
+## Verified, modelled, and trusted
+
+- **Modelled:** hv-hwspec's local-APIC models, which are trusted and need the owner's approval, like every
+  hardware model ([verification](verification.md#growing-the-trusted-base)). They cover fixed interrupts and the
+  priorities, the register interface with what each read and write does, IPI destinations in either mode with
+  lowest-priority delivery, and the registers across power-up, INIT, and mode switches. A timer model comes next.
+  The x2APIC IPI model that hv already uses for the root is approved; the vLAPIC's pieces await approval.
+- **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
+- **Trusted:** nothing yet. Exit handling, injection, kicks, and the hv-ctl device come later in `vlapic-hv`, under
+  the usual rules for the trusted base.
+
+## Choices where the SDM leaves room
+
+Where the SDM allows several behaviors, the models allow each one, and the vLAPIC picks one:
+
+| Case | The vLAPIC | Why |
+|---|---|---|
+| The version register | Version 14H, six LVT entries with no CMCI entry, and no EOI-broadcast suppression (value 0005_0014H) | A Pentium 4-class integrated xAPIC, which has six LVT entries; every EOI of a level-triggered vector reaches the VMM's IOAPIC |
+| A fixed interrupt to a software-disabled APIC | Dropped | The SDM doesn't say; KVM drops it too |
+| The PPR's sub-class, with equal TPR and ISR classes | The TPR's | Only the class decides dispatch; one fixed answer |
+| A write to the xAPIC ID | Ignored | hv assigns each VP's ID |
+| A read of the x2APIC ICR | The last value written | The SDM leaves it unspecified; this is the simplest |
+| A reserved xAPIC offset, or a read of the EOI register | Writes ignored, reads 0, no error recorded | The SDM makes the error model-specific; recording none is the simplest |
+| Lowest-priority IPIs | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
+| A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
+| DFR models other than flat and cluster | No VP addressed | The SDM defines none; KVM addresses none |
+| ICR combinations that the SDM marks invalid, and lowest-priority broadcasts | Delivered as if valid, a lowest-priority one to one VP | Still within the partition, so the child only affects itself |
+| Reserved delivery modes | Dropped | The SDM doesn't say what they do |
+| Registers left undefined across mode switches | Their power-up values | Predictable for the child |
+
+## Design rationale
+
+- **The APIC's semantics live in hv-hwspec**, as owner-approved hardware models, rather than in a specification
+  private to the vLAPIC: they're facts about the hardware, which the root's x2APIC handling uses too.
+- **The core takes each VP's vLAPIC exclusively.** The integration serializes delivery with a per-VP lock and a
+  kick, and lock-free pending bits come only with APICv's posted interrupts.
+- **IPIs resolve among the sender's partition's VPs only**, so T5 holds by construction, whatever the child
+  writes to its ICR.
+- **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes come later, on a
+  clock derived from the TSC.
+- **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
+  latency, with proofs.
+
+## Open points
+
+- How the VMM picks stage B for a partition, the VP state's APIC component, what `AssertInterrupt` means in
+  stage B, and the PIC's ExtINT path (`vlapic-hv`).
+- The timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
+- The hv-ctl device contract (`vlapic-hv`).
+- APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
+  them up (`vlapic-hv`).
+- The one-shot and periodic timer modes (`vlapic-hv`).
+- The owner's approval of the local-APIC models (`vlapic-hv`).
+
+Related: [exits and interrupts](exits-and-interrupts.md), [verification](verification.md),
+[virtualization interface](virtualization-interface.md), [hypercall interface](hypercall-interface.md).
