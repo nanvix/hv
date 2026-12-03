@@ -77,6 +77,11 @@ pub fn check() {
         smp::kick(cpu);
         // Once the stuck CPU reports, stopping hv parks this one.
         let _ = tsc::wait(REPORT_US, stop::stopping);
+        if !stop::stopping() && cpu.in_hv_since.load(Ordering::Acquire) != since {
+            // The CPU went back to its partition, or entered hv again, meanwhile: it wasn't stuck.
+            cpu.report.store(false, Ordering::Relaxed);
+            continue;
+        }
         let stuck = milliseconds(now.wrapping_sub(since), hz);
         stop::fatal(|| {
             error!(
@@ -85,6 +90,15 @@ pub fn check() {
             );
         });
     }
+}
+
+/// Whether `cpu`, whose NMI handler found its report flag set, has still been in hv for a
+/// partition for longer than the threshold: it may have gone back to its partition since the check,
+/// and its NMI is then only a kick.
+pub fn stuck(cpu: &PerCpu) -> bool {
+    let since = cpu.in_hv_since.load(Ordering::Acquire);
+    let hz = tsc::hz();
+    since != 0 && hz != 0 && cpu::read_tsc().wrapping_sub(since) >= ticks(hz, THRESHOLD_US)
 }
 
 /// Reports, from this CPU's NMI handler, that the watchdog found it in hv for too long, with where

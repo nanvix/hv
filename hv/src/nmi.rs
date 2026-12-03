@@ -54,8 +54,8 @@ extern "C" fn handle(frame: &mut Frame) {
     // lock while the flag is set.
     cpu.in_nmi.store(true, Ordering::Relaxed);
     // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
-    // stops hv. The NMI is a kick, whose flag hv no longer needs then.
-    if cpu.report.swap(false, Ordering::Acquire) {
+    // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick.
+    if cpu.report.swap(false, Ordering::Acquire) && watchdog::stuck(cpu) {
         watchdog::report(cpu, frame);
     }
     // An NMI that no kick explains is dropped for now: root-vmx will pass the root's on to it.
