@@ -1,0 +1,105 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The partition calls (class 0): CreatePartition and the property calls take an input page, and
+//! DeletePartition and FinalizePartition take the partition in RDX.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::hypercall::{Status, status};
+use hv_abi_verus::partition::call_code;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::{
+    Inputs,
+    partition::{decode, form},
+};
+use hv_spec::hypercall::Output;
+#[cfg(verus_only)]
+use hv_spec::invariant::inv;
+use hv_spec::state::State;
+
+use crate::control;
+use crate::handler::PartitionCalls;
+use crate::page::{self, Page};
+
+verus! {
+
+/// Runs the partition call of control word `rcx`, with RDX `rdx` and the input page `input`, and writes its output to the start of `output`. Returns its status, the length of its
+/// output, the state after it, and its output.
+pub fn run<H: PartitionCalls>(
+    h: &mut H,
+    pre: Ghost<State>,
+    rcx: u64,
+    rdx: u64,
+    input: &Page,
+    output: &mut Page,
+) -> (r: (Status, usize, Ghost<State>, Ghost<Output>))
+    requires
+        old(h).refines(pre@),
+        inv(pre@),
+        form(hv_spec::abi::code(rcx as nat)) is Some,
+    ensures
+        final(h).refines(r.2@),
+        forall|i: Inputs|
+            i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> crate::call::spec::simple_ran(
+                pre@,
+                r.2@,
+                #[trigger] decode(i),
+                r.0,
+                r.3@,
+            ),
+        r.1 == 0 ==> final(output)@ == old(output)@,
+        r.1 != 0 ==> r.1 == 8 && final(output)@ == crate::page::spec::le_bytes(
+            crate::call::spec::value(r.3@),
+        ) + old(output)@.skip(8),
+{
+    let code = control::code(rcx);
+    let none = Ghost(Output::None);
+    if code == call_code::CREATE_PARTITION.0 {
+        if page::read_u64(input, 0) != 0 {
+            return (status::INVALID_PARAMETER, 0, pre, none);
+        }
+        let (r, post) = h.create_partition(pre);
+        match r {
+            Ok(id) => {
+                page::write_u64(output, 0, id);
+                (status::SUCCESS, 8, post, Ghost(Output::Partition { id: id as nat }))
+            },
+            Err(s) => (s, 0, post, none),
+        }
+    } else if code == call_code::DELETE_PARTITION.0 {
+        let (r, post) = h.delete_partition(pre, rdx);
+        (status_of(r), 0, post, none)
+    } else if code == call_code::FINALIZE_PARTITION.0 {
+        let (r, post) = h.finalize_partition(pre, rdx);
+        (status_of(r), 0, post, none)
+    } else if page::read_u32(input, 12) != 0 {
+        (status::INVALID_PARAMETER, 0, pre, none)
+    } else if code == call_code::GET_PARTITION_PROPERTY.0 {
+        match h.get_property(pre, page::read_u64(input, 0), page::read_u32(input, 8)) {
+            Ok(value) => {
+                page::write_u64(output, 0, value);
+                (status::SUCCESS, 8, pre, Ghost(Output::Value { value: value as int }))
+            },
+            Err(s) => (s, 0, pre, none),
+        }
+    } else {
+        let (partition, property) = (page::read_u64(input, 0), page::read_u32(input, 8));
+        let (r, post) = h.set_property(pre, partition, property, page::read_u64(input, 16));
+        (status_of(r), 0, post, none)
+    }
+}
+
+/// The status of a call without an output.
+fn status_of(r: Result<(), Status>) -> (s: Status)
+    ensures
+        r is Ok ==> s == status::SUCCESS,
+        r matches Err(e) ==> s == e,
+{
+    match r {
+        Ok(()) => status::SUCCESS,
+        Err(e) => e,
+    }
+}
+
+} // verus!
