@@ -50,13 +50,17 @@ pub struct Rights {
 }
 
 /// A child's address space: the EPT that translates its guest frames to host frames, 4 KiB at a
-/// time or 2 MiB at a time in its large mappings, write-back with the child's PAT in effect.
+/// time or 2 MiB at a time in its large mappings, write-back. The child's PAT is in effect where
+/// the CPUs self-snoop; where they don't, the EPT ignores it, so that every access is write-back
+/// and the child can't make an incoherent alias of a frame that the root maps too (docs/abi.md,
+/// MapGpaPages).
 ///
 /// Its tables are pool frames that hold the child's metadata: they come from hv's pool as the
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
-/// keeps only its root table. A large mapping is whole: nothing maps or unmaps part of it, so
-/// unmapping never needs memory. It never invalidates what CPUs cache: its callers do that once a
-/// change removes or narrows a translation.
+/// keeps only its root table, which stays the same for as long as the address space lives, so an
+/// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
+/// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
+/// once a change removes or narrows a translation.
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -66,6 +70,9 @@ pub trait AddressSpace: Sized {
 
     /// The pool frames that hold its tables.
     spec fn tables(&self) -> Set<Frame>;
+
+    /// The pool frame that holds its root table, one of its tables.
+    spec fn root_table(&self) -> Frame;
 
     spec fn wf(&self) -> bool;
 
@@ -95,10 +102,14 @@ pub trait AddressSpace: Sized {
             },
     ;
 
-    /// The physical address of the root table, which the EPT pointer names.
-    fn root(&self) -> u64
+    /// The physical address of the root table, which the EPT pointer names: the address of the
+    /// root table's frame, which is one of the address space's tables.
+    fn root(&self) -> (r: u64)
         requires
             self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+            self.tables().contains(self.root_table()),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -149,6 +160,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -178,6 +190,7 @@ pub trait AddressSpace: Sized {
             !old(self).large().contains(spec::large_base(gfn as nat)),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -209,6 +222,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().insert(
                 gfn as nat,
@@ -265,6 +279,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -297,6 +312,7 @@ pub trait AddressSpace: Sized {
             old(self).tables() <= spec::pool_of(old(frames)@, p as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -333,6 +349,7 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights@),

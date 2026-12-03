@@ -26,15 +26,22 @@
 //! Its shared state lives in atomic words ([`words`]). The code follows it through ghost atomics,
 //! as hv-smp's protocols do: each atomic carries the tokens of the protocol's fields that it
 //! holds, and the partition table holds the rest under its lock ([`partition`]). Each CPU's word
-//! is in [`cpu`].
+//! is in [`cpu`]. Under Verus, the `refinement` module relates the protocol's state to hv-spec's
+//! CPUs: with no unmap or retirement in progress, the protocol's invariant gives hv-spec's
+//! invariant for the CPUs' caches.
 
 #![no_std]
 
 extern crate alloc;
 
+// Only the refinement uses hv-spec, and plain builds leave it out.
+use hv_spec as _;
+
 pub mod cpu;
 pub mod partition;
 pub mod protocol;
+#[cfg(verus_keep_ghost)]
+pub mod refinement;
 pub mod words;
 
 use alloc::vec::Vec;
