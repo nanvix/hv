@@ -219,3 +219,31 @@ fn a_double_fault_records_nothing_and_a_fault_in_its_delivery_shuts_down() {
     });
     assert_eq!(reflection(info(17, df), CLEAN, false), Reflection::Shutdown);
 }
+
+#[test]
+fn the_root_takes_its_machine_check_as_mc_and_a_second_one_shuts_it_down() {
+    let mc = Injection::Exception {
+        vector: 18,
+        error_code: None,
+    };
+    let entry = |interrupted| ExitInfo {
+        exit: Exit::MachineCheck,
+        insn_len: 0,
+        interrupted,
+    };
+    // A machine check during the entry that would have injected an interrupt: #MC goes first.
+    let interrupt = Some(Injection::Interrupt { vector: 0x30 });
+    assert_eq!(
+        reflection(entry(interrupt), CLEAN, true),
+        Reflection::Inject {
+            now: mc,
+            after: interrupt,
+            recorded: CLEAN,
+            to_root: false,
+        }
+    );
+    assert_eq!(
+        reflection(entry(Some(mc)), CLEAN, true),
+        Reflection::Shutdown
+    );
+}
