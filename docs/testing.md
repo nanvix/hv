@@ -49,7 +49,7 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
-| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children, and as many pool frames that hold metadata, as before the first (`hvctl stats`). The driver runs from hv's ESP, as `child-linux`'s does |
+| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
 
@@ -74,7 +74,8 @@ run.
   builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
   that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
   differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
-  the QEMU fixtures.
+  the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
+  them, over doubles of hv-partition's ports.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
