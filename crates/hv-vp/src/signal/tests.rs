@@ -83,6 +83,8 @@ impl ControlBlock for Block {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
 }
 
 /// A root vCPU in 64-bit mode, here with caching disabled (CR0.CD and NW), NMIs blocked, and an
