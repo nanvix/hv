@@ -100,9 +100,11 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     ///
     /// # Safety
     ///
-    /// No wait names `status`'s word but those of the unit's queue. The unit reads what `mem`
-    /// holds: it snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with
-    /// `flush`.
+    /// `Status::new` set `status` up for the waits of this unit's queue alone, and hv uses its
+    /// word for nothing else, even once it drops the unit. The unit reads what `mem` holds: it
+    /// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
+    /// Dropping `mem` frees no frame that the unit may still fetch, as it may after a `Timeout`:
+    /// `VtdMem` frees none.
     pub unsafe fn start(bus: B, haw_field: u8, mem: M, frame: u64, status: Status, rta: u64) -> (r:
         Result<Self, Error>)
         requires
@@ -153,8 +155,9 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                 return Err(Error::Timeout);
             }
         }
-        // SAFETY: the caller vouches that no other wait names the word and that the unit reads
-        // what `mem` holds, and the queue goes to this unit only.
+        // SAFETY: the caller vouches that `Status::new` set the word up for this unit's queue
+        // alone, which submits through `regs` only, and that hv uses it for nothing else; that
+        // the unit reads what `mem` holds; and that dropping `mem` frees nothing it may fetch.
 
         let mut queue = match unsafe { qi::enable(&mut regs, mem, frame, status) } {
             Ok(queue) => queue,
@@ -168,7 +171,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
             queue.lemma_kept(before, regs.hw());
         }
         let descs = [descriptor::context_global(), descriptor::iotlb_global()];
-        // SAFETY: `enable` gave the queue to this unit.
+        // SAFETY: `enable` turned the queue on with these registers.
         if unsafe { qi::invalidate(&mut regs, &mut queue, &descs) }.is_err() {
             return Err(Error::Timeout);
         }
@@ -214,7 +217,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                     == old(self).hw().submitted + descs@
             },
     {
-        // SAFETY: `start` gave the queue to this unit.
+        // SAFETY: `start` turned the queue on with these registers, which the unit keeps with it.
         unsafe { qi::invalidate(&mut self.regs, &mut self.queue, descs) }
     }
 
