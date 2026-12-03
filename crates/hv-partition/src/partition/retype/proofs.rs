@@ -29,6 +29,7 @@ pub(super) proof fn lemma_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         }),
         after.root.ept.wf(),
         after.root.ept.root_table() == before.root.ept.root_table(),
+        after.root.ept.reserve() == before.root.ept.reserve(),
         after.root.ept.view() == before.root.ept.view(),
         after.root.ept.hidden() == before.root.ept.hidden(),
         after.cpus.last() == before.cpus.last() + 2,

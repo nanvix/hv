@@ -178,7 +178,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations. It refuses an EPT whose root table isn't one of hv's frames: no partition's
-    /// EPT may share it, since CPUs tag what they cache with it (T4).
+    /// EPT may share it, since CPUs tag what they cache with it (T4). It also refuses one whose
+    /// reserve, where its tables come from, holds a frame that isn't in hv's own memory: no guest
+    /// or device may write a table that CPUs walk (T4's O1).
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -202,7 +204,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
             table is Some <==> frames@.contains_key(ept.root_table())
-                && frames@[ept.root_table()] is Hv,
+                && frames@[ept.root_table()] is Hv && forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv,
             table is Some ==> forall|s: State|
                 #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
@@ -219,6 +222,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         match frames.table().owner(root_table) {
             Owner::Hv => {},
             _ => return None,
+        }
+        let (start, end) = ept.reserve_span();
+        let mut f = start;
+        while f < end
+            invariant
+                frames.wf(),
+                start <= f,
+                forall|g: Frame| #[trigger] ept.reserve().contains(g) <==> start <= g < end,
+                forall|g: Frame|
+                    start <= g < f ==> #[trigger] frames@.contains_key(g) && frames@[g] is Hv,
+            decreases end - f,
+        {
+            if f >= frames.table().frames() {
+                proof {
+                    assert(ept.reserve().contains(f as nat));
+                    assert(!frames@.contains_key(f as nat));
+                }
+                return None;
+            }
+            match frames.table().owner(f) {
+                Owner::Hv => {
+                    proof {
+                        assert(frames@.contains_key(f as nat) && frames@[f as nat] is Hv);
+                    }
+                },
+                _ => {
+                    proof {
+                        assert(ept.reserve().contains(f as nat));
+                        assert(!(frames@[f as nat] is Hv));
+                    }
+                    return None;
+                },
+            }
+            f += 1;
         }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity

@@ -29,6 +29,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.root.ept.wf(),
         t.frames@.contains_key(t.root.ept.root_table()),
         t.frames@[t.root.ept.root_table()] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.ept.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),

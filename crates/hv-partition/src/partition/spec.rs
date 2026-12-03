@@ -317,13 +317,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
     /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
-    /// records, the root's EPT's root table is one of hv's frames, the root's EPT and identity
-    /// domain hid every pool frame, so that a withdrawal needs no memory, and the IOTLBs cache no
-    /// hidden frame unless a drain is pending. The root and the children are the partitions with
-    /// generations, and only the pending invalidation is pending in the protocol. The VP directory
-    /// holds the children's phases and TSC offsets, and only children have VPs, whose records hold
-    /// metadata. Every VP is idle in the lock holder's view: dispatches, which don't take the lock,
-    /// are invisible from inside it. Between calls, the lock holder holds no VP.
+    /// records, the root's EPT's root table and every frame of its reserve, where its tables come
+    /// from, are in hv's own memory, the root's EPT and identity domain hid every pool frame, so
+    /// that a withdrawal needs no memory, and the IOTLBs cache no hidden frame unless a drain is
+    /// pending. The root and the children are the partitions with generations, and only the
+    /// pending invalidation is pending in the protocol. The VP directory holds the children's
+    /// phases and TSC offsets, and only children have VPs, whose records hold metadata. Every VP is
+    /// idle in the lock holder's view: dispatches, which don't take the lock, are invisible from
+    /// inside it. Between calls, the lock holder holds no VP.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -333,6 +334,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.root.ept.wf()
         &&& self.frames@.contains_key(self.root.ept.root_table())
         &&& self.frames@[self.root.ept.root_table()] is Hv
+        &&& forall|f: Frame| #[trigger]
+            self.root.ept.reserve().contains(f) ==> self.frames@.contains_key(f)
+                && self.frames@[f] is Hv
         &&& self.root.iommu.wf()
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]

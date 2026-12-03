@@ -667,6 +667,14 @@ pub trait RootEpt: Sized {
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
+    /// The frames that hold the EPT's tables.
+    spec fn tables(&self) -> Set<Frame>;
+
+    /// The frames that the EPT's tables come from: the ones that hold them, and the ones that it
+    /// may take for more tables, in hv's own memory. They don't change, and `Partitions::new`
+    /// checks that the frame table marks them as hv's.
+    spec fn reserve(&self) -> Set<Frame>;
+
     /// The MTRR values that the memory types of its translations follow.
     spec fn mtrrs(&self) -> Self::Mtrrs;
 
@@ -743,6 +751,19 @@ pub trait RootEpt: Sized {
             self.max_leaf() <= 3,
     ;
 
+    /// The EPT's last memory holds exactly its tables' frames, which are among its reserve's.
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            forall|a: u64| #[trigger]
+                self.history().last().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.tables() <= self.reserve(),
+    ;
+
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
@@ -751,6 +772,7 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
             growing(final(self).history(), old(self).history().len() - 1),
@@ -793,6 +815,7 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
             growing(final(self).history(), old(self).history().len() - 1),
@@ -838,6 +861,14 @@ pub trait RootEpt: Sized {
             r as nat == self.root_table() * 4096,
     ;
 
+    /// The frames of the reserve: `r.0` up to `r.1`.
+    fn reserve_span(&self) -> (r: (u64, u64))
+        requires
+            self.wf(),
+        ensures
+            forall|f: Frame| #[trigger] self.reserve().contains(f) <==> r.0 <= f < r.1,
+    ;
+
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and
@@ -851,6 +882,7 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
             growing(final(self).history(), old(self).history().len() - 1),
@@ -891,6 +923,7 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
             growing(final(self).history(), old(self).history().len() - 1),

@@ -163,6 +163,11 @@ impl RootEpt for Ept {
         self.root
     }
 
+    /// The root table's frame: the double's tables come from nowhere else.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1)
+    }
+
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
         if self.map.full.on() {
             return Err(NoMemory);

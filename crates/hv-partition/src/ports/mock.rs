@@ -208,6 +208,11 @@ impl RootEpt for RootMap {
         self.root
     }
 
+    /// The root table's frame: the tables of a map that never splits come from nowhere else.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1)
+    }
+
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
         if self.full {
             return Err(NoMemory);
