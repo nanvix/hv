@@ -27,6 +27,38 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.last == self.cpus.last()
     }
 
+    /// The caches that the CPUs really hold are `reads`, as far as T4 needs, while the table refines
+    /// `st`, for state `s` of hv-shootdown's protocol: its invariant holds and its fields that the
+    /// table's lock holds are the table's, hv-spec's CPUs are the protocol's, each in the partition
+    /// that it runs, the IOTLBs cache only current translations, and every CPU reads each
+    /// partition's EPT only from the memories from the one at which a generation that it flushed
+    /// began (O1). These are `lemma_t4`'s premises; hv-hypercall's `Model::caches` is that some `s`
+    /// meets them.
+    pub open spec fn caches_from(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        reads: spec_fn(CpuId) -> Set<TlbEntry>,
+    ) -> bool {
+        &&& protocol_ok(s)
+        &&& self.agrees(s)
+        &&& forall|c: CpuId| #[trigger]
+            st.cpus.contains_key(c) ==> {
+                &&& s.local.contains_key(c)
+                &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
+                &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+            }
+        &&& forall|e: IotlbEntry| #[trigger] st.iotlb.contains(e) ==> st.iotlb_current(e)
+        &&& forall|c: CpuId, e: TlbEntry|
+            st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> exists|t: nat, k: int|
+                #![trigger s.local[c].tlb.contains((e.partition, t)), self.memories(e.partition)[k]]
+                {
+                    &&& s.local[c].tlb.contains((e.partition, t))
+                    &&& self.start(e.partition, t) <= k < self.memories(e.partition).len()
+                    &&& holds(self.memories(e.partition)[k], e.gfn, e.mapping)
+                }
+    }
+
     /// T4 between calls, for the caches that the CPUs really hold, `reads`: hv-spec's invariant
     /// for the CPUs' caches holds of `st`, which the table refines, and what each CPU really
     /// caches is within what hv-spec's CPU caches. It holds of any state `s` of the shootdown
@@ -108,6 +140,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.lemma_covered(st, p, t);
         }
         lemma_caches(s, h, st, mems, from, reads);
+    }
+
+    /// `lemma_t4` for some state of the protocol that meets its premises: hv-hypercall's
+    /// `Model::lemma_t4`.
+    pub proof fn lemma_t4_caches(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>)
+        requires
+            self.refines(st),
+            exists|s: ShootdownProtocol::State| self.caches_from(st, s, reads),
+        ensures
+            inv_tlbs(st),
+            forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> reads(c) <= st.cpus[c].tlb,
+    {
+        let s = choose|s: ShootdownProtocol::State| self.caches_from(st, s, reads);
+        self.lemma_t4(st, s, reads);
     }
 }
 
