@@ -27,6 +27,9 @@ pub struct Manifest {
     pub memory_mib: u64,
     /// The CPUs that the VMM's threads run on, as a list such as `"4-5,8"`.
     pub vp_cpus: Option<String>,
+    /// Whether the partition starts at boot.
+    #[serde(default)]
+    pub autostart: bool,
     pub boot: Boot,
     #[serde(default, rename = "disk")]
     pub disks: Vec<Disk>,

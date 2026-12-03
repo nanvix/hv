@@ -38,6 +38,14 @@ pub open spec fn handleable_msrs() -> Set<nat> {
     arbitrary::<spec_fn(nat) -> Set<nat>>()(1)
 }
 
+/// The TSC offset's property: what the partition's VPs read as their TSC, less the host's TSC.
+/// Writing any VP's TSC sets it (`vp::set_state`). hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn tsc_offset_property() -> nat {
+    // Tag 4, apart from the other `nat` placeholders (crate docs).
+    arbitrary::<spec_fn(nat) -> nat>()(4)
+}
+
 /// `id` can name a new child: it names no partition. Identifiers are the tags under which CPUs
 /// cache translations, and CPUs cache translations only of live partitions (deleting one drops
 /// its translations everywhere), so no CPU caches anything under `id`: T4's reuse rule, that a

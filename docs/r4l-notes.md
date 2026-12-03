@@ -119,7 +119,8 @@ chunks whose frames are contiguous and aligned (out of 2):
 The owner decided on 2026-12-02 (PLAN §4.9, §7.3, §10), as the spike recommended: **hvdrv is an
 out-of-tree Rust-for-Linux module** built against `kernel-hv-devel` and packaged as `hvdrv-kmod`,
 with a small C file inside it that only wraps kernel functions that are macros or inline in C. It
-shares hv-abi through `#[path]`, and `kernel-hv` stays a configuration-only change. An in-tree build
+shares hv-abi through `#[path]`, and it needs no change to `kernel-hv`, which stays a configuration
+overlay plus one upstream-bound patch for the root's IOAPIC (PLAN §4.3). An in-tree build
 and an all-C hvdrv were rejected. If a later `kernel-hv-devel` stopped carrying usable Rust
 artifacts, or hvdrv needed a kernel symbol that isn't exported to modules, the build would go back
 to the owner. Module signing waits ("Module signing", above).
@@ -131,7 +132,7 @@ The options that the decision weighed:
    module wraps the kernel APIs that are macros or inline (preemption and interrupt control,
    `need_resched`, `page_to_pfn`, folio queries, per-CPU state), with no logic of its own.
    - For: works today; shares hv-abi through `#[path]` with the kernel's rustc; builds in seconds,
-     without rebuilding the kernel; `kernel-hv` stays a configuration overlay (PLAN §10); the
+     without rebuilding the kernel; it adds nothing to `kernel-hv`'s delta (PLAN §10); the
      logic (ioctl decoding, pinned-page ownership, partition bookkeeping, the run loop) stays in
      Rust.
    - Against: pinning goes through raw bindings (`unsafe`, owned by a small wrapper); the module

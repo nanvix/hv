@@ -20,6 +20,12 @@ const DATA_DESCRIPTOR: u64 = 0x00cf_9300_0000_ffff;
 /// The type and flags of a TSS descriptor: present, DPL 0, available 64-bit TSS.
 const TSS_ACCESS: u64 = 0x89;
 
+/// The IST slots of the exceptions that may arrive on a broken stack, each with a stack of its
+/// own.
+pub const IST_DOUBLE_FAULT: u8 = 1;
+pub const IST_NMI: u8 = 2;
+pub const IST_MACHINE_CHECK: u8 = 3;
+
 const IST_STACKS: usize = 3;
 const IST_STACK_SIZE: usize = 16 << 10;
 

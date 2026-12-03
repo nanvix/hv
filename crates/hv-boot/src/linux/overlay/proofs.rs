@@ -1,11 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Why an overlay's pieces are sorted and give each address the right kind.
+//! Why an overlay's pieces are sorted and give each address the right kind, and what a sequence
+//! of overlays gives each address.
 
 use vstd::prelude::*;
 
-use super::spec::{after, before};
+use super::spec::{after, before, covered, overlaid};
 use crate::linux::e820::spec::{has, sorted};
 use crate::linux::e820::{Kind, Region};
 
@@ -157,6 +158,55 @@ pub proof fn lemma_overlay(map: Seq<Region>, r: Region, out: Seq<Region>, p: int
             has(map, a, k)
         } by {
         lemma_has(map, r, out, p, q, a, k);
+    }
+}
+
+/// One more overlay: the first `i + 1` regions of `rs` give `a` the kind of region `i` if it
+/// holds `a`, and otherwise the kind that the first `i` give it.
+pub proof fn lemma_overlaid_step(map: Seq<Region>, rs: Seq<Region>, i: int)
+    requires
+        0 <= i < rs.len(),
+    ensures
+        forall|a: int, k: Kind|
+            #![trigger overlaid(map, rs.subrange(0, i + 1), a, k)]
+            overlaid(map, rs.subrange(0, i + 1), a, k) == if rs[i].start <= a < rs[i].end {
+                k == rs[i].kind
+            } else {
+                overlaid(map, rs.subrange(0, i), a, k)
+            },
+{
+    assert(rs.subrange(0, i + 1).drop_last() =~= rs.subrange(0, i));
+}
+
+/// When no region of `rs` has the kind `k`, the overlays give the address `a` that kind exactly
+/// when `map` does and no region of `rs` holds `a`: for example, they never make RAM.
+pub proof fn lemma_kept(map: Seq<Region>, rs: Seq<Region>, a: int, k: Kind)
+    requires
+        forall|i: int| 0 <= i < rs.len() ==> #[trigger] rs[i].kind != k,
+    ensures
+        overlaid(map, rs, a, k) == (has(map, a, k) && !covered(rs, a)),
+    decreases rs.len(),
+{
+    if rs.len() > 0 {
+        let last = rs.len() - 1;
+        let rest = rs.drop_last();
+        if rs[last].start <= a < rs[last].end {
+            assert(covered(rs, a));
+        } else {
+            lemma_kept(map, rest, a, k);
+            if covered(rs, a) {
+                let i = choose|i: int|
+                    #![trigger rs[i]]
+                    0 <= i < rs.len() && rs[i].start <= a < rs[i].end;
+                assert(rest[i] == rs[i]);
+            }
+            if covered(rest, a) {
+                let i = choose|i: int|
+                    #![trigger rest[i]]
+                    0 <= i < rest.len() && rest[i].start <= a < rest[i].end;
+                assert(rs[i] == rest[i]);
+            }
+        }
     }
 }
 
