@@ -59,7 +59,10 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
         write: true,
         execute: false,
     };
-    assert_eq!(t.map_gpa(1, 0, 0x20, rights, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        t.map_gpa(1, 0, 0x20, rights, false, Ghost::assume_new()).0,
+        Ok(())
+    );
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(deposit(&mut t, 0x20), Err(Error::Invalid(Reason::InUse)));
     for frame in [0x80, 0x100, 0x1ff, 1 << 24, u64::MAX] {
@@ -68,6 +71,20 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
     assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
     assert_eq!(t.root.iommu.drains, 0);
+}
+
+#[test]
+fn deposits_refuse_a_vps_run_page() {
+    let mut t = table(4, 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    // A VP whose run page is frames 0x30 and 0x31, as CreateVp registers it.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    for frame in [0x30, 0x31] {
+        assert_eq!(deposit(&mut t, frame), Err(Error::Invalid(Reason::InUse)));
+        assert_eq!(t.frames.table().owner(frame), Owner::Root);
+        assert!(!hidden(&t, frame));
+    }
+    assert_eq!(deposit(&mut t, 0x32), Ok(()));
 }
 
 #[test]

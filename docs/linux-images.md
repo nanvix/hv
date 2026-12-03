@@ -10,7 +10,8 @@ exact container commands. Every external input is pinned in `tools/versions.toml
 flowchart LR
     pins["tools/versions.toml"] --> image["Build image<br/>(docker/)"]
     srpm["Azure Linux kernel<br/>source RPM"] --> rpms
-    image --> rpms["rpms: kernel-hv, hvdrv-kmod, hv-tools<br/>(packaging/rpm/)"]
+    image --> rpms["rpms: kernel-hv, hvdrv-kmod, hv-tools, openvmm-hv<br/>(packaging/rpm/)"]
+    openvmm["third_party/openvmm,<br/>mu_msvm release"] --> rpms
     rpms --> repo["Local RPM repo"]
     base["minimal-os base image<br/>(OCI artifact)"] --> stage["images stage"]
     stage --> ic["Image Customizer<br/>(privileged container)"]
@@ -35,13 +36,14 @@ flowchart LR
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
    `hvdrv` for that kernel ([hvdrv](hvdrv.md)), and **`hv-tools`** packages `hvctl` and
    `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario in `hv-tools-tests`.
+   **`openvmm-hv`** packages OpenVMM from the `third_party/openvmm` submodule, with hv's backend,
+   and mu_msvm's UEFI firmware for UEFI children ([OpenVMM integration](openvmm-integration.md)).
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
    root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
-   `hv-tools`, the root disk gets the Intel Wi-Fi firmware and regulatory database that the
-   bare-metal client drivers need, and the libraries that OpenVMM links against (OpenSSL 3, zlib,
-   libgcc).
+   `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
+   that the bare-metal client drivers need.
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -49,7 +51,7 @@ flowchart LR
 
 | Artifact | Used by |
 |---|---|
-| `rpms/`: `kernel-hv`, `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, … as a local repository | The images; `hvdrv` builds |
+| `rpms/`: `kernel-hv`, `kernel-hv-devel`, `hvdrv-kmod`, `hv-tools`, `openvmm-hv`, … as a local repository | The images; `hvdrv` builds |
 | `root.raw`: GPT disk with an ESP (shim and GRUB) and an ext4 root | The root partition's disk |
 | `root-boot/`: `vmlinuz`, `initramfs.img`, `cmdline`, `config`, `release` | The hv ESP: hvloader boots the root kernel directly |
 | `child.raw` | Azure Linux children (UEFI and VMBus under OpenVMM) |
@@ -63,7 +65,9 @@ as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kerne
 and an `hv.toml` that boots them with the disk's command line and without development-only
 settings. Every partition keeps its GUID, since the command line names the root partition by it
 and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
-(`tests/scenarios/README.md`).
+(`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
+in the build container: `--autologin-tty1` logs root in on the display's console too, and
+`--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
 
 ## Boot paths
 
@@ -77,7 +81,13 @@ The root disk boots two ways, with the same kernel, initramfs, and command line:
 The root's console is COM2 (`console=ttyS1,115200`), because hv owns COM1; root is logged in
 automatically on it. SSH accepts the `ssh/` key for root: Azure Linux disables root logins over
 SSH, and the images re-enable them for keys only. The command line also carries
-`nmi_watchdog=0` and `mem_sleep_default=s2idle`. The Azure Linux child's console is its COM1.
+`nmi_watchdog=0` and `mem_sleep_default=s2idle`.
+
+The Azure Linux child boots through UEFI, as OpenVMM boots it with mu_msvm, `--hv`, its disk on
+VMBus SCSI (storvsc), and a VMBus NIC (netvsc). Its console is COM1 (`console=ttyS0`), where root
+is logged in automatically. Once the boot has finished, a unit of the image,
+`hv-child-ready.service`, prints `HV_CHILD_READY: <state>` there through the kernel log:
+`running`, or `degraded` after a `hv-child: failed unit: <unit>` line for each failed unit.
 
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
