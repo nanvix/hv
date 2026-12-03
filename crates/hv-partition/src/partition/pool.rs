@@ -29,7 +29,7 @@ mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// One rep of DepositMemory: frame `frame`, the root's RAM and not shared, leaves the root's
     /// EPT and identity domain, and joins the pool as a free frame. Hiding the frame may need a
     /// table, so the rep may fail with InsufficientMemory, as it does when the pool is full, and
@@ -105,11 +105,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             }
             return (Err(Error::InsufficientMemory), pre);
         }
-        self.generation = next(self.generation);
-        self.root.generation = self.generation;
         self.root.drain = true;
         let ghost mid = *self;
-        self.pend(0, self.generation);
+        self.pend(0);
         proof {
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
