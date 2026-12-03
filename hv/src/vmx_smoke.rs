@@ -8,8 +8,8 @@
 //! guest's code page, an EPT that maps only that page, at a low guest-physical address, and I/O and
 //! MSR bitmaps that intercept nothing, all in hv's image, and each CPU has a VMCS region of its
 //! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
-//! builds the shared pages before it starts the APs, which run the guest as they start, one at a
-//! time, and runs the guest itself once it's on hv's page tables.
+//! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
+//! APs, which run the guest as they start, one at a time.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
