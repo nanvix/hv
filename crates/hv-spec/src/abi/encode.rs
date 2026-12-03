@@ -15,6 +15,7 @@ use hv_abi_verus::vp::call_code::GET_VP_STATE;
 use super::decode::vp::xsave_size;
 use super::decode::{Inputs, header_vp, le_u32, value};
 use super::*;
+use crate::hypercall::vp::tsc_register;
 use crate::hypercall::{Call, Output};
 use crate::state::State;
 
@@ -35,9 +36,18 @@ pub open spec fn le_bytes(v: nat, n: nat) -> Seq<u8>
 
 /// The 16-byte value of register `id` in `regs`: its reset value if `regs` doesn't hold it, as for a
 /// register that a VP hasn't set since `CreateVp` (`reg_value`). The internal activity state reads
-/// as zero in v0, its reset value.
+/// as zero in v0, its reset value. The TSC reads modulo 2^64, zero-extended as the 64-bit counter
+/// that it is: the model lets `GetVpState` return any TSC (`hypercall::output`).
 pub open spec fn reg_bytes(regs: Regs, id: RegId) -> Seq<u8> {
-    le_bytes(reg_value(regs, id) as nat, 16)
+    let v = reg_value(regs, id);
+    le_bytes(
+        if id == tsc_register() {
+            (v % (U64_RANGE as int)) as nat
+        } else {
+            v as nat
+        },
+        16,
+    )
 }
 
 /// The values of the first `n` register names in `GET_VP_REGISTERS`'s input page `p`, in order.
