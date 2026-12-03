@@ -51,6 +51,18 @@ pub unsafe fn inl(port: u16) -> u32 {
     value
 }
 
+/// Writes `value` to the 32-bit I/O port `port`.
+///
+/// # Safety
+///
+/// The write must not break the payload's memory safety, as a device's DMA could.
+pub unsafe fn outl(port: u16, value: u32) {
+    // SAFETY: the caller guarantees the write is harmless; `out` touches no memory itself.
+    unsafe {
+        asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags))
+    };
+}
+
 /// Writes `value` to the 16-bit I/O port `port`.
 ///
 /// # Safety

@@ -36,6 +36,10 @@ reads hv's log with LogRead to its end, and follows hv's counters and a child's 
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
+The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
+a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
+read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
+log. Once withdrawn, the page takes the device's DMA again.
 
 ## Command line
 
