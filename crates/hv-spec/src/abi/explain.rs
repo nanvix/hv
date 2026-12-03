@@ -14,7 +14,7 @@ use hv_abi_verus::partition::property;
 use super::U64_RANGE;
 use super::decode::root_ram;
 use crate::hypercall::memory::{in_large, in_page, max_gfn, withdraw_valid};
-use crate::hypercall::partition::handleable_msrs;
+use crate::hypercall::partition::{handleable_msrs, has_room};
 use crate::hypercall::vp::{cpuid_allowed, max_vps, state_valid, values_valid};
 use crate::hypercall::{Call, Rep, StatsScope};
 use crate::prim::*;
@@ -88,9 +88,12 @@ pub open spec fn cpuid_status(key: CpuidKey) -> AbiStatus {
     }
 }
 
-/// Whether status `code` says why the partition call `call` isn't valid in `s`.
+/// Whether status `code` says why the partition call `call` isn't valid in `s`. hv creates no child
+/// once it holds its most partitions, the root's included, and says so with `NO_RESOURCES`, which
+/// a deposit can't fix (an owner decision).
 pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
     match call {
+        Call::CreatePartition => is(code, status::NO_RESOURCES) && !has_room(s),
         Call::DeletePartition { partition } => {
             ||| not_child(s, partition, code)
             ||| is(code, status::OBJECT_IN_USE) && s.is_child(partition) && !(s.aspace(
@@ -167,8 +170,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
 }
 
 /// Whether status `code` says why simple call `call` isn't valid in `s`
-/// (`hypercall::explains`). `CreatePartition`, `GetSupportedCpuid`, `LogRead`, and hv's `Stats`
-/// are always valid.
+/// (`hypercall::explains`). `GetSupportedCpuid`, `LogRead`, and hv's `Stats` are always valid.
 pub open spec fn call_explains(s: State, call: Call, code: nat) -> bool {
     match call {
         Call::Stats { scope } => match scope {
