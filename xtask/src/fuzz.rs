@@ -184,6 +184,11 @@ fn flags(manifest: &toml::Table, target: &str) -> Result<Vec<String>> {
     ];
     let flags = listed(manifest, "flags", target)?;
     for flag in &flags {
+        ensure!(
+            !flag.starts_with("--"),
+            "fuzz/Cargo.toml's flags for {target} hold {flag}, which fuzz.sh would take for the end \
+             of the flags"
+        );
         let name = flag.split('=').next().unwrap_or_default();
         ensure!(
             !RUNNERS.contains(&name),
@@ -205,8 +210,9 @@ fn seeds(root: &Path, manifest: &toml::Table, target: &str) -> Result<Vec<String
     for pattern in listed(manifest, "seeds", target)? {
         let mut paths = vec![String::new()];
         for part in pattern.split('/') {
+            // A `\` or a `:` could make a Windows path that `Path::join` doesn't put under the root.
             ensure!(
-                !matches!(part, "" | "." | ".."),
+                !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']),
                 "fuzz/Cargo.toml's seeds for {target} hold {pattern}, which isn't a path from the \
                  repository's root"
             );

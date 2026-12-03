@@ -64,6 +64,7 @@ fn a_targets_flags_are_its_metadata() {
         timed = ["-max_total_time=5"]
         elsewhere = ["-artifact_prefix=/tmp/"]
         once = ["-runs=1"]
+        dashes = ["--"]
         "#,
     )
     .unwrap();
@@ -77,7 +78,7 @@ fn a_targets_flags_are_its_metadata() {
     );
     assert!(flags(&manifest, "hypercalls").unwrap().is_empty());
     assert!(flags(&toml::Table::new(), "walker").unwrap().is_empty());
-    for refused in ["bad", "timed", "elsewhere", "once"] {
+    for refused in ["bad", "timed", "elsewhere", "once", "dashes"] {
         assert!(flags(&manifest, refused).is_err(), "{refused}");
     }
 }
@@ -124,6 +125,8 @@ fn a_targets_seeds_are_the_files_that_its_patterns_match() {
         madt = ["fixtures/*/APIC.dat", "fixtures/q35/APIC.dat"]
         none = ["fixtures/*/SRAT.dat", "elsewhere/*"]
         up = ["fixtures/../secret"]
+        drive = ["C:/fixtures/*/APIC.dat"]
+        backslash = ["fixtures\\q35/APIC.dat"]
         "#,
     )
     .unwrap();
@@ -133,7 +136,9 @@ fn a_targets_seeds_are_the_files_that_its_patterns_match() {
     );
     assert!(seeds(&root, &manifest, "none").unwrap().is_empty());
     assert!(seeds(&root, &manifest, "walker").unwrap().is_empty());
-    assert!(seeds(&root, &manifest, "up").is_err());
+    for refused in ["up", "drive", "backslash"] {
+        assert!(seeds(&root, &manifest, refused).is_err(), "{refused}");
+    }
     fs::remove_dir_all(&root).unwrap();
 }
 
