@@ -184,9 +184,20 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test with 4 huge pages reserved, checks that root without `CAP_SYS_ADMIN` can't
-  open `/dev/hv` and that an open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads
-  the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved and then the stress test below against the fake hv
+  for 10 seconds (`HVDRV_STRESS_SECONDS`), checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
+  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+- **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
+  runs a VP on each CPU of its affinity mask, each on its own thread, for 60 seconds or `seconds`, while signals hit
+  the threads every millisecond, migrations move them between those CPUs every 2 ms, timers interrupt each of them
+  every 50 µs, and CPU hotplug takes each but the first offline and back in turn. `--no-hotplug` leaves hotplug out,
+  and `--pin` keeps VP `i`'s thread on the `i`th CPU, or brings it back there after hotplug, instead of migrating the
+  threads, so with both no VP changes CPUs. Every run must end for a signal or `immediate_exit`, signals must stop
+  every VP's runs before the end, every thread must stop within 10 seconds of the end, every VP must keep
+  dispatching, every hotplug operation must succeed, and the partition must tear down whole, leaving hv's pool no
+  larger than it found it. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at
+  the reset vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts,
+  with the installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 
