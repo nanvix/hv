@@ -253,6 +253,17 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     (pin_new, proc1_new, proc2_new)
 }
 
+/// The ABI's pending debug exceptions in pending-debug-exceptions field `pending`
+/// (`spec::pending_debug`).
+pub fn pending_debug(pending: u64) -> (v: u64)
+    ensures
+        v == spec::pending_debug(pending),
+        v < 0x20,
+{
+    assert((pending & 0xf) | (pending >> 14 & 1) << 4 < 0x20) by (bit_vector);
+    (pending & 0xf) | (pending >> 14 & 1) << 4
+}
+
 /// The primary processor-based controls `proc1` with interrupt-window and NMI-window exiting as
 /// `interrupt_window` and `nmi_window` say, and the other controls as they were.
 pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> (r: u32)
