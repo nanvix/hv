@@ -131,7 +131,12 @@ pub fn run(workspace: &Workspace) -> Result<()> {
     // use matches, and where code that the scan doesn't read comes in.
     let scanned = restricted_references(workspace)?;
     let references: Vec<_> = (scanned.iter())
-        .flat_map(|(location, found)| found.uses.iter().map(move |reference| (location, reference)))
+        .flat_map(|(location, found)| {
+            found
+                .uses
+                .iter()
+                .map(move |reference| (location, reference))
+        })
         .collect();
     let sites = sites(&text);
     let mut misplaced = 0;

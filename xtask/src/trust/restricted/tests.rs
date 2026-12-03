@@ -150,10 +150,7 @@ fn string_literals_resolve_their_escapes() {
         string(r#""\x76mwrite \u{76}mlaunch""#).as_deref(),
         Some("vmwrite vmlaunch")
     );
-    assert_eq!(
-        string(r#""\u{0_076}mresume""#).as_deref(),
-        Some("vmresume")
-    );
+    assert_eq!(string(r#""\u{0_076}mresume""#).as_deref(), Some("vmresume"));
     assert_eq!(string("\"vm\\\n    write\"").as_deref(), Some("vmwrite"));
     assert_eq!(
         string(r###"br#"vmwrite "x""#"###).as_deref(),

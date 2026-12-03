@@ -93,7 +93,9 @@ pub fn assembly(source: &str) -> Found {
             name,
             assembly: true,
         }));
-        found.unread.extend(includes(line).map(|directive| (index + 1, directive)));
+        found
+            .unread
+            .extend(includes(line).map(|directive| (index + 1, directive)));
     }
     found
 }
@@ -132,7 +134,8 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                 // The arguments of `asm!`, or of `core::arch::asm!`.
                 let invoked = bang && assembly_macro(&tokens[i - 2]);
                 // An inline module's body, and that of a `verus!` that no path qualifies.
-                let module = i >= 2 && text(i - 2) == "mod" && group.delimiter() == Delimiter::Brace;
+                let module =
+                    i >= 2 && text(i - 2) == "mod" && group.delimiter() == Delimiter::Brace;
                 let verus = bang
                     && unraw(&text(i - 2)) == "verus"
                     && (i < 3 || !is_punct(&tokens, i - 3, ':'));
@@ -170,7 +173,9 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     name,
                     assembly: true,
                 }));
-                found.unread.extend(includes(&text).map(|directive| (line, directive)));
+                found
+                    .unread
+                    .extend(includes(&text).map(|directive| (line, directive)));
             }
             _ => {}
         }
