@@ -225,6 +225,7 @@ impl<M: TableMem> ChildEpt<M> {
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.pruned()
+        &&& self.table.synced()
         &&& self.table.spec_levels() == 4
         &&& self.table.spec_max_leaf() == 2
         &&& self.table.spec_max_phys() <= MAX_PHYS

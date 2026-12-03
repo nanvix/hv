@@ -328,6 +328,37 @@ impl<M: TableMem> ChildEpt<M> {
         lemma_large_base(g, 0);
     }
 
+    /// The history's last memory is the current one, which translates each guest frame as the
+    /// address space does.
+    pub proof fn lemma_memories_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().last() == self.view(),
+    {
+        broadcast use vstd::set_lib::range_set_properties;
+
+        let root = self.spec_root();
+        let m = translations(self.table.contents(), root);
+        assert forall|g: nat| m.contains_key(g) == self.view().contains_key(g) by {
+            if g < MAX_GFN {
+                let x = (g * 0x1000) as u64;
+                lemma_gpa(g as u64);
+                self.lemma_page_of(g);
+                assert(self.table@(x) == walk::<Ept>(self.table.contents(), root, 4, x));
+            }
+        }
+        assert forall|g: nat| #[trigger] m.contains_key(g) implies m[g] == self.view()[g] by {
+            let x = (g * 0x1000) as u64;
+            lemma_gpa(g as u64);
+            self.lemma_page_of(g);
+            assert(self.table@(x) == walk::<Ept>(self.table.contents(), root, 4, x));
+        }
+        assert(m =~= self.view());
+        assert(self.memories().last() == translations(self.history().last(), root));
+    }
+
     /// The EPT maps nothing exactly when the address space translates no guest frame.
     pub(super) proof fn lemma_view_empty(&self)
         requires

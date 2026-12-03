@@ -121,6 +121,7 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             old(table)@,
             final(table)@,
         ),
+        old(table).synced() ==> final(table).synced(),
 {
     let gpa = gfn * 0x1000;
     let ghost after = |x: u64|
@@ -142,6 +143,7 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             j <= 512,
             j == 0 ==> table.pruned(),
             j > 0 ==> table.pruned_but(gpa),
+            old(table).synced() ==> table.synced(),
             forall|x: u64|
                 x < GPA_END && spec::large_base(spec::gfn(x)) == gfn ==> #[trigger] old(table)@(
                     x,
@@ -259,6 +261,7 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             old(table)@,
             final(table)@,
         ),
+        old(table).synced() ==> final(table).synced(),
 {
     let gpa = gfn * 0x1000;
     let ghost after = |x: u64|
@@ -276,6 +279,7 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             table.pruned(),
             table.spec_levels() == 4,
             old(table).wf(),
+            old(table).synced() ==> table.synced(),
             gfn % 512 == 0,
             gfn + 512 <= MAX_GFN,
             gpa == gfn * 0x1000,
