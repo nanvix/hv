@@ -4,7 +4,14 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 `baremetal-laptop` todo fills it in (the todo keeps its ID, but targets the bare-metal test machine).
 
 > **Status:** the USB image and the steps below are ready; the dedicated Intel test machine hasn't been provided
-> yet. hv doesn't boot on the development machine (owner decision, 2026-12-01).
+> yet. hv doesn't boot on the development machine (owner decision, 2026-12-01). Some parts of hv that these steps
+> describe aren't on `main` yet, and until they are, a successful start is no evidence of them:
+>
+> - **VT-d** (`vtd-iommu`): hv reports the DMAR's size, but doesn't yet bring VT-d up or apply its VT-d refusals, so
+>   nothing protects its memory from DMA.
+> - **The root's boot** (`root-linux-boot`, #742): hv stops once it has checked its CPUs.
+> - **Crash diagnostics' runtime** (`crash-diagnostics`, #866): there's no panic screen or panic delay yet, and no
+>   replay of the previous boot's log, although hvloader already claims the persistent log region.
 
 ## Safety rules
 
@@ -75,9 +82,10 @@ cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv 
 | `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
-`unsafe_vtd_without_catch_all`, so hv refuses a DMAR without a catch-all VT-d unit, as it must on real hardware
-([what hv refuses](#what-hv-refuses-on-bare-metal)). `cargo xtask qemu usb-boot` boots the same layout from a USB
-stick in QEMU, with QEMU's `hv.toml`, which is the check to run before writing a stick.
+`unsafe_vtd_without_catch_all`, so once hv applies its VT-d checks ([status](#bare-metal)), it refuses a DMAR without
+a catch-all VT-d unit, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+`cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
+check to run before writing a stick.
 
 ## Writing the image
 
@@ -102,7 +110,8 @@ to the end.
 - [ ] VT-x on (Intel Virtualization Technology). hv needs VMX outside SMX enabled in `IA32_FEATURE_CONTROL`, and
       the register locked, which the firmware does when VT-x is on. Record the TXT setting too.
 - [ ] VT-d on (Intel VT for Directed I/O). Firmware lists the VT-d units in the ACPI DMAR table only when it's on,
-      and hv protects its memory from device DMA with them before it builds anything that it relies on.
+      and once its VT-d bring-up is on `main` ([status](#bare-metal)), hv protects its memory from device DMA with
+      them before it builds anything that it relies on.
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
 - [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. Prefer
@@ -118,8 +127,9 @@ to the end.
    logged in automatically. Root has no password: log in over SSH with the key that the image build generated,
    `ssh -i target/images/ssh/id_ed25519 root@<address>`.
 
-The root's boot in step 3, and step 4, wait for `root-linux-boot` (#742): until then, hv stops once it has checked
-its CPUs, so `usb-boot` and a stick get as far as hv's start-up log.
+Until the parts that the [status](#bare-metal) lists are on `main`, a stick gets as far as hv's start-up log: hv
+stops once it has checked its CPUs, without VT-d, so step 3's VT-d bring-up and root boot, and step 4, wait for
+them.
 
 ## Debugging
 
@@ -137,8 +147,10 @@ its CPUs, so `usb-boot` and a stick get as far as hv's start-up log.
 - **The root's command line:** `cmdline` under `[root]`. For example, replace `rd.shell=0` with `rd.shell rd.debug`
   to get the initramfs's shell when it can't find the root partition, or add `systemd.log_level=debug`. hv appends
   its own parameters after it ([boot](architecture/boot.md)).
-- **After a crash:** once hvloader keeps the persistent log region, the next boot's hv replays the end of the
-  previous boot's log on its consoles, and `hvctl log` shows it from the root.
+- **After a crash:** once hv's crash-diagnostics runtime is on `main` ([status](#bare-metal)), the next boot's hv
+  replays the end of the previous boot's log on its consoles, and `hvctl log` shows it from the root. That needs
+  the region to survive the warm reset: hvloader claims it at the same address on every boot, but the firmware may
+  still reuse its pages, so the bring-up checks it ("Crash diagnostics" below).
 
 hvloader rejects an `hv.toml` with an unknown key or a malformed value and says which line is wrong, so a typo
 stops the boot rather than being ignored.
@@ -155,7 +167,7 @@ diagnostics](architecture/crash-diagnostics.md)). Where the report shows depends
 - When hvloader and hv disagree on BootInfo's magic or version, nowhere: hv resets before its consoles start, so a
   stick that resets right after hvloader's "starting hv" points there.
 
-The refusals that real firmware may trip:
+The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up is on `main` ([status](#bare-metal)):
 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
