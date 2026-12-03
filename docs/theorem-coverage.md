@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-03, main at `0627d14b`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-03, main at `a77b2f9c`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -64,7 +64,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T5](#t5-interrupt-isolation) | Injection planning | Injection as a model step; vLAPIC | Child-loop premises; vLAPIC M3–M5 |
 | [T6](#t6-cpu-state-isolation) | The model | hv-vp's register split | Refinement to the model's T6; hv's choices |
 | [T7](#t7-hypercall-correctness) | Most partition and memory calls; the model's ABI | ABI encoding, dispatcher, VP calls, hookup | DispatchVp's refinement |
-| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked entry path | Backend; root and child VMCSs | T8 stated for hv (started); INIT/SIPI states |
+| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field | T8 for hv; backend; root and child VMCSs | INIT/SIPI states; review facts |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
 ## T1 and T10: children and their memory
@@ -126,19 +126,21 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   flushing a partition's tag is the model's flush.
 - **In review.** Generations from the protocol (#496), tables that an unmap unlinks kept free until its
   invalidation (#846, O3), and coverage per generation (#856), hypercall-core. The port for an EPT's memories
-  (#831) and the root EPT's history (#859), ept-manager. hv's root EPT adapter, which forwards that port to hv-ept's
-  root EPT, is trusted glue whose approved TRUSTED.md row assumes that hv-ept's contracts give the port's (#680,
-  root-vmx); the root partition's half of T4 rests on it. hv-iommu's cache invariant after every table write, and
-  the drain (#436, #437, #439, #443, #807), vtd-iommu. Exact tag tracking (#194), virt-arch-abstraction.
+  (#831), ept-manager; the root EPT's history is on main (#859). hv's root EPT adapter, which forwards that port to
+  hv-ept's root EPT, is trusted glue whose approved TRUSTED.md row assumes that hv-ept's contracts give the port's
+  (#680, root-vmx); the root partition's half of T4 rests on it. hv-iommu's cache invariant after every table write,
+  and the drain (#436, #437, #439, #443, #807), vtd-iommu. Exact tag tracking (#194), virt-arch-abstraction.
 - **Open.**
-  - Assembling T4 for hv's calls, which discharges the assembly lemma's premises: agreement between the protocol's
-    state and the model's, from hv-partition's refinement; current IOTLB entries, from hv-iommu's cache invariant
-    and drain; coverage, from the per-generation coverage above; and reads, from O1 and O2. Its home is pending:
-    hv-hypercall, or hv-partition, which the line owners proposed since it already holds the coverage
-    (hypercall-core).
+  - Assembling T4 for hv's calls in hv-partition, which discharges the assembly lemma's premises: agreement between
+    the protocol's state and the model's, through a ghost view on hv-partition's existing port to the shootdown
+    protocol; current IOTLB entries, from hv-iommu's cache invariant and drain; coverage, from the per-generation
+    coverage above; and reads, from O1 and O2. hv-hypercall then states T4 next to T7 from the one fact that
+    hv-partition exports. No trusted assumption is added (hypercall-core).
   - O1, hardware reads: a walk may read its levels at different times, or from paging-structure caches. hv-hwspec's
     TLB model already covers that, so only proofs are missing; they need O3's guarantee that an unlinked table
-    stays unused while a CPU may still cache a link to it (ept-manager).
+    stays unused while a CPU may still cache a link to it. What each table change keeps for a walk is on main for
+    the first steps (#887) and in review for the rest (#889, #902); hv-paging's cache model and the lift to the child
+    and root EPTs follow (ept-manager).
   - O2, a flush follows its generation's publication: the protocol side (ept-manager).
   - The pool side. MapGpaPages and WithdrawMemory reps carry out any pending invalidation before they take pool
     frames (#846), and between calls the table's refinement requires that no invalidation or drain be pending. That
@@ -214,24 +216,26 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
     through the table's verified fault drain.
   - While a call runs, the model lets other CPUs change a shut-down VP's state, which they can't. Tightening that
-    needs hv's VP directory to track shut-down VPs (spec-model, world-switch, hypercall-core).
+    needs hv's VP directory to track shut-down VPs: world-switch's status for them (#901), vp-calls' port change,
+    and the model's clause (#883), spec-model, world-switch, and hypercall-core.
 
 ## T8: VM-entry validity
 
 - **On main.** hv-vmx decides hv-hwspec's VM-entry checks exactly, keeps the VMCS as a typed shadow checked as a
-  whole, and enters through one verified path, which writes every field the checks read and rechecks the shadow
-  first. hv-hwspec models the state after INIT and SIPI.
-- **In review.** hv-vmx's backend for hv-virt, in the stack from #332 to #423, with #508, #614, #623, and #802, and
-  hv-virt's processor contract (#194), vmx-enable and virt-arch-abstraction. The root's VMCSs and run loop, which
-  checks every entry and resets the platform if a check fails (#572, #610), root-vmx. The children's control blocks,
-  built over hv-vmx's verified block constructor, and their entry checks (#620, #748, #769, #810), world-switch. The
-  APs' INIT and SIPI states (#293, #304, #310, #325, #328, #575, #759), with the NMI glue that their signal window
-  assumes (#615, smp-bringup), and the root's CR0 mode switches (#684, #685), root-vmx.
+  whole, and enters through one verified path, which writes every field the checks read, with the shadow's values,
+  and rechecks the shadow first, so the VMCS that each entry finds passes the checks (#894). hv-hwspec models the
+  state after INIT and SIPI.
+- **In review.** The model's T8 predicate stated for hv, from that path's guarantee, for the root's, the children's,
+  and the APs' VMCSs alike (#899), vmx-enable. hv-vmx's backend for hv-virt, in the stack from #332 to #423, with
+  #508, #614, #623, and #802, and hv-virt's processor contract (#194), vmx-enable and virt-arch-abstraction. The
+  root's VMCSs and run loop, which checks every entry and resets the platform if a check fails (#572, #610),
+  root-vmx. The children's control blocks, built over hv-vmx's verified block constructor, and their entry checks
+  (#620, #748, #769, #810), world-switch. The APs' INIT and SIPI states (#293, #304, #310, #325, #328, #575, #759),
+  with the NMI glue that their signal window assumes (#615, smp-bringup), and the root's CR0 mode switches (#684,
+  #685), root-vmx.
 - **Open.**
-  - Nothing states the model's T8 predicate for hv yet. vmx-enable is proving it in hv-vmx: first that the checked
-    path writes every field the checks read, with the shadow's values (#894), and then the predicate. Two review
-    facts will remain: only that path executes VMWRITE, VMLAUNCH, and VMRESUME, and the field encodings match the
-    SDM's.
+  - Review facts that connect the proofs to the hardware: only the checked path executes VMWRITE, VMLAUNCH, and
+    VMRESUME, and the field encodings match the SDM's (vmx-enable).
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
