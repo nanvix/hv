@@ -4,7 +4,7 @@
 use super::{Module, Outside, blind_spots, outside};
 
 fn found(source: &str) -> Outside {
-    outside(source, &["hv_x".to_owned()]).unwrap()
+    outside(source, &["hv_x".to_owned()], false).unwrap()
 }
 
 fn unverified(source: &str) -> Vec<String> {
@@ -370,16 +370,30 @@ macro_rules! local { () => { pub fn local_unchecked() {} } }
 mod marked { emit!(); }
 #[cfg(test)]
 emit!();
+verus! { nested!(); }
 }
 struct_with_invariants! { pub struct Outside { pub x: u8 } spec fn wf(&self) -> bool { true } }
 mod plain { verus! { emit!(); } }
 "#;
     // Verus checks the items that `verus!` marks, and every item in a module that it marked, such
     // as an inline module inside it, but leaves the items of another macro's expansion among the
-    // items of an outermost `verus!` external, whoever defines the macro. `struct_with_invariants!`
-    // wraps what it makes in `verus!`.
-    let expected = ["hv_x::emit!", "hv_x::other::emit!", "hv_x::plain::emit!"];
+    // items of an outermost `verus!` external, whoever defines the macro, also in a `verus!` in it.
+    // `struct_with_invariants!` wraps what it makes in `verus!`.
+    let expected = [
+        "hv_x::emit!",
+        "hv_x::other::emit!",
+        "hv_x::nested!",
+        "hv_x::plain::emit!",
+    ];
     assert_eq!(unverified(source), expected);
+
+    // The file of a module that `verus!` marks is marked as a whole, so it may invoke them anywhere.
+    let marked = outside(
+        "verus! { emit!(); }\nmod inline { verus! { emit!(); } }\n",
+        &[],
+        true,
+    );
+    assert_eq!(marked.unwrap().unverified, []);
 }
 
 #[test]
@@ -414,7 +428,7 @@ fn shipped() {}
 
     // A test module's file declares its submodules only for tests.
     let tests_file = "#![cfg(test)]\nmod fixtures;\nfn table() {}\n";
-    assert_eq!(outside(tests_file, &[]).unwrap(), Outside::default());
+    assert_eq!(outside(tests_file, &[], false).unwrap(), Outside::default());
 }
 
 #[test]
@@ -453,6 +467,7 @@ verus! { verus! { mod nested_verus; } }
         path: path.map(str::to_owned),
         conditional: false,
         stem: true,
+        marked: false,
     };
     let conditional = |module: Module| Module {
         conditional: true,
@@ -463,9 +478,14 @@ verus! { verus! { mod nested_verus; } }
         stem: false,
         ..module
     };
+    // `verus!` marks the modules that it declares.
+    let marked = |module: Module| Module {
+        marked: true,
+        ..module
+    };
     let expected = [
         module(&[], &[], "plain", None),
-        module(&[], &[], "inside", None),
+        marked(module(&[], &[], "inside", None)),
         module(&["outer"], &["outer"], "deep", None),
         module(&[], &[], "renamed", Some("other.rs")),
         module(&[], &[], "backend", None),
@@ -487,7 +507,7 @@ verus! { verus! { mod nested_verus; } }
             None,
         )),
         // A `verus!` in `verus!` puts its declarations where it stands.
-        module(&[], &[], "nested_verus", None),
+        marked(module(&[], &[], "nested_verus", None)),
     ];
     assert_eq!(found(source).modules, expected);
 
@@ -496,7 +516,7 @@ verus! { verus! { mod nested_verus; } }
         "#![path = \"elsewhere\"]\nmod inner;\n",
         "#![cfg_attr(all(), path = \"elsewhere\")]\nmod inner;\n",
     ] {
-        assert!(outside(file, &[]).is_err(), "{file}");
+        assert!(outside(file, &[], false).is_err(), "{file}");
     }
 }
 

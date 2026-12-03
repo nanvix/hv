@@ -243,7 +243,7 @@ fn foundations(packages: &[Package]) -> Foundations<'_> {
 /// expand in the verified crate.
 fn macros(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     // The walk checks that every file that the package compiles is one that the scans below read.
-    walk(workspace, package)?;
+    walk(&workspace.root, package)?;
     let mut found = macro_annotations(workspace, package)?;
     found.extend(blind(workspace, package)?);
     Ok(found)
@@ -327,7 +327,7 @@ pub fn findings(workspace: &Workspace, package: &Package) -> Result<Vec<(String,
 /// that the crate compiles outside tests ([`walk`]).
 fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Finding)>> {
     let mut findings = Vec::new();
-    for (location, outside) in walk(workspace, package)? {
+    for (location, outside) in walk(&workspace.root, package)? {
         findings.extend(outside.unverified.into_iter().map(|(item, line)| {
             let kind = UNVERIFIED;
             (location.clone(), Finding { kind, item, line })
@@ -337,11 +337,11 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
     Ok(findings)
 }
 
-/// The files that `package` compiles outside tests, each with its repository-relative location
-/// and what [`outside`] finds in it: its crate roots ([`Package::roots`]), and the file of each
-/// module that one of those files declares outside `#[cfg(test)]`, and so on. Each must be one of
-/// the files that the report's other scans read ([`readable`]).
-fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside)>> {
+/// The files that `package` compiles outside tests, each with its location relative to `root`, the
+/// workspace's, and what [`outside`] finds in it: its crate roots ([`Package::roots`]), and the
+/// file of each module that one of those files declares outside `#[cfg(test)]`, and so on. Each
+/// must be one of the files that the report's other scans read ([`readable`]).
+fn walk(root: &Path, package: &Package) -> Result<Vec<(String, Outside)>> {
     let src = package.dir.join("src");
     let readable = readable(&src)?;
     let check = |file: &Path, what: &str| -> Result<()> {
@@ -357,25 +357,26 @@ fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside
         );
         Ok(())
     };
-    let root = vec![package.name.replace('-', "_")];
-    // Each file to scan, with its module, and whether its submodules' files sit beside it.
+    let module = vec![package.name.replace('-', "_")];
+    // Each file to scan, with its module, whether its submodules' files sit beside it, and whether
+    // `verus!` marks its module.
     let mut files = Vec::new();
     for file in &package.roots {
         check(file, &format!("{}'s crate root", package.name))?;
-        files.push((file.clone(), root.clone(), true));
+        files.push((file.clone(), module.clone(), true, false));
     }
     let (mut scanned, mut walked) = (BTreeSet::new(), Vec::new());
-    while let Some((file, module, mod_rs)) = files.pop() {
+    while let Some((file, module, mod_rs, marked)) = files.pop() {
         // A file reached as a mod-rs file and as another one has submodules in both places.
         if !scanned.insert((file.clone(), mod_rs)) {
             continue;
         }
         let source = fs::read_to_string(&file)
             .with_context(|| format!("failed to read {}", file.display()))?;
-        let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+        let location = file.strip_prefix(root)?.to_string_lossy();
         let location = location.replace('\\', "/");
-        let outside =
-            outside(&source, &module).with_context(|| format!("failed to scan {location}"))?;
+        let outside = outside(&source, &module, marked)
+            .with_context(|| format!("failed to scan {location}"))?;
         for declaration in &outside.modules {
             let (child, child_mod_rs) = module_file(&file, mod_rs, declaration)?;
             check(
@@ -385,7 +386,7 @@ fn walk(workspace: &Workspace, package: &Package) -> Result<Vec<(String, Outside
             let mut path = module.clone();
             path.extend(declaration.inline.iter().cloned());
             path.push(declaration.name.clone());
-            files.push((child, path, child_mod_rs));
+            files.push((child, path, child_mod_rs, declaration.marked));
         }
         walked.push((location, outside));
     }

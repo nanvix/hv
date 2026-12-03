@@ -206,9 +206,23 @@ macro_rules! generic {
     };
 }
 
-// Or close the generic arguments that the macro opens, and give the rest.
+// Or close the generic arguments that the macro opens, and give the rest, even before a `>`.
 macro_rules! tail {
     ($($tail:tt)*) => { pub assume_specification< $($tail)* };
+}
+macro_rules! compared {
+    ($($tail:tt)*) => { pub assume_specification< $($tail)* const FLAG: bool = 2 > 1; };
+}
+
+// An attribute that the macro builds from what it's given may be any trusting one.
+macro_rules! kind {
+    ($kind:ident) => { #[verifier::$kind] pub fn unchecked() {} };
+}
+macro_rules! whole {
+    ($attr:meta) => { #[$attr] pub fn unchecked() {} };
+}
+macro_rules! documented {
+    ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
 }
 
 // A field of that name specifies nothing, accessed or declared.
@@ -227,6 +241,9 @@ trusted!(first);
         ("assume_specification", "hv_x::trusted!"),
         ("assume_specification", "hv_x::generic!"),
         ("assume_specification", "hv_x::tail!"),
+        ("assume_specification", "hv_x::compared!"),
+        ("generated attribute", "hv_x::kind!"),
+        ("generated attribute", "hv_x::whole!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

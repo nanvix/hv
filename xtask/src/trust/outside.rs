@@ -39,6 +39,10 @@ pub struct Module {
     /// file, from a directory named after the file: unless the outermost one has a `#[path]`,
     /// which starts from the file's own directory, as rustc reads it.
     pub stem: bool,
+    /// Whether `verus!` marks the module, so that Verus checks every item in its file, including
+    /// the ones that macros make there: it's declared inside `verus!`, or in a module that `verus!`
+    /// marks.
+    pub marked: bool,
 }
 
 /// Where [`items`] scans.
@@ -142,9 +146,10 @@ fn trusted_name(name: &str) -> bool {
 /// Finds the items outside `verus!` in `source`, the file of the module `module`, apart from tests
 /// (items under `#[cfg(test)]`) and declarations: `use`, `mod`, `extern crate`, foreign blocks,
 /// constants and type definitions (but not the code in them), and `macro_rules!`. It also finds the
-/// file's module declarations. It fails on a file that starts with a `#![path]`, which the walk
-/// can't follow.
-pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
+/// file's module declarations. `marked` says whether `verus!` marks the module
+/// ([`Module::marked`]). It fails on a file that starts with a `#![path]`, which the walk can't
+/// follow.
+pub fn outside(source: &str, module: &[String], marked: bool) -> Result<Outside> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let tokens: Vec<_> = tokens.into_iter().collect();
@@ -163,7 +168,7 @@ pub fn outside(source: &str, module: &[String]) -> Result<Outside> {
         dirs: Vec::new(),
         conditional: false,
         stem: true,
-        marked: false,
+        marked,
     };
     items(&tokens, &mut place, Scope::Module, &mut found);
     Ok(found)
@@ -352,8 +357,8 @@ struct Place {
     conditional: bool,
     /// [`Module::stem`] for the modules that it declares.
     stem: bool,
-    /// Whether the module is an inline one inside `verus!`, which `verus!` marks, so that Verus
-    /// checks every item in it, including the ones that macros make there.
+    /// Whether `verus!` marks the module ([`Module::marked`]): an inline one inside `verus!`, or
+    /// one in a module that `verus!` marks, such as the file's.
     marked: bool,
 }
 
@@ -484,6 +489,7 @@ fn items(tokens: &[TokenTree], place: &mut Place, scope: Scope, found: &mut Outs
                     path: file,
                     conditional: conditional || place.conditional,
                     stem: place.stem,
+                    marked: place.marked || scope == Scope::Verus,
                 }),
             },
             // A macro or an import named like a macro that the report trusts by its name would

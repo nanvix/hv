@@ -12,26 +12,30 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   where a closure counts too and only standard macros that expand to an expression, such as `assert!` and
   `offset_of!`, may run. Declarations, constants, type definitions, `macro_rules!`, VerusSync's state machines, and
   vstd's `struct_with_invariants!`, which wraps what it makes in `verus!`, are fine. Any other macro's invocation
-  among the items of an outermost `verus!` counts as code outside it too: `verus!` marks only the items that it reads,
-  and Verus leaves an unmarked item external unless a module that `verus!` marked holds it, as it marks an inline
-  module inside it. The report knows `verus!`, those macros, and the standard ones only by their bare names, so
-  `other::verus!` counts as code outside, and no macro or import of the crate may take those names. It can't follow a
-  module's `#[path]` under `#[cfg_attr]`, or a file's own `#![path]`, so it rejects them. Code that can't be verified
-  goes inside `verus!` with `#[verifier::external_body]` and an entry here, or into an unverified crate. The report
-  reads tokens rather than parsing Rust, so where it can't tell exactly where a test-only element, field, statement,
-  or arm ends, as in rare syntax, it ends the exemption early and counts the rest as code. If it flags test code that
-  way, move the code into a `#[cfg(test)]` item or module.
+  among the items of an outermost `verus!`, or of a `verus!` in it, counts as code outside it too: `verus!` marks only
+  the items that it reads, and Verus leaves an unmarked item external unless a module that `verus!` marked holds it,
+  as it marks a module declared inside it, inline or in a file of its own. The report knows `verus!`, those macros,
+  and the standard ones only by their bare names, so `other::verus!` counts as code outside, and no macro or import of
+  the crate may take those names. It can't follow a module's `#[path]` under `#[cfg_attr]`, or a file's own
+  `#![path]`, so it rejects them. Code that can't be verified goes inside `verus!` with `#[verifier::external_body]`
+  and an entry here, or into an unverified crate. The report reads tokens rather than parsing Rust, so where it can't
+  tell exactly where a test-only element, field, statement, or arm ends, as in rare syntax, it ends the exemption
+  early and counts the rest as code. If it flags test code that way, move the code into a `#[cfg(test)]` item or
+  module.
 - A verified crate builds only on workspace packages and on the crates that Verus ships from crates.io (`vstd`,
   `verus_builtin`, `verus_builtin_macros`, and `verus_state_machines_macros`), directly or through workspace packages,
   and on no procedural macro. Their macros expand in it, and the report reads only the workspace's own `macro_rules!`,
   so it fails on any other dependency (`FOREIGN`), as cargo resolves it: that includes a crate from elsewhere that takes
   one of Verus's names, or that a `[patch]` or `[replace]` puts in place of one of Verus's crates or of anything that
   they build on. A trust annotation in the `macro_rules!` of a workspace package that a verified crate builds on needs
-  an entry here too. In these packages and in the verified crates, no `macro_rules!` or `use ... as` may take a name
-  that the report trusts, or a name that a macro generates (`macro_rules! $name`). The identifier `include` may not
-  appear, so no code comes from `include!` under any name, and nor may `macro_rules` other than in a definition, a
-  definition in a macro's arguments, which the macro could pass on under any name (an outermost `verus!`'s arguments are
-  items), or a definition whose `macro_rules` a macro passes on (`$kw! name { ... }`). The keyword `mod` appears only
+  an entry here too, and so does an attribute there that the macro builds from what it's given, which may be any of
+  them: one whose path a metavariable gives (`#[$attr]`), or a `verifier`, `verus_verify`, or `cfg_attr` attribute
+  that holds one (`#[verifier::$kind]`). In these packages and in the verified crates, no `macro_rules!` or
+  `use ... as` may take a name that the report trusts, or a name that a macro generates (`macro_rules! $name`). The
+  identifier `include` may not appear, so no code comes from `include!` under any name, and nor may `macro_rules`
+  other than in a definition, a definition in a macro's arguments, which the macro could pass on under any name (an
+  outermost `verus!`'s arguments are items), or a definition whose `macro_rules` a macro passes on
+  (`$kw! name { ... }`). The keyword `mod` appears only
   among a module's items (a file's, an inline module's, or an outermost `verus!`'s), not in a function or a macro, and
   every crate root and module file is a `.rs` file in the package's `src`, outside any directory named `target`: the
   report reads nothing else. A macro can't make up those identifiers and keywords, so it can't assemble what they build

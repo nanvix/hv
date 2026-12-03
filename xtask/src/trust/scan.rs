@@ -10,7 +10,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 /// A trust annotation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
-    /// The attribute or keyword, such as `external_body` or `axiom`.
+    /// The attribute or keyword, such as `external_body` or `axiom`, or [`GENERATED`].
     pub kind: &'static str,
     /// The annotated item's path; for `assume_specification`, the specified function; for
     /// `assume` and `admit`, the function that calls them. In a macro's body, it's the macro
@@ -27,6 +27,10 @@ const ATTRIBUTES: [&str; 5] = [
     "external_type_specification",
     "external_trait_specification",
 ];
+
+/// The kind of an attribute in a macro's body that the macro builds from what it's given
+/// ([`generated`]), which may be any of them.
+pub(super) const GENERATED: &str = "generated attribute";
 
 /// Finds the trust annotations in `source`, the file of the module `module` (a path from the crate).
 pub fn scan(source: &str, module: &[String]) -> Result<Vec<Finding>> {
@@ -49,15 +53,21 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
         let mut found = |kind, item| findings.push(Finding { kind, item, line });
         match token {
             TokenTree::Group(group) => {
-                if group.delimiter() == Delimiter::Bracket
-                    && let Some(kind) = trusting(group.stream())
-                {
-                    // An outer attribute annotates the item after it, and an inner one, `#![...]`,
-                    // the module or function around it.
-                    if previous(1) == "#" {
-                        found(kind, item(path, annotated(&tokens[i + 1..])));
-                    } else if previous(1) == "!" && previous(2) == "#" {
-                        found(kind, item(path, None));
+                let attribute = group.delimiter() == Delimiter::Bracket
+                    && (previous(1) == "#" || (previous(1) == "!" && previous(2) == "#"));
+                if attribute {
+                    if let Some(kind) = trusting(group.stream()) {
+                        // An outer attribute annotates the item after it, and an inner one,
+                        // `#![...]`, the module or function around it.
+                        let target = (previous(1) == "#")
+                            .then(|| annotated(&tokens[i + 1..]))
+                            .flatten();
+                        found(kind, item(path, target));
+                    } else if path.iter().any(|scope| scope.ends_with('!'))
+                        && generated(group.stream())
+                    {
+                        // In a macro's body, it's the macro's, like any annotation there.
+                        found(GENERATED, item(path, None));
                     }
                 }
                 // A macro's body opens its scope, whatever its delimiter.
@@ -87,27 +97,34 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 "axiom" if text(i + 1) == "fn" => found("axiom", item(path, Some(text(i + 2)))),
                 // A specification, `assume_specification<...>[ path ](...)`, rather than a field:
                 // its brackets come right after it, or after its generic arguments. `after` is
-                // `None` when those don't close in these tokens.
+                // `None` when those don't close in these tokens, or, in a macro's body, when a
+                // metavariable or a repetition in them may close them, as in
+                // `assume_specification< $($tail)*`, whatever `>` follows.
                 "assume_specification" if previous(1) != "." => {
+                    let in_macro = path.iter().any(|scope| scope.ends_with('!'));
                     let after = if text(i + 1) == "<" {
                         let mut depth = 0usize;
-                        (tokens.iter().enumerate().skip(i + 1)).find_map(|(k, token)| {
+                        let mut after = None;
+                        for (k, token) in tokens.iter().enumerate().skip(i + 1) {
                             match token {
+                                TokenTree::Punct(p) if p.as_char() == '$' && in_macro => break,
                                 TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
                                 TokenTree::Punct(p) if p.as_char() == '>' && text(k - 1) != "-" => {
                                     depth = depth.saturating_sub(1);
                                 }
                                 _ => {}
                             }
-                            (depth == 0).then_some(k + 1)
-                        })
+                            if depth == 0 {
+                                after = Some(k + 1);
+                                break;
+                            }
+                        }
+                        after
                     } else {
                         Some(i + 1)
                     };
                     // In a macro's body, like any annotation there, it's the macro's, and there a
-                    // metavariable or a repetition may give it its generics and its brackets, or
-                    // close the generics that it opens, as in `assume_specification< $($tail)*`.
-                    let in_macro = path.iter().any(|scope| scope.ends_with('!'));
+                    // metavariable or a repetition may give it its generics and its brackets.
                     match after.map(|after| tokens.get(after)) {
                         Some(Some(TokenTree::Group(group)))
                             if group.delimiter() == Delimiter::Bracket && !in_macro =>
@@ -273,6 +290,30 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
             TokenTree::Group(group) => trusting(group.stream()),
             _ => None,
         })
+}
+
+/// Whether `attribute`, the tokens in `#[...]`'s brackets, may be a trusting attribute that a
+/// macro builds from what it's given, which [`trusting`] can't name: its path comes from a
+/// metavariable or a repetition (`#[$attr]`), or a `verifier`, `verus_verify`, or `cfg_attr`
+/// attribute holds one, as `#[verifier::$kind]` does.
+fn generated(attribute: TokenStream) -> bool {
+    fn metavariable(tokens: TokenStream) -> bool {
+        tokens.into_iter().any(|token| match token {
+            TokenTree::Punct(punct) => punct.as_char() == '$',
+            TokenTree::Group(group) => metavariable(group.stream()),
+            _ => false,
+        })
+    }
+    match attribute.clone().into_iter().next() {
+        Some(TokenTree::Punct(punct)) => punct.as_char() == '$',
+        Some(TokenTree::Ident(name)) => {
+            matches!(
+                name.to_string().as_str(),
+                "verifier" | "verus_verify" | "cfg_attr"
+            ) && metavariable(attribute)
+        }
+        _ => false,
+    }
 }
 
 /// The scope that an `impl` block opens, from the tokens after `impl`: its type, or for a trait

@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::{env, fs, process};
 
 use super::outside::Module;
 use super::scan::{Finding, scan};
 use super::{
     UNVERIFIED, dedup_unverified, entries, foundations, module, module_file, reachable_members,
-    repeated,
+    repeated, walk,
 };
 use crate::workspace::{Origin, Package};
 
@@ -100,6 +101,7 @@ fn module_declarations_lead_to_their_files() {
         path: path.map(str::to_owned),
         conditional: false,
         stem: true,
+        marked: false,
     };
     let main = src.join("main.rs");
     let trust = module_file(&main, true, &declaration(&[], "trust", None)).unwrap();
@@ -141,6 +143,39 @@ fn module_declarations_lead_to_their_files() {
         module_file(&trust.0, false, &facade).unwrap(),
         (src.join("trust").join("outside.rs"), false)
     );
+}
+
+#[test]
+fn verus_marks_the_files_of_the_modules_that_it_declares() {
+    // lib.rs declares `inner` inside `verus!`, which marks it, and `plain` outside it. Each file
+    // invokes a macro among a `verus!`'s items, whose items Verus checks only in the marked one.
+    let dir = env::temp_dir().join(format!("hv-xtask-marked-{}", process::id()));
+    let src = dir.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("lib.rs"), "verus! { mod inner; }\nmod plain;\n").unwrap();
+    for file in ["inner.rs", "plain.rs"] {
+        fs::write(src.join(file), "verus! { emit!(); }\n").unwrap();
+    }
+    let package = Package {
+        name: "hv-x".to_owned(),
+        dir: dir.clone(),
+        target: None,
+        os: None,
+        verified: true,
+        rlimit: None,
+        verus_sync: false,
+        dependencies: Vec::new(),
+        builds_on: Vec::new(),
+        proc_macro: false,
+        roots: vec![src.join("lib.rs")],
+    };
+    let walked = walk(&dir, &package);
+    fs::remove_dir_all(&dir).unwrap();
+    let unverified: Vec<_> = (walked.unwrap().into_iter())
+        .flat_map(|(_, outside)| outside.unverified)
+        .map(|(item, _)| item)
+        .collect();
+    assert_eq!(unverified, ["hv_x::plain::emit!"]);
 }
 
 #[test]
