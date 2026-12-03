@@ -5,6 +5,7 @@
 //! hv started at boot (`vtd::start`). The adapter only forwards: the `Iommu`'s verified contracts
 //! are the port's (docs/TRUSTED.md, "hv wiring").
 
+use hv_iommu::iommu::DmaFault;
 use hv_partition::ports::{Iommu, NoMemory, Timeout};
 
 use crate::vtd::Vtd;
@@ -27,9 +28,7 @@ impl RootDomain {
 }
 
 impl Iommu for RootDomain {
-    // Until hv-iommu takes the units' fault records (vtd-iommu/fault-drain), the adapter has none
-    // to give: boot's `vtd::log_faults` still logs those recorded before the root ran.
-    type Fault = core::convert::Infallible;
+    type Fault = DmaFault;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         if frame >= self.bound {
@@ -49,6 +48,6 @@ impl Iommu for RootDomain {
     }
 
     fn next_fault(&mut self) -> Option<Self::Fault> {
-        None
+        self.vtd.next_fault()
     }
 }

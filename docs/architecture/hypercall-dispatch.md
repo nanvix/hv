@@ -42,7 +42,11 @@ flowchart TB
   binds each port to its verified component, which refines its own part of the model.
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
   partition table's counts with the log's size, and for a child or one of its VPs, it comes from the table, which
-  fails it if that child or VP doesn't exist.
+  fails it if that child or VP doesn't exist. After either call, the glue logs the DMA faults that VT-d recorded since
+  (an owner decision: hv collects run-time DMA faults whenever the root asks for stats or reads the log). It takes
+  them through the partition table's root identity domain, under the same hold of the lock, which the table's
+  refinement survives, and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and
+  the rest wait for the next call. The next read of the log returns them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).

@@ -11,7 +11,9 @@
 //!   switch runs;
 //! - the root's memory, which hv reaches through its direct map: hv copies the input page in, and
 //!   the output out, only while the table says that the root reaches the frame;
-//! - hv's log ring, for LogRead, and the counters of the table and of the log, for Stats.
+//! - hv's log ring, for LogRead, and the counters of the table and of the log, for Stats. After
+//!   either, hv logs the DMA faults that VT-d recorded, up to [`FAULTS_PER_CALL`] a call, so the
+//!   root's log readers see them.
 //!
 //! The bootstrap processor starts the table once the APs are online and before the root runs
 //! (`start`): it starts the EPT invalidation protocol for the table's partition identifiers, and
@@ -21,7 +23,7 @@ use core::cell::OnceCell;
 
 use hv_abi::boot::PARTITION_BYTES;
 use hv_abi::diag::{HvStats, PartitionStats, VpStats};
-use hv_abi::hypercall::{PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
 use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
@@ -29,6 +31,7 @@ use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::read_tsc;
+use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
@@ -49,10 +52,15 @@ use crate::ports::iommu::RootDomain;
 use crate::ports::space::Space;
 use crate::root::{RootSpace, UD};
 use crate::shootdown::{self, Generations};
-use crate::{log, memory, stop, tsc, world};
+use crate::{log, memory, stop, tsc, vtd, world};
 
 /// How long one execution of a rep call may run before it continues, in microseconds.
 const REP_BOUND: u64 = 50;
+
+/// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
+/// refills VT-d's fault records as hv clears them, so the call's work stays bounded, and the rest
+/// wait for the next call.
+const FAULTS_PER_CALL: usize = 64;
 
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
@@ -76,6 +84,10 @@ pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
 
     /// The counters of VP `vp` of child `partition`.
     fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status>;
+
+    /// Takes one DMA fault that VT-d recorded, if any, and clears its record. The table refines
+    /// every state after it that it refined before, so it may run anywhere in the hold.
+    fn next_fault(&mut self) -> Option<DmaFault>;
 }
 
 impl Table for PartitionTable {
@@ -94,6 +106,10 @@ impl Table for PartitionTable {
 
     fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status> {
         Partitions::vp_stats(self, pre, partition, vp)
+    }
+
+    fn next_fault(&mut self) -> Option<DmaFault> {
+        Partitions::next_fault(self)
     }
 }
 
@@ -173,6 +189,7 @@ pub fn vmcall<T: Table>(
         table,
         guard: OnceCell::new(),
     };
+    let diagnostics = reads_diagnostics(Control(regs.rcx).code());
     let (ret, _) = vmcall::handle(
         &mut components,
         &mut deadline,
@@ -182,6 +199,9 @@ pub fn vmcall<T: Table>(
         &mut pages.input,
         &mut pages.output,
     );
+    if diagnostics && matches!(ret, Return::Complete { .. }) {
+        components.log_faults();
+    }
     components.release();
     match ret {
         Return::Ud => return Some(UD),
@@ -204,6 +224,12 @@ fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) 
         block.set_reg(Reg::Gpr(8), r8);
     }
     exits::complete(block, len);
+}
+
+/// Whether the VMCALL of call code `code` reads hv's log or counters (LogRead, Stats), after which
+/// hv logs the DMA faults that VT-d recorded.
+fn reads_diagnostics(code: CallCode) -> bool {
+    code == CallCode::LOG_READ || code == CallCode::STATS
 }
 
 /// The time bound of one execution of a rep call: a TSC deadline.
@@ -246,6 +272,18 @@ impl<T: Table> Components<T> {
     fn release(self) {
         if let Some(guard) = self.guard.into_inner() {
             guard.unlock();
+        }
+    }
+
+    /// Logs up to [`FAULTS_PER_CALL`] of the DMA faults that VT-d recorded, under the table's
+    /// hold, which it takes if the call didn't.
+    fn log_faults(&mut self) {
+        let table = self.table_mut();
+        for _ in 0..FAULTS_PER_CALL {
+            let Some(fault) = table.next_fault() else {
+                break;
+            };
+            vtd::log(fault);
         }
     }
 }

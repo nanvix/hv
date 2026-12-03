@@ -19,6 +19,8 @@ use hv_mm::frames;
 use hv_mm::region::{self, RegionKind};
 use hv_mm::table::build::Range;
 use hv_mm::table::{FrameTable, Owner};
+use hv_paging::hv::DIRECT_BASE;
+use hv_paging::mem::DirectMem;
 
 use crate::log::{error, info};
 use crate::{memory, stop, validation, vtd};
@@ -108,7 +110,13 @@ pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
         });
     }
     info!("deposit pool: up to {capacity:#x} of the root's {root:#x} frames");
-    frames::Frames::new(table, capacity as usize)
+    // SAFETY: the pool adopts a frame only to zero it, when it frees the frame or hands it back to
+    // the root, which happens in hypercalls, once every CPU runs on hv's tables. Their direct map
+    // maps all RAM but hv's image read-write at DIRECT_BASE plus its address, and nothing else
+    // uses a frame that the pool frees or hands back. `new` adopts nothing. The offset isn't
+    // `memory::virt(0)`, which is still the entry identity map's here, before `paging::enter`.
+    let direct = unsafe { DirectMem::new(DIRECT_BASE) };
+    frames::Frames::new(table, capacity as usize, direct)
 }
 
 /// The frames that the `size` bytes at `base` touch. The DMAR's ranges, which this takes, are
