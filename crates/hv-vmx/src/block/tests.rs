@@ -50,3 +50,12 @@ fn an_unusable_segment_reads_as_not_present() {
     block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
     assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0x02);
 }
+
+#[test]
+fn pending_debug_exceptions_read_in_the_abi_layout() {
+    let (_, mut block) = block();
+    // B0, B1, an enabled breakpoint (bit 12), BS, and RTM (bit 16): the ABI holds B0 to B3 and
+    // SingleStep (bit 4) only.
+    block.vmcs.checked.guest.pending_debug = 0x1_5003;
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+}
