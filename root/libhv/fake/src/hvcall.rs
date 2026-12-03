@@ -4,13 +4,16 @@
 //! hv's calls that `HVCALL` makes, on the fake's partitions and VPs. The fake decodes their
 //! inputs from hv-abi's layouts on its own, so that the tests check libhv's encodings.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::ptr;
 use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
+use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
+use libhv::hv_abi::policy::{CpuidEntry, MsrRange};
 use libhv::uapi;
 
 use crate::vp::Vp;
@@ -148,6 +151,108 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             for (field, counter) in output.as_chunks_mut::<8>().0.iter_mut().zip(counters) {
                 *field = counter.to_le_bytes();
             }
+        }
+        CallCode::GET_SUPPORTED_CPUID => {
+            let (count, _) = (input.u32()?, input.u32()?);
+            for result in output
+                .as_chunks_mut::<16>()
+                .0
+                .iter_mut()
+                .take(count as usize)
+            {
+                let query = (input.u32()?, input.u32()?);
+                let registers = state
+                    .supported_cpuid
+                    .get(&query)
+                    .copied()
+                    .unwrap_or_default();
+                let fields = result.as_chunks_mut::<4>().0.iter_mut();
+                for (field, register) in fields.zip(registers) {
+                    *field = register.to_le_bytes();
+                }
+            }
+        }
+        CallCode::SET_VP_CPUID => {
+            let (partition, vp, count) = (input.u64()?, input.u32()?, input.u32()?);
+            let (mut entries, mut valid) = (BTreeMap::new(), true);
+            for _ in 0..count {
+                let (leaf, subleaf, flags) = (input.u32()?, input.u32()?, input.u32()?);
+                let registers = [input.u32()?, input.u32()?, input.u32()?, input.u32()?];
+                let reserved = input.u32()?;
+                // Without the flag, the subleaf is reserved too.
+                let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
+                valid &= reserved == 0 && flags & CpuidEntry::RESERVED == 0;
+                valid &= significant || subleaf == 0;
+                valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
+            }
+            let partition = state.partition(partition)?;
+            // hvdrv claims the VP before hv checks the call.
+            partition.vp(vp)?.idle()?;
+            if !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            if partition.finalized {
+                let busy = io::ErrorKind::ResourceBusy;
+                return fail(status, busy, Status::INVALID_PARTITION_STATE);
+            }
+            partition.vp(vp)?.cpuid.extend(entries);
+        }
+        CallCode::SET_MSR_POLICY => {
+            let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);
+            let mut ranges = Vec::new();
+            for _ in 0..count {
+                let (first, last) = (input.u32()?, input.u32()?);
+                ranges.push(MsrRange { first, last });
+            }
+            let partition = state.partition(partition)?;
+            if reserved != 0 || ranges.iter().any(|range| range.first > range.last) {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            if partition.finalized {
+                let busy = io::ErrorKind::ResourceBusy;
+                return fail(status, busy, Status::INVALID_PARTITION_STATE);
+            }
+            partition.msr_policy = ranges;
+        }
+        CallCode::ASSERT_INTERRUPT => {
+            // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.
+            let vp = input.vp(state)?;
+            let (kind, vector) = (InterruptType(input.u32()?), input.u32()?);
+            let valid = match kind {
+                InterruptType::FIXED => (16..=255).contains(&vector),
+                InterruptType::NMI => vector == 0,
+                _ => false,
+            };
+            if !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            vp.interrupts.push((kind, vector));
+        }
+        CallCode::TRANSLATE_GVA => {
+            input.vp(state)?.idle()?;
+            let (_, flags, page) = (input.u32()?, input.u64()?, input.u64()?);
+            if flags & TranslateFlags::RESERVED != 0 {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            // An identity translation: result SUCCESS (0), then the guest-physical page.
+            output[..8].fill(0);
+            output[8..16].copy_from_slice(&page.to_le_bytes());
         }
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     }
