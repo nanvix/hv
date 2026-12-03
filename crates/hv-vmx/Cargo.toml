@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 vstd = { workspace = true }
 
 [package.metadata.verus]
