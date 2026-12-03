@@ -148,6 +148,7 @@ fn info(vector: u8, interrupted: Option<Injection>) -> ExitInfo {
         exit: exception(vector, Some(0), 0),
         insn_len: 0,
         interrupted,
+        reason: 0,
     }
 }
 
@@ -230,6 +231,7 @@ fn the_root_takes_its_machine_check_as_mc_and_a_second_one_shuts_it_down() {
         exit: Exit::MachineCheck,
         insn_len: 0,
         interrupted,
+        reason: 41 | 1 << 31,
     };
     // A machine check during the entry that would have injected an interrupt: #MC goes first.
     let interrupt = Some(Injection::Interrupt { vector: 0x30 });

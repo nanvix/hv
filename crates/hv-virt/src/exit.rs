@@ -118,6 +118,10 @@ pub struct ExitInfo {
     /// SVM: EXITINTINFO is). After it reflects an exception whose exit interrupted a delivery,
     /// hv returns a child's CPU to the root (`reflect::reflection`).
     pub interrupted: Option<Injection>,
+    /// The backend's raw exit reason, which hv counts in its exit statistics: VMX's exit-reason
+    /// field, with bit 31 for a failed entry; SVM's exit code; 0 for an exit that never reached
+    /// the processor (`Exit::Gated`).
+    pub reason: u32,
 }
 
 /// The most exits of a child's VP in a row that hv handles itself in one dispatch: then it returns
