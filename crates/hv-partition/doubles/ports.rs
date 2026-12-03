@@ -198,11 +198,13 @@ impl FromIterator<u64> for Hidden {
 }
 
 /// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the MTRR values that its memory types follow. While `full` is on, hides and splits fail,
-/// as when a split finds no table. While `splits` is on, new MTRR values cut a large page.
+/// EPT, the address of its root table and the MTRR values that its memory types follow. While
+/// `full` is on, hides and splits fail, as when a split finds no table. While `splits` is on, new
+/// MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: Hidden,
+    pub root: u64,
     pub mtrrs: u64,
     pub full: Switch,
     pub splits: Switch,
@@ -236,6 +238,10 @@ impl RootEpt for RootMap {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {

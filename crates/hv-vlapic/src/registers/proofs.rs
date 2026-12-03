@@ -13,24 +13,34 @@ use hv_hwspec::lapic::regs::{Lvt, lvt_status_bits, lvt_writable_bits};
 
 verus! {
 
-/// `logical_id`'s bit ranges as masks; its shift is in range.
+/// `logical_id`, computed in 32 bits; its shift is in range.
 pub proof fn lemma_logical_id(id: u32)
     ensures
-        logical_id(id) == (((id as u64 & 0xf_fff0) >> 4u64) << 16u64) | (1u64 << (id as u64 & 0xf)),
-        id as u64 & 0xf < 16,
+        ((((id & 0xf_fff0) >> 4u32) << 16u32) | (1u32 << (id & 0xf))) as u64 == logical_id(id),
+        id & 0xf < 16,
 {
     assert(mask(19, 4) == 0xf_fff0 && mask(3, 0) == 0xf) by (compute);
     let x = id as u64;
-    assert((x & 0xf) >> 0u64 == x & 0xf && x & 0xf < 16) by (bit_vector);
+    assert(((((id & 0xf_fff0) >> 4u32) << 16u32) | (1u32 << (id & 0xf))) as u64 == (((x & 0xf_fff0)
+        >> 4u64) << 16u64) | (1u64 << ((x & 0xf) >> 0u64)) && id & 0xf < 16) by (bit_vector)
+        requires
+            x == id as u64,
+    ;
 }
 
-/// An xAPIC ICR read, ICR bits 31:0 with the delivery status clear, is one that the model allows.
-pub proof fn lemma_icr_read(icr: u64)
+/// The xAPIC ID read, ICR bits 31:0 with the delivery status clear, and ICR bits 63:32, in 32
+/// bits.
+pub proof fn lemma_reads(xapic_id: u8, icr: u64)
     ensures
-        icr & 0xffff_efff & !mask(12, 12) == icr & mask(31, 0) & !mask(12, 12),
+        (((xapic_id as u32) << 24u32) as u64) == (xapic_id as u64) << 24u64,
+        (((icr & 0xffff_efff) as u32) as u64) & !mask(12, 12) == icr & mask(31, 0) & !mask(12, 12),
+        ((icr >> 32u64) as u32) as u64 == icr >> 32u64,
 {
     assert(mask(12, 12) == 0x1000 && mask(31, 0) == 0xffff_ffff) by (compute);
-    assert(icr & 0xffff_efff & !0x1000u64 == icr & 0xffff_ffff & !0x1000u64) by (bit_vector);
+    assert((((xapic_id as u32) << 24u32) as u64) == (xapic_id as u64) << 24u64) by (bit_vector);
+    assert((((icr & 0xffff_efff) as u32) as u64) & !0x1000u64 == icr & 0xffff_ffff & !0x1000u64)
+        by (bit_vector);
+    assert(((icr >> 32u64) as u32) as u64 == icr >> 32u64) by (bit_vector);
 }
 
 /// A 32-bit value read as 64 bits has bits 63:32 clear.
