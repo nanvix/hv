@@ -43,7 +43,7 @@ sequenceDiagram
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
-    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
+    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good<br/>x2APIC mode and VMXON on the others
     Note over B: x2APIC mode, VMXON, build the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
@@ -53,10 +53,11 @@ sequenceDiagram
     Note over R: dracut, systemd, root filesystem,<br/>hvdrv, configured children
 ```
 
-Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: only one hardware thread per core
-becomes a root vCPU, and enabling SMT is an explicit opt-in. hv still starts every sibling thread once, to enable
-machine checks on it, because a broadcast machine check that finds CR4.MCE clear on any thread shuts the machine
-down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
+Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off: only one hardware thread per core becomes a root
+vCPU. An explicit opt-in to SMT comes later (`perf-hardening`), together with Linux core scheduling of the VP
+threads, which then keeps siblings from running different partitions (orchestrator, 2026-12-02). hv still starts
+every sibling thread once, to enable machine checks on it, because a broadcast machine check that finds CR4.MCE
+clear on any thread shuts the machine down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
 
 ## VT-d first
 
@@ -246,9 +247,10 @@ flowchart LR
   the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
   too.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
-  processor that isn't a root vCPU: by default, the SMT siblings that hv starts once and then parks. Its list of
-  root vCPUs, by x2APIC ID, is the one that the ICR intercept uses. Every other structure stays as it is, so the
-  root sees the physical APIC IDs.
+  processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
+  by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
+  failed to start. That CPU runs no root vCPU, so an INIT or SIPI to it starts nothing, and Linux gives up on it
+  after its start-up timeout. Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
   valid checksum if it has one. Otherwise hv stops the boot. So the root's tables never lead into hv's memory or
@@ -265,7 +267,7 @@ from QEMU's tables and parse it back with hv's ACPI parsers.
 The root starts its own APs, as on bare metal, by writing INIT and SIPI to its interrupt command register (ICR).
 That's the x2APIC ICR MSR, the only APIC register that hv intercepts; there's no xAPIC MMIO trapping. INIT and SIPI
 become hv's own signals to the root vCPUs they address, and never reach a thread that isn't a root vCPU (the parked
-SMT siblings, by default). hv re-sends every other IPI to the root vCPUs it addresses
+SMT siblings, or a CPU that hv failed to start). hv re-sends every other IPI to the root vCPUs it addresses
 ([root partition](root-partition.md#the-lapic-contract)). So the root can never start a CPU outside hv's control.
 
 On every platform, INIT and SIPI for the root's CPUs are hv's own signals, not the hardware's, and hv never uses the
