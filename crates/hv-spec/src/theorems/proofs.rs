@@ -6,6 +6,8 @@ use vstd::prelude::*;
 use super::*;
 use crate::invariant::*;
 
+pub mod t6;
+
 verus! {
 
 /// A frame that a child reaches is shared with that child.

@@ -78,7 +78,9 @@ flowchart LR
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
-enabled explicitly. Operations that later todos design, such as the register effects of exits, VP-state
+enabled explicitly. Every step also satisfies T6: two states that differ only in the registers of VPs outside a
+child still differ only there after the same step, so no transition hands a child another partition's registers.
+Operations that later todos design, such as the register effects of exits, VP-state
 validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
 whatever they turn out to be.
 
@@ -91,7 +93,7 @@ whatever they turn out to be.
 | T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
 | T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
-| T6 | CPU-state isolation: no partition observes another's register state across world switches | The world-switch state model, the switch obligations, the CPUID/MSR policy |
+| T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
 | T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
 | T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
 | T9 | Panic and UB freedom across hv | Every verified component |
