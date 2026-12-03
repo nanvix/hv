@@ -236,6 +236,12 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         self.mem.history()
     }
 
+    /// Whether the history ends with what the memory holds now: its last memory is the current one.
+    pub open spec fn synced(&self) -> bool {
+        &&& 0 < self.history().len()
+        &&& self.history().last() == self.contents()
+    }
+
     pub open(super) spec fn spec_root(&self) -> u64 {
         self.root
     }
