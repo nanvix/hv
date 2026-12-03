@@ -6,7 +6,7 @@ use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, se
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{State, root_identity};
+use hv_spec::state::{FrameState, State, root_identity};
 use hv_spec::system::init;
 use vstd::prelude::*;
 
@@ -39,22 +39,130 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.pending is None,
         1 <= t.children@.len() <= PARTITIONS,
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
+        t.caches_safe(),
+        s.platform.partition_cap == t.children@.len(),
         t.vps.wf(),
+        t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
     ensures
         t.refines(s),
 {
+    assert(counted(t.children@)) by {
+        reveal(counted);
+    }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
     assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
+    assert forall|p: PartitionId, i: nat|
+        #![trigger t.vps.vps(p)[i]]
+        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle by {
+        assert(t.vps.vps(p).dom().is_empty());
+    }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
         <==> t.live(p)) by {
         assert(s.partitions.dom() == set![ROOT]);
     }
     assert(s.domains.dom() == set![ROOT_DOMAIN]);
+}
+
+/// Once every slot is live, the table represents as many partitions as its capacity, which is
+/// the cap: hv has no room for another, so CreatePartition isn't valid.
+pub(super) proof fn lemma_full<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+)
+    requires
+        t.refines(s),
+        forall|p: nat| 0 < p < t.children@.len() ==> #[trigger] t.live(p),
+    ensures
+        !valid(s, Call::CreatePartition),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let ids = Set::<nat>::range(0, t.children@.len());
+    assert forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) implies ids.contains(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    assert forall|p: PartitionId| #[trigger] ids.contains(p) implies s.partitions.contains_key(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    assert(s.partitions.dom() =~= ids);
+}
+
+/// While slot `i` is free, the table represents fewer partitions than its capacity, which is the
+/// cap: hv has room for another, so CreatePartition is valid.
+pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    i: nat,
+)
+    requires
+        t.refines(s),
+        0 < i < t.children@.len(),
+        !t.live(i),
+    ensures
+        valid(s, Call::CreatePartition),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let ids = Set::<nat>::range(0, t.children@.len()).remove(i);
+    assert forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) implies ids.contains(
+        p,
+    ) by {
+        if p != ROOT {
+            assert(t.live(p));
+        }
+    }
+    vstd::set_lib::lemma_len_subset(s.partitions.dom(), ids);
+}
+
+/// While slot `i` is free and every slot below it is live, `i` is the lowest identifier that
+/// names no partition.
+pub(super) proof fn lemma_lowest<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    i: nat,
+)
+    requires
+        t.refines(s),
+        0 < i < t.children@.len(),
+        !t.live(i),
+        forall|p: nat| 0 < p < i ==> #[trigger] t.live(p),
+    ensures
+        lowest_unused(s.partitions.dom(), i),
+{
+    assert forall|q: PartitionId| 0 < q < i implies #[trigger] s.partitions.dom().contains(q) by {
+        assert(t.live(q));
+        assert(s.partitions.contains_key(q));
+    }
+    assert(!s.partitions.contains_key(i));
+}
+
+/// CreatePartition's identifier is a function of the identifiers in use alone, which only the
+/// root's calls change (T6): the lowest unused one is unique.
+pub proof fn lemma_lowest_unused(ids: Set<PartitionId>, a: PartitionId, b: PartitionId)
+    requires
+        lowest_unused(ids, a),
+        lowest_unused(ids, b),
+    ensures
+        a == b,
+{
+    if a < b {
+        assert(ids.contains(a));
+    } else if b < a {
+        assert(ids.contains(b));
+    }
 }
 
 /// A table whose frames changed only in ways that hv-spec doesn't see, such as when an address
@@ -69,6 +177,7 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         after.frames.wf(),
         after.frames@ == before.frames@,
         after == (Partitions { frames: after.frames, ..before }),
+        after.caches_safe(),
     ensures
         after.refines(s),
 {
@@ -105,7 +214,11 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     ensures
         after.wf(),
         forall|s: State| #[trigger] before.represents(s) ==> after.represents(s),
+        before.caches_safe() ==> after.caches_safe(),
 {
+    if before.caches_safe() {
+        lemma_caches_kept(before, after);
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -155,6 +268,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| q != id ==> #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
         forall|q: nat| q != id ==> #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.children@ == before.children@.update(id as int, after.children@[id as int]),
+        counted(after.children@),
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
@@ -162,7 +276,10 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.child(id).space.view().is_empty(),
         after.child(id).space.large().is_empty(),
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
+        after.caches_safe(),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
+        after.vps.tsc_offset(id) == 0,
+        after.vps.msrs(id) is None,
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -225,11 +342,15 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
+        after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
+        after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
+        after.vps.msrs(p) == before.vps.msrs(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
@@ -279,12 +400,21 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
-        after.vps == before.vps,
+        after.vps.wf(),
+        forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
+        forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
+        forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
+        after.vps.held() == before.vps.held(),
+        after.vps.tsc_offset(p) == value as u64,
+        forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         0 <= value < 0x1_0000_0000_0000_0000,
+        after.caches_safe(),
     ensures
         valid(pre, Call::SetProperty { partition: p, prop: TSC_OFFSET as nat, value }),
         after.refines(set_property(pre, p, TSC_OFFSET as nat, value)),
@@ -343,7 +473,9 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, None),
+        counted(after.children@),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
+        after.caches_safe(),
         rephased(before.vps, after.vps, p, None),
         before.vps.vps(p).is_empty(),
     ensures
@@ -427,6 +559,187 @@ pub(super) proof fn lemma_retabled_hides<
         }
         assert(before.frames@[f] is HvPool);
     }
+}
+
+/// A table whose quarantine and pending invalidation are another's, with its quarantined frames
+/// as they were, keeps them quarantined.
+pub(super) proof fn lemma_quarantine_kept<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
+    requires
+        before.quarantines(),
+        after.quarantine == before.quarantine,
+        after.pending == before.pending,
+        forall|f: Frame| #[trigger]
+            before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
+                == before.frames@[f],
+    ensures
+        after.quarantines(),
+{
+}
+
+/// A table whose quarantine and pending invalidation are another's, with its quarantined frames
+/// as they were, whose root keeps its EPT and generation, and whose children keep their address
+/// spaces and generations, some of them going away, keeps what the CPUs may walk safe, once the
+/// root stays flushed where it was, the IOTLBs cache no frame that they didn't, and no frame holds
+/// metadata that didn't.
+pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+)
+    requires
+        before.caches_safe(),
+        after.quarantine == before.quarantine,
+        after.pending == before.pending,
+        forall|f: Frame| #[trigger]
+            before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
+                == before.frames@[f],
+        after.root.ept == before.root.ept,
+        after.generation(ROOT) == before.generation(ROOT),
+        before.cpus.last() <= after.cpus.last(),
+        forall|p: PartitionId| #[trigger]
+            after.live(p) ==> before.live(p) && after.child(p).space == before.child(p).space
+                && after.generation(p) == before.generation(p),
+        after.history == before.history,
+        after.from == before.from,
+        after.root_flushed == before.root_flushed,
+        forall|f: Frame| #[trigger]
+            after.root.iommu.stale().contains(f) ==> before.root.iommu.stale().contains(f),
+        forall|f: Frame| #[trigger]
+            holds_metadata(after.frames@, f) ==> holds_metadata(before.frames@, f),
+    ensures
+        after.caches_safe(),
+{
+    lemma_quarantine_kept(before, after);
+    coverage::lemma_covers_kept(before, after);
+    pool_side::lemma_hidden_kept(before, after);
+}
+
+/// With no invalidation pending, no frame is quarantined.
+pub(super) proof fn lemma_none_quarantined<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t: Partitions<A, S, E, I, V>)
+    requires
+        t.caches_safe(),
+        t.pending is None,
+    ensures
+        t.quarantine@ == Map::<Frame, PartitionId>::empty(),
+{
+    assert(t.quarantine@ =~= Map::empty());
+}
+
+/// The frames that leave partition `p`'s tables, which `from` holds and `to` doesn't, join the
+/// quarantine with `p`. Once they're free in `frames`, with the quarantined ones as they were,
+/// each frame of the quarantine is free, and `p`'s or the pending invalidation's partition's.
+pub(super) proof fn lemma_unlinked<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    frames: Map<Frame, FrameState>,
+    p: PartitionId,
+    from: Set<Frame>,
+    to: Set<Frame>,
+)
+    requires
+        before.caches_safe(),
+        forall|f: Frame| #[trigger]
+            before.quarantine@.contains_key(f) ==> frames.contains_key(f) && frames[f]
+                == before.frames@[f],
+        forall|f: Frame|
+            from.contains(f) && !to.contains(f) ==> frames.contains_key(f) && #[trigger] frames[f]
+                == (FrameState::HvPool { user: None }),
+    ensures
+        forall|f: Frame| #[trigger]
+            unlink(before.quarantine@, p, from, to).contains_key(f) ==> {
+                &&& frames.contains_key(f)
+                &&& frames[f] == (FrameState::HvPool { user: None })
+                &&& unlink(before.quarantine@, p, from, to)[f] == p || pends(
+                    before.pending,
+                    unlink(before.quarantine@, p, from, to)[f],
+                )
+            },
+{
+}
+
+/// Once `pend` leaves partition `p`'s invalidation pending after a rep whose quarantine `q`, with
+/// `pending` the invalidation pending then, held only free frames, each `p`'s or `pending`'s
+/// partition's, they stay quarantined: the invalidation that `pend` carried out first, if any,
+/// released its partition's frames.
+pub(super) proof fn lemma_pended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    q: Map<Frame, PartitionId>,
+    pending: Option<u16>,
+    p: u16,
+    after: Partitions<A, S, E, I, V>,
+)
+    requires
+        forall|f: Frame| #[trigger]
+            q.contains_key(f) ==> {
+                &&& after.frames@.contains_key(f)
+                &&& after.frames@[f] == (FrameState::HvPool { user: None })
+                &&& q[f] == p as nat || pends(pending, q[f])
+            },
+        after.pending == Some(p),
+        after.quarantine@ == pended(q, pending, p),
+    ensures
+        after.quarantines(),
+{
+}
+
+/// Once the pending invalidation is done, the table refines what it refined: the generations are
+/// as they were, the quarantine released the frames that waited for it, all of them, and the
+/// root is flushed at its generation.
+pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    s: State,
+)
+    requires
+        before.refines_reps(s),
+        after.frames == before.frames,
+        after.children == before.children,
+        after.root == before.root,
+        after.vps == before.vps,
+        after.pending is None,
+        after.cpus.last() == before.cpus.last(),
+        forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
+        forall|q: nat| !#[trigger] after.cpus.pending(q),
+        after.quarantine@ == match before.pending {
+            Some(p) => released(before.quarantine@, p as nat),
+            None => before.quarantine@,
+        },
+        after.history == before.history,
+        after.from == before.from,
+        after.root_flushed() == after.generation(ROOT),
+    ensures
+        after.refines_reps(s),
+{
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies s.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] s.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(after.live(q) == before.live(q));
+    }
+    assert forall|f: Frame| !#[trigger] after.quarantine@.contains_key(f) by {
+        if before.quarantine@.contains_key(f) {
+            assert(pends(before.pending, before.quarantine@[f]));
+        }
+    }
+    coverage::lemma_covers_kept(before, after);
+    pool_side::lemma_hidden_kept(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:

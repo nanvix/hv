@@ -4,13 +4,22 @@
 //! The partition table (§4.5, §4.8): the children that the root creates, and the partition calls
 //! on them.
 //!
-//! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
-//! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
-//! table refines hv-spec's state together with hv-mm's frame table, the root's EPT and identity
-//! device domain, and the CPUs and IOMMUs, and each call refines its hv-spec transition.
-//! Identifiers and EPT roots are the tags under which CPUs cache a child's translations, so
-//! DeletePartition has every CPU drop what it caches of the child before either can be reused
-//! (T4).
+//! A child's identifier is its slot in the table, whose capacity is hv's partition cap, the root's
+//! slot included. Its metadata, its address space's tables for now, comes from hv's pool, which
+//! the root fills with deposits. The table refines hv-spec's state together with hv-mm's frame
+//! table, the root's EPT and identity device domain, and the CPUs and IOMMUs, and each call
+//! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
+//! child's translations, so DeletePartition has every CPU drop what it caches of the child before
+//! either can be reused (T4).
+//!
+//! What hv picks in a call on a child's behalf depends only on the child's own state, the call's
+//! inputs, and hv's allocation state (T6): CreatePartition gives the lowest free identifier
+//! (`spec::lowest_unused`), and a refused map names the first of its checks that fails
+//! (`spec::map_reason`). The pool, the identifier table, the frame table, and the frames of the
+//! VPs' run pages, which also decide when a call fails with InsufficientMemory or InUse, are
+//! resource channels that the root's calls drive. Through them, the root's calls on one
+//! partition's behalf can change the outcomes of its calls on another's. They carry only the
+//! root's decisions, never register state, and they lie outside T6, like timing.
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
@@ -27,24 +36,37 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+use hv_spec::prim::{Frame, Gfn, Mapping, PartitionId};
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, Perms, ROOT};
+use hv_spec::prim::{Perms, ROOT};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
+use spec::{
+    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, started,
+    unlink,
+};
 
+#[cfg(verus_keep_ghost)]
+mod coverage;
 pub mod memory;
+#[cfg(verus_keep_ghost)]
+mod o1;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
-mod proofs;
+mod pool_side;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod stats;
+#[cfg(verus_keep_ghost)]
+mod t4;
 #[cfg(test)]
 mod tests;
 pub mod vp;
@@ -73,11 +95,16 @@ pub enum Reason {
     InUse,
     /// The frame isn't the root's RAM.
     Access,
-    /// The pool has no free frame to withdraw.
+    /// The pool has no free frame to withdraw, or the table no free slot for a child: hv holds as
+    /// many partitions as its cap, the root's included.
     NoResources,
     /// The VP index is at or above the most VPs that a child can have, or the child has no such
     /// VP.
     VpIndex,
+    /// The VP that the call needs idle runs.
+    VpState,
+    /// A register can't hold the value that the call gives it.
+    RegisterValue,
 }
 
 /// Why a call failed.
@@ -85,8 +112,8 @@ pub enum Reason {
 pub enum Error {
     /// The call isn't valid in the current state (hv-spec's `Invalid`).
     Invalid(Reason),
-    /// The call is valid, but hv has no free pool frame for the metadata it needs, or no free slot
-    /// for a child (hv-spec's `InsufficientMemory`).
+    /// The call is valid, but hv has no free pool frame for the metadata it needs (hv-spec's
+    /// `InsufficientMemory`).
     InsufficientMemory,
 }
 
@@ -132,16 +159,32 @@ pub struct Partitions<A, S, E, I, V> {
     /// The partition whose invalidation the reps of the current VMCALL execution leave for its
     /// end.
     pending: Option<u16>,
+    /// The pool frames that left a child's tables since its pending invalidation began, each
+    /// with that child. CPUs may still walk them through what they cache, so they stay free
+    /// until that invalidation is done (T4).
+    quarantine: Ghost<Map<Frame, PartitionId>>,
+    /// What each partition's address space held at each of its generations: what a CPU that
+    /// flushed the partition at a generation may have cached of it since (hv-shootdown's
+    /// `History`).
+    history: Ghost<Map<(PartitionId, nat), Map<Gfn, Mapping>>>,
+    /// For each partition and generation, the memory of the partition's EPT that was current when
+    /// the generation came: a CPU that flushed the partition at that generation reads it or later
+    /// ones.
+    from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
+    /// The root's generation when its invalidation was last done: every CPU that runs the root
+    /// flushed it at that generation or a later one.
+    root_flushed: Ghost<nat>,
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The table at boot, with slots for `capacity` identifiers, the root's included; the root's
-    /// EPT and identity domain: identity maps over the frames that the root may access, which hid
-    /// the pool's frames, with no IOTLB caching a hidden frame; the generations, where only the
-    /// root has one; and the VP directory, with no child. It refines every initial state of hv-spec
-    /// with hv's frames and those generations.
+    /// The table at boot, with slots for `capacity` identifiers, the root's included, which is the
+    /// platform's partition cap; the root's EPT and identity domain: identity maps over the frames
+    /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
+    /// frame; the generations, where only the root has one; and the VP directory, with no child.
+    /// It refines every initial state of hv-spec with hv's frames, that cap, and those
+    /// generations.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
         requires
             frames.wf(),
@@ -158,14 +201,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] cpus.generation(p) is Some <==> p == ROOT,
             forall|p: nat| !#[trigger] cpus.pending(p),
             vps.wf(),
+            vps.held() is None,
             forall|p: nat| #[trigger] vps.phase(p) is None,
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.last_gen == cpus.last()
-                    && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0 ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
+                    == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
+                    ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -177,14 +222,39 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             children.push(None);
         }
         let root = Root { ept, iommu, drain: false };
-        let table = Partitions { frames, children, root, cpus, pending: None, vps };
+        proof {
+            root.ept.lemma_current();
+        }
+        let ghost generation = cpus.generation(ROOT)->0;
+        let ghost view = root.ept.view();
+        let ghost current = (root.ept.memories().len() - 1) as nat;
+        let table = Partitions {
+            frames,
+            children,
+            root,
+            cpus,
+            pending: None,
+            quarantine: Ghost(Map::empty()),
+            history: Ghost(Map::empty().insert((ROOT, generation), view)),
+            from: Ghost(
+                |p: PartitionId, t: nat|
+                    if p == ROOT {
+                        current
+                    } else {
+                        0nat
+                    },
+            ),
+            vps,
+            root_flushed: Ghost(generation),
+        };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.last_gen == table.cpus.last()
-                    && s.partitions[ROOT].ept_gen == table.cpus.generation(
-                    ROOT,
-                )->0 implies table.refines(s) by {
+                init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
+                    && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
+                    == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
+                coverage::lemma_covers_new(table);
+                pool_side::lemma_hidden_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -262,7 +332,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.wf(),
         ensures
             match slot {
-                Some(i) => 0 < i < self.children@.len() && !self.live(i as nat),
+                Some(i) => {
+                    &&& 0 < i < self.children@.len()
+                    &&& !self.live(i as nat)
+                    &&& forall|p: nat| 0 < p < i ==> #[trigger] self.live(p)
+                },
                 None => forall|p: nat| 0 < p < self.children@.len() ==> #[trigger] self.live(p),
             },
     {
@@ -282,7 +356,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// CreatePartition: a child in setup, with the next generation and an address space that maps
-    /// nothing, whose root table comes from hv's pool.
+    /// nothing, whose root table comes from hv's pool. Once every slot is live, hv holds as many
+    /// partitions as its cap, and the call is invalid: a deposit can't help.
     pub fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Error>, Ghost<State>))
         requires
             old(self).refines(pre@),
@@ -291,21 +366,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).refines(r.1@),
             match r.0 {
                 Ok(id) => {
+                    &&& valid(pre@, Call::CreatePartition)
                     &&& output(pre@, Call::CreatePartition, Output::Partition { id: id as nat })
+                    &&& spec::lowest_unused(pre@.partitions.dom(), id as nat)
                     &&& pool_moves(create(pre@, id as nat), r.1@)
                 },
-                Err(e) => e == Error::InsufficientMemory && r.1@ == pre@,
+                Err(e) => {
+                    &&& r.1@ == pre@
+                    &&& match e {
+                        Error::InsufficientMemory => valid(pre@, Call::CreatePartition),
+                        Error::Invalid(Reason::NoResources) => !valid(pre@, Call::CreatePartition),
+                        _ => false,
+                    }
+                },
             },
     {
         let id = match self.free_slot() {
             Some(id) => id,
-            None => return (Err(Error::InsufficientMemory), pre),
+            None => {
+                proof {
+                    proofs::lemma_full(*self, pre@);
+                }
+                return (Err(Error::Invalid(Reason::NoResources)), pre);
+            },
         };
+        proof {
+            proofs::lemma_room(*self, pre@, id as nat);
+            proofs::lemma_lowest(*self, pre@, id as nat);
+        }
         let ghost before = *self;
         let space = match A::new(&mut self.frames, id as u16) {
             Ok(space) => space,
             Err(_) => {
                 proof {
+                    proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_frames_kept(before, *self, pre@);
                 }
                 return (Err(Error::InsufficientMemory), pre);
@@ -316,8 +410,35 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children[id] = Some(
             Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
         );
+        // The new generation's coverage starts at the address space's current memory.
+        self.history = Ghost(
+            self.history@.insert(
+                (id as nat, self.generation(id as nat)),
+                self.child(id as nat).space.view(),
+            ),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                id as nat,
+                0,
+                self.generation(id as nat),
+                (self.child(id as nat).space.memories().len() - 1) as nat,
+            ),
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            self.child(id as nat).space.lemma_empty();
+            stats::proofs::lemma_counted_child(self.child(id as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                id as int,
+                self.children@[id as int],
+            );
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_quarantine_kept(before, *self);
+            coverage::lemma_covers_create(before, *self, id as nat);
+            pool_side::lemma_taken(before, *self, pre@);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -423,8 +544,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
@@ -471,6 +601,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
@@ -524,6 +662,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            stats::proofs::lemma_counted_update(before.children@, i as int, None);
+            assert(self.children@ == before.children@.update(i as int, None));
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
         }
         (Ok(()), Ghost(delete(pre@, p as nat)))

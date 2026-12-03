@@ -5,6 +5,7 @@ mod build;
 mod docker;
 mod elf;
 mod esp;
+mod fuzz;
 mod gpt;
 mod image;
 mod lint;
@@ -59,6 +60,9 @@ enum Command {
     Images,
     /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
     Openvmm,
+    /// Build and run a fuzz target from fuzz/ in the build container (docker/scripts/fuzz.sh), or
+    /// minimize a crash that it found
+    Fuzz(fuzz::Args),
 }
 
 fn main() -> ExitCode {
@@ -85,13 +89,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Command::Build(args) => build::run(&workspace, &args),
-        Command::Test => match workspace.cargo_host("test") {
-            Some(mut test) => process::run(&mut test),
-            None => {
-                println!("no affected package has host tests");
-                Ok(())
-            }
-        },
+        Command::Test => test(&workspace),
         Command::Lint => lint::run(&workspace),
         Command::Verify(args) => {
             // `--no-cheating` depends on the macros of what each crate builds on.
@@ -114,5 +112,21 @@ fn run(cli: Cli) -> Result<()> {
             docker::check_openvmm(&workspace, false)?;
             docker::run(&workspace, "openvmm", &[])
         }
+        Command::Fuzz(args) => fuzz::run(&workspace, &args),
     }
+}
+
+/// `cargo xtask test`: the host tests of the packages in scope, and fuzz/'s if it's in scope. A
+/// stale fuzz/Cargo.lock in CI leaves fuzz/'s tests out, and fails the run after the others.
+fn test(workspace: &Workspace) -> Result<()> {
+    let stale = fuzz::stale_lock(workspace)?;
+    let mut tests: Vec<_> = workspace.cargo_host("test").into_iter().collect();
+    if stale.is_none() {
+        tests.extend(fuzz::test(workspace)?);
+    }
+    if tests.is_empty() && stale.is_none() {
+        println!("no affected package has host tests");
+        return Ok(());
+    }
+    fuzz::finish(process::run_all(tests), stale)
 }
