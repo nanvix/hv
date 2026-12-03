@@ -20,7 +20,7 @@ use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -74,13 +74,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
-/// bits of CR0 and CR4.
+/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
+/// of CR0 and CR4, and the children's VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_translation(0, CHILD_VPID);
     block
 }
 
@@ -249,6 +250,22 @@ fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
 }
 
 #[test]
+fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    // RFLAGS.IF and TF.
+    rec.block.set_reg(Reg::Rflags, 0x302);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        rec.block.reg(Reg::PendingDebug),
+        0x10,
+        "the VMM's next dispatch delivers the trap"
+    );
+}
+
+#[test]
 fn physical_interrupts_and_nmis_return_to_the_root() {
     let script = [
         Run::exit(Exit::ExternalInterrupt, 0),
@@ -399,6 +416,14 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.cr8 = 3;
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(!rec.block.interrupt_window, "CR8 at the class: no window");
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 2;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.interrupt_window,
+        "CR8 below the class: the window"
+    );
 }
 
 #[test]
