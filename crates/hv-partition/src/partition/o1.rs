@@ -22,7 +22,7 @@ use hv_paging::ept::proofs::lemma_translation;
 use hv_paging::format::{Entry, Format, MAX_PHYS};
 use hv_paging::table::proofs::lemma_walk_leaf;
 use hv_paging::table::spec::{agrees, walk, walk_wf};
-use hv_shootdown::protocol::{Phase, ShootdownProtocol};
+use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, holds, protocol_ok};
 use hv_spec::invariant::inv_tlbs;
 use hv_spec::prim::*;
@@ -30,6 +30,8 @@ use hv_spec::state::{IotlbEntry, State, TlbEntry};
 use vstd::prelude::*;
 
 use super::*;
+
+pub mod cpu;
 
 verus! {
 
@@ -78,6 +80,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         } else {
             self.child(p).space.root_table() * 4096
         }
+    }
+
+    /// Partition `p` is the root or a child in the table: one with an EPT.
+    pub open(super) spec fn ept_partition(&self, p: PartitionId) -> bool {
+        p == ROOT || self.live(p)
+    }
+
+    /// Whether `tlb`, what a CPU whose protocol state is `l` really caches, is what hv-paging's
+    /// model allows (O1, with O2's flush index): for each of its live pairs `(p, t)`
+    /// (`cpu::live_pair`), `tlb_ok` from `start(p, t)`, with `dead(p)` the tables that hv dropped
+    /// from p's EPT and hasn't released, and `eptp(p)` p's EPT pointer; and nothing tagged with
+    /// the EPTRTA of a partition that it caches nothing of. `cpu`'s lemmas keep it through each
+    /// step.
+    pub open(super) spec fn cpu_ok(
+        &self,
+        l: Local,
+        gens: Map<nat, nat>,
+        tlb: TlbState,
+        dead: spec_fn(PartitionId) -> Set<u64>,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+    ) -> bool {
+        &&& forall|p: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((p, t)) && cpu::live_pair(l, gens, p, t) ==> tlb_ok(
+                tlb,
+                self.ept_history(p),
+                self.ept_history(p).len() - 1,
+                self.start(p, t),
+                dead(p),
+                caps,
+                eptp(p),
+            )
+        &&& forall|p: PartitionId| #[trigger]
+            l.clean(p) && self.ept_partition(p) ==> cpu::tlb_clean(tlb, eptp(p))
     }
 
     /// Whether CPU `c` may read translation `e` of the partitions' EPTs by the pairs that protocol
