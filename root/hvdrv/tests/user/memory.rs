@@ -231,6 +231,12 @@ pub(crate) fn large_pages(file: &File) -> Outcome {
     if pool(file)? != (DEPOSIT_PAGES, free - TABLE_FRAMES) {
         return Err(format!("mixed pages: {:?}", pool(file)?));
     }
+    // A large page whose first frame is free but whose others are mapped would alias them.
+    let (result, status) = map(file, id, 12 * MIB, high.address(), 2 * MIB);
+    fails(result, EEXIST, "a large page over mapped frames")?;
+    if status != Status::OBJECT_IN_USE.0 {
+        return Err(format!("a large page over mapped frames: {status:#x}"));
+    }
     // The teardown unmaps the large pages whole, and the 4 KiB ones 4 KiB at a time.
     deleted(file, id)
 }

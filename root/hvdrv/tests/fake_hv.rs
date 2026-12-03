@@ -321,9 +321,12 @@ impl Partition {
         self.frames.iter().filter(|&&frame| frame != 0).count()
     }
 
-    /// A guest page of the partition maps root frame `frame`.
-    fn maps(&self, frame: u64) -> bool {
-        self.frames.contains(&frame)
+    /// A guest page of the partition maps one of the `count` root frames from `frame`.
+    fn maps(&self, frame: u64, count: u64) -> bool {
+        let frames = frame..frame + count;
+        self.frames
+            .iter()
+            .any(|&mapped| mapped != 0 && frames.contains(&mapped))
     }
 
     /// Maps guest page `page` to `frame`, or with `large` the chunk from it to the frames from
@@ -451,8 +454,8 @@ impl State {
                 let offset = size_of::<GpaPagesHeader>() + usize::from(rep) * size_of::<u64>();
                 // SAFETY: The caller vouches for the input page, which holds a frame per rep.
                 let frame: u64 = unsafe { read(input + offset as u64) };
-                // hv maps a root frame at most once, into one child.
-                if self.partitions.iter().any(|slot| slot.maps(frame)) {
+                // hv maps a root frame at most once, into one child: a large page's frames too.
+                if self.partitions.iter().any(|slot| slot.maps(frame, step)) {
                     Status::OBJECT_IN_USE
                 } else {
                     self.partitions[index].map(&mut self.pool, page, frame, large)
