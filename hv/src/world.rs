@@ -145,12 +145,13 @@ pub struct Xsave {
     pub size: u64,
 }
 
-/// The directory, the children's shared parts, and the XSAVE areas: built once (`claimed`), then
-/// `published`.
+/// The directory, the children's shared parts, the XSAVE areas, and whether the CPUs have 5-level
+/// paging: built once (`claimed`), then `published`.
 struct Global {
     claimed: AtomicBool,
     published: AtomicBool,
     capacity: AtomicU64,
+    la57: AtomicBool,
     directory: UnsafeCell<Option<Vps>>,
     children: UnsafeCell<Option<Children>>,
     xsave: UnsafeCell<Option<Xsave>>,
@@ -166,6 +167,7 @@ static GLOBAL: Global = Global {
     claimed: AtomicBool::new(false),
     published: AtomicBool::new(false),
     capacity: AtomicU64::new(0),
+    la57: AtomicBool::new(false),
     directory: UnsafeCell::new(None),
     children: UnsafeCell::new(None),
     xsave: UnsafeCell::new(None),
@@ -195,8 +197,17 @@ pub fn start(n: u64) -> &'static Vps {
         (*GLOBAL.directory.get()).insert(Directory::new(n, cpus))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
+    GLOBAL.la57.store(five_level(), Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
     vps
+}
+
+/// Whether the CPU, whose paging features hv's CPUs share, has 5-level paging
+/// (CPUID.(EAX=07H,ECX=0):ECX[16]); WRMSR then takes 57-bit canonical addresses, whatever CR4.LA57
+/// says.
+fn five_level() -> bool {
+    const LA57: u32 = 1 << 16;
+    cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & LA57 != 0
 }
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
@@ -269,6 +280,11 @@ fn capacity() -> u64 {
     } else {
         0
     }
+}
+
+/// Whether hv's CPUs have 5-level paging, once the directory has started, else false.
+fn la57() -> bool {
+    GLOBAL.published.load(Ordering::Acquire) && GLOBAL.la57.load(Ordering::Relaxed)
 }
 
 /// What DispatchVp needs to switch the XSAVE state, once the directory has started, if children

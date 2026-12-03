@@ -49,7 +49,7 @@ use hv_vp::vps::policy::HANDLEABLE;
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
-use super::{Frames, Xsave, capacity, directory, xsave};
+use super::{Frames, Xsave, capacity, directory, la57, xsave};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{memory, mitigation, root, shootdown, stop};
@@ -447,8 +447,9 @@ impl Child<'_> {
     }
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
-    /// may have set: its XSAVE area's header and MXCSR, its XCR0, its software-switched MSRs, and
-    /// its CR0 and CR4 (`hv_vp::exits`). Records the area's components.
+    /// may have set: its XSAVE area's header and MXCSR, its XCR0, its software-switched MSRs, whose
+    /// addresses WRMSR checks for the CPUs' linear-address width (`la57`), and its CR0 and CR4
+    /// (`hv_vp::exits`). Records the area's components.
     fn loadable(&mut self, rec: &Record<Block>) -> bool {
         let area = memory::virt(rec.xsave);
         // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
@@ -473,6 +474,7 @@ impl Child<'_> {
             rec.block.reg(Reg::Cr4),
             self.enabled,
             self.xsave.host,
+            la57(),
         )
     }
 
