@@ -162,11 +162,13 @@ impl AddressSpace for Space {
 }
 
 /// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the MTRR values that its memory types follow. While `full` is set, hides and splits fail,
-/// as when a split finds no table. While `splits` is set, new MTRR values cut a large page.
+/// EPT, the address of its root table and the MTRR values that its memory types follow. While
+/// `full` is set, hides and splits fail, as when a split finds no table. While `splits` is set, new
+/// MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: BTreeSet<u64>,
+    pub root: u64,
     pub mtrrs: u64,
     pub full: bool,
     pub splits: bool,
@@ -200,6 +202,10 @@ impl RootEpt for RootMap {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {

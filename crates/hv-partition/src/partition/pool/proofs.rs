@@ -33,6 +33,7 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps == before.vps,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
+        after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.view() == before.root.ept.view(),
         after.root.iommu.wf(),
         after.root.iommu.view() == before.root.iommu.view(),
@@ -121,6 +122,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.vps == before.vps,
         mid.root.drain,
         mid.root.ept.wf(),
+        mid.root.ept.root_table() == before.root.ept.root_table(),
         mid.root.ept.view() == before.root.ept.view().remove(f),
         mid.root.ept.hidden() == before.root.ept.hidden().insert(f),
         mid.root.iommu.wf(),
@@ -187,6 +189,7 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps == before.vps,
         after.root.drain == before.root.drain,
         after.root.ept.wf(),
+        after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.view() == before.root.ept.view().insert(
             f,
             Mapping { frame: f, perms: Perms::all() },

@@ -26,10 +26,11 @@ use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
 use hv_spec::prim::*;
-use hv_spec::state::{State, TlbEntry};
+use hv_spec::state::{FrameState, State, TlbEntry};
 use vstd::prelude::*;
 
 use super::*;
+use crate::ports::spec::pool_of;
 
 verus! {
 
@@ -315,6 +316,106 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.child(p).space.lemma_history();
         }
         self.lemma_walks(p, f, eptp(p));
+    }
+
+    /// The frame of partition `p`'s EPT root table holds p's metadata if `p` is a child, since it's
+    /// one of p's tables, and is one of hv's frames if `p` is the root.
+    proof fn lemma_root_frame(&self, p: PartitionId)
+        requires
+            self.wf(),
+            self.ept_partition(p),
+        ensures
+            p == ROOT ==> self.frames@.contains_key(self.root.ept.root_table())
+                && self.frames@[self.root.ept.root_table()] is Hv,
+            p != ROOT ==> self.frames@.contains_key(self.child(p).space.root_table())
+                && self.frames@[self.child(p).space.root_table()] == (FrameState::HvPool {
+                user: Some(p),
+            }),
+    {
+        if p != ROOT {
+            let rt = self.child(p).space.root_table();
+            self.child(p).space.lemma_history();
+            assert(pool_of(self.frames@, p) == self.metadata(p));
+            assert(self.metadata(p).contains(rt));
+            assert(pool_of(self.frames@, p).contains(rt));
+        }
+    }
+
+    /// Distinct partitions with EPTs have distinct EPT roots, which CPUs tag what they cache with:
+    /// a child's root table holds its metadata alone, and the root's is one of hv's frames.
+    pub proof fn lemma_roots(&self)
+        requires
+            self.wf(),
+        ensures
+            forall|p: PartitionId, q: PartitionId|
+                self.ept_partition(p) && self.ept_partition(q) && p != q
+                    ==> #[trigger] self.ept_root(p) != #[trigger] self.ept_root(q),
+    {
+        assert forall|p: PartitionId, q: PartitionId|
+            self.ept_partition(p) && self.ept_partition(q) && p
+                != q implies #[trigger] self.ept_root(p) != #[trigger] self.ept_root(q) by {
+            self.lemma_root_frame(p);
+            self.lemma_root_frame(q);
+            let a = if p == ROOT {
+                self.root.ept.root_table()
+            } else {
+                self.child(p).space.root_table()
+            };
+            let b = if q == ROOT {
+                self.root.ept.root_table()
+            } else {
+                self.child(q).space.root_table()
+            };
+            assert(a != b);
+            assert(a * 4096 != b * 4096) by (nonlinear_arith)
+                requires
+                    a != b,
+            ;
+        }
+    }
+
+    /// What `lemma_cpu_fill` takes of the EPT pointers of a CPU `c` that runs partition `q`: every
+    /// other partition that it holds a pair for, and every other partition with an EPT, has
+    /// another EPTRTA. A pair's partition is live or in an unmap, so it has an EPT: a free
+    /// identifier's CPUs are clean, and no retirement is in progress while the lock is held.
+    pub proof fn lemma_fill_tags(
+        &self,
+        s: ShootdownProtocol::State,
+        c: CpuId,
+        q: PartitionId,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+    )
+        requires
+            self.wf(),
+            protocol_ok(s),
+            self.agrees(s),
+            s.local.contains_key(c),
+            self.eptps_ok(eptp, caps),
+            self.ept_partition(q),
+        ensures
+            forall|p: PartitionId, t: nat| #[trigger]
+                s.local[c].tlb.contains((p, t)) && p != q ==> eptrta(eptp(p)) != eptrta(eptp(q)),
+            forall|p: PartitionId| #[trigger]
+                self.ept_partition(p) && p != q ==> eptrta(eptp(p)) != eptrta(eptp(q)),
+    {
+        self.lemma_roots();
+        self.cpus.lemma_view();
+        let l = s.local[c];
+        assert(l.ok(s.gens, s.last));
+        assert forall|p: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((p, t)) && p != q implies self.ept_partition(p) by {
+            assert(s.ops.contains_key(p));
+            if s.ops[p] is Free {
+                assert(l.clean(p));
+            }
+            assert(self.cpus.generation(p) is Some);
+        }
+        assert forall|p: PartitionId| #[trigger] self.ept_partition(p) && p != q implies eptrta(
+            eptp(p),
+        ) != eptrta(eptp(q)) by {
+            assert(self.ept_root(p) != self.ept_root(q));
+        }
     }
 }
 

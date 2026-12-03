@@ -830,6 +830,14 @@ pub trait RootEpt: Sized {
             *mtrrs == self.mtrrs(),
     ;
 
+    /// The physical address of the root table, which the EPT pointer names.
+    fn root(&self) -> (r: u64)
+        requires
+            self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+    ;
+
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and

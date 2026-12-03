@@ -14,6 +14,7 @@
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
+use hv_mm::table::Owner;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -167,8 +168,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
-    /// generations.
-    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
+    /// generations. It refuses an EPT whose root table isn't one of hv's frames: no partition's
+    /// EPT may share it, since CPUs tag what they cache with it (T4).
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
+        Option<Self>)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
@@ -189,12 +192,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
-            forall|s: State|
-                #![trigger table.refines(s)]
+            table is Some <==> frames@.contains_key(ept.root_table())
+                && frames@[ept.root_table()] is Hv,
+            table is Some ==> forall|s: State|
+                #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    ==> table.refines(s),
+                    ==> table->0.refines(s),
     {
+        let root_table = ept.root() / 4096;
+        proof {
+            assert((ept.root_table() * 4096) / 4096 == ept.root_table()) by (nonlinear_arith);
+        }
+        if root_table >= frames.table().frames() {
+            return None;
+        }
+        match frames.table().owner(root_table) {
+            Owner::Hv => {},
+            _ => return None,
+        }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
             invariant
@@ -240,7 +256,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_new(table, s);
             }
         }
-        table
+        Some(table)
     }
 
     /// The EPT root of child `p`, if `p` is a child, which a dispatch of `p`'s VPs loads. Before
