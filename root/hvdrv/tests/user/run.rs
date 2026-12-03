@@ -200,7 +200,7 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
 }
 
 /// Polls `done` every 10 ms until it holds, or until the deadline.
-fn wait(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Outcome {
+pub(crate) fn wait(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Outcome {
     let start = Instant::now();
     while !done()? {
         if start.elapsed() > DEADLINE {

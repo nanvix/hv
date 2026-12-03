@@ -9,14 +9,19 @@
 //! With `--fake`, it runs against the fake hv, whose VPs spin while their RAX is `SPIN`. Without
 //! it, it runs against hv, whose VPs spin on a `jmp $` at the reset vector: interrupts and hv's
 //! own bounds end their dispatches. `--no-hotplug` leaves CPU hotplug out, and `--pin` keeps VP
-//! `i`'s thread on CPU `i` instead of migrating the threads; with both, no VP changes CPUs.
+//! `i`'s thread on CPU `i`, or brings it back there after hotplug, instead of migrating the
+//! threads; with both, no VP changes CPUs.
 
 use std::{
     ffi::c_int,
     fs::{self, File},
     io,
     mem::offset_of,
-    sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+    process,
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +36,7 @@ use crate::{
     memory::Memory,
     open,
     partitions::{create, delete, finalize},
+    run::wait,
     uapi,
     vps::{RunPage, create_vp, run_page},
 };
@@ -40,6 +46,7 @@ unsafe extern "C" {
     fn pthread_self() -> u64;
     fn pthread_kill(thread: u64, signal: c_int) -> c_int;
     fn gettid() -> c_int;
+    fn sched_getcpu() -> c_int;
     fn sched_setaffinity(pid: c_int, size: usize, mask: *const u64) -> c_int;
 }
 
@@ -83,6 +90,7 @@ pub(crate) fn stress(options: &Options) -> Outcome {
     call(&file, uapi::GET_INFO, &mut info).map_err(|e| format!("GET_INFO: {e}"))?;
     let cpus = thread::available_parallelism().map_or(1, |cpus| cpus.get());
     let vps = cpus.min(info.max_vps as usize) as u32;
+    let before = stats(&file)?;
     let id = create(&file)?;
     let mut pages = Vec::new();
     for vp in 0..vps {
@@ -98,29 +106,72 @@ pub(crate) fn stress(options: &Options) -> Outcome {
     unsafe { signal(SIGUSR1, on_signal) };
     let runs: Vec<Runs> = (0..vps).map(|_| Runs::default()).collect();
     let stop = AtomicBool::new(false);
-    let hotplug_failures = thread::scope(|scope| {
-        for (vp, runs) in (0..vps).zip(&runs) {
-            let (file, stop) = (&file, &stop);
-            // There are no more VPs than CPUs.
-            let cpu = options.pin.then_some(vp as usize);
-            scope.spawn(move || run(file, id, vp, cpu, runs, stop));
-        }
-        scope.spawn(|| signals(&runs, &stop));
+    // The threads that pin themselves do so before CPU hotplug starts, which could refuse them.
+    let pinning = cpus + if options.pin { vps as usize } else { 0 };
+    let pinned = Barrier::new(pinning + 1);
+    // Each thread returns how many of its operations failed, but a VP's thread counts them in its
+    // `Runs`.
+    let failed: u64 = thread::scope(|scope| {
+        let (file, runs, stop, pinned) = (&file, &runs, &stop, &pinned);
+        let runners: Vec<_> = (0..vps)
+            .zip(runs)
+            .map(|(vp, runs)| {
+                // There are no more VPs than CPUs.
+                let cpu = options.pin.then_some(vp as usize);
+                scope.spawn(move || {
+                    run(file, id, vp, cpu, runs, stop, pinned);
+                    0
+                })
+            })
+            .collect();
+        let mut workers: Vec<_> = (0..cpus)
+            .map(|cpu| scope.spawn(move || timers(cpu, stop, pinned)))
+            .collect();
+        pinned.wait();
+        workers.push(scope.spawn(move || {
+            signals(runs, stop);
+            0
+        }));
         if !options.pin {
-            scope.spawn(|| migrations(&runs, &stop, cpus));
+            workers.push(scope.spawn(move || {
+                migrations(runs, stop, cpus);
+                0
+            }));
         }
-        for _ in 0..cpus {
-            scope.spawn(|| timers(&stop));
+        if options.hotplug {
+            workers.push(scope.spawn(move || hotplug(stop, cpus)));
         }
-        let hotplug = options
-            .hotplug
-            .then(|| scope.spawn(|| hotplug(&stop, cpus)));
         thread::sleep(Duration::from_secs(options.seconds));
         stop.store(true, Ordering::Release);
         for page in &pages {
             page.write(IMMEDIATE_EXIT, 1u8);
         }
-        hotplug.map_or(0, |hotplug| hotplug.join().unwrap_or(1))
+        // Until the joins below, after every thread is done, the runners' handles keep the thread
+        // IDs that signals use valid. A run that doesn't stop would hang the joins, and the
+        // scope's, so the test ends instead.
+        let stopped = wait("stopping", || {
+            for (runner, runs) in runners.iter().zip(runs) {
+                let pthread = runs.pthread.load(Ordering::Acquire);
+                if !runner.is_finished() && pthread != 0 {
+                    // SAFETY: The thread's handle keeps its ID valid.
+                    unsafe { pthread_kill(pthread, SIGUSR1) };
+                }
+            }
+            Ok(runners
+                .iter()
+                .chain(&workers)
+                .all(|thread| thread.is_finished()))
+        });
+        if stopped.is_err() {
+            let running: Vec<u32> = (0..vps)
+                .zip(&runners)
+                .filter_map(|(vp, runner)| (!runner.is_finished()).then_some(vp))
+                .collect();
+            println!("stress: FAIL: the threads don't stop; VPs still running: {running:?}");
+            process::exit(1);
+        }
+        let threads = runners.into_iter().chain(workers);
+        threads.map(|thread| thread.join().unwrap_or(1)).sum()
     });
     let mut failures = Vec::new();
     for (vp, runs) in (0..vps).zip(&runs) {
@@ -137,14 +188,20 @@ pub(crate) fn stress(options: &Options) -> Outcome {
             failures.push(format!("VP {vp} failed or didn't dispatch"));
         }
     }
-    if hotplug_failures > 0 {
-        failures.push(format!("{hotplug_failures} CPU hotplug operations failed"));
+    if failed > 0 {
+        failures.push(format!(
+            "{failed} timer pins, CPU hotplug operations, or threads failed"
+        ));
     }
     drop(pages);
-    let before = stats(&file)?.partitions;
     delete(&file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
-    if stats(&file)?.partitions + 1 != before {
-        failures.push("the partition didn't go".into());
+    // The teardown withdraws what was deposited for the partition, and may withdraw frames that
+    // earlier teardowns left too, but never leaves more.
+    let after = stats(&file)?;
+    if after.partitions != before.partitions || after.pool_frames > before.pool_frames {
+        failures.push(format!(
+            "the partition didn't go whole: {before:?} before, {after:?} after"
+        ));
     }
     if failures.is_empty() {
         Ok(())
@@ -181,22 +238,36 @@ fn guest(
     Ok(Some(memory))
 }
 
-/// Runs VP `vp` until `stop`, on `cpu` if there's one: every run must end for a signal or
-/// `immediate_exit`, or exit to the VMM, which a spinning VP doesn't.
-fn run(file: &File, partition: u64, vp: u32, cpu: Option<usize>, runs: &Runs, stop: &AtomicBool) {
+/// Runs VP `vp` until `stop`, on `cpu` if there's one, which it pins itself to before `pinned`:
+/// every run must end for a signal or `immediate_exit`, or exit to the VMM, which a spinning VP
+/// doesn't.
+fn run(
+    file: &File,
+    partition: u64,
+    vp: u32,
+    cpu: Option<usize>,
+    runs: &Runs,
+    stop: &AtomicBool,
+    pinned: &Barrier,
+) {
     // SAFETY: Neither call has preconditions.
     unsafe {
         runs.tid.store(gettid(), Ordering::Release);
         runs.pthread.store(pthread_self(), Ordering::Release);
     }
     if let Some(cpu) = cpu {
-        if let Err(error) = pin(0, cpu) {
+        let result = pin(0, cpu);
+        pinned.wait();
+        if let Err(error) = result {
             println!("stress: VP {vp}: can't pin its thread to CPU {cpu}: {error}");
             runs.failures.fetch_add(1, Ordering::Relaxed);
             return;
         }
     }
     while !stop.load(Ordering::Acquire) {
+        if let Some(cpu) = cpu {
+            stay(cpu);
+        }
         let mut arg = uapi::Vp {
             partition,
             vp,
@@ -221,7 +292,8 @@ fn signals(runs: &[Runs], stop: &AtomicBool) {
         for runs in runs {
             let pthread = runs.pthread.load(Ordering::Acquire);
             if pthread != 0 {
-                // SAFETY: The thread runs until `stop`, after which this stops too.
+                // SAFETY: The thread's handle keeps its ID valid until this is done, even if the
+                // thread ended.
                 unsafe { pthread_kill(pthread, SIGUSR1) };
             }
         }
@@ -229,13 +301,17 @@ fn signals(runs: &[Runs], stop: &AtomicBool) {
     }
 }
 
-/// Moves a VP's thread to another CPU every 2 ms, which takes an IPI, or the stopper thread.
+/// Moves a VP's thread to another CPU every 2 ms, which takes an IPI, or the stopper thread. Each
+/// round of the VPs moves every thread one CPU further than the round before.
 fn migrations(runs: &[Runs], stop: &AtomicBool, cpus: usize) {
     let mut turn = 0;
     while !stop.load(Ordering::Acquire) {
-        let tid = runs[turn % runs.len()].tid.load(Ordering::Acquire);
+        let (vp, round) = (turn % runs.len(), turn / runs.len());
+        let tid = runs[vp].tid.load(Ordering::Acquire);
         // A CPU that hotplug took offline refuses the thread, which stays where it is.
-        let _ = pin(tid, turn % cpus);
+        if tid != 0 {
+            let _ = pin(tid, (vp + round) % cpus);
+        }
         turn += 1;
         thread::sleep(Duration::from_millis(2));
     }
@@ -252,11 +328,30 @@ fn pin(tid: c_int, cpu: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Sleeps for 50 µs at a time: each wakeup is a timer interrupt on the thread's CPU.
-fn timers(stop: &AtomicBool) {
+/// Moves the calling thread, which `pin` kept on `cpu`, back there if CPU hotplug moved it: once
+/// its only CPU goes offline, a thread may run on any CPU, even after that one is back. An offline
+/// CPU refuses the thread, which tries again on its next call.
+fn stay(cpu: usize) {
+    // SAFETY: `sched_getcpu` has no preconditions.
+    if unsafe { sched_getcpu() } != cpu as c_int {
+        let _ = pin(0, cpu);
+    }
+}
+
+/// Sleeps on `cpu`, which it pins itself to before `pinned`, for 50 µs at a time: each wakeup is a
+/// timer interrupt there. Returns 1 if it can't pin itself, and 0 otherwise.
+fn timers(cpu: usize, stop: &AtomicBool, pinned: &Barrier) -> u64 {
+    let result = pin(0, cpu);
+    pinned.wait();
+    if let Err(error) = result {
+        println!("stress: can't pin a timer thread to CPU {cpu}: {error}");
+        return 1;
+    }
     while !stop.load(Ordering::Acquire) {
+        stay(cpu);
         thread::sleep(Duration::from_micros(50));
     }
+    0
 }
 
 /// Takes each CPU but the first offline and back, in turn, every 100 ms; returns how many of the

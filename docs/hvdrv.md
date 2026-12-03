@@ -191,11 +191,13 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   runs a VP per CPU, each on its own thread, for 60 seconds or `seconds`, while signals hit the threads every
   millisecond, migrations move them between CPUs every 2 ms, timers interrupt every CPU every 50 µs, and CPU hotplug
   takes each CPU but the first offline and back in turn. `--no-hotplug` leaves hotplug out, and `--pin` keeps VP `i`'s
-  thread on CPU `i` instead of migrating the threads, so with both no VP changes CPUs. Every run must end for a signal
-  or `immediate_exit`, every VP must keep dispatching, every hotplug operation must succeed, and the partition must
-  tear down whole. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at the reset
-  vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts, with the
-  installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
+  thread on CPU `i`, or brings it back there after hotplug, instead of migrating the threads, so with both no VP
+  changes CPUs. Every run must end for a signal or `immediate_exit`, every thread must stop within 10 seconds of the
+  end, every VP must keep dispatching, every hotplug operation must succeed, and the partition must tear down whole,
+  leaving hv's pool no larger than it found it. With `--fake`, its VPs spin in the fake hv; without it, they spin in
+  hv on a `jmp $` at the reset vector, so physical interrupts and hv's bounds end their dispatches. That run, on a
+  root that hv hosts, with the installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s
+  done-when asks for.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 
