@@ -397,7 +397,7 @@ fn status_offset(cmd: u32) -> Option<usize> {
         uapi::MAP_GPA => offset_of!(uapi::MapGpa, status),
         uapi::UNMAP_GPA => offset_of!(uapi::UnmapGpa, status),
         uapi::CREATE_VP => offset_of!(uapi::CreateVp, status),
-        uapi::DELETE_VP => offset_of!(uapi::Vp, status),
+        uapi::DELETE_VP | uapi::RUN_VP => offset_of!(uapi::Vp, status),
         uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
