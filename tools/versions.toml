@@ -80,7 +80,7 @@ kernel-srpm = "kernel-6.18.64-1.1.azl4"
 # (docs/openvmm-integration.md). Bump `commit` together with the submodule.
 repository = "https://github.com/nanvix/openvmm.git"
 branch = "hv/main"
-commit = "959d92804e2e64e9d4e0ce3f05a71c4aec014680"
+commit = "1e90e84a4a6893dc793d1e18580e6e39780413da"
 # The microsoft/openvmm main commit that hv/main is based on, or last merged from.
 upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
 upstream-date = "2026-12-01"
@@ -97,11 +97,11 @@ mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb
 # The openvmm-hv RPM's release: bump it with every change to the pins above or to
 # packaging/rpm/openvmm-hv, so that the package's version always increases. The release ends with
 # the fork's commit, for provenance only, since commit hashes don't order.
-rpm-release = 1
+rpm-release = 2
 
 [fuzz]
-# cargo-fuzz runs the fuzz targets under crates/*/fuzz in an Azure Linux 4 container
-# (crates/hv-acpi/fuzz/README.md). It needs a nightly toolchain, which the fuzz crates use instead
-# of rust.toolchain.
+# cargo-fuzz runs the fuzz targets in fuzz/ in a Linux container, through `cargo xtask fuzz`
+# (docker/scripts/fuzz.sh). It needs a nightly toolchain, which fuzz/ uses instead of
+# rust.toolchain; fuzz/rust-toolchain.toml pins it too, and an xtask test checks that they match.
 nightly = "nightly-2026-11-30"
 cargo-fuzz = "0.13.2"

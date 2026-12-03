@@ -47,6 +47,7 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
         Error::Invalid(Reason::VpIndex) => code::INVALID_VP_INDEX,
         Error::Invalid(Reason::VpState) => code::INVALID_VP_STATE,
+        Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }

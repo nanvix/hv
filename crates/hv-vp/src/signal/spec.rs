@@ -6,10 +6,14 @@
 
 use vstd::prelude::*;
 
-use hv_partition::root::cr::spec::{actual_cr0, actual_cr4};
+use hv_hwspec::init::Value;
+use hv_hwspec::regs::{self, Reg as HwReg, SegmentReg};
+use hv_partition::root::cr::spec::{actual_cr0, actual_cr4, visible_cr4};
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_virt::event::Plan;
-use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::{Activity, Fixed, Reg, Segment};
+use hv_virt::signal::ApSignal;
 
 use super::*;
 
@@ -48,9 +52,9 @@ pub open spec fn init_gprs(g: Guest, signature: u32) -> Guest {
 }
 
 /// RIP, RFLAGS, and the control and debug registers after INIT: RIP FFF0H, RFLAGS 2, CR0 with
-/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, and IA32_EFER
-/// 0, as the root sees them. The control block holds the CR0 and CR4 that the root runs with,
-/// which also have NE and VMXE.
+/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, no pending
+/// debug exceptions, and IA32_EFER 0, as the root sees them. The control block holds the CR0 and
+/// CR4 that the root runs with, which also have NE and VMXE.
 pub open spec fn init_control(g: Guest) -> Guest {
     g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
         Reg::Cr0,
@@ -61,7 +65,7 @@ pub open spec fn init_control(g: Guest) -> Guest {
     ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
         Reg::Dr6,
         0xffff_0ff0,
-    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::Efer, 0)
+    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::PendingDebug, 0).with_reg(Reg::Efer, 0)
 }
 
 /// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the
@@ -111,6 +115,36 @@ pub open spec fn after_sipi(g: Guest, vector: u8) -> Guest {
     }
 }
 
+/// A root AP's vCPU after signal `s`.
+pub open spec fn step(g: Guest, s: ApSignal, signature: u32) -> Guest {
+    match s {
+        ApSignal::Init => after_init(g, signature),
+        ApSignal::Sipi { vector } => after_sipi(g, vector),
+    }
+}
+
+/// A root AP's vCPU after the signals `signals`, in order, with no instruction in between.
+pub open spec fn run(g: Guest, signals: Seq<ApSignal>, signature: u32) -> Guest
+    decreases signals.len(),
+{
+    if signals.len() == 0 {
+        g
+    } else {
+        step(run(g, signals.drop_last(), signature), signals.last(), signature)
+    }
+}
+
+/// What a latch holds after the signals `signals`, from no signals.
+pub open spec fn summary(signals: Seq<ApSignal>) -> Pending
+    decreases signals.len(),
+{
+    if signals.len() == 0 {
+        Pending::NONE
+    } else {
+        summary(signals.drop_last()).then(signals.last())
+    }
+}
+
 /// A root AP's vCPU after `apply` applies `p`: INIT if `p` has one, then the SIPI if it has one.
 pub open spec fn applied(g: Guest, p: Pending, signature: u32) -> Guest {
     let g = if p.init {
@@ -132,6 +166,102 @@ pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
         Next::Park
     } else {
         Next::Enter
+    }
+}
+
+/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest
+/// (`actual_cr0`, `actual_cr4`): CR0.NE, which VMX fixes to 1 and which the root sees, since hv
+/// doesn't shadow it, and CR4.VMXE, which hv owns, so the root reads it clear. IA32_EFER has none.
+pub open spec fn root_fixed() -> Fixed {
+    Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
+}
+
+/// A root vCPU that INIT left waiting for its SIPI: in real mode as hv-virt's `real_mode` says,
+/// but waiting.
+pub open spec fn waiting(g: Guest) -> bool {
+    &&& g.activity is WaitForSipi
+    &&& real_mode(Guest { activity: Activity::Active, ..g }, root_fixed())
+}
+
+/// The control-block segment register for hv-hwspec's segment register `s`.
+pub open spec fn segment(s: SegmentReg) -> Segment {
+    match s {
+        SegmentReg::Es => Segment::Es,
+        SegmentReg::Cs => Segment::Cs,
+        SegmentReg::Ss => Segment::Ss,
+        SegmentReg::Ds => Segment::Ds,
+        SegmentReg::Fs => Segment::Fs,
+        SegmentReg::Gs => Segment::Gs,
+        SegmentReg::Ldtr => Segment::Ldtr,
+        SegmentReg::Tr => Segment::Tr,
+    }
+}
+
+/// The value in `g` of hv-hwspec's register `r` as the root sees it, for the registers that a
+/// control block holds: CR4 through its read shadow. The others (CR8, XCR0, the XSAVE state, the
+/// shadow-stack pointer, and the other MSRs) live outside it: INIT keeps them, except CR8, the
+/// TPR, which `Local::init` clears in the APIC, and MPX's state, which the root never has.
+pub open spec fn value(g: Guest, r: HwReg) -> Option<Value> {
+    match r {
+        HwReg::Gpr(n) => if n < 16 {
+            Some(Value::Bits(g.reg(Reg::Gpr(n))))
+        } else {
+            None
+        },
+        HwReg::Rip => Some(Value::Bits(g.reg(Reg::Rip))),
+        HwReg::Rflags => Some(Value::Bits(g.reg(Reg::Rflags))),
+        HwReg::Cr0 => Some(Value::Bits(g.reg(Reg::Cr0) & !CR0_CACHE)),
+        HwReg::Cr0CacheControl => Some(Value::Bits(g.reg(Reg::Cr0) & CR0_CACHE)),
+        HwReg::Cr2 => Some(Value::Bits(g.reg(Reg::Cr2))),
+        HwReg::Cr3 => Some(Value::Bits(g.reg(Reg::Cr3))),
+        HwReg::Cr4 => Some(Value::Bits(visible_cr4(g.reg(Reg::Cr4)))),
+        HwReg::Dr(n) => if n < 4 {
+            Some(Value::Bits(g.reg(Reg::Dr(n))))
+        } else if n == 6 {
+            Some(Value::Bits(g.reg(Reg::Dr6)))
+        } else {
+            None
+        },
+        HwReg::Dr7 => Some(Value::Bits(g.reg(Reg::Dr7))),
+        HwReg::Segment(s) => Some(
+            Value::Segment {
+                selector: g.reg(Reg::Selector(segment(s))) as u16,
+                base: g.reg(Reg::Base(segment(s))),
+                limit: g.reg(Reg::Limit(segment(s))) as u32,
+                attributes: g.reg(Reg::Attributes(segment(s))) as u32,
+            },
+        ),
+        HwReg::Gdtr => Some(
+            Value::Table { base: g.reg(Reg::GdtrBase), limit: g.reg(Reg::GdtrLimit) as u32 },
+        ),
+        HwReg::Idtr => Some(
+            Value::Table { base: g.reg(Reg::IdtrBase), limit: g.reg(Reg::IdtrLimit) as u32 },
+        ),
+        HwReg::Msr(index) => msr(g, index),
+        _ => None,
+    }
+}
+
+/// The value in `g` of MSR `index`, for the MSRs that a control block holds.
+pub open spec fn msr(g: Guest, index: u32) -> Option<Value> {
+    if index == regs::IA32_EFER {
+        Some(Value::Bits(g.reg(Reg::Efer)))
+    } else if index == regs::IA32_PAT {
+        Some(Value::Bits(g.reg(Reg::Pat)))
+    } else if index == regs::IA32_DEBUGCTL {
+        Some(Value::Bits(g.reg(Reg::DebugCtl)))
+    } else if index == regs::IA32_SYSENTER_CS {
+        Some(Value::Bits(g.reg(Reg::SysenterCs)))
+    } else if index == regs::IA32_SYSENTER_ESP {
+        Some(Value::Bits(g.reg(Reg::SysenterEsp)))
+    } else if index == regs::IA32_SYSENTER_EIP {
+        Some(Value::Bits(g.reg(Reg::SysenterEip)))
+    } else if index == regs::IA32_FS_BASE {
+        Some(Value::Bits(g.reg(Reg::Base(Segment::Fs))))
+    } else if index == regs::IA32_GS_BASE {
+        Some(Value::Bits(g.reg(Reg::Base(Segment::Gs))))
+    } else {
+        None
     }
 }
 

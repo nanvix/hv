@@ -14,6 +14,7 @@ fn caps() -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     Caps {
@@ -64,4 +65,5 @@ fn values_fit_the_register_width() {
     assert!(Reg::Limit(Segment::Ds).fits(0xffff_ffff));
     assert!(!Reg::SysenterCs.fits(0x1_0000_0000));
     assert!(Reg::Base(Segment::Gs).fits(u64::MAX));
+    assert!(Reg::PendingDebug.fits(0x1f) && !Reg::PendingDebug.fits(0x20));
 }
