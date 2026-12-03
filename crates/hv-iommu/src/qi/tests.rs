@@ -10,7 +10,8 @@ use crate::regs::sim::{Pages, Sim, Word};
 /// Turns on a queue in a page of its own, whose waits write `word`.
 fn start(regs: &mut Regs<&Sim>, word: &Word) -> Result<Queue<Pages>, Timeout> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: the test builds no waits of its own, and the simulated unit reads the pages
+    // themselves.
     unsafe { enable(regs, pages, frame, word.status()) }
 }
 
