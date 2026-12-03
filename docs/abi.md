@@ -222,8 +222,12 @@ interrupt pending for a VP in any state; pending events are a set, and hv inject
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
-answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
-table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
+answers what hv can virtualize for a child: the CPU's features that hv offers a child, from an allowlist (hv-spec's
+`abi::child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the components
+that a child may enable, and the CPU's largest XSAVE area (subleaf 0's ECX), which covers them; and leaf 8000_0008h's
+address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the topology, the
+caches, and leaf 7's highest subleaf. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An
+entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
 leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
 follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
@@ -294,7 +298,8 @@ fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each regi
 FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
 features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
 table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
-component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; the MTRRs are zero without the MTRR feature. The
+component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
+processors reserve; the MTRRs are zero without the MTRR feature. The
 table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
 the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
 are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay

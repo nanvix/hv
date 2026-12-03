@@ -113,6 +113,14 @@ fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
     assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7), "CD");
     assert!(!loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
     let mut bad = msrs;
+    bad[0] = 0x0023_0010_0000_0000;
+    assert!(loadable(1, &bad, cr0, cr4, 0x3, 0x7), "STAR's selectors");
+    bad[0] = 0x0023_0010_0000_0004;
+    assert!(
+        !loadable(1, &bad, cr0, cr4, 0x3, 0x7),
+        "STAR's reserved bits 31:0"
+    );
+    bad = msrs;
     bad[1] = 0x0000_8000_0000_0000;
     assert!(
         !loadable(1, &bad, cr0, cr4, 0x3, 0x7),
