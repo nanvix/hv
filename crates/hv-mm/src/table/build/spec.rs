@@ -48,4 +48,54 @@ pub open spec fn initial(regions: Seq<Region>, limit: nat) -> Map<Frame, FrameSt
     described(regions, regions.len() as int, limit)
 }
 
+impl Range {
+    /// The frame after the range's last one.
+    pub open spec fn end(self) -> nat {
+        (self.start + self.pages) as nat
+    }
+}
+
+/// `m` with the frames of every range in `ranges` mapped to `v`.
+pub open spec fn with_ranges(m: Map<Frame, FrameState>, ranges: Seq<Range>, v: FrameState) -> Map<
+    Frame,
+    FrameState,
+>
+    decreases ranges.len(),
+{
+    if ranges.len() == 0 {
+        m
+    } else {
+        let last = ranges.last();
+        with_range(with_ranges(m, ranges.drop_last(), v), last.start as nat, last.end(), v)
+    }
+}
+
+/// The table that hv boots with: the one that the memory map `regions` describes below `limit`,
+/// with `hv`, the memory that hv keeps for itself, made hv's, the `firmware` ranges reserved, and
+/// the `kept` MMIO made hv's, in that order.
+pub open spec fn booted(
+    regions: Seq<Region>,
+    limit: nat,
+    hv: Seq<Range>,
+    firmware: Seq<Range>,
+    kept: Seq<Range>,
+) -> Map<Frame, FrameState> {
+    with_ranges(
+        with_ranges(
+            with_ranges(initial(regions, limit), hv, FrameState::Hv),
+            firmware,
+            FrameState::Reserved,
+        ),
+        kept,
+        FrameState::Hv,
+    )
+}
+
+/// The frames of the first `n` ranges in `ranges` are in `m`, and hv's.
+pub open spec fn hv_ranges(m: Map<Frame, FrameState>, ranges: Seq<Range>, n: int) -> bool {
+    forall|i: int, f: nat|
+        #![trigger ranges[i], m[f]]
+        0 <= i < n && ranges[i].start <= f < ranges[i].end() ==> m.contains_key(f) && m[f] is Hv
+}
+
 } // verus!
