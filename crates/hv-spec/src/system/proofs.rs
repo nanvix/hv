@@ -72,7 +72,12 @@ pub proof fn lemma_init_exists()
         cpus: map![cpu => Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() }],
         iotlb: Set::empty(),
         last_gen: 0,
-        platform: Platform { locked: true, smt: false, cores: map![cpu => core] },
+        platform: Platform {
+            locked: true,
+            smt: false,
+            cores: map![cpu => core],
+            tsc_frequency: 1_000_000_000,
+        },
     };
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
