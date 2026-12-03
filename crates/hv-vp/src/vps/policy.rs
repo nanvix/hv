@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a child's VPs may hold: the register values that hv takes, within the limits that each
-//! VP's CPUID table sets, and the MSRs that hv can handle for a child.
+//! What a child's VPs may hold and see: the register values that hv takes, within the limits that
+//! each VP's CPUID table sets, the MSRs that hv can handle for a child, and the CPUID results that
+//! hv can virtualize and accepts (`cpuid`).
 
 use vstd::prelude::*;
 
@@ -27,6 +28,7 @@ use proofs::*;
 use spec::*;
 use values::*;
 
+pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -35,11 +37,9 @@ pub mod spec;
 mod tests;
 pub mod values;
 
-verus! {
+pub use cpuid::{allowed, supported};
 
-/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
-/// policy, `spec::lemma_all`).
-pub const ALL: u64 = 0xffff;
+verus! {
 
 /// Whether register `n` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
 /// `value_valid`): the internal activity state, the TSC deadline, and pending event 1 hold only
@@ -335,11 +335,11 @@ fn handleable(m: u32) -> (r: bool)
         r == handleable_msrs().contains(m as nat),
 {
     let mut k: usize = 0;
-    while k < 16
+    while k < HANDLEABLE_MSRS.len()
         invariant
-            k <= 16,
+            k <= HANDLEABLE_MSRS@.len(),
             forall|j: int| 0 <= j < k ==> HANDLEABLE_MSRS@[j] != m,
-        decreases 16 - k,
+        decreases HANDLEABLE_MSRS@.len() - k,
     {
         if HANDLEABLE_MSRS[k] == m {
             proof {
@@ -356,6 +356,35 @@ fn handleable(m: u32) -> (r: bool)
     false
 }
 
+/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
+/// policy): a bit for each of hv-abi's `HANDLEABLE_MSRS`.
+pub fn all() -> (w: u64)
+    ensures
+        policy_holds(w, handleable_msrs()),
+{
+    let mut w: u64 = 0;
+    let mut k: usize = 0;
+    proof {
+        assert(0u64 >> 0u64 == 0) by (bit_vector);
+    }
+    while k < HANDLEABLE_MSRS.len()
+        invariant
+            k <= HANDLEABLE_MSRS@.len() <= 64,
+            w >> k as u64 == 0,
+            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, handleable_msrs()),
+        decreases HANDLEABLE_MSRS@.len() - k,
+    {
+        let ghost before = w;
+        w |= 1 << k as u64;
+        proof {
+            lemma_handleable_msrs(HANDLEABLE_MSRS@[k as int] as nat);
+            lemma_bits_step(before, w, k as u64, true, handleable_msrs());
+        }
+        k += 1;
+    }
+    w
+}
+
 /// The policy word of the MSRs of `ranges`, each from its first MSR to its last: bit `k` for
 /// hv-abi's `HANDLEABLE_MSRS[k]` if a range holds it.
 pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
@@ -367,12 +396,12 @@ pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
     proof {
         assert(0u64 >> 0u64 == 0) by (bit_vector);
     }
-    while k < 16
+    while k < HANDLEABLE_MSRS.len()
         invariant
-            k <= 16,
+            k <= HANDLEABLE_MSRS@.len() <= 64,
             w >> k as u64 == 0,
             forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, msr_set(ranges@)),
-        decreases 16 - k,
+        decreases HANDLEABLE_MSRS@.len() - k,
     {
         let held = holds(ranges, HANDLEABLE_MSRS[k]);
         let ghost before = w;

@@ -27,7 +27,7 @@ pub proof fn lemma_msr_set_take(ranges: Seq<(u32, u32)>, k: int)
 /// bits, and gives bit `k` the value of `held`.
 pub proof fn lemma_bits_step(w: u64, next: u64, k: u64, held: bool, msrs: Set<nat>)
     requires
-        k < 16,
+        k < 64,
         w >> k == 0,
         forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, msrs),
         held == msrs.contains(HANDLEABLE_MSRS@[k as int] as nat),
@@ -44,13 +44,13 @@ pub proof fn lemma_bits_step(w: u64, next: u64, k: u64, held: bool, msrs: Set<na
     assert(set >> (k + 1) == 0 && w >> (k + 1) == 0 && (set >> k) & 1 == 1 && (w >> k) & 1 == 0)
         by (bit_vector)
         requires
-            k < 16,
+            k < 64,
             w >> k == 0,
             set == w | (1u64 << k),
     ;
     assert(forall|j: u64| j < k ==> #[trigger] ((set >> j) & 1) == (w >> j) & 1) by (bit_vector)
         requires
-            k < 16,
+            k < 64,
             set == w | (1u64 << k),
     ;
     assert forall|j: int| 0 <= j <= k implies #[trigger] bit_holds(next, j, msrs) by {
