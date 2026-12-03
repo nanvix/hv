@@ -281,9 +281,12 @@ internal activity state and `TSC_DEADLINE` read as zero and take only zero; so d
 exception's event fits in pending event 0. Children don't see CET in v0, so S_CET, SSP, and the interrupt SSP table
 address read as zero and take only zero too. Writing the activity state makes a VP that a triple fault shut down
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
-interrupt or exception. VMX's unusable segments read as not present, and a segment set with P clear becomes
-unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds
-the XMM registers too, and the APIC registers stay the VMM's until stage B.
+interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
+event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
+both registers are pending, and no exit leaves both. The run page's injection is separate: hv queues it as
+`AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
+unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
+and the APIC registers stay the VMM's until stage B.
 
 A new VP starts in its reset state: until the VMM sets a register or the VP runs, the register reads as its reset
 value. That state is the architectural one after power-up (Intel SDM Vol. 3A, Table 10-1), as KVM and the Microsoft
