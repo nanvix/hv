@@ -6,7 +6,7 @@
 //!
 //! A VMCALL passes a control word in RCX and the input and output pages, or a fast call's data, in
 //! RDX and R8 (docs/abi.md). The dispatcher decodes the control word and checks it against the call
-//! it names ([`control`]).
+//! it names ([`control`]), and returns the result value in RAX ([`result`]).
 
 #![no_std]
 
@@ -14,3 +14,5 @@
 use hv_spec as _;
 
 pub mod control;
+pub mod page;
+pub mod result;
