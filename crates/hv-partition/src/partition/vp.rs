@@ -8,15 +8,16 @@
 use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::vps::MAX_VPS;
+use crate::ports::vps::{MAX_VPS, TSC};
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp as model;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::max_vps;
+use hv_spec::hypercall::vp::{max_vps, tsc_register};
+use hv_spec::prim::Regs;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
-use spec::in_use;
+use spec::{in_use, names_of, refreshed, reg_value, regs_of, state_out};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -192,6 +193,160 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
+    /// GetVpRegisters: the values of registers `names`, which v0 knows, of VP `index` of child
+    /// `p`, into `values`, in order, as the VP's register page shows them: the fields that the VMM
+    /// changed there, `dirty`, by name and value, replace the VP's own. A register that the VP's
+    /// state doesn't hold reads as its reset value, and the TSC as the host's plus the child's TSC
+    /// offset. The call holds a finalized child's VP while it reads, and fails if a dispatch runs
+    /// it; the reads take effect where the VP is as the hold found it, `r.1`, with output `r.2`.
+    pub fn get_vp_registers(
+        &mut self,
+        p: u64,
+        index: u32,
+        names: &[u32],
+        dirty: &[(u32, u128)],
+        values: &mut [u128],
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<Regs>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            tsc_register() == TSC as nat,
+            names@.len() <= old(values)@.len(),
+            forall|k: int| 0 <= k < names@.len() ==> V::known(#[trigger] names@[k] as nat),
+        ensures
+            final(self).refines(r.1@),
+            final(values)@.len() == old(values)@.len(),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let ids = names_of(names@);
+                let call = Call::GetVpState { vp: v, ids, dirty: regs_of(dirty@) };
+                match r.0 {
+                    Ok(()) => {
+                        &&& refreshed(pre@, r.1@, v)
+                        &&& inv(r.1@)
+                        &&& valid(r.1@, call)
+                        &&& output(r.1@, call, Output::State { regs: r.2@ })
+                        &&& forall|k: int|
+                            #![trigger final(values)@[k]]
+                            0 <= k < names@.len() ==> final(values)@[k] as int == reg_value::<V>(
+                                r.2@,
+                                names@[k] as nat,
+                            )
+                    },
+                    Err(e) => {
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
+                                && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => pre@.is_child(p as nat)
+                                && pre@.has_vp(v) && pre@.partitions[p as nat].phase is Finalized,
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, Ghost(Map::empty())),
+        };
+        let slot = i as u16;
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(slot, index) {
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, Ghost(Map::empty()));
+        }
+        let ghost before = *self;
+        let held = match self.child_at(i).phase {
+            Phase::Setup => false,
+            Phase::Finalized => {
+                if self.vps.hold(slot, index).is_err() {
+                    proof {
+                        assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
+                            if q != p {
+                            }
+                        }
+                        proofs::lemma_kept(before, *self, pre@);
+                    }
+                    return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(Map::empty()));
+                }
+                true
+            },
+        };
+        let offset = self.child_at(i).tsc_offset.unwrap_or(0);
+        let tsc = self.vps.tsc().wrapping_add(offset);
+        let ghost mid = *self;
+        let ghost vp = self.vps.vps(p as nat)[index as nat];
+        let ghost d = regs_of(dirty@);
+        let mut k: usize = 0;
+        while k < names.len()
+            invariant
+                *self == mid,
+                v == (VpRef { partition: p as nat, index: index as nat }),
+                d == regs_of(dirty@),
+                k <= names@.len() <= values@.len(),
+                values@.len() == old(values)@.len(),
+                slot as nat == p as nat,
+                self.vps.wf(),
+                self.vps.vps(p as nat).contains_key(index as nat),
+                self.vps.vps(p as nat)[index as nat] == vp,
+                self.vps.phase(p as nat) == Some(hv_spec::state::Phase::Setup) || self.vps.held()
+                    == Some(v),
+                forall|j: int| 0 <= j < names@.len() ==> V::known(#[trigger] names@[j] as nat),
+                forall|j: int|
+                    #![trigger values@[j]]
+                    0 <= j < k ==> values@[j] as int == if names@[j] == TSC {
+                        tsc as int
+                    } else {
+                        reg_value::<V>(vp.regs.union_prefer_right(d), names@[j] as nat)
+                    },
+            decreases names@.len() - k,
+        {
+            let name = names[k];
+            let value = if name == TSC {
+                tsc as u128
+            } else {
+                match lookup(dirty, name) {
+                    Some(value) => value,
+                    None => self.vps.get(slot, index, name),
+                }
+            };
+            values[k] = value;
+            k += 1;
+        }
+        if held {
+            self.vps.release();
+        }
+        let ghost lin = pre@.with_vp(v, vp);
+        let ghost ids = names_of(names@);
+        let ghost out = state_out(lin, v, ids, d, tsc as int);
+        proof {
+            if held {
+                proofs::lemma_refreshed(before, *self, pre@, v);
+            } else {
+                proofs::lemma_unrefreshed(pre@, v);
+            }
+            assert(lin.vp(v) == vp);
+            assert(lin.partitions[p as nat] == self.child_view(p as nat));
+            assert(out.remove(tsc_register()) =~= vp.regs.union_prefer_right(d).restrict(
+                ids,
+            ).remove(tsc_register()));
+            assert forall|k: int|
+                #![trigger values@[k]]
+                0 <= k < names@.len() implies values@[k] as int == reg_value::<V>(
+                out,
+                names@[k] as nat,
+            ) by {
+                proofs::lemma_names_of(names@, k);
+            }
+        }
+        (Ok(()), Ghost(lin), Ghost(out))
+    }
+
     /// Whether root frame `frame` can be in a new VP's run page: the root's RAM, not shared, and no
     /// VP's run page.
     fn run_page_frame(&self, frame: u64) -> (r: Result<(), Reason>)
@@ -228,6 +383,37 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         Ok(())
     }
+}
+
+/// The value of register `name` in `pairs`, by name and value, if a pair names it: the last such
+/// pair's.
+fn lookup(pairs: &[(u32, u128)], name: u32) -> (r: Option<u128>)
+    ensures
+        match r {
+            Some(value) => regs_of(pairs@).contains_key(name as nat) && regs_of(pairs@)[name as nat]
+                == value as int,
+            None => !regs_of(pairs@).contains_key(name as nat),
+        },
+{
+    let mut k = pairs.len();
+    while k > 0
+        invariant
+            k <= pairs@.len(),
+            forall|j: int| #![trigger pairs@[j]] k <= j < pairs@.len() ==> pairs@[j].0 != name,
+        decreases k,
+    {
+        k -= 1;
+        if pairs[k].0 == name {
+            proof {
+                proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
+            }
+            return Some(pairs[k].1);
+        }
+    }
+    proof {
+        proofs::lemma_regs_of_absent(pairs@, name as nat);
+    }
+    None
 }
 
 } // verus!

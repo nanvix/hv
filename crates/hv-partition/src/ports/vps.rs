@@ -20,9 +20,9 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::prim::Frame;
+use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, Phase, RunState, Vp};
+use hv_spec::state::{Activity, Event, Phase, RunState, Vp};
 use vstd::prelude::*;
 
 use super::NoMemory;
@@ -36,6 +36,10 @@ verus! {
 
 /// The most VPs that a child can have (hv-abi's `discovery::MAX_VPS`): VP indices are below it.
 pub const MAX_VPS: u32 = 256;
+
+/// The TSC's register name (hv-abi's `RegisterName::TSC`). A VP's TSC is the host's plus its
+/// child's TSC offset, which writing it sets, for all the child's VPs.
+pub const TSC: u32 = 0x0008_0000;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +59,16 @@ pub trait Vps: Sized {
     /// The pool frames that hold the records of the VPs of the child in slot `p`.
     spec fn metadata(&self, p: nat) -> Set<Frame>;
 
+    /// The VP that the lock holder holds, if any: no dispatch runs it until `release`.
+    spec fn held(&self) -> Option<VpRef>;
+
+    /// Register `name` is one of v0's (hv-abi's `known_register`).
+    spec fn known(name: nat) -> bool;
+
+    /// What register `name` reads as while a VP's state doesn't hold it: its value in the
+    /// power-up state, in the TLFS format (hv-abi's `reset_value`).
+    spec fn reset_value(name: nat) -> int;
+
     spec fn wf(&self) -> bool;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
@@ -69,6 +83,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
     ;
 
     /// The setup of child `p` ends: its VPs can run.
@@ -82,6 +97,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -96,6 +112,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
     ;
 
     /// Whether child `p` has no VPs.
@@ -147,6 +164,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
@@ -194,6 +212,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
@@ -217,6 +236,79 @@ pub trait Vps: Sized {
                 },
             },
     ;
+
+    /// Holds VP `i` of child `p`, which is finalized, for the lock holder, unless a dispatch runs
+    /// it: no dispatch runs the VP until `release`. A dispatch that only checks the VP holds it
+    /// briefly, and the hold waits for it. The VP's view is then exact: its registers, activity,
+    /// and pending events are refreshed from its record, and its pending events come from the
+    /// VMM. If the VP runs, nothing changes. A VP of a child in setup needs no hold.
+    fn hold(&mut self, p: u16, i: u32) -> (r: Result<(), Running>)
+        requires
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(Phase::Finalized),
+            old(self).vps(p as nat).contains_key(i as nat),
+        ensures
+            final(self).wf(),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            match r {
+                Ok(()) => {
+                    let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
+                    let vp = after[i as nat];
+                    &&& final(self).held() == Some(VpRef { partition: p as nat, index: i as nat })
+                    &&& after == before.insert(i as nat, vp)
+                    &&& vp == (Vp {
+                        regs: vp.regs,
+                        activity: vp.activity,
+                        events: vp.events,
+                        ..before[i as nat]
+                    })
+                    &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+                },
+                Err(_) => {
+                    &&& final(self).held() is None
+                    &&& final(self).vps(p as nat) == old(self).vps(p as nat)
+                },
+            },
+    ;
+
+    /// Lets the VP that the lock holder holds go: a dispatch may run it again.
+    fn release(&mut self)
+        requires
+            old(self).wf(),
+            old(self).held() is Some,
+        ensures
+            final(self).wf(),
+            final(self).held() is None,
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+    ;
+
+    /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
+    /// its child is in setup, or the lock holder holds it. A register that the VP's state doesn't
+    /// hold reads as its reset value.
+    fn get(&self, p: u16, i: u32, name: u32) -> (value: u128)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            Self::known(name as nat),
+            name != TSC,
+        ensures
+            value as int == if self.vps(p as nat)[i as nat].regs.contains_key(name as nat) {
+                self.vps(p as nat)[i as nat].regs[name as nat]
+            } else {
+                Self::reset_value(name as nat)
+            },
+    ;
+
+    /// The host's TSC, now.
+    fn tsc(&self) -> u64;
 }
 
 } // verus!
