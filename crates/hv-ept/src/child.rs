@@ -579,6 +579,7 @@ impl<M: TableMem> ChildEpt<M> {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            r is None ==> final(self).tables() == old(self).tables(),
             spec::old_or_new(
                 old(self).history(),
                 final(self).history(),
@@ -844,6 +845,7 @@ impl<M: TableMem> ChildEpt<M> {
                     &&& !old(self).large().contains(gfn as nat)
                     &&& final(self).view() == old(self).view()
                     &&& final(self).large() == old(self).large()
+                    &&& final(self).tables() == old(self).tables()
                 },
             },
             spec::old_or_new(
