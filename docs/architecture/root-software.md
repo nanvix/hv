@@ -39,10 +39,10 @@ flowchart TB
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay (Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine) and one small patch, bound for upstream, that lets a locked x2APIC without interrupt remapping fall back to physical destination mode ([root partition](root-partition.md#the-lapic-contract)). It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
 | `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot |
-| `libhv` | A safe Rust API over `/dev/hv`, for the tools and the VMM backend |
-| `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It reads one manifest per partition ([hvctl](../hvctl.md)), and systemd runs one supervised VMM service per partition, which `hvctl` starts, stops, and pauses by freezing it |
+| `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
+| `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends. The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
-| `hv-testvmm` | A tiny VMM for early bring-up tests: it loads flat test payloads that print through a port-I/O console |
+| `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle |
 
 ## Toolchains and the shared ABI
 
@@ -52,12 +52,14 @@ Three Rust toolchains are involved:
 - OpenVMM's own, for the VMM: upstream's pin (now 1.97.1), adopted again at each sync with upstream.
 
 The ABI crate is shared across all three, so it's kept compatible with all of them
-([hypercall interface](hypercall-interface.md#the-abi-crate)). `libhv` is shared by the tools and `virt_hv`, so it
-builds with both of their toolchains.
+([hypercall interface](hypercall-interface.md#the-abi-crate)). `/dev/hv`'s definition, the `hvdrv-uapi` crate, is
+shared the same way: `hvdrv` compiles it into the module, as it does the ABI crate, and `libhv` builds on it.
+`libhv` is shared by the tools and `virt_hv`, so it builds with both of their toolchains.
 
 ## The `/dev/hv` interface
 
-The owner decided its shape on 2026-12-02; `hvdrv`'s reference page, `docs/hvdrv.md`, specifies each operation.
+The owner decided its shape on 2026-12-02; `hvdrv`'s reference page, `docs/hvdrv.md`, specifies each operation, and
+`hvdrv-uapi` defines them for `hvdrv` and `libhv` alike.
 
 ```mermaid
 flowchart LR
@@ -75,7 +77,9 @@ flowchart LR
   creates through it: its partitions, which it names by hv's partition identifiers, their VPs and run pages, and the
   memory pinned for them. Another file's partitions don't exist for it. When the file closes, `hvdrv` tears its
   partitions down ([teardown](hypercall-interface.md#tearing-down-a-child)), so a VMM that dies leaves no partition,
-  VP, or pinned memory behind. `hvctl` opens a file of its own to read hv's log and counters.
+  VP, or pinned memory behind. `hvctl` opens a file of its own to read hv's log and its hv-wide counters. A child's
+  own counters stay readable only through its VMM's file, so in v0 `hvctl stats` shows hv's alone (orchestrator,
+  2026-12-02).
 - **Deposits are `hvdrv`'s, not a file's.** hv's pool serves every partition, and hv picks the frames that a
   withdrawal returns, so `hvdrv` accounts for its deposits globally. A teardown withdraws as many pages as it
   deposited for the partition while hv has free pool frames; what other partitions' metadata still holds, later
@@ -135,12 +139,47 @@ flowchart LR
   can give children a TSC-based reference page instead of a clock MSR that exits on every read.
 - **Guest memory:** the VMM reaches child RAM through its own mappings of the memory it allocated, which `hvdrv`
   pins and hv maps into the child. Device models and the emulator access guest memory without hv. Child RAM stays in
-  the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
+  the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy. So that `hvdrv` can pin
+  it long-term for writing, the VMM allocates it as anonymous, memfd, or hugetlbfs memory, shared or not, but never
+  as a shared mapping of a regular file, which Linux doesn't pin that way. It aligns child RAM to 2 MiB in both its
+  own address space and the child's, so `hvdrv` can map each 2 MiB-contiguous range as a large page; transparent or
+  explicit huge pages provide such ranges.
 - **Build:** OpenVMM builds in the pinned Azure Linux 4 container with its own toolchain, the distribution's `protoc`,
   and the system OpenSSL, and it ships as the `openvmm-hv` package. At run time, it needs OpenSSL 3, zlib, and
   `libgcc_s` besides glibc, all from the root image.
 - **Code:** `virt_hv` lands on the fork's `hv/main` through reviewed PRs (`openvmm-virt-hv`, M5). The spike's
   skeleton stays on the `hv/virt-hv-spike` branch as a reference.
+
+## Partitions as services
+
+`hvctl` runs each partition's VMM as a systemd service, so a partition lives exactly as long as its VMM's process:
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant C as hvctl
+    participant S as systemd
+    participant V as The partition's VMM
+    participant D as hvdrv
+    O->>C: create, from a manifest, then start
+    C->>S: start the partition's service
+    S->>V: hvctl checks the manifest, pins itself<br/>to the manifest's CPUs, and becomes the VMM
+    V->>D: open /dev/hv, then create the partition, map its memory,<br/>create its VPs, and finalize it
+    loop until the guest stops, or the service does
+        V->>D: run each VP, from a thread of its own
+    end
+    O->>C: stop
+    C->>S: stop the service
+    S->>V: SIGTERM
+    Note over V,D: the VMM exits, its file closes,<br/>and hvdrv tears the partition down
+```
+
+- **Supervision:** systemd starts a partition at boot if its manifest says so, and the guest's console, which the VMM
+  writes to the service's output, goes to the journal, where `hvctl console` reads it.
+- **Pause** freezes the service's processes. A frozen VP thread's run returns from `hvdrv`, as on a signal, so the
+  VP stays off every CPU until the thread thaws.
+- **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A
+  partition doesn't start without hv, and stops if `hvdrv` unloads.
 
 ## Deployment
 
@@ -164,13 +203,15 @@ flowchart LR
     DISK -. "kernel and initramfs extracted at build time" .-> K
 ```
 
-- **Root disk:** Azure Linux 4 with the `kernel-hv`, `hvdrv-kmod`, `hv-tools` (`libhv`, `hvctl`, `hv-testvmm`), and
+- **Root disk:** Azure Linux 4 with the `kernel-hv`, `hvdrv-kmod`, `hv-tools` (`hvctl` and `hv-testvmm`), and
   `openvmm-hv` packages. Its kernel command line sets `nmi_watchdog=0`, the consoles, `mem_sleep_default=s2idle`,
   and optionally `isolcpus` and `nohz_full`. It has serial and SSH logins and the systemd units, and it keeps its
   own ESP with Azure Linux's normal boot path, for recovery boots without hv. It's a GPT disk with that ESP and an
   ext4 root filesystem. hv boots the disk's kernel and initramfs with the disk's own command line, which names the
   root filesystem by partition UUID. The root's console is COM2, because hv owns COM1, and its initramfs is
-  generic, so the same disk boots under QEMU and on the test machine.
+  generic, so the same disk boots under QEMU and on the test machine. `hvdrv` loads at every boot and creates
+  `/dev/hv` only under hv, so the disk boots cleanly without hv too. SELinux is off on the disk, so `hvdrv-kmod`
+  needs no SELinux policy.
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
@@ -206,7 +247,6 @@ Upstreaming `virt_hv` will be decided later.
 
 ## Open points
 
-- The SELinux policy, if SELinux is enforcing (`hvdrv-module`).
 - How OpenVMM's build gets `libhv` from hv's tree (`openvmm-virt-hv`).
 
 Related: [hypercall interface](hypercall-interface.md), [build and test](build-and-test.md),
