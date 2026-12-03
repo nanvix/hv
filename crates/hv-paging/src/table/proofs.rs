@@ -189,6 +189,53 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         );
     }
 
+    /// The table, at the level of the page that a walk from table `s` finds, whose entry for `va`
+    /// maps that page.
+    proof fn lemma_leaf_table(&self, s: u64, ls: nat, va: u64) -> (t: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            walk::<F>(self.contents(), s, ls, va) is Some,
+        ensures
+            visits::<F>(self.contents(), s, ls, va, t),
+            self.has_node(t, walk::<F>(self.contents(), s, ls, va)->0.level as nat),
+            leaf_of::<F>(
+                self.contents()[t][table_index(va, self.nodes@[t].level) as int],
+                self.nodes@[t].level,
+            ) == walk::<F>(self.contents(), s, ls, va),
+        decreases ls,
+    {
+        let i = table_index(va, ls) as int;
+        lemma_index(va, ls);
+        self.lemma_entry(s, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+            self.lemma_leaf_table(addr, (ls - 1) as nat, va)
+        } else {
+            s
+        }
+    }
+
+    /// The addresses in the page that maps `va` map to that page.
+    pub proof fn lemma_same_leaf(&self, va: u64, v: u64)
+        requires
+            self.wf(),
+            self@(va) matches Some(leaf) && same_page(
+                v,
+                va,
+                leaf.level as nat,
+                self.spec_levels() as nat,
+            ),
+        ensures
+            self@(v) == self@(va),
+    {
+        let t = self.lemma_leaf_table(self.root, self.levels as nat, va);
+        let level = self.nodes@[t].level;
+        self.lemma_same_page_visits(self.root, self.levels as nat, va, v, t);
+        self.lemma_walk_visits(self.root, self.levels as nat, va, t);
+        self.lemma_walk_visits(self.root, self.levels as nat, v, t);
+        assert(table_index(v, level) == table_index(va, level));
+    }
+
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at
     /// `ls` only `s`.
     pub(super) proof fn lemma_visits_level(&self, s: u64, ls: nat, va: u64, t: u64)
