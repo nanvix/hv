@@ -35,6 +35,9 @@ pub struct Intercepts {
     /// RDPMC (VMX: RDPMC exiting; SVM: the RDPMC intercept), which reads performance counters at
     /// CPL 0 whatever CR4.PCE says.
     pub rdpmc: bool,
+    /// Moves to and from CR8 (VMX: CR8-load and CR8-store exiting; SVM: the CR8 read and write
+    /// intercepts). Without them, a guest's CR8 is the CPU's TPR.
+    pub cr8: bool,
     /// The exceptions that exit, a bit per vector (VMX: the exception bitmap; SVM: the exception
     /// intercepts). NMIs follow `nmi` instead.
     pub exceptions: u32,
@@ -56,6 +59,7 @@ impl Intercepts {
         &&& self.pause ==> other.pause
         &&& self.wbinvd ==> other.wbinvd
         &&& self.rdpmc ==> other.rdpmc
+        &&& self.cr8 ==> other.cr8
         &&& self.exceptions & !other.exceptions == 0
     }
 
@@ -72,17 +76,19 @@ impl Intercepts {
         let pause = !self.pause || other.pause;
         let wbinvd = !self.wbinvd || other.wbinvd;
         let rdpmc = !self.rdpmc || other.rdpmc;
+        let cr8 = !self.cr8 || other.cr8;
         let exceptions = self.exceptions & !other.exceptions == 0;
-        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd && rdpmc
+        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd && rdpmc && cr8
             && exceptions
     }
 
     /// A child's VP may run with these intercepts: physical interrupts and NMIs end its runs
     /// (§4.4, and hv's NMI kicks), #DB and #AC exit, and so does RDPMC, since the PMU is hidden
-    /// from children (hv injects #GP).
+    /// from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or sets
+    /// the CPU's TPR, which belongs to the root.
     pub open spec fn spec_child_safe(self) -> bool {
-        self.external_interrupt && self.nmi && self.rdpmc && self.exceptions & CHILD_EXCEPTIONS
-            == CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
     #[verifier::when_used_as_spec(spec_child_safe)]
@@ -90,8 +96,8 @@ impl Intercepts {
         ensures
             r == self.child_safe(),
     {
-        self.external_interrupt && self.nmi && self.rdpmc && self.exceptions & CHILD_EXCEPTIONS
-            == CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
     /// These intercepts with those that every child needs added: what hv runs a child's VP with,
@@ -104,6 +110,7 @@ impl Intercepts {
                 external_interrupt: true,
                 nmi: true,
                 rdpmc: true,
+                cr8: true,
                 exceptions: self.exceptions | CHILD_EXCEPTIONS,
                 ..self
             }),
@@ -115,6 +122,7 @@ impl Intercepts {
             external_interrupt: true,
             nmi: true,
             rdpmc: true,
+            cr8: true,
             exceptions: self.exceptions | CHILD_EXCEPTIONS,
             ..self
         }
@@ -131,16 +139,20 @@ pub enum TimeBound {
     ExternalInterrupt,
 }
 
-/// The instructions that a guest executes natively where the backend lets it, in every control
-/// block (VMX: the secondary controls that enable them, without which they raise #UD in a guest;
-/// SVM: unless intercepted). hv hides the others from guests' CPUID.
+/// The instructions that a guest executes natively where the backend lets it (VMX: the secondary
+/// controls that enable them, without which they raise #UD in a guest; SVM: unless intercepted):
+/// in every control block, except `user_wait`, which only the root's blocks get. hv hides the
+/// others from guests' CPUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Native {
     pub rdtscp: bool,
     pub invpcid: bool,
-    /// XSAVES and XRSTORS.
+    /// XSAVES and XRSTORS. A child runs with its own IA32_XSS, which hv switches at every world
+    /// switch (0 in v0), so they reach only the child's own state components.
     pub xsaves: bool,
-    /// TPAUSE, UMONITOR, and UMWAIT.
+    /// TPAUSE, UMONITOR, and UMWAIT, in the root's blocks only: they raise #UD in a child's, since
+    /// hv doesn't switch IA32_UMWAIT_CONTROL, whose time limit ends their waits and shows in their
+    /// result (CF).
     pub user_wait: bool,
 }
 

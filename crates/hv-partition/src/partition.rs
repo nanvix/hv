@@ -55,6 +55,7 @@ mod coverage;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 mod o1;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod pool_side;
@@ -104,6 +105,10 @@ pub enum Reason {
     VpState,
     /// A register can't hold the value that the call gives it.
     RegisterValue,
+    /// A CPUID entry sets a feature that hv can't virtualize.
+    Cpuid,
+    /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
+    CpuidXsave,
 }
 
 /// Why a call failed.
@@ -254,6 +259,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
+                o1::table::lemma_discs_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -427,10 +433,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            self.child(id as nat).space.lemma_empty();
+            stats::proofs::lemma_counted_child(self.child(id as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                id as int,
+                self.children@[id as int],
+            );
             proofs::lemma_none_quarantined(before);
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
             pool_side::lemma_taken(before, *self, pre@);
+            o1::table::lemma_discs_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -539,6 +553,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
@@ -586,6 +607,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
@@ -640,6 +668,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            stats::proofs::lemma_counted_update(before.children@, i as int, None);
+            assert(self.children@ == before.children@.update(i as int, None));
             proofs::lemma_none_quarantined(before);
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
