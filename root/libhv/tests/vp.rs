@@ -4,6 +4,7 @@
 //! VPs: creating and deleting them with their run pages, dispatching them, and their exits.
 
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use libhv::hv_abi::hypercall::Status;
@@ -13,7 +14,7 @@ use libhv::hv_abi::message::{
 use libhv::hv_abi::register::SegmentRegister;
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::VpIndex;
-use libhv::{DispatchOutcome, Exit, Hv, Partition, Vp};
+use libhv::{Device, DispatchOutcome, Exit, Hv, Ioctl, Partition, Vp, uapi};
 use libhv_fake::{FakeHv, message};
 
 fn header(rip: u64) -> InterceptHeader {
@@ -44,7 +45,7 @@ fn creates_dispatches_and_deletes_a_vp() {
     assert_eq!(fake.vps(id), [0]);
     assert_eq!(fake.mapped_run_pages(), 1);
     let halt = message(MessageType::X64_HALT, header(0x1001));
-    fake.on_run(id, 0, move |page| page.control.message = halt);
+    fake.on_run(id, 0, move |run| *run.message = halt);
     assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Exit);
     let Exit::Halt(halt) = vp.exit() else {
         panic!("the exit isn't a halt");
@@ -75,13 +76,10 @@ fn completes_an_exit_in_the_run_page() {
         rdi: 0,
     };
     let out = message(MessageType::X64_IO_PORT_INTERCEPT, out);
-    fake.on_run(id, 0, move |page| page.control.message = out);
-    fake.on_run(id, 0, |page| {
-        assert_eq!(page.registers.rip, 0x1001);
-        assert_eq!(
-            page.registers.dirty,
-            RegisterPage::DIRTY_INSTRUCTION_POINTER
-        );
+    fake.on_run(id, 0, move |run| *run.message = out);
+    fake.on_run(id, 0, |run| {
+        assert_eq!(run.registers.rip, 0x1001);
+        assert_eq!(run.registers.dirty, RegisterPage::DIRTY_INSTRUCTION_POINTER);
     });
     assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Exit);
     let Exit::IoPort(out) = vp.exit() else {
@@ -100,7 +98,7 @@ fn immediate_exit_cancels_dispatches_until_cleared() {
     let fake = FakeHv::new();
     let (partition, mut vp) = partition(&fake);
     let halt = message(MessageType::X64_HALT, header(0));
-    fake.on_run(partition.id().0, 0, move |page| page.control.message = halt);
+    fake.on_run(partition.id().0, 0, move |run| *run.message = halt);
     vp.immediate_exit().store(1, Ordering::Relaxed);
     assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Cancelled);
     assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Cancelled);
@@ -110,13 +108,38 @@ fn immediate_exit_cancels_dispatches_until_cleared() {
 }
 
 #[test]
+fn runs_a_vp_on_one_thread_at_a_time() {
+    let fake = FakeHv::new();
+    let (partition, vp) = partition(&fake);
+    let id = partition.id().0;
+    let vp = Arc::new(vp);
+    let (running, device) = (vp.clone(), fake.clone());
+    let halt = message(MessageType::X64_HALT, header(0));
+    fake.on_run(id, 0, move |run| {
+        let error = running.dispatch().unwrap_err();
+        let busy = (io::ErrorKind::ResourceBusy, None);
+        assert_eq!((error.kind(), error.status()), busy);
+        let mut arg = uapi::Vp {
+            partition: id,
+            ..Default::default()
+        };
+        // SAFETY: DELETE_VP's argument names no memory.
+        let error = unsafe { device.ioctl(Ioctl::DeleteVp(&mut arg)) }.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+        // A kick while the VP runs cancels its next dispatch.
+        running.immediate_exit().store(1, Ordering::Relaxed);
+        *run.message = halt;
+    });
+    assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Exit);
+    assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Cancelled);
+}
+
+#[test]
 fn reports_messages_that_v0_does_not_define() {
     let fake = FakeHv::new();
     let (partition, mut vp) = partition(&fake);
     let unknown = message(MessageType(0x8000_1234), 0u64);
-    fake.on_run(partition.id().0, 0, move |page| {
-        page.control.message = unknown
-    });
+    fake.on_run(partition.id().0, 0, move |run| *run.message = unknown);
     vp.dispatch().unwrap();
     let Exit::Other(message) = vp.exit() else {
         panic!("v0 defines no message 0x8000_1234");
