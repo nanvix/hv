@@ -26,7 +26,8 @@ impl Partition {
     /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`: copies VP `index`'s `state` to the caller's
     /// `size` bytes at `buffer`, or from them. Returns the status of the call, and for a get the
     /// state's size, which hv reports even if the buffer is too small. A get into fewer bytes than
-    /// the state fails with `INSUFFICIENT_BUFFER`, even when hv got enough pages for it.
+    /// the state, or a set from fewer, fails with `INSUFFICIENT_BUFFER`, even when hv would get
+    /// enough pages for it.
     pub(crate) fn vp_state(
         &self,
         index: VpIndex,
@@ -38,6 +39,28 @@ impl Partition {
         let vp = self.vp(index).ok_or(ENOENT)?;
         // hv reads and writes the state of an idle VP only, which the claim keeps idle.
         let _claim = vp.claim()?;
+        let call = Pages::new()?;
+        let header = |count: usize| VpStateHeader {
+            partition: self.id,
+            vp: index,
+            state,
+            count: count as u32,
+            reserved: 0,
+        };
+        if set {
+            // hv takes whole pages, and would read zeros past a buffer that ends inside the
+            // state's last page: a set first asks for the state's size, with no pages, under the
+            // same claim.
+            call.write(0, &header(0))?;
+            let status = call.simple(CallCode::GET_VP_STATE);
+            let output: VpStateOutput = call.read(0)?;
+            if status != Status::SUCCESS && status != Status::INSUFFICIENT_BUFFER {
+                return Ok((status, 0));
+            }
+            if output.size > size as u64 {
+                return Ok((Status::INSUFFICIENT_BUFFER, 0));
+            }
+        }
         let count = size.div_ceil(PAGE_SIZE);
         let mut pages = KVec::with_capacity(count, GFP_KERNEL)?;
         for _ in 0..count {
@@ -52,15 +75,7 @@ impl Partition {
                 };
             }
         }
-        let call = Pages::new()?;
-        let header = VpStateHeader {
-            partition: self.id,
-            vp: index,
-            state,
-            count: count as u32,
-            reserved: 0,
-        };
-        call.write(0, &header)?;
+        call.write(0, &header(count))?;
         for (page, offset) in pages.iter().zip((size_of::<VpStateHeader>()..).step_by(8)) {
             call.write(offset, &hypercall::frame(page))?;
         }
