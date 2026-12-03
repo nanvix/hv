@@ -34,6 +34,10 @@ warm reboot.
   allocation could clear the previous log. It never clears the region itself. If the address isn't free,
   because the firmware's own allocations moved, hvloader takes a new region and records it, and the previous
   boot's log is lost.
+- **Low memory.** A new region goes as low as it fits above 16 MiB, leaving the ISA DMA zone to the root.
+  Firmware allocates from the top of memory down, on every boot, before hvloader runs again: under OVMF, a
+  region near the top of memory was overwritten by the next boot's firmware, while one at 32 MiB kept the
+  previous boot's log across warm resets.
 - **The variable.** `HvPersistentLog`, under hv's vendor GUID `5e36b7e0-4cab-400b-9fdd-97002e8dd456`, holds the
   region's physical address as 8 little-endian bytes, with the attributes `NON_VOLATILE` and
   `BOOTSERVICE_ACCESS` only. hvloader uses the address only if the variable has exactly those attributes and
