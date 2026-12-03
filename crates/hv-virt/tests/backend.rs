@@ -86,9 +86,7 @@ fn run<P: Processor>(
 ) -> Stop {
     loop {
         let p = plan(interrupted, false, *interrupt, block.interruptibility());
-        if interrupted.is_none() && matches!(p.inject, Some(Injection::Interrupt { .. })) {
-            *interrupt = None;
-        }
+        let fresh = interrupted.is_none() && matches!(p.inject, Some(Injection::Interrupt { .. }));
         let held = if p.inject.is_none() {
             interrupted
         } else {
@@ -102,9 +100,12 @@ fn run<P: Processor>(
             return Stop::Invalid;
         }
         let info = cpu.enter(block);
+        if fresh {
+            *interrupt = None;
+        }
         interrupted = info.interrupted.or(held);
         match route(info.exit, root, false) {
-            Disposition::Deliver => {}
+            Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle => complete(block, info),
             _ => {
                 return Stop::Exit(ExitInfo {
@@ -255,14 +256,33 @@ fn flushes_drop_the_tags_they_name() {
 fn hv_enters_only_blocks_that_pass_the_check() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, IF | 2);
     vp.set_reg(Reg::Rip, 0x8000_0000_0000);
     cpu.load(&mut vp);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let mut interrupt = Some(0x30);
     assert_eq!(
-        run(&mut cpu, &mut vp, &mut None, None, false),
+        run(&mut cpu, &mut vp, &mut interrupt, None, false),
         Stop::Invalid
     );
     assert_eq!((vp.launched, cpu.left()), (false, 1));
+    assert_eq!(
+        interrupt,
+        Some(0x30),
+        "an interrupt that no entry delivered still waits"
+    );
+}
+
+#[test]
+fn a_dropped_exit_resumes_the_guest() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = Block::new(0x1000, caps(true).forced);
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Init, 0), Run::exit(Exit::Hypercall, 3)]);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        stop(Exit::Hypercall, 3)
+    );
 }
 
 #[test]
