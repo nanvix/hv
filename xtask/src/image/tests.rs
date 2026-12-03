@@ -1,0 +1,93 @@
+use std::io::Cursor;
+
+use super::{hv_toml, usb_disk};
+use crate::gpt::{self, BLOCK, ESP, Partition};
+
+const MIB: usize = 1 << 20;
+
+#[test]
+fn the_usb_hv_toml_boots_the_root_without_development_settings() {
+    let cmdline = r#"root=PARTUUID=0f1e ro console=tty0 hv.test="a \b""#;
+    let toml = hv_toml(cmdline).unwrap();
+    let config = hvloader_core::config::parse(&toml).unwrap();
+    assert_eq!(config.hv.image, r"\EFI\hv\hv.elf");
+    assert_eq!(config.root.kernel, r"\EFI\hv\vmlinuz");
+    assert_eq!(
+        config.root.initrd.as_deref(),
+        Some(r"\EFI\hv\initramfs.img")
+    );
+    assert_eq!(config.root.cmdline, cmdline);
+    // Development-only settings, such as VT-d's catch-all override, are named unsafe_*.
+    assert!(!toml.contains("unsafe"), "{toml}");
+}
+
+/// A disk with a partition of each of `kinds`, holding the matching `contents`. Partition `i` has
+/// `i + 1` in each byte of its GUID and name, and as its attributes.
+fn disk(kinds: &[[u8; 16]], contents: &[Vec<u8>]) -> (Vec<u8>, Vec<Partition>) {
+    let sizes: Vec<_> = contents.iter().map(|data| data.len() as u64).collect();
+    let (extents, blocks) = gpt::layout(&sizes);
+    let partitions: Vec<_> = kinds
+        .iter()
+        .zip(extents)
+        .zip(1..)
+        .map(|((&kind, (first_lba, last_lba)), id)| Partition {
+            kind,
+            guid: [id; 16],
+            first_lba,
+            last_lba,
+            attributes: u64::from(id),
+            name: [id; 72],
+        })
+        .collect();
+    let (start, end) = gpt::tables([9; 16], &partitions, blocks).unwrap();
+    let mut disk = vec![0; (blocks * BLOCK) as usize];
+    disk[..start.len()].copy_from_slice(&start);
+    let at = disk.len() - end.len();
+    disk[at..].copy_from_slice(&end);
+    for (partition, data) in partitions.iter().zip(contents) {
+        let at = partition.offset() as usize;
+        disk[at..at + data.len()].copy_from_slice(data);
+    }
+    (disk, partitions)
+}
+
+#[test]
+fn usb_disks_replace_the_esp_and_keep_the_other_partitions() {
+    // An ESP between two partitions; the last one has a MiB of zeros inside.
+    let root_fs = [vec![0x22; MIB], vec![0; MIB], vec![0x33; MIB]].concat();
+    let contents = [vec![0x44; BLOCK as usize], vec![0x11; MIB], root_fs];
+    let (root, old) = disk(&[[0x0b; 16], ESP, [0x4f; 16]], &contents);
+    let esp = vec![0x55; 3 * MIB];
+    let mut usb = Cursor::new(Vec::new());
+    usb_disk(&mut usb, &esp, &mut Cursor::new(&root)).unwrap();
+    let usb = usb.into_inner();
+    let table = gpt::read(&mut Cursor::new(&usb)).unwrap();
+    assert_eq!(table.disk_guid, [9; 16]);
+    assert_eq!(table.partitions.len(), old.len());
+    for (index, (old, new)) in old.iter().zip(&table.partitions).enumerate() {
+        let data = if old.kind == ESP {
+            &esp
+        } else {
+            &contents[index]
+        };
+        assert_eq!(
+            (new.kind, new.guid, new.name, new.attributes),
+            (old.kind, old.guid, old.name, old.attributes)
+        );
+        assert_eq!(new.size(), data.len() as u64, "partition {index}");
+        let at = new.offset() as usize;
+        assert!(usb[at..at + data.len()] == data[..], "partition {index}");
+    }
+    assert!(usb.len().is_multiple_of(MIB));
+}
+
+#[test]
+fn usb_disks_need_a_root_disk_with_one_esp() {
+    let esp = vec![0x55; MIB];
+    for kinds in [[[0x4f; 16], [0x4f; 16]], [ESP, ESP]] {
+        let (root, _) = disk(&kinds, &[vec![1; MIB], vec![2; MIB]]);
+        let error = usb_disk(&mut Cursor::new(Vec::new()), &esp, &mut Cursor::new(&root));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("one ESP"), "{error}");
+    }
+}
