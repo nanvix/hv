@@ -59,7 +59,7 @@ fn sets_and_gets_state() {
     let mut buffer = vec![0; 2 * 4096];
     let size = vp.get_state(StateType::XSAVE, &mut buffer).unwrap();
     assert_eq!(buffer[..size], xsave);
-    // hvdrv lends hv whole pages: hv refuses a buffer a page short, and takes one a byte short.
+    // A buffer a page short, and one a byte short, which whole pages would hold.
     for short in [4096, 4999] {
         let error = vp
             .get_state(StateType::XSAVE, &mut buffer[..short])
