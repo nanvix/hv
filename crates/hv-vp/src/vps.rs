@@ -527,7 +527,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.offsets.set(p as usize, 0);
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
-        self.directory.set_msrs(p as u64, policy::ALL);
+        self.directory.set_msrs(p as u64, policy::all());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
             let q = p as nat;
