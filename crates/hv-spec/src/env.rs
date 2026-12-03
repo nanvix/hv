@@ -167,8 +167,10 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// decision). Meanwhile they dispatch idle child VPs, run them and their root VPs, take exits,
 /// inject events, and cache and flush translations, and devices and IPIs make interrupts
 /// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
-/// and the IOTLBs change. `cpu` keeps its mode, and its root VP, which is in the call, keeps its
-/// run state, registers, and activity. The invariant holds of `actual`, as the implementation's
+/// and the IOTLBs change, and only for VPs that can run (`vps_run`). `cpu` keeps its mode. No
+/// other CPU runs its root VP, which is in the call, or the VP that `cpu` runs (after DispatchVp,
+/// the child VP that it entered), so both keep their run states, registers, and activities: the
+/// child keeps the VMM's inputs. The invariant holds of `actual`, as the implementation's
 /// protocols prove of the state at the call's linearization point. Settling caches is a special
 /// case (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
@@ -185,14 +187,24 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
         actual.partitions.contains_key(p) ==> vps_run(view.partitions[p], actual.partitions[p])
     &&& actual.cpus.dom() == view.cpus.dom()
     &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
-    &&& actual.vp(r).run == view.vp(r).run
-    &&& actual.vp(r).regs == view.vp(r).regs
-    &&& actual.vp(r).activity == view.vp(r).activity
+    &&& vp_kept(view, actual, r)
+    &&& vp_kept(view, actual, view.running(cpu))
     &&& inv(actual)
 }
 
+/// VP `v` keeps its run state, registers, and activity from `view` to `actual`.
+pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
+    &&& actual.vp(v).run == view.vp(v).run
+    &&& actual.vp(v).regs == view.vp(v).regs
+    &&& actual.vp(v).activity == view.vp(v).activity
+}
+
 /// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed.
+/// changed, and only as far as they can run. In a partition being set up, no VP runs, since
+/// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
+/// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
+/// either.) An idle VP that a triple fault shut down can't be dispatched either, but this relation
+/// doesn't keep it yet: hv's VP directory doesn't track activities, so hv couldn't prove that.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, ..a }
     &&& b.vps.dom() == a.vps.dom()
@@ -205,6 +217,7 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             events: b.vps[i].events,
             ..a.vps[i]
         }
+    &&& a.phase is Setup ==> b.vps == a.vps
 }
 
 } // verus!
