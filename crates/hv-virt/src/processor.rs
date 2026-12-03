@@ -9,7 +9,7 @@ use vstd::prelude::*;
 
 use crate::block::ControlBlock;
 #[cfg(verus_only)]
-use crate::block::spec::Placement;
+use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
 use crate::exit::ExitInfo;
 use crate::flush::Flush;
@@ -79,6 +79,18 @@ pub trait Processor {
             )),
     ;
 
+    /// Controls that every CPU with this one's capabilities accepts pass here: hv's host state
+    /// passes on every CPU, and a canonical block's controls beyond the view are the backend's
+    /// own. So a canonical block whose controls hv keeps well formed for the CPUs' shared
+    /// capabilities passes the control checks on whichever CPU runs it.
+    proof fn lemma_controls_ok(&self, block: &Self::Block)
+        requires
+            block.canonical(),
+            controls_wf(block, self.caps()),
+        ensures
+            self.controls_ok(block),
+    ;
+
     fn capabilities(&self) -> (caps: Caps)
         ensures
             caps == self.caps(),
@@ -112,6 +124,7 @@ pub trait Processor {
             final(self).valid(final(block)) == old(self).valid(old(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             final(block).canonical() == old(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
@@ -141,6 +154,7 @@ pub trait Processor {
             final(self).valid(final(block)) == old(self).valid(old(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             final(block).canonical() == old(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
@@ -183,6 +197,7 @@ pub trait Processor {
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             old(block).canonical() ==> final(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),

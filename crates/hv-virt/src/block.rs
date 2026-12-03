@@ -7,6 +7,8 @@
 
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::caps::Caps;
 use crate::caps::Intercepts;
 use crate::event::{Interruptibility, Plan};
 #[cfg(verus_only)]
@@ -38,6 +40,14 @@ pub trait ControlBlock {
     /// What `filter` intercepts. A backend builds a filter from a policy as `filter::spec::built`
     /// states.
     spec fn filter_view(filter: &Self::Filter) -> Filter;
+
+    /// `filter` is usable on every CPU with `caps` (VMX: its bitmaps' frames are 4-KByte aligned
+    /// and below 2^`caps.phys_width`).
+    spec fn filter_wf(filter: &Self::Filter, caps: Caps) -> bool;
+
+    /// The filter that the block holds is usable on every CPU with `caps`: `set_filter` makes it
+    /// `filter_wf` of the new filter, and every other operation keeps it (`spec::controls_wf`).
+    spec fn filter_ok(&self, caps: Caps) -> bool;
 
     /// A filter can let accesses to `msr` run natively (VMX: MSRs 0 to 1FFFh and C000_0000h to
     /// C000_1FFFh; SVM adds C001_0000h to C001_1FFFh). Accesses to other MSRs always exit.
@@ -74,6 +84,7 @@ pub trait ControlBlock {
             final(self).guest() == old(self).guest().with_reg(r, v),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     fn activity(&self) -> (a: Activity)
@@ -91,6 +102,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { activity: a, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     fn interruptibility(&self) -> (i: Interruptibility)
@@ -105,6 +117,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { shadow, nmi_blocked, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     /// Sets the injection and the windows of the next entry (`event::plan`).
@@ -113,6 +126,7 @@ pub trait ControlBlock {
             final(self).guest() == old(self).guest().with_plan(p),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     fn set_intercepts(&mut self, x: Intercepts)
@@ -120,6 +134,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { intercepts: x, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     fn set_filter(&mut self, filter: &Self::Filter)
@@ -130,6 +145,7 @@ pub trait ControlBlock {
             }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == Self::filter_wf(filter, c),
     ;
 
     /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
@@ -138,6 +154,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { cr0_owned: cr0, cr4_owned: cr4, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     /// Arms the guest timer for `deadline`, in TSC ticks, or disarms it.
@@ -146,6 +163,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { timer: deadline, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     /// Sets the root of the partition's nested tables and the VP's tag.
@@ -154,6 +172,7 @@ pub trait ControlBlock {
             final(self).guest() == (Guest { nested_root, vp_tag, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 }
 
