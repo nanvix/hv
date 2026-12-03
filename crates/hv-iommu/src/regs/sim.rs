@@ -11,6 +11,8 @@ use std::boxed::Box;
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
 
+use hv_paging::mem::FrameAlloc;
+
 use super::*;
 
 /// The DMAR's Host Address Width, VER_REG, CAP_REG, and ECAP_REG of QEMU's intel-iommu.
@@ -45,8 +47,13 @@ pub struct Sim {
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
     pub tail: Cell<u64>,
+    /// Whether the last descriptor that the unit fetched was a wait, which QEMU requires before
+    /// it turns its queue off.
+    pub last_wait: Cell<bool>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
+    /// FECTL_REG.
+    pub fectl: Cell<u32>,
 }
 
 impl Sim {
@@ -85,6 +92,8 @@ impl Bus for &Sim {
         match offset {
             CAP => QEMU_CAP,
             ECAP => QEMU_ECAP,
+            IQH => self.head.get() << 4,
+            IQT => self.tail.get() << 4,
             QEMU_FRCD => self.frcd.get().0,
             o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),
@@ -95,6 +104,7 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
+            FECTL => self.fectl.set(value),
             o if o == QEMU_FRCD + 12 => {
                 assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
                 let (lo, hi) = self.frcd.get();
@@ -147,6 +157,14 @@ impl Sim {
             );
             self.head.set(0);
         }
+        if changed & QIE != 0 && value & QIE == 0 {
+            // QEMU keeps a queue on unless it has fetched every descriptor, the last of them a
+            // wait.
+            if self.head.get() != self.tail.get() || !self.last_wait.get() {
+                return;
+            }
+            self.head.set(0);
+        }
         if srtp {
             self.gsts.set(status & !SRTP);
             if !self.stuck.get() {
@@ -183,6 +201,7 @@ impl Sim {
                 }
                 _ => panic!("descriptor {d:x?}"),
             }
+            self.last_wait.set(d.lo & 0xf == 5);
             self.completed.borrow_mut().push(d);
             self.head.set((self.head.get() + 1) % SLOTS);
         }
@@ -236,6 +255,60 @@ impl Drop for Pages {
     fn drop(&mut self) {
         for &page in &self.0 {
             // SAFETY: `one` allocated the page with `PAGE`.
+            unsafe { dealloc(page as *mut u8, PAGE) }
+        }
+    }
+}
+
+/// A frame allocator over host pages: frame `f` is the page at host address `f`. It hands out at
+/// most `limit` pages at a time.
+pub struct HostFrames {
+    pages: Vec<u64>,
+    limit: usize,
+}
+
+impl HostFrames {
+    pub fn new(limit: usize) -> HostFrames {
+        HostFrames {
+            pages: Vec::new(),
+            limit,
+        }
+    }
+
+    /// The pages that the allocator handed out and that haven't come back.
+    pub fn pages(&self) -> &[u64] {
+        &self.pages
+    }
+}
+
+impl FrameAlloc for HostFrames {
+    fn alloc(&mut self) -> Option<u64> {
+        if self.pages.len() == self.limit {
+            return None;
+        }
+        // SAFETY: `PAGE` isn't zero-sized.
+        let page = unsafe { alloc_zeroed(PAGE) } as u64;
+        assert_ne!(page, 0, "out of memory");
+        self.pages.push(page);
+        Some(page)
+    }
+
+    fn release(&mut self, frame: u64) {
+        let i = self
+            .pages
+            .iter()
+            .position(|&p| p == frame)
+            .expect("unknown frame");
+        self.pages.swap_remove(i);
+        // SAFETY: `alloc` allocated the page with `PAGE`.
+        unsafe { dealloc(frame as *mut u8, PAGE) }
+    }
+}
+
+impl Drop for HostFrames {
+    fn drop(&mut self) {
+        for &page in &self.pages {
+            // SAFETY: `alloc` allocated the page with `PAGE`.
             unsafe { dealloc(page as *mut u8, PAGE) }
         }
     }
