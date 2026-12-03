@@ -469,11 +469,14 @@ end:
   `INVALID_PARAMETER` for a reserved bit, a count above 2040, a code that no fast path of hv's takes, part of a fast
   path's codes, or a fast path that needs stage B in a partition without it. `FinalizePartition` fails with
   `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy lacks the hypercall page's MSRs.
-- **The hypercall page.** hv handles the two MSRs as the TLFS defines them, for the partition as a whole: the page
-  can be enabled only while the guest OS ID isn't zero, and clearing the guest OS ID disables it. When the guest
-  enables it, hv writes the page's code, the CPU's hypercall instruction and a RET, in place into the guest page
-  that the MSR names, as the VMM's emulator does in step 1. hv then raises #UD itself for a child's VMCALL outside
-  protected mode, above CPL 0, or while the page is disabled, as the TLFS says, and the VMM sees only the other calls.
+- **The hypercall page.** hv handles the two MSRs for the partition as a whole, as OpenVMM's emulator does in step 1,
+  so that the two paths match. The guest OS ID is a plain value. A write to the hypercall MSR raises #GP if it sets
+  a reserved bit, or if the MSR's lock bit is set. A write that enables the page, or moves it, writes the
+  emulator's page in place into the frame that the child maps at the guest page that it names: the CPU's hypercall
+  instruction and a RET at its start, among INT3s. The write is atomic with respect to the partition's mapping
+  calls, and if the child maps no frame there, it raises #GP and changes nothing. Disabling the page leaves its
+  bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
+  disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
   hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
   control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
