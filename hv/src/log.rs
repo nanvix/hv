@@ -150,14 +150,14 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
 /// handed one over. If the region's header checks out, hv first logs the last lines of the previous
 /// boot's log there. Then it starts the region over for this boot, copies the records logged so
 /// far, and mirrors every later record there. The bootstrap processor calls this before it starts
-/// the other CPUs.
-pub fn start_persistent(frames: Frames) {
+/// the other CPUs. Returns this boot's number in the region, if there's one.
+pub fn start_persistent(frames: Frames) -> Option<u64> {
     if frames.start == frames.end {
         write(
             LogLevel::INFO,
             format_args!("persistent log: none, so the log stays in memory only"),
         );
-        return;
+        return None;
     }
     let phys = frames.start * PAGE_SIZE;
     // SAFETY: validation made the region hv's RAM, which `virt` maps, and found it large enough;
@@ -221,7 +221,8 @@ pub fn start_persistent(frames: Frames) {
         let base = mapped::<u8>(phys) as u64;
         if line != 0 {
             for offset in (0..size_of::<Region>() as u64).step_by(line as usize) {
-                // SAFETY: the offset lies within the region, which `virt` maps.
+                // SAFETY: the offset lies within the region, which `virt` maps, and `line` is
+                // nonzero only if CPUID reports `clflush`.
                 unsafe { cpu::clflush(base + offset) };
             }
         }
@@ -229,6 +230,7 @@ pub fn start_persistent(frames: Frames) {
         release(me);
     }
     record.unlock();
+    Some(boot)
 }
 
 /// Logs the last lines of the previous boot's log, which `region` holds, as records of this boot.
@@ -294,7 +296,8 @@ fn flush(phys: u64, start: u64) {
     while position < end {
         let index = position % capacity;
         let offset = persist::BYTES as u64 + index;
-        // SAFETY: the offset lies within the region, which `virt` maps.
+        // SAFETY: the offset lies within the region, which `virt` maps, and `FLUSH_LINE` is
+        // nonzero only if CPUID reports `clflush`.
         unsafe { cpu::clflush(base + offset) };
         // On to the next line, but not past the ring's end, where its bytes wrap around.
         position = position.saturating_add((line - offset % line).min(capacity - index));
@@ -305,8 +308,9 @@ fn flush(phys: u64, start: u64) {
 
 /// Takes the log ring, the GOP console, and the persistent log region over for good, for the report
 /// of the fatal error that the calling CPU stops hv for. A record on this CPU that the error
-/// interrupted never goes on, so the take-over doesn't wait for it; one on another CPU gets up to
-/// a second to end its line, and then the take-over happens anyway: that record then doesn't
+/// interrupted never goes on, so the take-over doesn't wait for it, and neither does it for one on
+/// a CPU that has stopped for good (`stop`), which the report's kick stops; one on another CPU gets
+/// up to a second to end its line, and then the take-over happens anyway: that record then doesn't
 /// release them. From then on, the calling CPU's records always reach them, and other CPUs'
 /// records only reach the serial console. After that fallback, the report is best-effort: the late
 /// record and the report may write the ring, the screen, and the region at once while hv goes down.
@@ -314,7 +318,7 @@ pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
         let owner = BUSY.load(Ordering::Relaxed);
-        (owner == FREE || owner == me)
+        (owner == FREE || owner == me || stopped(owner))
             && BUSY
                 .compare_exchange(owner, me | FATAL, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
@@ -322,6 +326,15 @@ pub fn take_over() {
     if !taken {
         BUSY.store(me | FATAL, Ordering::Release);
     }
+}
+
+/// Whether the CPU whose index plus 1 is `owner` has stopped for good: its record never goes on.
+/// Its flag's release, after the record's last write, makes those writes visible here.
+fn stopped(owner: u32) -> bool {
+    owner
+        .checked_sub(1)
+        .and_then(|index| percpu::cpus().get(index as usize))
+        .is_some_and(|cpu| cpu.stopped.load(Ordering::Acquire))
 }
 
 /// Releases `BUSY` from the record of the CPU whose index plus 1 is `me`, unless a fatal error's

@@ -7,6 +7,8 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::root::GPA_END;
+use hv_hwspec::addr::frame_number;
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr};
 use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::MAX_PHYS;
 use hv_paging::table::Leaf;
@@ -130,6 +132,15 @@ pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
             write: leaf.attrs.write,
             execute: leaf.attrs.execute,
         },
+    }
+}
+
+/// The page that translation `t`, which a processor caches for `gpa`, maps `gpa`'s guest frame
+/// to: the host frame that holds `gpa`'s address in `t`'s page, with `t`'s permissions.
+pub open spec fn cached_page(t: EptTranslation, gpa: u64) -> Page {
+    Page {
+        frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+        rights: Rights { read: t.perms.read, write: t.perms.write, execute: t.perms.execute },
     }
 }
 

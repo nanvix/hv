@@ -15,6 +15,8 @@ const NONE: Intercepts = Intercepts {
     monitor: false,
     pause: false,
     wbinvd: false,
+    rdpmc: false,
+    cr8: false,
     exceptions: 0,
 };
 
@@ -32,6 +34,8 @@ fn nested_vmx_offers_the_fallbacks() {
         external_interrupt: true,
         nmi: true,
         pause: true,
+        rdpmc: true,
+        cr8: true,
         exceptions: 0xffff_ffff,
         ..idle
     };

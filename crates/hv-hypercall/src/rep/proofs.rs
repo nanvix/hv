@@ -3,10 +3,13 @@
 
 //! Lemmas for the rep loop.
 
+use vstd::arithmetic::div_mod::{lemma_mod_multiples_vanish, lemma_small_mod};
+use vstd::arithmetic::power::pow;
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::Status as AbiStatus;
 use hv_abi_verus::memory::{Access, access};
+use hv_spec::abi::encode;
 use hv_spec::abi::explain::proofs::lemma_rep_explains_pool_moves;
 use hv_spec::env::pool_moves;
 use hv_spec::env::proofs::{lemma_pool_moves_inv, lemma_pool_moves_refl, lemma_pool_moves_trans};
@@ -15,11 +18,13 @@ use hv_spec::hypercall::rep::proofs::{lemma_reps, lemma_reps_split};
 use hv_spec::hypercall::rep::{after_reps, rep_effect, reps_succeed};
 use hv_spec::hypercall::{Output, Rep, Status};
 use hv_spec::invariant::inv;
+use hv_spec::prim::Perms;
 use hv_spec::state::State;
 
 use super::Reps;
-use super::spec::{element, fits, pages, rights, written};
+use super::spec::{bounded, element, fits, pages, rights, written};
 use crate::handler::spec::{perms, rep_fails};
+use crate::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use crate::page::spec::le_bytes;
 
 verus! {
@@ -163,6 +168,8 @@ pub(super) proof fn lemma_written_step(
         start + outs.len() == i,
         reps.spec_has_output() ==> 8 * i + 8 <= before.len(),
         written(reps, orig, before, outs, start, i),
+        reps.spec_has_output() ==> le_bytes(element(out)) == encode::rep_element(out),
+        !reps.spec_has_output() ==> out == Output::None,
         after == if reps.spec_has_output() {
             before.take(8 * i as int) + le_bytes(element(out)) + before.skip(8 * i as int + 8)
         } else {
@@ -182,7 +189,7 @@ pub(super) proof fn lemma_written_step(
         assert forall|k: int| 0 <= k < (i + 1) - start implies after.subrange(
             8 * (start + k),
             8 * (start + k) + 8,
-        ) == le_bytes(element(#[trigger] outs2[k])) by {
+        ) == encode::rep_element(#[trigger] outs2[k]) by {
             if k < i - start {
                 assert(outs2[k] == outs[k]);
                 assert(after.subrange(8 * (start + k), 8 * (start + k) + 8) =~= before.subrange(
@@ -192,9 +199,87 @@ pub(super) proof fn lemma_written_step(
             } else {
                 assert(outs2[k] == out);
                 assert(after.subrange(8 * i as int, 8 * i as int + 8) =~= le_bytes(element(out)));
+                assert(le_bytes(element(out)) == encode::rep_element(outs2[k]));
+            }
+        }
+    } else {
+        let outs2 = outs.push(out);
+        assert forall|k: int| 0 <= k < (i + 1) - start implies #[trigger] outs2[k]
+            == Output::None by {
+            if k < i - start {
+                assert(outs2[k] == outs[k]);
             }
         }
     }
+}
+
+/// A rep's output element, as the rep loop writes it, is hv-spec's encoding of the rep's output:
+/// a withdrawn frame, or a translation modulo 2^64.
+pub(super) proof fn lemma_element(out: Output)
+    requires
+        bounded(out),
+        out is Frame || out is Mapping,
+    ensures
+        le_bytes(element(out)) == encode::rep_element(out),
+{
+    match out {
+        Output::Frame { frame } => lemma_le_bytes(frame as u64),
+        Output::Mapping { mapping: Some(m) } => {
+            let (f, r) = (m.frame as u64, rights(m.perms));
+            lemma_access_bits(m.perms);
+            let (hi, lo) = (f >> 52u64, f & 0xf_ffff_ffff_ffff);
+            assert((f << 12u64) | r == add(mul(lo, 4096), r) && lo < 0x10_0000_0000_0000 && hi
+                < 0x1000 && f == add(mul(hi, 0x10_0000_0000_0000), lo)) by (bit_vector)
+                requires
+                    hi == f >> 52u64,
+                    lo == f & 0xf_ffff_ffff_ffff,
+                    r < 8,
+            ;
+            let y = (lo * 4096 + r) as nat;
+            let x = m.frame * 4096 + encode::access_bits(m.perms);
+            assert(x == hi * 0x1_0000_0000_0000_0000 + y);
+            lemma_mod_multiples_vanish(hi as int, y as int, 0x1_0000_0000_0000_0000);
+            lemma_small_mod(y, 0x1_0000_0000_0000_0000);
+            assert(pow(256, 8) == 0x1_0000_0000_0000_0000) by {
+                reveal_with_fuel(pow, 9);
+            }
+            lemma_le_bytes_mod(x, 8);
+            lemma_le_bytes(element(out));
+        },
+        _ => lemma_le_bytes(0),
+    }
+}
+
+/// The rights bits of rights `p` are hv-spec's encoding of them, below 8.
+proof fn lemma_access_bits(p: Perms)
+    ensures
+        rights(p) as nat == encode::access_bits(p),
+        rights(p) < 8,
+{
+    assert(access::READ.0 == 1 && access::WRITE.0 == 2 && access::EXECUTE.0 == 4) by (compute_only);
+    let (a, b, c) = (
+        if p.read {
+            1u64
+        } else {
+            0u64
+        },
+        if p.write {
+            2u64
+        } else {
+            0u64
+        },
+        if p.execute {
+            4u64
+        } else {
+            0u64
+        },
+    );
+    assert((a | b) | c == a + b + c && a + b + c < 8) by (bit_vector)
+        requires
+            a == 0 || a == 1,
+            b == 0 || b == 2,
+            c == 0 || c == 4,
+    ;
 }
 
 /// The rights bits of ABI rights `a` are those of the rights it grants.

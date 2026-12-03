@@ -13,13 +13,26 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
-use hv_spec::hypercall::{Call, Output, Rep};
+use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
+use hv_spec::hypercall::Output;
+#[cfg(verus_only)]
+use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
 use hv_spec::state::State;
+
+use crate::page::Page;
+use crate::vmcall::VmcallRegs;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -298,6 +311,162 @@ pub trait MemoryCalls: Model {
                     Err(status) => spec::rep_failed(pre@, pre@, rep, status),
                 }
             }),
+    ;
+}
+
+/// The VP calls (class 2) but DispatchVp, and the translation and event (3) and policy (4) calls.
+/// Their component decodes their inputs itself, since some come from pages that only it knows,
+/// such as a VP's run page and the pages that hold a VP's state, which it copies in itself.
+pub trait VpCalls: Model {
+    /// Runs the call of the VMCALL with registers `regs` from the CPU with index `cpu`, which is
+    /// hv-spec's CPU `cpu`, with hv's copy of the input page `input`, once the generic checks have
+    /// passed. Writes its output, if any, to the start of `output`, as hv-spec encodes it, and
+    /// returns its status, the length of the output, the state after it as the components hold
+    /// it, its output, the state that it ran in, and the state after it. The state that it ran in
+    /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
+    /// holds no VP that runs. The components' state after it is the state after it, or that state
+    /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
+    /// running fails, and leaves the components as they were. The call decodes from some copy of
+    /// the other pages that it reads.
+    fn vp_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            spec::vp_class(regs.rcx),
+            forall|i: Inputs|
+                i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                    ==> #[trigger] generic_failure(pre@, i) is None,
+        ensures
+            final(self).refines(r.2@),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, cpu as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
+            exists|i: Inputs|
+                {
+                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                    &&& i.page == input@
+                    &&& crate::call::spec::simple_ran(
+                        r.4@,
+                        r.5@,
+                        #[trigger] decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                    )
+                    &&& crate::call::spec::simple_wrote(
+                        r.4@,
+                        i,
+                        decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    ;
+}
+
+/// The diagnostics calls' sources (class 5): hv's log, and its counters.
+pub trait DiagCalls: Model {
+    /// hv's log as the ring keeps it: its last bytes, oldest first, and the number of bytes ever
+    /// logged.
+    spec fn log(&self) -> (Seq<u8>, u64);
+
+    /// Reads the log into `out` from index `at` on, as many bytes as fit: from stream position
+    /// `position`, or from the oldest byte kept if the ring overwrote `position`, and nothing if
+    /// `position` is past the end. Returns the position after the bytes read, how many bytes the
+    /// ring overwrote from `position` on, and how many it read.
+    fn log_read(&self, position: u64, out: &mut Page, at: usize) -> (r: (u64, u64, usize))
+        requires
+            at <= PAGE_SIZE,
+        ensures
+            spec::log_read(self.log(), position, old(out)@, at as nat, final(out)@, r),
+    ;
+
+    /// hv's counters.
+    fn hv_stats(&self) -> HvStats;
+
+    /// The counters of child `partition`.
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<
+        PartitionStats,
+        Status,
+    >)
+        requires
+            self.refines(pre@),
+            inv(pre@),
+        ensures
+            ({
+                let call = Call::Stats {
+                    scope: StatsScope::Partition { partition: partition as nat },
+                };
+                match r {
+                    Ok(_) => valid(pre@, call),
+                    Err(status) => spec::simple_failed(pre@, pre@, call, status),
+                }
+            }),
+    ;
+
+    /// The counters of VP `vp` of child `partition`.
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> (r: Result<VpStats, Status>)
+        requires
+            self.refines(pre@),
+            inv(pre@),
+        ensures
+            ({
+                let scope = StatsScope::Vp {
+                    vp: VpRef { partition: partition as nat, index: vp as nat },
+                };
+                match r {
+                    Ok(_) => valid(pre@, Call::Stats { scope }),
+                    Err(status) => spec::simple_failed(pre@, pre@, Call::Stats { scope }, status),
+                }
+            }),
+    ;
+}
+
+/// The root's memory, which hv reaches through its direct map, where a root frame is its guest
+/// page (the root's EPT is the identity).
+pub trait RootPages: Model {
+    /// Frame `frame` is RAM that the root reaches: its own, or shared with a child.
+    fn root_ram(&self, pre: Ghost<State>, frame: u64) -> (ram: bool)
+        requires
+            self.refines(pre@),
+        ensures
+            ram == root_ram(pre@, frame as nat),
+    ;
+
+    /// Copies frame `frame` into `page` if it's root RAM, and returns whether it is. The copy is
+    /// the snapshot that hv decodes and acts on, whatever the root writes to the frame meanwhile.
+    fn copy_in(&self, pre: Ghost<State>, frame: u64, page: &mut Page) -> (copied: bool)
+        requires
+            self.refines(pre@),
+        ensures
+            copied == root_ram(pre@, frame as nat),
+            !copied ==> final(page)@ == old(page)@,
+    ;
+
+    /// Copies `page[at..at + len]` to the same bytes of frame `frame` if it's still root RAM, and
+    /// returns whether it is.
+    fn copy_out(
+        &mut self,
+        pre: Ghost<State>,
+        frame: u64,
+        page: &Page,
+        at: usize,
+        len: usize,
+    ) -> (copied: bool)
+        requires
+            old(self).refines(pre@),
+            at + len <= PAGE_SIZE,
+        ensures
+            final(self).refines(pre@),
+            copied == root_ram(pre@, frame as nat),
     ;
 }
 
