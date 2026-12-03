@@ -10,7 +10,7 @@ use hvloader_core::persist;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
 use uefi::{CStr16, cstr16, guid, println};
 
-use crate::memory::Pages;
+use crate::memory::Allocation;
 
 /// The variable that keeps the region's address.
 const NAME: &CStr16 = cstr16!("HvPersistentLog");
@@ -25,28 +25,28 @@ const ATTRIBUTES: VariableAttributes =
 /// Claims the region: at the address that the variable keeps, if it's valid and its pages are free,
 /// and otherwise anywhere, saving the new address for the next boot. `None` if the firmware has no
 /// pages for it; hv then keeps its log in memory only.
-pub fn claim() -> Option<Pages> {
+pub fn claim() -> Option<Allocation> {
     let count = PERSISTENT_LOG_PAGES as usize;
     if let Some(base) = saved() {
-        match Pages::keep(Some(base), count) {
-            Ok(pages) => {
+        match Allocation::keep(Some(base), count) {
+            Ok(region) => {
                 println!("hvloader: persistent log region at {base:#x}");
-                return Some(pages);
+                return Some(region);
             }
             Err(error) => println!(
                 "hvloader: the persistent log region at {base:#x} is taken ({error}); the previous boot's log is lost"
             ),
         }
     }
-    let pages = Pages::keep(None, count)
+    let region = Allocation::keep(None, count)
         .inspect_err(|error| println!("hvloader: no persistent log region ({error})"))
         .ok()?;
     println!(
         "hvloader: persistent log region at {:#x}, new",
-        pages.base()
+        region.base()
     );
-    save(pages.base());
-    Some(pages)
+    save(region.base());
+    Some(region)
 }
 
 /// The address that the variable keeps, if it holds a valid one with the expected attributes.

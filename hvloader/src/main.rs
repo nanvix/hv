@@ -55,7 +55,7 @@ fn run() -> Result<Infallible> {
     let config = read_config(&mut volume)?;
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
-    let persistent_log = log_region.map_or_else(PhysRange::default, |pages| handover.add(pages));
+    let persistent_log = log_region.map_or_else(PhysRange::default, |region| handover.add(region));
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
