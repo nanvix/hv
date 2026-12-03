@@ -28,7 +28,7 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
    how children run.
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
    [root-side software](root-software.md): how the root drives hv.
-5. [Consoles and logging](consoles-and-logging.md).
+5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md).
 6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
 
 ## System overview
