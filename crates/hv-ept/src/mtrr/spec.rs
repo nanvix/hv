@@ -7,8 +7,11 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::root::spec::size;
 use hv_hwspec::bits::{bit, bits};
-use hv_hwspec::memtype::{MemType, Mtrrs, fixed_range_type, mtrr_type, variable_range_maps};
+use hv_hwspec::memtype::{
+    MemType, Mtrrs, fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps,
+};
 
 verus! {
 
@@ -37,6 +40,52 @@ pub open spec fn memtype(kind: Kind, t: Option<u8>) -> u8 {
             Some(v) => v,
             None => 0,
         },
+    }
+}
+
+/// The memory type of the root's mapping of the frame at `pa`, a frame of `kind`, under the MTRRs
+/// `m`: the host physical-type map.
+pub open spec fn root_type(m: Mtrrs, kind: Kind, pa: u64) -> u8 {
+    memtype(kind, encoded(mtrr_memory_type(m, pa)))
+}
+
+/// Whether `r` is a region that the root's EPT can map: aligned, with frames, below 2^52.
+pub open spec fn region_ok(r: Region) -> bool {
+    &&& r.start % 0x1000 == 0
+    &&& r.pages > 0
+    &&& r.start + size(r.pages) <= PHYS_END
+}
+
+/// The end of region `r`.
+pub open spec fn region_end(r: Region) -> u64 {
+    (r.start + size(r.pages)) as u64
+}
+
+/// The index of the fixed-range field for `pa`, below 1 MiB (as in `fixed_range_type`).
+pub open spec fn fixed_index(pa: u64) -> int {
+    let a = pa as int;
+    if a < 0x8_0000 {
+        a / 0x1_0000
+    } else if a < 0xc_0000 {
+        8 + (a - 0x8_0000) / 0x4000
+    } else {
+        24 + (a - 0xc_0000) / 0x1000
+    }
+}
+
+/// Whether `x` lies in the fixed range of `pa`.
+pub open spec fn same_fixed(x: u64, pa: u64) -> bool {
+    x < 0x10_0000 && fixed_index(x) == fixed_index(pa)
+}
+
+/// The end of the fixed range that holds `pa`.
+pub open spec fn fixed_end(pa: u64) -> u64 {
+    if pa < 0x8_0000 {
+        ((pa / 0x1_0000 + 1) * 0x1_0000) as u64
+    } else if pa < 0xc_0000 {
+        ((pa / 0x4000 + 1) * 0x4000) as u64
+    } else {
+        ((pa / 0x1000 + 1) * 0x1000) as u64
     }
 }
 

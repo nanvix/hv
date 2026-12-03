@@ -125,3 +125,87 @@ fn mmio_takes_only_uncached_types() {
         assert_eq!(memtype(Kind::Mmio, t), UC);
     }
 }
+
+extern crate std;
+use std::vec::Vec;
+
+const SIZE_4G: u64 = 0x7f_0000_0000 | V;
+const SIZE_256M: u64 = 0x7f_f000_0000 | V;
+
+/// A machine's variable ranges, over a UC default: WB below 2 GiB and from 4 to 8 GiB, and a WC
+/// framebuffer at 3 GiB.
+const MACHINE: [(u64, u64); 3] = [
+    (WB as u64, SIZE_2G),
+    (0x1_0000_0000 | WB as u64, SIZE_4G),
+    (0xc000_0000 | WC as u64, SIZE_256M),
+];
+
+/// The runs that cover the frames from `start` to `end`, of `kind`, as (start, end, memory type).
+fn runs(m: &MtrrValues, start: u64, end: u64, kind: Kind) -> Vec<(u64, u64, u8)> {
+    let region = Region {
+        start,
+        pages: (end - start) / 0x1000,
+        kind,
+    };
+    let mut out = Vec::new();
+    let mut pa = start;
+    while pa < end {
+        let r = run_at(m, &region, pa);
+        assert_eq!(r.start, pa);
+        out.push((pa, pa + r.pages * 0x1000, r.memtype));
+        pa += r.pages * 0x1000;
+    }
+    out
+}
+
+#[test]
+fn runs_reach_as_far_as_the_type() {
+    let m = mtrrs(E | FE, &MACHINE);
+    assert_eq!(
+        runs(&m, 0x10_0000, 0x8000_0000, Kind::Ram),
+        [(0x10_0000, 0x8000_0000, WB)]
+    );
+    assert_eq!(
+        runs(&m, 0x1_0000_0000, 0x1_8000_0000, Kind::Ram),
+        [(0x1_0000_0000, 0x1_8000_0000, WB)]
+    );
+    assert_eq!(
+        runs(&m, 0x7000_0000, 0x9000_0000, Kind::Ram),
+        [
+            (0x7000_0000, 0x8000_0000, WB),
+            (0x8000_0000, 0x9000_0000, UC)
+        ]
+    );
+}
+
+#[test]
+fn mmio_runs_keep_write_combining() {
+    let m = mtrrs(E | FE, &MACHINE);
+    assert_eq!(
+        runs(&m, 0xc000_0000, 0xd000_0000, Kind::Mmio),
+        [(0xc000_0000, 0xd000_0000, WC)]
+    );
+    assert_eq!(
+        runs(&m, 0x7fff_0000, 0x8001_0000, Kind::Mmio),
+        [(0x7fff_0000, 0x8001_0000, UC)]
+    );
+}
+
+#[test]
+fn runs_follow_the_fixed_ranges() {
+    let m = mtrrs(E | FE, &MACHINE);
+    assert_eq!(runs(&m, 0, 0xa_0000, Kind::Ram), [(0, 0xa_0000, WB)]);
+    assert_eq!(
+        runs(&m, 0xf_0000, 0x20_0000, Kind::Reserved),
+        [
+            (0xf_0000, 0xf_8000, WB),
+            (0xf_8000, 0x10_0000, WP),
+            (0x10_0000, 0x20_0000, WB)
+        ]
+    );
+    let off = mtrrs(u64::from(WB), &MACHINE);
+    assert_eq!(
+        runs(&off, 0, 0x1_0000_0000, Kind::Ram),
+        [(0, 0x1_0000_0000, UC)]
+    );
+}
