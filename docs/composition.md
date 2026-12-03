@@ -307,3 +307,24 @@ All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing 
   and no proof composes T7 over the run loop yet;
 - that the exit's instruction length is the VMCALL's;
 - the rep deadline (liveness).
+
+## T4 for the caches that the CPUs really hold (in review)
+
+hv-spec states T4 over modeled caches. What the CPUs really cache is hv-hwspec's `TlbState`, which hv-paging
+models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it within hv-spec's TLB (#962, #971,
+#986, and the O1 table line from #1010):
+- `cpus_ok`: what each CPU caches is what hv-paging's model allows for its live pairs, with the quarantine as the
+  tables that hv dropped and hasn't released (`dead`). `partition::o1::cpu`'s lemmas keep it through every step:
+  - the CPU's fills, evictions and INVEPT;
+  - its protocol steps;
+  - hv's EPT changes, new generations, and releases.
+  The table's invariant gives those lemmas what they take of each EPT. Each EPT's history is disciplined from
+  every generation's start (`discs`).
+- `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
+  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
+  hypotheses (#956).
+
+| Obligation | Checked by |
+|---|---|
+| Each CPU runs each partition with an EPT pointer that locates its EPT's root: 4 levels, with the capabilities that hv's tables need (`eptps_ok`) | Review; vmx-smoke, root-smoke |
+| Physical memory holds each partition's current EPT memory, and reads the tables that hv dropped and hasn't released as not present (`mem_ok`) | The two physical-memory facts of "TLB fills" (#1002) |
