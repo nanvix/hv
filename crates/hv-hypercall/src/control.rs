@@ -175,6 +175,7 @@ pub fn decode(rcx: u64, rdx: u64, r8: u64) -> (r: Result<Decoded, Malformed>)
             &&& m.reps <= control::MAX_REPS
             &&& m.status.0 != status::SUCCESS.0
             &&& m.status.0 != status::INSUFFICIENT_MEMORY.0
+            &&& m.status.0 != status::INSUFFICIENT_BUFFER.0
         },
 {
     proof {

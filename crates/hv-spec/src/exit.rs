@@ -216,9 +216,9 @@ pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: Ex
 /// FFFF_0FF0H, and DR7 400H; IA32_EFER is 0; CS is F000H with base FFFF_0000H, the other segment
 /// registers 0 with base 0, all with limit FFFFH, attributes 93H for the code and data segments,
 /// 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0 and limit FFFFH; and nothing is
-/// pending or blocked. Everything else is kept: the XMM and other XSAVE state, XCR0, the other
-/// MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which the root never has, since
-/// its CPUID view hides MPX.
+/// pending or blocked, no event and no debug exception. Everything else is kept: the XMM and other
+/// XSAVE state, XCR0, the other MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which
+/// the root never has, since its CPUID view hides MPX.
 #[verifier::opaque]
 pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
     use register_name::*;
@@ -270,6 +270,7 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
             reg(INTERRUPT_STATE) => 0,
             reg(PENDING_EVENT0) => 0,
             reg(PENDING_EVENT1) => 0,
+            reg(PENDING_DEBUG_EXCEPTION) => 0,
         ],
     )
 }
@@ -285,13 +286,37 @@ pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
     ).insert(reg(register_name::RIP), 0)
 }
 
-/// Whether a VP with registers `regs` and activity `activity` can take event `e` now: an
-/// interrupt once RFLAGS.IF is set and no interrupt shadow blocks it, an NMI once NMIs aren't
-/// blocked. Until then, the event stays pending (§4.6). virt-arch-abstraction and world-switch
-/// define it.
+/// The interrupt state's bit for an interrupt shadow, after STI or MOV SS (TLFS
+/// `interrupt_state::INTERRUPT_SHADOW`, bit 0).
+pub spec const INTERRUPT_SHADOW_BIT: nat = 0;
+
+/// The interrupt state's bit for NMIs masked (TLFS `interrupt_state::NMI_MASKED`, bit 1).
+pub spec const NMI_MASKED_BIT: nat = 1;
+
+/// RFLAGS.IF, which lets the VP take interrupts (bit 9).
+pub spec const RFLAGS_IF_BIT: nat = 9;
+
+/// The vector that stands for an NMI in the model's events (`Event::vector`).
+pub spec const NMI_VECTOR: nat = 2;
+
+/// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
+/// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
+/// active VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an interrupt once
+/// RFLAGS.IF is set. A VP that waits for a SIPI or shut down takes nothing. Active covers a halted
+/// VP too, whose HLT stays in its registers, and which the event wakes. Until the VP can take it,
+/// the event stays pending. Each test reads one bit: `field(value, k, 2)` is bit `k` of `value`,
+/// since a field below 2 is one bit wide.
 #[verifier::opaque]
 pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
-    arbitrary::<spec_fn(Regs, Activity, Event) -> bool>()(regs, activity, e)
+    let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
+    let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    &&& activity is Active
+    &&& field(state, INTERRUPT_SHADOW_BIT, 2) == 0
+    &&& if e.vector == NMI_VECTOR {
+        field(state, NMI_MASKED_BIT, 2) == 0
+    } else {
+        field(rflags, RFLAGS_IF_BIT, 2) == 1
+    }
 }
 
 /// A VP's state after hv injects event `e` into it.
@@ -437,7 +462,10 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
 /// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
-/// first in hv's order (`first`). The others stay pending.
+/// first in hv's order (`first`). The others stay pending. In v0 a child's events come from its
+/// VMM alone, so two pending events with one vector are one event, as hv's per-vector bits keep
+/// them. Once the vLAPIC and devices add sources, an injection must take every pending event with
+/// its vector, as an IRR bit does.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)

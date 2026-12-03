@@ -1,0 +1,343 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! SetVpRegisters' register lists: the input's `RegisterAssoc`s, where a later pair for a name
+//! replaces an earlier one, over the fields that the VMM changed in the VP's register page and the
+//! interrupt state that a dirty RIP takes. The call checks each value that it would leave in a
+//! register before it writes any, all or none, and then writes only those values, so that a
+//! register never holds a value that it can't.
+
+use vstd::prelude::*;
+
+use super::lookup;
+#[cfg(verus_only)]
+use super::spec::{last, lists, only_vps, regs_of, still, valid_all, written};
+use crate::ports::Vps;
+use crate::ports::vps::{INTERRUPT_STATE, TSC};
+#[cfg(verus_only)]
+use hv_spec::prim::RegId;
+#[cfg(verus_only)]
+use hv_spec::state::Vp;
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// Whether pair `k` is the last in `pairs` that names its register.
+pub fn is_last(pairs: &[(u32, u128)], k: usize) -> (r: bool)
+    requires
+        k < pairs@.len(),
+    ensures
+        r == last(pairs@, k as int),
+{
+    let name = pairs[k].0;
+    let mut j = k + 1;
+    while j < pairs.len()
+        invariant
+            k < j <= pairs@.len(),
+            name == pairs@[k as int].0,
+            forall|m: int| #![trigger pairs@[m]] k < m < j ==> pairs@[m].0 != name,
+        decreases pairs@.len() - j,
+    {
+        if pairs[j].0 == name {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Whether VP `i` of child `p` may hold each register that SetVpRegisters writes, with its value:
+/// the input's `pairs`, over the register page's dirty fields `dirty` and the interrupt state
+/// `state` that a dirty RIP takes.
+pub fn values_ok<V: Vps>(
+    vps: &V,
+    p: u16,
+    i: u32,
+    pairs: &[(u32, u128)],
+    dirty: &[(u32, u128)],
+    state: Option<u128>,
+) -> (ok: bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        lists::<V>(pairs@, dirty@),
+    ensures
+        ok == valid_all::<V>(
+            vps.vps(p as nat)[i as nat].cpuid,
+            written(regs_of(dirty@), state, regs_of(pairs@)),
+        ),
+{
+    let ghost cpuid = vps.vps(p as nat)[i as nat].cpuid;
+    let ghost (d, pr) = (regs_of(dirty@), regs_of(pairs@));
+    let ghost w = written(d, state, pr);
+    let mut k: usize = 0;
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            lists::<V>(pairs@, dirty@),
+            d == regs_of(dirty@),
+            pr == regs_of(pairs@),
+            w == written(d, state, pr),
+            forall|m: int|
+                #![trigger pairs@[m]]
+                0 <= m < k && last(pairs@, m) ==> V::value_valid(
+                    cpuid,
+                    pairs@[m].0 as nat,
+                    pairs@[m].1 as int,
+                ),
+        decreases pairs@.len() - k,
+    {
+        if is_last(pairs, k) && !vps.check(p, i, pairs[k].0, pairs[k].1) {
+            proof {
+                super::proofs::lemma_regs_of_last(pairs@, k as int, pairs@[k as int].0 as nat);
+                assert(w.contains_key(pairs@[k as int].0 as nat));
+            }
+            return false;
+        }
+        k += 1;
+    }
+    proof {
+        assert forall|n: RegId| #[trigger] pr.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            pr[n],
+        ) by {
+            let m = super::proofs::lemma_regs_of_present(pairs@, n);
+        }
+    }
+    let mut k: usize = 0;
+    while k < dirty.len()
+        invariant
+            k <= dirty@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            lists::<V>(pairs@, dirty@),
+            d == regs_of(dirty@),
+            pr == regs_of(pairs@),
+            w == written(d, state, pr),
+            forall|m: int|
+                #![trigger dirty@[m]]
+                0 <= m < k && !pr.contains_key(dirty@[m].0 as nat) ==> V::value_valid(
+                    cpuid,
+                    dirty@[m].0 as nat,
+                    dirty@[m].1 as int,
+                ),
+        decreases dirty@.len() - k,
+    {
+        let (name, value) = dirty[k];
+        if lookup(pairs, name).is_none() && !vps.check(p, i, name, value) {
+            proof {
+                super::proofs::lemma_regs_of_last(dirty@, k as int, name as nat);
+                assert(w.contains_key(name as nat));
+            }
+            return false;
+        }
+        k += 1;
+    }
+    let takes = state.is_some() && lookup(pairs, INTERRUPT_STATE).is_none();
+    if takes {
+        let value = state.unwrap();
+        if !vps.check(p, i, INTERRUPT_STATE, value) {
+            proof {
+                assert(w.contains_key(INTERRUPT_STATE as nat));
+            }
+            return false;
+        }
+    }
+    proof {
+        assert forall|n: RegId| #[trigger] w.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            w[n],
+        ) by {
+            if !pr.contains_key(n) && !(n == INTERRUPT_STATE as nat && state is Some) {
+                let m = super::proofs::lemma_regs_of_present(dirty@, n);
+            }
+        }
+    }
+    true
+}
+
+/// Writes the registers that SetVpRegisters sets, but the TSC, which the call handles, into VP `i`
+/// of child `p`, which is still, and which may hold each of them: the input's `pairs`, over the
+/// register page's dirty fields `dirty` and the interrupt state `state` that a dirty RIP takes.
+/// Only the values that stay are written.
+pub fn write<V: Vps>(
+    vps: &mut V,
+    p: u16,
+    i: u32,
+    pairs: &[(u32, u128)],
+    dirty: &[(u32, u128)],
+    state: Option<u128>,
+)
+    requires
+        old(vps).wf(),
+        old(vps).vps(p as nat).contains_key(i as nat),
+        still(*old(vps), p as nat, i as nat),
+        lists::<V>(pairs@, dirty@),
+        valid_all::<V>(
+            old(vps).vps(p as nat)[i as nat].cpuid,
+            written(regs_of(dirty@), state, regs_of(pairs@)),
+        ),
+    ensures
+        only_vps(*old(vps), *final(vps), p as nat),
+        ({
+            let vp = old(vps).vps(p as nat)[i as nat];
+            let w = written(regs_of(dirty@), state, regs_of(pairs@));
+            final(vps).vps(p as nat) == old(vps).vps(p as nat).insert(
+                i as nat,
+                Vp { regs: vp.regs.union_prefer_right(w.remove(TSC as nat)), ..vp },
+            )
+        }),
+{
+    let ghost vp = vps.vps(p as nat)[i as nat];
+    let ghost (d, pr) = (regs_of(dirty@), regs_of(pairs@));
+    let ghost w = written(d, state, pr);
+    let ghost mut regs = vp.regs;
+    proof {
+        let none = Seq::<(u32, u128)>::empty();
+        assert(dirty@.take(0) =~= none);
+        assert(regs_of(none) == Map::<RegId, int>::empty());
+        assert(regs =~= vp.regs.union_prefer_right(regs_of(none).remove_keys(pr.dom())));
+        assert(old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }) =~= old(vps).vps(
+            p as nat,
+        ));
+    }
+    let mut k: usize = 0;
+    while k < dirty.len()
+        invariant
+            k <= dirty@.len(),
+            only_vps(*old(vps), *vps, p as nat),
+            still(*vps, p as nat, i as nat),
+            vps.vps(p as nat) == old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }),
+            regs == vp.regs.union_prefer_right(
+                regs_of(dirty@.take(k as int)).remove_keys(pr.dom()),
+            ),
+            vp == old(vps).vps(p as nat)[i as nat],
+            lists::<V>(pairs@, dirty@),
+            d == regs_of(dirty@),
+            pr == regs_of(pairs@),
+            w == written(d, state, pr),
+            valid_all::<V>(vp.cpuid, w),
+        decreases dirty@.len() - k,
+    {
+        let (name, value) = dirty[k];
+        proof {
+            super::proofs::lemma_regs_of_take(dirty@, k as int);
+        }
+        if lookup(pairs, name).is_none() {
+            proof {
+                super::proofs::lemma_regs_of_last(dirty@, k as int, name as nat);
+                assert(w.contains_key(name as nat));
+            }
+            vps.set(p, i, name, value);
+            proof {
+                regs = regs.insert(name as nat, value as int);
+            }
+        }
+        proof {
+            assert(regs =~= vp.regs.union_prefer_right(
+                regs_of(dirty@.take(k + 1)).remove_keys(pr.dom()),
+            ));
+            assert(vps.vps(p as nat) =~= old(vps).vps(p as nat).insert(
+                i as nat,
+                Vp { regs, ..vp },
+            ));
+        }
+        k += 1;
+    }
+    proof {
+        assert(dirty@.take(dirty@.len() as int) =~= dirty@);
+    }
+    let takes = state.is_some() && lookup(pairs, INTERRUPT_STATE).is_none();
+    if takes {
+        let value = state.unwrap();
+        proof {
+            assert(w.contains_key(INTERRUPT_STATE as nat));
+        }
+        vps.set(p, i, INTERRUPT_STATE, value);
+        proof {
+            regs = regs.insert(INTERRUPT_STATE as nat, value as int);
+            assert(vps.vps(p as nat) =~= old(vps).vps(p as nat).insert(
+                i as nat,
+                Vp { regs, ..vp },
+            ));
+        }
+    }
+    let ghost base = regs;
+    proof {
+        assert(pairs@.skip(0) =~= pairs@);
+    }
+    let mut k: usize = 0;
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len(),
+            only_vps(*old(vps), *vps, p as nat),
+            still(*vps, p as nat, i as nat),
+            vps.vps(p as nat) == old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }),
+            regs.union_prefer_right(regs_of(pairs@.skip(k as int)).remove(TSC as nat))
+                == base.union_prefer_right(pr.remove(TSC as nat)),
+            vp == old(vps).vps(p as nat)[i as nat],
+            lists::<V>(pairs@, dirty@),
+            pr == regs_of(pairs@),
+            w == written(d, state, pr),
+            valid_all::<V>(vp.cpuid, w),
+        decreases pairs@.len() - k,
+    {
+        let (name, value) = pairs[k];
+        let ghost rest = regs_of(pairs@.skip(k + 1));
+        proof {
+            super::proofs::lemma_regs_of_skip(pairs@, k as int);
+        }
+        if is_last(pairs, k) {
+            proof {
+                super::proofs::lemma_regs_of_absent(pairs@.skip(k + 1), name as nat);
+            }
+            if name != TSC {
+                proof {
+                    super::proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
+                    assert(w.contains_key(name as nat));
+                }
+                vps.set(p, i, name, value);
+                proof {
+                    regs = regs.insert(name as nat, value as int);
+                    assert(vps.vps(p as nat) =~= old(vps).vps(p as nat).insert(
+                        i as nat,
+                        Vp { regs, ..vp },
+                    ));
+                }
+            }
+        } else {
+            proof {
+                let j = choose|j: int|
+                    #![trigger pairs@[j]]
+                    k < j < pairs@.len() && pairs@[j].0 == name;
+                assert(pairs@.skip(k + 1)[j - k - 1] == pairs@[j]);
+                super::proofs::lemma_regs_of_named(pairs@.skip(k + 1), j - k - 1);
+            }
+        }
+        proof {
+            assert(regs.union_prefer_right(rest.remove(TSC as nat)) =~= base.union_prefer_right(
+                pr.remove(TSC as nat),
+            ));
+        }
+        k += 1;
+    }
+    proof {
+        let none = Seq::<(u32, u128)>::empty();
+        assert(pairs@.skip(pairs@.len() as int) =~= none);
+        assert(regs_of(none) == Map::<RegId, int>::empty());
+        assert(regs =~= base.union_prefer_right(pr.remove(TSC as nat)));
+        super::proofs::lemma_regs_of_absent(dirty@, TSC as nat);
+        super::proofs::lemma_regs_of_absent(dirty@, INTERRUPT_STATE as nat);
+        assert(regs =~= vp.regs.union_prefer_right(w.remove(TSC as nat)));
+    }
+}
+
+} // verus!

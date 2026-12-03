@@ -98,6 +98,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.cpus.bump(0);
         self.cpus.wait(0);
+        // Every CPU that runs the root has flushed it at its last generation.
+        self.root_flushed = Ghost(self.generation(ROOT));
         self.history = Ghost(
             self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
         );
@@ -120,6 +122,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::table::lemma_discs_root(typed, *self);
             super::o1::release::lemma_unreached_kept(typed, *self);
             super::proofs::lemma_quarantine_kept(before, *self);
+            super::pool_side::lemma_hidden_retyped(before, *self);
             proofs::lemma_retyped(before, *self, pre);
         }
         (r, Ghost(retyped(pre)))

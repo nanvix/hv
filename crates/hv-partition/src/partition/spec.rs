@@ -66,6 +66,11 @@ pub open spec fn root_ram(s: State, f: Frame) -> bool {
     s.frames.contains_key(f) && (s.frames[f] is Root || s.frames[f] is Shared)
 }
 
+/// Frame `f` is a pool frame that holds a partition's metadata: hv uses it.
+pub open spec fn holds_metadata(frames: Map<Frame, FrameState>, f: Frame) -> bool {
+    frames.contains_key(f) && frames[f] is HvPool && frames[f]->user is Some
+}
+
 /// What `reason` says about a map rep of guest frame `g` of child `p` to frame `f` with rights
 /// `perms`, a large page from there on if `large`, that isn't valid in `s`.
 pub open spec fn map_refused(
@@ -217,6 +222,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -295,6 +301,24 @@ pub open spec fn started(
         }
 }
 
+/// Child `c`'s counts are its address space's, which GetStats reports: the guest frames that it
+/// maps, a large mapping's 512 included, and the pool frames that hold its tables. So what Stats
+/// says of a child is a function of its view and of the pool (T6). Its guest frames are below the
+/// address width, which keeps the first count far from `u64::MAX`.
+#[verifier::opaque]
+pub open(super) spec fn counted_child<A: AddressSpace>(c: Child<A>) -> bool {
+    &&& c.mapped == c.space.view().len()
+    &&& c.tables == c.space.tables().len()
+    &&& forall|g: Gfn| #[trigger] c.space.view().contains_key(g) ==> g < MAX_GFN as nat
+}
+
+/// Every child in the slots `children` has its address space's counts (`counted_child`).
+#[verifier::opaque]
+pub open(super) spec fn counted<A: AddressSpace>(children: Seq<Option<Child<A>>>) -> bool {
+    forall|i: int|
+        0 <= i < children.len() && #[trigger] children[i] is Some ==> counted_child(children[i]->0)
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
@@ -315,6 +339,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
+    /// The pool frames that hold child `p`'s address space's tables.
+    pub open(super) spec fn table_frames(&self, p: PartitionId) -> Set<Frame> {
+        if self.live(p) {
+            self.child(p).space.tables()
+        } else {
+            Set::empty()
+        }
+    }
+
     /// The table's invariant: the root's slot is empty, every child's address space is well
     /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
     /// records, the root's EPT's root table and every frame of its reserve, where its tables come
@@ -324,7 +357,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// pending invalidation is pending in the protocol. The VP directory holds the children's
     /// phases and TSC offsets, and only children have VPs, whose records hold metadata. Every VP is
     /// idle in the lock holder's view: dispatches, which don't take the lock, are invisible from
-    /// inside it. Between calls, the lock holder holds no VP.
+    /// inside it. Between calls, the lock holder holds no VP. Every child's counts, which GetStats
+    /// reports, are its address space's (`counted`).
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -365,6 +399,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|p: PartitionId|
             #![trigger self.vps.tsc_offset(p)]
             self.live(p) ==> self.vps.tsc_offset(p) == tsc_offset_of(self.child(p).tsc_offset)
+        &&& counted(self.children@)
     }
 
     /// The phase of the child in slot `p`, if there's one.
@@ -400,6 +435,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
+        &&& self.pool_hidden()
         &&& self.discs()
         &&& self.unreached()
     }
@@ -456,6 +492,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
     }
 
+    /// The root's generation when its invalidation was last done: every CPU that runs the root
+    /// flushed it at that generation or a later one.
+    pub open(super) spec fn root_flushed(&self) -> nat {
+        self.root_flushed@
+    }
+
+    /// The pool frames that hold metadata are out of reach of what the root's CPUs and devices
+    /// may still cache (T4's pool side, T2). The root was flushed at its generation unless its
+    /// invalidation is pending. No memory of the root's EPT that a CPU that runs the root may read
+    /// translates to such a frame: the memories from the one at which the generation that it
+    /// flushed began. And the IOTLBs cache none.
+    pub open(super) spec fn pool_hidden(&self) -> bool {
+        &&& self.root_flushed() <= self.generation(ROOT)
+        &&& !pends(self.pending, ROOT) ==> self.root_flushed() == self.generation(ROOT)
+        &&& forall|t: nat, k: int, g: Gfn|
+            #![trigger self.start(ROOT, t), self.root.ept.memories()[k].contains_key(g)]
+            self.root_flushed() <= t <= self.generation(ROOT) && self.start(ROOT, t) <= k
+                < self.root.ept.memories().len() && self.root.ept.memories()[k].contains_key(g)
+                ==> !holds_metadata(self.frames@, self.root.ept.memories()[k][g].frame)
+        &&& forall|f: Frame| #[trigger]
+            self.root.iommu.stale().contains(f) ==> !holds_metadata(self.frames@, f)
+    }
+
     /// The history holds each child's address space at its generation, and from the memory at
     /// which each generation up to the child's began, one of its EPT's memories, the memories
     /// hold only translations that the child's address space held from that generation on
@@ -494,14 +553,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
-    /// are the VP directory's, as the lock holder sees them.
+    /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
+    /// default. Its VPs are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
             phase: c.phase@,
             props: props(c.tsc_offset),
-            policy: Policy { msrs: default_msrs() },
+            policy: Policy {
+                msrs: match self.vps.msrs(p) {
+                    Some(msrs) => msrs,
+                    None => default_msrs(),
+                },
+            },
             aspace: c.space.view(),
             large: c.space.large(),
             vps: self.vps.vps(p),
