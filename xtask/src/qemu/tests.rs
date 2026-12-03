@@ -1,4 +1,5 @@
-use super::{check_exit, first_missing, hv_toml, printable, version};
+use super::scenario::{Exit, Serial};
+use super::{check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, version};
 
 #[test]
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
@@ -17,8 +18,9 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
 
 #[test]
 fn exit_codes_map_to_outcomes() {
-    assert!(check_exit(Some(0x21), 0x10).is_ok());
-    let error = |code| check_exit(code, 0x10).unwrap_err().to_string();
+    let expected = Exit::DebugExit(0x10);
+    assert!(check_exit(Some(0x21), expected).is_ok());
+    let error = |code| check_exit(code, expected).unwrap_err().to_string();
     assert!(
         error(Some(0x23)).contains("wrote 0x11"),
         "{}",
@@ -33,6 +35,40 @@ fn exit_codes_map_to_outcomes() {
         crash.contains("QEMU failed (exit code 0xc0000005)"),
         "{crash}"
     );
+}
+
+#[test]
+fn shutdown_scenarios_pass_on_status_0_only() {
+    assert!(check_exit(Some(0), Exit::Shutdown).is_ok());
+    let error = |code| check_exit(code, Exit::Shutdown).unwrap_err().to_string();
+    let debug_exit = error(Some(0x21));
+    assert!(
+        debug_exit.contains("wrote 0x10") && debug_exit.contains("a power-off or a reset"),
+        "{debug_exit}"
+    );
+    assert!(error(Some(1)).contains("QEMU failed"));
+    assert!(error(None).contains("QEMU failed"));
+    assert!(error(Some(0xc000_0005_u32.cast_signed())).contains("QEMU failed"));
+}
+
+#[test]
+fn a_run_that_times_out_fails() {
+    let timed_out = check_outcome(None, 5, Exit::Shutdown).unwrap_err();
+    assert_eq!(timed_out.to_string(), "timed out after 5s");
+    assert!(check_outcome(None, 5, Exit::DebugExit(0x10)).is_err());
+    assert!(check_outcome(Some(Some(0)), 5, Exit::Shutdown).is_ok());
+}
+
+#[test]
+fn markers_tell_a_power_off_from_a_reset() {
+    let serial = Serial {
+        com1: Vec::new(),
+        com2: vec!["reboot: Power down".to_owned()],
+    };
+    let logs = |root: &str| [String::new(), root.to_owned()];
+    assert!(check_markers(&logs("reboot: Power down\r\n"), &serial).is_ok());
+    let reset = check_markers(&logs("reboot: Restarting system\r\n"), &serial).unwrap_err();
+    assert!(reset.to_string().contains("Power down"), "{reset}");
 }
 
 #[test]
