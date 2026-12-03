@@ -323,6 +323,7 @@ pub trait Vps: Sized {
         requires
             old(self).wf(),
             old(frames).wf(),
+            old(self).held() is None,
             0 < p < PARTITIONS,
             old(self).vps(p as nat).contains_key(i as nat),
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
