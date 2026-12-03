@@ -96,12 +96,13 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         inv(post),
 {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::proofs::lemma_hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::proofs::lemma_hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
@@ -127,6 +128,23 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
         Step::Invalidate { partition } => env::proofs::lemma_invalidate(pre, post, partition),
+    }
+}
+
+/// Every run of steps preserves the invariant.
+pub proof fn lemma_runs_inv(s: State, steps: Seq<Step>, t: State)
+    requires
+        inv(s),
+        runs(s, steps, t),
+    ensures
+        inv(t),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let mid = choose|mid: State| #[trigger]
+            next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
+        lemma_next(s, mid, steps[0]);
+        lemma_runs_inv(mid, steps.drop_first(), t);
     }
 }
 

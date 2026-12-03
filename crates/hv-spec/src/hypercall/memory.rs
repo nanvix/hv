@@ -66,11 +66,11 @@ pub open spec fn withdraw(s: State, f: Frame) -> State {
     }
 }
 
-/// The guest frames that hv can map are below it: the guest-physical address width that hv
-/// supports. hv-abi-v0 defines it.
+/// The guest frames that hv can map are below it: the guest-physical addresses of the width that
+/// the limits discovery leaf reports (`abi::guest_width`), divided by the page size.
 #[verifier::opaque]
 pub open spec fn max_gfn() -> nat {
-    arbitrary::<spec_fn(nat) -> nat>()(0)
+    vstd::arithmetic::power2::pow2(crate::abi::guest_width()) / 4096
 }
 
 /// Mapping guest frame `g` of child `p` to frame `f` with rights `perms`: `g` is a mappable
