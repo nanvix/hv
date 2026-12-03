@@ -239,6 +239,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as a ROM, it pins
+  for reading alone, and only if the VMM could make that memory writable itself: private anonymous memory, or shared
+  memory (shmem), such as a memfd, that the VMM maps shared through a mapping that may still become writable, so not
+  after a write seal or a seal of the mapping. It refuses any other range without write rights (owner decision,
+  2026-12-03). So, as with pins for writing, a child reaches only memory that its VMM could write, and hv's EPT maps
+  such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or

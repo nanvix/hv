@@ -132,11 +132,14 @@ pub struct Partition {
 /// [`MAP_GPA`]'s argument. hvdrv pins the memory for the long term, and for writing if the rights
 /// include write: memory for a writable mapping must be anonymous, memfd, or hugetlbfs memory that
 /// the caller may write, since a shared mapping of a regular file can't be pinned for writing for
-/// the long term; one without write rights may be memory that the caller may only read. The memory
-/// stays pinned until it's unmapped. A guest range of 2 MiB, at a 2 MiB-aligned address, that
-/// physically contiguous and 2 MiB-aligned memory backs, gets one large page; aligning the memory
-/// and the guest range to 2 MiB, and backing them with huge pages, makes that so. A call that fails
-/// leaves nothing of its range mapped or pinned.
+/// the long term. Memory for a mapping without write rights is pinned for reading alone, and must
+/// be memory that the caller could make writable itself: private anonymous memory, or shmem that
+/// the caller maps shared (memfds included) through a mapping that may still become writable, so
+/// not after a write seal or `mseal`; other memory fails with `EFAULT`. The memory stays pinned
+/// until it's unmapped. A guest range of 2 MiB, at a 2 MiB-aligned address, that physically
+/// contiguous and 2 MiB-aligned memory backs, gets one large page; aligning the memory and the
+/// guest range to 2 MiB, and backing them with huge pages, makes that so. A call that fails leaves
+/// nothing of its range mapped or pinned.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MapGpa {

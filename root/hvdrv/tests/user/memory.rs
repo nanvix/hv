@@ -4,11 +4,14 @@
 //! The memory ioctls: `MAP_GPA` and `UNMAP_GPA`.
 
 use std::{
-    ffi::{c_int, c_void},
-    fs::File,
+    ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void},
+    fs::{File, OpenOptions},
     io,
     mem::offset_of,
-    os::fd::AsRawFd,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::OpenOptionsExt,
+    },
     ptr,
 };
 
@@ -33,16 +36,27 @@ unsafe extern "C" {
     pub(crate) fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn syscall(number: c_long, ...) -> c_long;
 }
 
 pub(crate) const PROT_READ: c_int = 1;
 pub(crate) const PROT_WRITE: c_int = 2;
+const MAP_SHARED: c_int = 0x01;
 pub(crate) const MAP_PRIVATE: c_int = 0x02;
+const MAP_FIXED: c_int = 0x10;
 const MAP_ANONYMOUS: c_int = 0x20;
 const MAP_HUGETLB: c_int = 0x40000;
 /// 2 MiB huge pages, whatever the system's default size: log2 of the size, from `MAP_HUGE_SHIFT`.
 const MAP_HUGE_2MB: c_int = 21 << 26;
 const MADV_NOHUGEPAGE: c_int = 15;
+const MFD_ALLOW_SEALING: c_uint = 2;
+const F_ADD_SEALS: c_int = 1033;
+const F_SEAL_WRITE: c_int = 8;
+/// An unnamed file in the directory that `open` names.
+const O_TMPFILE: i32 = 0o20200000;
+const SYS_MSEAL: c_long = 462;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
@@ -62,16 +76,26 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    /// Anonymous memory with the protection `prot`, and the `mmap` flags `flags` too.
-    fn new(size: u64, prot: c_int, flags: c_int) -> Result<Self, String> {
+    /// A new mapping of `size` bytes with the protection `prot`, the `mmap` flags `flags`, and the
+    /// file `fd`, if any.
+    fn mapped(size: u64, prot: c_int, flags: c_int, fd: c_int) -> Result<Self, String> {
         let size = size as usize;
-        let flags = flags | MAP_PRIVATE | MAP_ANONYMOUS;
-        // SAFETY: A new anonymous mapping aliases nothing.
-        let address = unsafe { mmap(ptr::null_mut(), size, prot, flags, -1, 0) };
+        // SAFETY: A new mapping aliases nothing of the test's.
+        let address = unsafe { mmap(ptr::null_mut(), size, prot, flags, fd, 0) };
         if address.addr() == usize::MAX {
             return Err(format!("mmap: {}", io::Error::last_os_error()));
         }
         Ok(Self { address, size })
+    }
+
+    /// Anonymous memory with the protection `prot`, and the `mmap` flags `flags` too.
+    fn new(size: u64, prot: c_int, flags: c_int) -> Result<Self, String> {
+        Self::mapped(size, prot, flags | MAP_PRIVATE | MAP_ANONYMOUS, -1)
+    }
+
+    /// The first `size` bytes of `file`, shared and read-only.
+    fn shared(file: &File, size: u64) -> Result<Self, String> {
+        Self::mapped(size, PROT_READ, MAP_SHARED, file.as_raw_fd())
     }
 
     /// Writable memory of 4 KiB pages: no transparent huge pages.
@@ -347,9 +371,8 @@ pub(crate) fn unmapping(file: &File) -> Outcome {
     deleted(file, id)
 }
 
-/// Malformed arguments, read-only memory with write rights, and another file's partition fail
-/// before they change anything; so does a range that hv refuses. Read-only memory maps without
-/// write rights.
+/// Malformed arguments, memory that can't be pinned for writing, and another file's partition
+/// fail before they change anything; so does a range that hv refuses.
 pub(crate) fn arguments(file: &File) -> Outcome {
     let id = create(file)?;
     let memory = Memory::small(2 * MIB)?;
@@ -427,15 +450,6 @@ pub(crate) fn arguments(file: &File) -> Outcome {
         EFAULT,
         "read-only memory",
     )?;
-    // Without write rights, hvdrv pins it for reading alone.
-    let mut arg = uapi::MapGpa {
-        access: (Access::READ.0 | Access::EXECUTE.0) as u32,
-        ..arg
-    };
-    call(file, uapi::MAP_GPA, &mut arg)
-        .map_err(|e| format!("MAP_GPA of read-only memory without write rights: {e}"))?;
-    let (result, _) = unmap(file, id, 0, 2 * MIB);
-    result.map_err(|e| format!("UNMAP_GPA of read-only memory: {e}"))?;
     let other = open().map_err(|e| format!("open: {e}"))?;
     fails(
         call(&other, uapi::MAP_GPA, &mut { valid }),
@@ -468,6 +482,112 @@ pub(crate) fn arguments(file: &File) -> Outcome {
     // Nothing of the range stays mapped or pinned, so the same memory maps elsewhere.
     let (result, _) = map(file, id, 0, memory.address(), 2 * MIB);
     result.map_err(|e| format!("MAP_GPA after a refused one: {e}"))?;
+    deleted(file, id)
+}
+
+/// Maps all of `memory` to the guest from `guest` with read and execute rights, as a ROM's.
+fn map_rom(file: &File, partition: u64, guest: u64, memory: &Memory) -> io::Result<()> {
+    let mut arg = uapi::MapGpa {
+        partition,
+        guest_address: guest,
+        user_address: memory.address(),
+        size: memory.size as u64,
+        access: (Access::READ.0 | Access::EXECUTE.0) as u32,
+        ..Default::default()
+    };
+    call(file, uapi::MAP_GPA, &mut arg)
+}
+
+/// A memfd of 2 MiB, with the seals `seals`.
+fn memfd(seals: c_int) -> Result<File, String> {
+    // SAFETY: The name is a C string.
+    let fd = unsafe { memfd_create(c"hvdrv-test".as_ptr(), MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(format!("memfd_create: {}", io::Error::last_os_error()));
+    }
+    // SAFETY: The descriptor is new, and nothing else owns it.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(2 * MIB)
+        .map_err(|e| format!("the memfd's size: {e}"))?;
+    // SAFETY: `F_ADD_SEALS` takes the seals as an int.
+    if seals != 0 && unsafe { fcntl(fd, F_ADD_SEALS, seals) } != 0 {
+        return Err(format!("F_ADD_SEALS: {}", io::Error::last_os_error()));
+    }
+    Ok(file)
+}
+
+/// An unnamed regular file of 2 MiB on the root's disk, which the test may write.
+fn regular() -> Result<File, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(O_TMPFILE)
+        .open("/var/tmp")
+        .map_err(|e| format!("a file in /var/tmp: {e}"))?;
+    file.set_len(2 * MIB)
+        .map_err(|e| format!("the file's size: {e}"))?;
+    Ok(file)
+}
+
+/// 2 MiB of read-only anonymous memory that `mseal` keeps from ever becoming writable. It stays
+/// mapped until the test exits, since `munmap` can't remove it either.
+fn sealed() -> Result<Memory, String> {
+    let memory = Memory::new(2 * MIB, PROT_READ, 0)?;
+    let flags: c_ulong = 0;
+    // SAFETY: Sealing the test's memory only keeps it as it is.
+    if unsafe { syscall(SYS_MSEAL, memory.address, memory.size, flags) } != 0 {
+        return Err(format!("mseal: {}", io::Error::last_os_error()));
+    }
+    Ok(memory)
+}
+
+/// 2 MiB of read-only anonymous memory whose second half `file` replaces: a range that starts in
+/// memory that hvdrv pins for reading alone, and ends in memory that it doesn't.
+fn mixed(file: &File) -> Result<Memory, String> {
+    let memory = Memory::new(2 * MIB, PROT_READ, 0)?;
+    let half = memory.address.wrapping_byte_add(MIB as usize);
+    let flags = MAP_SHARED | MAP_FIXED;
+    // SAFETY: The range is the second half of the test's memory, which nothing uses.
+    let address = unsafe { mmap(half, MIB as usize, PROT_READ, flags, file.as_raw_fd(), 0) };
+    if address != half {
+        return Err(format!("mmap over memory: {}", io::Error::last_os_error()));
+    }
+    Ok(memory)
+}
+
+/// Memory for a mapping without write rights pins for reading alone, if the caller could make it
+/// writable itself: private anonymous memory, and a memfd's shared mapping. A regular file's
+/// shared mapping, which the caller may write, fails before it changes anything, and so do a
+/// memfd's read-only mapping made after a write seal, memory that `mseal` sealed, and a range
+/// that only starts in memory that the caller could make writable.
+pub(crate) fn read_only(file: &File) -> Outcome {
+    let id = create(file)?;
+    // Untouched, it reads as the zero page, which Linux unshares for the pin: else every guest
+    // page would map the same frame, and the fake hv would refuse its second map.
+    let anonymous = Memory::new(2 * MIB, PROT_READ, 0)?;
+    map_rom(file, id, 0, &anonymous)
+        .map_err(|e| format!("MAP_GPA of read-only anonymous memory: {e}"))?;
+    let shared = Memory::shared(&memfd(0)?, 2 * MIB)?;
+    map_rom(file, id, 2 * MIB, &shared)
+        .map_err(|e| format!("MAP_GPA of a memfd's read-only mapping: {e}"))?;
+    let regular = regular()?;
+    let refused = [
+        ("a regular file", Memory::shared(&regular, 2 * MIB)?),
+        (
+            "a memfd after a write seal",
+            Memory::shared(&memfd(F_SEAL_WRITE)?, 2 * MIB)?,
+        ),
+        ("sealed memory", sealed()?),
+        ("anonymous memory, then a file", mixed(&regular)?),
+    ];
+    for (what, memory) in &refused {
+        fails(map_rom(file, id, 4 * MIB, memory), EFAULT, what)?;
+    }
+    // Nothing of those stays mapped, so the guest pages map other memory.
+    let other = Memory::new(2 * MIB, PROT_READ, 0)?;
+    map_rom(file, id, 4 * MIB, &other)
+        .map_err(|e| format!("MAP_GPA after the refused ones: {e}"))?;
     deleted(file, id)
 }
 

@@ -5,7 +5,13 @@
 //! partition, as large pages wherever it can; `UNMAP_GPA` and the partition's teardown unmap it,
 //! and unpin it once hv has.
 
-use kernel::{alloc::kvec::PushError, bindings, page::PAGE_SIZE, prelude::*};
+use kernel::{
+    alloc::kvec::PushError,
+    bindings,
+    mm::virt::{VmaRef, flags},
+    page::PAGE_SIZE,
+    prelude::*,
+};
 
 use crate::{
     helpers,
@@ -63,14 +69,14 @@ unsafe impl Send for Pinned {}
 unsafe impl Sync for Pinned {}
 
 impl Pinned {
-    /// Pins the `count` pages of the caller's memory from `address`, for writing if `writable`:
-    /// memory that the caller may only read pins for reading alone.
+    /// Pins the `count` pages of the caller's memory from `address`, for writing if `writable`, and
+    /// otherwise for reading alone, which takes memory that the caller could make writable itself
+    /// ([`could_write`]).
     fn pin(address: usize, count: usize, writable: bool) -> Result<Self> {
         let mut pinned = Self {
             pages: KVVec::with_capacity(count, GFP_KERNEL_ACCOUNT)?,
             writable,
         };
-        let write = if writable { bindings::FOLL_WRITE } else { 0 };
         while pinned.pages.len() < count {
             resched();
             if fatal_signal_pending() {
@@ -79,23 +85,25 @@ impl Pinned {
             }
             let done = pinned.pages.len();
             let batch = (count - done).min(PIN_BATCH);
-            let flags = write | bindings::FOLL_LONGTERM;
+            let start = address + done * PAGE_SIZE;
             // SAFETY: The vector has room for `batch` more pointers.
             let result = unsafe {
                 let pages = pinned.pages.as_mut_ptr().add(done);
-                let start = address + done * PAGE_SIZE;
-                bindings::pin_user_pages_fast(start, batch as c_int, flags, pages)
-            };
-            if result <= 0 {
-                pinned.unpin();
-                return Err(if result < 0 {
-                    Error::from_errno(result)
+                if writable {
+                    pin_for_writing(start, batch, pages)
                 } else {
-                    EFAULT
-                });
-            }
-            // SAFETY: `pin_user_pages_fast` pinned `result` more pages, and stored their pointers.
-            unsafe { pinned.pages.inc_len(result as usize) };
+                    pin_for_reading(start, batch, pages)
+                }
+            };
+            let more = match result {
+                Ok(more) => more,
+                Err(error) => {
+                    pinned.unpin();
+                    return Err(error);
+                }
+            };
+            // SAFETY: The batch pinned `more` pages, and stored their pointers.
+            unsafe { pinned.pages.inc_len(more) };
         }
         Ok(pinned)
     }
@@ -117,6 +125,80 @@ impl Pinned {
         // SAFETY: The pages are pinned, and no partition maps them.
         unsafe { bindings::unpin_user_pages_dirty_lock(pages, count, self.writable) };
     }
+}
+
+/// Pins up to `count` pages of the caller's memory from `start` for writing, into `pages`, and
+/// returns how many it pinned.
+///
+/// # Safety
+///
+/// `pages` must have room for `count` pointers.
+unsafe fn pin_for_writing(
+    start: usize,
+    count: usize,
+    pages: *mut *mut bindings::page,
+) -> Result<usize> {
+    let flags = bindings::FOLL_WRITE | bindings::FOLL_LONGTERM;
+    // SAFETY: `pages` has room for `count` pointers.
+    let result = unsafe { bindings::pin_user_pages_fast(start, count as c_int, flags, pages) };
+    pin_result(result as c_long)
+}
+
+/// Pins up to `count` pages of the caller's memory from `start` for reading alone, into `pages`,
+/// and returns how many it pinned, if the caller could make every one of them writable. It checks
+/// that and pins them under one hold of the caller's mmap lock, so no remapping comes between.
+///
+/// # Safety
+///
+/// `pages` must have room for `count` pointers.
+unsafe fn pin_for_reading(
+    start: usize,
+    count: usize,
+    pages: *mut *mut bindings::page,
+) -> Result<usize> {
+    let task = current!();
+    let mm = task.mm().ok_or(EFAULT)?.mmap_read_lock();
+    let end = start + count * PAGE_SIZE;
+    let mut address = start;
+    while address < end {
+        match mm.vma_lookup(address) {
+            Some(vma) if could_write(vma) => address = vma.end(),
+            _ => return Err(EFAULT),
+        }
+    }
+    // SAFETY: The caller's mmap lock is held, as `pin_user_pages` needs, and `pages` has room for
+    // `count` pointers.
+    let result = unsafe { bindings::pin_user_pages(start, count, bindings::FOLL_LONGTERM, pages) };
+    pin_result(result)
+}
+
+/// The number of pages that a pin's `result` says it pinned, or why it pinned none.
+fn pin_result(result: c_long) -> Result<usize> {
+    match result {
+        1.. => Ok(result as usize),
+        0 => Err(EFAULT),
+        _ => Err(Error::from_errno(result as c_int)),
+    }
+}
+
+/// The caller could make the memory that `vma` maps writable itself, so a child that maps it reads
+/// only memory that its VMM could write: it's private anonymous memory, or shmem (memfds included)
+/// that `vma` shares, and the mapping may still become writable. A memfd's write seals take that
+/// right (`VM_MAYWRITE`) from its read-only shared mappings, and `mseal` freezes a mapping's
+/// protection (`VM_SEALED`).
+fn could_write(vma: &VmaRef) -> bool {
+    let vma_flags = vma.flags();
+    let vma = vma.as_ptr();
+    // SAFETY: The VMA stays valid while the caller holds the mmap lock.
+    let (anonymous, shmem, sealed) = unsafe {
+        (
+            helpers::hvdrv_vma_is_anonymous(vma),
+            helpers::hvdrv_vma_is_shmem(vma),
+            helpers::hvdrv_vma_is_sealed(vma),
+        )
+    };
+    let shared = vma_flags & flags::SHARED != 0;
+    vma_flags & flags::MAYWRITE != 0 && !sealed && if shared { shmem } else { anonymous }
 }
 
 impl Region {
