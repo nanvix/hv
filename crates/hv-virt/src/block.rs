@@ -171,6 +171,8 @@ pub trait ControlBlock {
         ensures
             final(self).guest() == (Guest { tsc_offset: offset, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
     /// Sets the root of the partition's nested tables and the VP's tag.
