@@ -14,6 +14,7 @@ fn caps() -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
         exceptions: 0,
     };
     Caps {
@@ -31,6 +32,8 @@ fn caps() -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
