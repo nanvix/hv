@@ -2,6 +2,7 @@
 //! sections 7.4 and 8.2).
 
 mod scenario;
+mod screen;
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
@@ -91,7 +92,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
-    command.args(["-display", "none", "-monitor", "none", "-no-reboot"]);
+    // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
+    let mut screen = match &scenario.screen {
+        Some(screen) => Some(screen::Check::start(screen, &dir)?),
+        None => None,
+    };
+    let monitor = screen
+        .as_ref()
+        .map_or("none", |(_, monitor)| monitor.as_str());
+    command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
     command.args(&scenario.qemu_args);
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
@@ -99,12 +108,17 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
-    let exited = wait(child, Duration::from_secs(timeout))?.map(|status| status.code());
+    let exited = wait(child, Duration::from_secs(timeout), || {
+        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+    })?
+    .map(|status| status.code());
     let outcome = check_outcome(exited, timeout, scenario.exit());
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
-    let outcome = outcome.and_then(|()| check_markers(&logs, &scenario.serial));
+    let outcome = outcome
+        .and_then(|()| check_markers(&logs, &scenario.serial))
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
@@ -327,12 +341,22 @@ cmdline = "{cmdline}"
     ))
 }
 
-/// Waits for `child` to exit. Once `timeout` passes, kills it and returns `None`.
-fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
+/// Waits for `child` to exit, calling `poll` every 100 ms while it runs. Once `timeout` passes,
+/// kills it and returns `None`.
+fn wait(
+    mut child: Child,
+    timeout: Duration,
+    mut poll: impl FnMut() -> Result<()>,
+) -> Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
+        }
+        if let Err(error) = poll() {
+            child.kill()?;
+            child.wait()?;
+            return Err(error);
         }
         thread::sleep(Duration::from_millis(100));
     }
