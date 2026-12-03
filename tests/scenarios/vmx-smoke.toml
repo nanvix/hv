@@ -1,12 +1,12 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# Every CPU enters VMX operation as it starts (VMXON) and runs a trivial real-mode guest under an
-# identity EPT: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL
-# exits (docs/PLAN.md section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and
-# then through hv-virt's ControlBlock and Processor, and once the APs are online, the bootstrap
-# processor runs it through hv-virt again with the capabilities that the CPUs share. It needs VT-x,
-# so it runs only on WHPX.
+# Every CPU enters VMX operation (VMXON), each AP as it starts and the bootstrap processor once it's
+# on hv's page tables, and runs a trivial real-mode guest under an EPT that maps only its code page:
+# VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL exits (docs/PLAN.md
+# section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and then through hv-virt's
+# ControlBlock and Processor, and once every CPU has run it, the bootstrap processor runs it through
+# hv-virt again with the capabilities that the CPUs share. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -20,10 +20,6 @@ hv-features = ["test-vmx"]
 
 [serial]
 com1 = [
-    "hv: vmx: CPU 0: VMXON, revision ",
-    "hv: vmx: CPU 0: guest exit 10 after VMLAUNCH",
-    "hv: vmx: CPU 0: guest exit 18 after VMRESUME",
-    "hv: vmx: CPU 0: hv-virt exits Cpuid, then Hypercall",
     "hv: vmx: CPU 1: VMXON, revision ",
     "hv: vmx: CPU 1: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 1: guest exit 18 after VMRESUME",
@@ -37,6 +33,11 @@ com1 = [
     "hv: vmx: CPU 3: guest exit 18 after VMRESUME",
     "hv: vmx: CPU 3: hv-virt exits Cpuid, then Hypercall",
     "hv: 4 of 4 CPUs online",
+    "hv: running on hv's page tables",
+    "hv: vmx: CPU 0: VMXON, revision ",
+    "hv: vmx: CPU 0: guest exit 10 after VMLAUNCH",
+    "hv: vmx: CPU 0: guest exit 18 after VMRESUME",
+    "hv: vmx: CPU 0: hv-virt exits Cpuid, then Hypercall",
     "hv: vmx: 4 of 4 online CPUs in VMX operation",
     "hv: vmx: children's large pages: ",
     "hv: vmx: CPU 0: adopts the capabilities that the CPUs share",

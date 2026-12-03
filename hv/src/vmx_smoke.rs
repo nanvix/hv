@@ -5,10 +5,11 @@
 //! runs a trivial real-mode guest that exits at a CPUID (VMLAUNCH) and, resumed past it, at a
 //! VMCALL (VMRESUME). It runs it twice: from a VMCS shadow of its own (`hv_vmx::run`), and then
 //! through hv-virt's `ControlBlock` and `Processor`, as hv's generic code does. The CPUs share the
-//! guest's code page, an identity EPT that maps only that page, and I/O and MSR bitmaps that
-//! intercept nothing, all in hv's image, and each CPU has a VMCS region of its own, with the host
-//! state that the CPU took as it entered VMX operation. The bootstrap processor builds the shared
-//! pages before it runs the guest itself, and then starts the APs one at a time.
+//! guest's code page, an EPT that maps only that page, at a low guest-physical address, and I/O and
+//! MSR bitmaps that intercept nothing, all in hv's image, and each CPU has a VMCS region of its
+//! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
+//! builds the shared pages before it starts the APs, which run the guest as they start, one at a
+//! time, and runs the guest itself once it's on hv's page tables.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +59,10 @@ static BUILT: AtomicBool = AtomicBool::new(false);
 /// The guest's code, at the start of its page: CPUID, VMCALL, then a loop.
 const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
 
+/// The guest-physical address of the guest's code page, which is its real-mode CS base: VM entry
+/// requires that base to fit in 32 bits, and hv's image may be anywhere.
+const CODE_GPA: u64 = 0x1000;
+
 /// The basic exit reasons that the guest causes (SDM Vol. 3D Appendix C).
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
@@ -86,16 +91,17 @@ impl FilterPolicy for Native {
     }
 }
 
-/// Builds the guest's code page and its EPT: a 4-level walk that maps the code page to itself,
-/// readable, writable, executable, and write-back. The bitmaps intercept nothing, so nothing that
-/// the guest does exits but its CPUID and its VMCALL.
-fn build() {
+/// Builds the guest's code page and its EPT: a 4-level walk that maps guest-physical `CODE_GPA` to
+/// the code page, readable, writable, executable, and write-back. The bitmaps intercept nothing,
+/// so nothing that the guest does exits but its CPUID and its VMCALL. The bootstrap processor
+/// calls this once, after `vmx::locate` and before it starts the APs.
+pub fn build() {
     let code = page(CODE);
     let entries = [
-        (EPT_PML4, (code >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
-        (EPT_PDPT, (code >> 30) & 0x1ff, page(EPT_PD) | 0x7),
-        (EPT_PD, (code >> 21) & 0x1ff, page(EPT_PT) | 0x7),
-        (EPT_PT, (code >> 12) & 0x1ff, code | 0x37),
+        (EPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
+        (EPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(EPT_PD) | 0x7),
+        (EPT_PD, (CODE_GPA >> 21) & 0x1ff, page(EPT_PT) | 0x7),
+        (EPT_PT, (CODE_GPA >> 12) & 0x1ff, code | 0x37),
     ];
     let pages = &raw mut PAGES;
     for (table, index, entry) in entries {
@@ -116,15 +122,15 @@ fn build() {
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, before it comes online.
+/// `cpu` is the data of the CPU that runs this, before any other CPU may read its VMX state: an AP
+/// before it comes online, and the bootstrap processor before `vmx::share`.
 pub unsafe fn run(cpu: &PerCpu) {
-    // SAFETY: as the caller guarantees, the CPU isn't online, so nothing else uses its VMX state.
+    // SAFETY: as the caller guarantees, nothing else uses the CPU's VMX state: an AP isn't online,
+    // and no AP reads the bootstrap processor's.
     let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
-    if cpu.index == 0 {
-        build();
-    } else if !BUILT.load(Ordering::Acquire) {
+    if !BUILT.load(Ordering::Acquire) {
         stop::fatal(|| error!("vmx: CPU {}: the guest isn't built", cpu.index));
     }
     run_vmcs(cpu.index, vmx);
@@ -154,7 +160,7 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     let checked = Checked {
         controls: vmcs::controls(caps, &choice),
         host,
-        guest: vmcs::real_mode_guest(caps, page(CODE), 0),
+        guest: vmcs::real_mode_guest(caps, CODE_GPA, 0),
     };
     let unchecked = Unchecked {
         rsp: 0,
@@ -232,7 +238,7 @@ fn run_virt(index: u32, vmx: &mut Cpu) {
         nmi: true,
         ..vmx.capabilities().forced
     });
-    block.set_reg(Reg::Base(Segment::Cs), page(CODE));
+    block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     vmx.load(&mut block);
     let mut exits = [VirtExit::Unsupported { reason: 0 }; 2];
     for exit in &mut exits {
