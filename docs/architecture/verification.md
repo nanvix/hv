@@ -128,7 +128,7 @@ child's VP and resets the platform at the root. Wherever hv changes guest state,
 instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
 leaves every VMX control that the models don't cover turned off.
 
-hv-vmx states T8 for hv (`hv_vmx::run`'s `lemma_t8`). Its entries are the VMCS states that the VMX backend's run
+hv-vmx states T8 for hv itself. Its entries are the VMCS states that the VMX backend's run
 function executes VMLAUNCH or VMRESUME with: the fields that it writes to the current VMCS, decoded as VM entry
 reads them, over whatever the VMCS held in the fields that it doesn't write. Every VMCS, the root's, a child's, or an
 AP's after INIT and SIPI, reaches the processor through that function. That only it executes those instructions,
@@ -219,6 +219,7 @@ level as it gets there, and it caches paging-structure entries that later walks 
 
 The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
 under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
+Guests' writes between calls keep both (in review: #1032, #1047).
 
 The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
 may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
@@ -227,10 +228,11 @@ translates to such a frame; no IOTLB caches one either. So a call takes pool fra
 root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
 for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
 The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
-protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
-that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
-the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
-holds, and what each CPU really caches is within what hv-spec's CPU caches.
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the
+table's, which only its calls change, under its lock (CPUs read the generations without it), with hv-spec's CPUs
+the protocol's and each CPU reading a partition's EPT only from the memories from the one at which a generation
+that it flushed began, hv-spec's invariant for the CPUs' caches holds, and what each CPU really caches is within
+what hv-spec's CPU caches.
 The cache model discharges that last hypothesis (#971, with the steps in review in #986). A CPU's pair is at its
 last flush of the partition (O2). For each live pair, one that's current or whose partition the CPU runs or may
 enter without a flush, each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches
