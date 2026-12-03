@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's machine-check report (docs/architecture/crash-diagnostics.md, "Machine checks"). hv boots,
+# logs its summary, and then runs its #MC handler through `int 18` (its test-mce hook), as a machine
+# check would, though no bank holds an error. The handler reports the exception, the registers, and
+# the machine-check architecture's registers, and stops hv with the failure status.
+timeout-secs = 120
+debug-exit = 0x11
+hv-features = ["test-mce"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+    "hv: error: exception 18 (#MC), error code 0x0, at 0xffffffff8",
+    "hv: error: r13 ",
+    "hv: error: machine check: MCG_STATUS 0x",
+    "hv: error: machine check: no bank holds an error",
+]

@@ -66,6 +66,10 @@ pub enum Exit {
     /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
     /// on a reserved bit).
     NestedMisconfig { gpa: u64 },
+    /// The processor's gate held the entry back (`Processor::enter`): the guest didn't run, and
+    /// `ExitInfo::interrupted` holds the injection that the entry would have made. hv has work
+    /// for the CPU first, such as a kick whose NMI arrived while the CPU was in hv.
+    Gated,
     /// An exit that hv never enables, by the backend's reason code.
     Unsupported { reason: u32 },
 }
@@ -113,10 +117,12 @@ pub enum Disposition {
     /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
     /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
-    /// root, then re-enters.
+    /// root, then re-enters. An entry that the gate held back (`Exit::Gated`) is a kick that came
+    /// before the entry: hv serves its mailbox and enters again.
     Nmi,
     /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
-    /// the exit, or to inject the event for which it asked for a window.
+    /// the exit, or to inject the event for which it asked for a window. After an entry that the
+    /// gate held back, the root dispatches the VP again (DispatchVp's interrupted outcome).
     ToRoot,
     /// The root's hypercall: hv's dispatcher runs it, or injects #UD if the root's user mode
     /// issued it.
@@ -145,7 +151,7 @@ pub open spec fn spec_route(
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -157,7 +163,8 @@ pub open spec fn spec_route(
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,
@@ -176,7 +183,7 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -188,7 +195,8 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,
