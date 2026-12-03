@@ -9,8 +9,9 @@ use kernel::transmute::{AsBytes, FromBytes};
 
 use crate::{
     hv_abi::{
-        memory::{DepositHeader, WithdrawHeader},
+        memory::{DepositHeader, GpaPagesHeader, WithdrawHeader},
         partition::{CreatePartitionInput, CreatePartitionOutput},
+        vp::{CreateVpInput, VpStateHeader, VpStateOutput},
     },
     uapi,
 };
@@ -30,9 +31,18 @@ plain!(
     uapi::Info,
     uapi::CreatePartition,
     uapi::Partition,
+    uapi::MapGpa,
+    uapi::UnmapGpa,
+    uapi::CreateVp,
+    uapi::Vp,
+    uapi::VpState,
     uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
+    CreateVpInput,
+    VpStateHeader,
+    VpStateOutput,
     DepositHeader,
+    GpaPagesHeader,
     WithdrawHeader,
 );
