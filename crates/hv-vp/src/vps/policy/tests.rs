@@ -62,6 +62,8 @@ fn segments_and_pending_events_are_checked() {
     assert!(!new_vp(name::PENDING_EVENT0.0, 0x2_0001));
     assert!(new_vp(name::INTERRUPT_STATE.0, 3) && !new_vp(name::INTERRUPT_STATE.0, 4));
     assert!(!new_vp(name::PENDING_EVENT1.0, 1));
+    assert!(new_vp(name::PENDING_DEBUG_EXCEPTION.0, 0x1f));
+    assert!(!new_vp(name::PENDING_DEBUG_EXCEPTION.0, 0x20));
 }
 
 #[test]
