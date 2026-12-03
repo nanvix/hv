@@ -350,8 +350,9 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
   - the CPU's fills, evictions and INVEPT;
   - its protocol steps;
   - hv's EPT changes, new generations, and releases.
-  The table's invariant gives those lemmas what they take of each EPT. Each EPT's history is disciplined from
-  every generation's start (`discs`).
+  The table's invariant gives those lemmas part of what they take of each EPT: each EPT's history is disciplined
+  from every generation's start (`discs`). Their other premises are open until the table gives them too; the table
+  below lists them.
 - `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
   `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
   hypotheses (#956).
@@ -360,3 +361,6 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
 |---|---|
 | Each CPU runs each partition with an EPT pointer that locates its EPT's root: 4 levels, with the capabilities that hv's tables need (`eptps_ok`) | Review; vmx-smoke, root-smoke |
 | Physical memory holds each partition's current EPT memory, and reads the tables that hv dropped and hasn't released as not present (`mem_ok`) | The two physical-memory facts of "TLB fills" (#1002) |
+| Distinct partitions' EPT roots differ, so a CPU's fill for one partition caches nothing tagged as another's (`lemma_cpu_fill`'s premise) | Verified: a child's root table is one of its own tables, and `Partitions::new` checks that the root's is one of hv's frames, which no call takes (`lemma_roots`, `lemma_fill_tags`) |
+| The tables that a call drops from an EPT join the quarantine, `dead` (`lemma_cpu_call`'s premise) | Open |
+| When hv releases a dropped table, no memory of its EPT since the wait's generation began reaches it (`lemma_cpu_release`'s premise) | Open; in review: #1030 |
