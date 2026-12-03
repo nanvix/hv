@@ -200,6 +200,12 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
   be more lenient.
+- **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
+  resume without hv, so hv polices every register that requests one ([root
+  partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
+  (`SLEEP_CONTROL_REG`, hardware-reduced ACPI) in any address space, a PM1 control block (`X_PM1a_CNT_BLK` or
+  `X_PM1b_CNT_BLK`) outside I/O space, and a `PM1_CNT_LEN` below 2, and names the register in the log (the
+  orchestrator's provisional ruling, 2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 
 A refusal is a finding: record the log in the table below, and ask the owner before trying a workaround.

@@ -7,6 +7,8 @@
 //!   no UART there, since reads return all ones and writes are dropped.
 //! - The ACPI PM1 control registers: hv drops the root's sleep requests, except power-off (S5).
 //!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
+//! - The SMI command port: hv drops the root's S4BIOS requests, with which the firmware would
+//!   hibernate the platform itself, to resume it without hv; every other SMI command passes.
 
 use vstd::prelude::*;
 
@@ -33,6 +35,14 @@ pub struct Pm1 {
     pub len: u16,
 }
 
+/// The SMI command port, `port` (the FADT's SMI_CMD), and the value `s4bios` that, written to it,
+/// asks the firmware to enter S4BIOS (the FADT's S4BIOS_REQ).
+#[derive(Clone, Copy, Debug)]
+pub struct Smi {
+    pub port: u16,
+    pub s4bios: u8,
+}
+
 /// What the root's I/O view depends on.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -44,6 +54,8 @@ pub struct Config {
     /// The SLP_TYP values for PM1a and PM1b of \_S5_ in the root's DSDT, the only sleep state the
     /// root may enter. Without them, hv drops every sleep request.
     pub s5: Option<(u8, u8)>,
+    /// The SMI command port, where hv drops the root's S4BIOS requests.
+    pub smi: Option<Smi>,
 }
 
 /// What hv does with a port access of the root that exits.
@@ -70,7 +82,7 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
         r == spec::exits(port, *config),
 {
     (config.com1 && overlaps(port as u32, 1, COM1, COM1_LEN)) || in_pm1(config.pm1a, port as u32, 1)
-        || in_pm1(config.pm1b, port as u32, 1)
+        || in_pm1(config.pm1b, port as u32, 1) || in_smi(config.smi, port as u32, 1)
 }
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
@@ -99,7 +111,7 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             config.pm1b,
             port as u32,
             size,
-        ) {
+        ) || in_smi(config.smi, port as u32, size) {
             Outcome::Gp
         } else {
             Outcome::Forward
@@ -116,7 +128,7 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             port as u32,
             size,
             value,
-        ) {
+        ) || s4bios(config.smi, port as u32, size, value) {
             return Outcome::Dropped;
         }
     }
@@ -184,6 +196,38 @@ fn refused(pm1: Option<Pm1>, allowed: Option<u8>, port: u32, size: u32, value: u
         Some(t) => (byte >> SLP_TYP_SHIFT) & 0x7 != t as u32,
         None => true,
     }
+}
+
+/// Whether the access of `size` bytes at `port` touches the SMI command port `smi`.
+fn in_smi(smi: Option<Smi>, port: u32, size: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::in_smi(smi, port as int, size as int),
+{
+    match smi {
+        Some(s) => overlaps(port, size, s.port, 1),
+        None => false,
+    }
+}
+
+/// Whether hv drops the root's write of `value`, `size` bytes at `port`: it writes the S4BIOS
+/// request to the SMI command port `smi`.
+fn s4bios(smi: Option<Smi>, port: u32, size: u32, value: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::s4bios(smi, port as int, size as int, value),
+{
+    let s = match smi {
+        Some(s) => s,
+        None => return false,
+    };
+    let at = s.port as u32;
+    if at < port || at - port >= size {
+        return false;
+    }
+    (value >> ((at - port) * 8)) & 0xff == s.s4bios as u32
 }
 
 } // verus!
