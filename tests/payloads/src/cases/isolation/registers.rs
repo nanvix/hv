@@ -92,13 +92,13 @@ pub fn check(h: &mut Harness, child: u64) {
             refused && before.is_ok() && get(child, name) == before,
         );
     }
-    let rax = get(child, RegisterName::RAX);
+    let names = [RegisterName::RAX, RegisterName::RFLAGS];
+    let before = names.map(|name| get(child, name));
     let mixed = [(RegisterName::RAX, 0x1234), (RegisterName::RFLAGS, 0)];
+    let refused = set(child, &mixed) == Status::INVALID_REGISTER_VALUE;
     h.check(
         "SetVpRegisters with a valid RAX and an invalid RFLAGS sets neither",
-        set(child, &mixed) == Status::INVALID_REGISTER_VALUE
-            && rax.is_ok()
-            && get(child, RegisterName::RAX) == rax,
+        refused && before.iter().all(Result::is_ok) && names.map(|name| get(child, name)) == before,
     );
     let valid = [(RegisterName::RAX, 0x1234), (RegisterName::RFLAGS, 0x202)];
     h.check(
