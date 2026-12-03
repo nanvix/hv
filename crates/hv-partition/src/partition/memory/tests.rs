@@ -1,13 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_mm::region::{Region, RegionKind};
-use hv_mm::table::{FrameTable, Owner};
+use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::mock::{Cpus, Flush, Space, ram};
-
-type Table = Partitions<Space, Cpus>;
+use crate::partition::tests::Table;
+use crate::ports::mock::Flush;
 
 const RW: Rights = Rights {
     read: true,
@@ -18,16 +16,7 @@ const RW: Rights = Rights {
 /// A table with two children, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200, whose
 /// pool holds the root's deposits of frames 0x80..0x88.
 fn table() -> Table {
-    let region = |start, pages, kind| Region { start, pages, kind };
-    let regions = [
-        region(0, 0x100, RegionKind::Ram),
-        region(0x100, 0x100, RegionKind::Hv),
-    ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
-    for frame in 0x80..0x88 {
-        assert_eq!(frames.deposit(frame), Ok(()));
-    }
-    let mut t = Partitions::new(frames, 4, Cpus::default());
+    let mut t = crate::partition::tests::table(4, 8);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
     t
@@ -64,7 +53,7 @@ fn protecting_changes_the_rights_and_invalidates_once_the_reps_end() {
     assert_eq!(protect(&mut t, 1, 0x10, RX), Ok(()));
     assert_eq!(protect(&mut t, 1, 0x11, RX), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(
         t.cpus.flushes,
         [Flush::Invalidate {
@@ -72,9 +61,9 @@ fn protecting_changes_the_rights_and_invalidates_once_the_reps_end() {
             generation: 4
         }]
     );
-    assert_eq!(t.child_at(1).generation, 4);
+    assert_eq!(t.cpus.generations[&1], 4);
     assert_eq!(t.child_at(1).space.lookup(0x10), Some((0x20, RX)));
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(t.cpus.flushes.len(), 1);
 }
 
@@ -85,7 +74,7 @@ fn reps_on_another_partition_carry_out_the_pending_invalidation_first() {
     map(&mut t, 2, 0x10, 0x21);
     assert_eq!(protect(&mut t, 1, 0x10, RX), Ok(()));
     assert_eq!(protect(&mut t, 2, 0x10, RX), Ok(()));
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(
         t.cpus.flushes,
         [
@@ -124,9 +113,9 @@ fn protecting_refuses_unmapped_pages_and_rights_without_read() {
             Err(Error::Invalid(Reason::Partition))
         );
     }
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    assert_eq!(t.generation, 2);
+    assert_eq!(t.cpus.last, 2);
 }
 
 #[test]
@@ -138,7 +127,7 @@ fn unmapping_returns_frames_and_tables_and_invalidates_once_the_reps_end() {
     assert_eq!(unmap(&mut t, 1, 0x1000), Ok(()));
     assert_eq!(unmap(&mut t, 1, 0x1001), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(
         t.cpus.flushes,
         [Flush::Invalidate {
@@ -146,7 +135,7 @@ fn unmapping_returns_frames_and_tables_and_invalidates_once_the_reps_end() {
             generation: 4
         }]
     );
-    assert_eq!(t.child_at(1).generation, 4);
+    assert_eq!(t.cpus.generations[&1], 4);
     for frame in [0x20, 0x21] {
         assert_eq!(t.frames.table().owner(frame), Owner::Root);
     }
@@ -161,9 +150,25 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
     for p in [0, 3, 4, u64::MAX] {
         assert_eq!(unmap(&mut t, p, 0), Err(Error::Invalid(Reason::Partition)));
     }
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
-    assert_eq!(t.generation, 2);
+    assert_eq!(t.cpus.last, 2);
+}
+
+#[test]
+fn unmapping_and_protecting_refuse_pages_inside_a_large_mapping() {
+    let mut t = table();
+    let space = &mut t.children[1].as_mut().unwrap().space;
+    assert_eq!(space.map_large(&mut t.frames, 1, 0x200, 0, RW), Ok(()));
+    let bad = Err(Error::Invalid(Reason::Parameter));
+    for gfn in [0x200, 0x2ff, 0x3ff] {
+        assert_eq!(unmap(&mut t, 1, gfn), bad);
+        assert_eq!(protect(&mut t, 1, gfn, RX), bad);
+        assert_eq!(t.query_gpa(1, gfn), Ok(Some((gfn - 0x200, RW))));
+    }
+    assert_eq!(unmap(&mut t, 1, 0x400), Ok(()));
+    assert_eq!(t.end_reps(), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
 }
 
 #[test]
@@ -189,6 +194,17 @@ fn queries_see_the_roots_identity_map_and_the_childrens_mappings() {
 }
 
 #[test]
+fn root_ram_is_the_roots_frames_and_the_shared_ones() {
+    let mut t = table();
+    map(&mut t, 1, 0x10, 0x20);
+    assert!(t.root_ram(0x30));
+    assert!(t.root_ram(0x20));
+    for frame in [0x80, 0x100, 0x200, 1 << 24, u64::MAX] {
+        assert!(!t.root_ram(frame));
+    }
+}
+
+#[test]
 fn mapping_shares_the_frame_with_the_child_and_takes_tables_from_the_pool() {
     let mut t = table();
     map(&mut t, 1, 0x10, 0x20);
@@ -196,7 +212,7 @@ fn mapping_shares_the_frame_with_the_child_and_takes_tables_from_the_pool() {
     let table = t.child_at(1).space.tables[&0];
     assert_eq!(t.frames.table().owner(table), Owner::Pool { user: Some(1) });
     assert_eq!(t.query_gpa(1, 0x10), Ok(Some((0x20, RW))));
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
 }
 
@@ -213,7 +229,7 @@ fn mapping_needs_pool_frames_for_its_tables() {
     assert_eq!(t.frames.table().owner(0x26), Owner::Root);
     assert_eq!(t.query_gpa(1, 6 << 9), Ok(None));
     assert_eq!(unmap(&mut t, 1, 0), Ok(()));
-    t.end_reps();
+    assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(map_rw(&mut t, 1, 6 << 9, 0x26), Ok(()));
 }
 
