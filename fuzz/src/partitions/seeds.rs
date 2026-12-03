@@ -10,7 +10,7 @@
 //! --no-default-features --example seeds` writes the corpus, and the tests check that it decodes
 //! into these inputs and is up to date.
 
-use super::{Call, Frame, Gfn, Input, Partition, Property, Rep};
+use super::{Call, Frame, Gfn, Input, Partition, Property, RepCall};
 
 const ROOT: Partition = Partition::Slot(0);
 const READ: u8 = 1;
@@ -35,9 +35,10 @@ fn run(calls: Vec<Call>) -> Input {
     }
 }
 
-fn reps(reps: Vec<Rep>) -> Call {
+/// One execution of rep call `call`, whose IOTLB drain doesn't time out.
+fn reps(call: RepCall) -> Call {
     Call::Reps {
-        reps,
+        call,
         drain_times_out: false,
     }
 }
@@ -50,68 +51,86 @@ fn ram(frame: u16) -> Frame {
     }
 }
 
-fn map(p: Partition, gfn: u16, frame: u16, rights: u8) -> Rep {
-    Rep::MapGpaPages {
+/// Maps the guest frames of child `p` from `first` on to root frames `frames`, one per rep.
+fn map(p: Partition, first: u16, frames: &[u16], rights: u8) -> Call {
+    reps(RepCall::MapGpaPages {
         p,
-        gfn: Gfn::Low(gfn),
-        frame: ram(frame),
+        first: Gfn::Low(first),
         rights,
         large: false,
-    }
+        frames: frames.iter().map(|&frame| ram(frame)).collect(),
+    })
 }
 
-fn unmap(p: Partition, gfn: u16) -> Rep {
-    Rep::UnmapGpaPages {
+/// Unmaps `count` guest frames of child `p` from `first` on.
+fn unmap(p: Partition, first: u16, count: u8) -> Call {
+    reps(RepCall::UnmapGpaPages {
         p,
-        gfn: Gfn::Low(gfn),
+        first: Gfn::Low(first),
         large: false,
-    }
+        count,
+    })
 }
 
-fn protect(p: Partition, gfn: u16, rights: u8) -> Rep {
-    Rep::ProtectGpaPages {
+/// Gives `count` guest frames of child `p` from `first` on rights `rights`.
+fn protect(p: Partition, first: u16, count: u8, rights: u8) -> Call {
+    reps(RepCall::ProtectGpaPages {
         p,
-        gfn: Gfn::Low(gfn),
+        first: Gfn::Low(first),
         rights,
         large: false,
-    }
+        count,
+    })
 }
 
-fn map_large(p: Partition, gfn: Gfn, frame: Frame, rights: u8) -> Rep {
-    Rep::MapGpaPages {
+/// Maps the large page of child `p` from guest frame `first` on to the frames from `frame` on.
+fn map_large(p: Partition, first: Gfn, frame: Frame, rights: u8) -> Call {
+    reps(RepCall::MapGpaPages {
         p,
-        gfn,
-        frame,
+        first,
         rights,
         large: true,
-    }
+        frames: vec![frame],
+    })
 }
 
 /// Maps the large page of child `p` from guest frame 0x200 on to frames 0x400..0x600, as
 /// hv-partition's tests do.
-fn large_page(p: Partition) -> Rep {
+fn large_page(p: Partition) -> Call {
     map_large(p, Gfn::Run(1), Frame::Large(2), READ_WRITE)
 }
 
-fn unmap_large(p: Partition, gfn: Gfn) -> Rep {
-    Rep::UnmapGpaPages {
+/// Clears the large page of child `p` from guest frame `first` on.
+fn unmap_large(p: Partition, first: Gfn) -> Call {
+    reps(RepCall::UnmapGpaPages {
         p,
-        gfn,
+        first,
         large: true,
-    }
+        count: 1,
+    })
 }
 
-fn protect_large(p: Partition, gfn: Gfn, rights: u8) -> Rep {
-    Rep::ProtectGpaPages {
+/// Gives the large mapping of child `p` from guest frame `first` on rights `rights`.
+fn protect_large(p: Partition, first: Gfn, rights: u8) -> Call {
+    reps(RepCall::ProtectGpaPages {
         p,
-        gfn,
+        first,
         rights,
         large: true,
-    }
+        count: 1,
+    })
 }
 
-fn deposit(frame: u16) -> Rep {
-    Rep::DepositMemory { frame: ram(frame) }
+/// Deposits root frames `frames`, one per rep.
+fn deposit(frames: &[u16]) -> Call {
+    reps(RepCall::DepositMemory {
+        frames: frames.iter().map(|&frame| ram(frame)).collect(),
+    })
+}
+
+/// Withdraws `count` frames, one per rep.
+fn withdraw(count: u8) -> Call {
+    reps(RepCall::WithdrawMemory { count })
 }
 
 fn set(p: Partition, value: u64) -> Call {
@@ -186,26 +205,22 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                     gfn: Gfn::Low(0),
                 },
                 get(Partition::Any(u64::MAX), Property::TscOffset),
-                reps(vec![
-                    map(ROOT, 0, 0x10, READ_WRITE),
-                    map(child(5), 0, 0x10, READ_WRITE),
-                ]),
+                map(ROOT, 0, &[0x10], READ_WRITE),
+                map(child(5), 0, &[0x10], READ_WRITE),
             ]),
         ),
         (
             "map-protect-unmap",
             run(vec![
                 CreatePartition,
-                reps(vec![
-                    map(c1, 0x10, 0x10, READ_WRITE),
-                    map(c1, 0x11, 0x11, ALL),
-                ]),
+                map(c1, 0x10, &[0x10, 0x11], READ_WRITE),
                 QueryGpaPages {
                     p: c1,
-                    gfn: Gfn::Low(0x10),
+                    gfn: Gfn::Low(0x11),
                 },
-                reps(vec![protect(c1, 0x10, READ)]),
-                reps(vec![unmap(c1, 0x10), unmap(c1, 0x11), unmap(c1, 0x12)]),
+                protect(c1, 0x10, 2, READ),
+                protect(c1, 0x11, 1, ALL),
+                unmap(c1, 0x10, 3),
                 DeletePartition { p: c1 },
             ]),
         ),
@@ -214,76 +229,70 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 CreatePartition,
                 CreatePartition,
-                reps(vec![map(c1, 0x20, 0x20, READ_WRITE)]),
-                reps(vec![
-                    protect(c1, 0x20, READ),
-                    map(c2, 0x20, 0x21, READ_WRITE),
-                ]),
-                reps(vec![unmap(c1, 0x20), unmap(c2, 0x20)]),
+                map(c1, 0x20, &[0x20], READ_WRITE),
+                protect(c1, 0x20, 1, READ),
+                map(c2, 0x20, &[0x21], READ_WRITE),
+                unmap(c1, 0x20, 1),
+                unmap(c2, 0x20, 1),
             ]),
         ),
         (
             "map-refusals",
             run(vec![
                 CreatePartition,
-                reps(vec![
-                    map(c1, 0x10, 0x10, WRITE),
-                    Rep::MapGpaPages {
-                        p: c1,
-                        gfn: Gfn::Top(0),
-                        frame: ram(0x10),
-                        rights: READ_WRITE,
-                        large: false,
-                    },
-                    Rep::MapGpaPages {
-                        p: c1,
-                        gfn: Gfn::Low(0x10),
-                        frame: Frame::Hv(0),
-                        rights: READ_WRITE,
-                        large: false,
-                    },
-                    Rep::MapGpaPages {
-                        p: c1,
-                        gfn: Gfn::Low(0x11),
-                        frame: Frame::Any(u64::MAX),
-                        rights: READ_WRITE,
-                        large: false,
-                    },
-                    map(c1, 0x12, 0x80, READ_WRITE),
-                    protect(c1, 0x13, READ),
-                ]),
+                map(c1, 0x10, &[0x10], WRITE),
+                reps(RepCall::MapGpaPages {
+                    p: c1,
+                    first: Gfn::Top(0),
+                    rights: READ_WRITE,
+                    large: false,
+                    frames: vec![ram(0x10)],
+                }),
+                // The first rep fails, so the second never runs.
+                reps(RepCall::MapGpaPages {
+                    p: c1,
+                    first: Gfn::Low(0x10),
+                    rights: READ_WRITE,
+                    large: false,
+                    frames: vec![Frame::Hv(0), ram(0x11)],
+                }),
+                reps(RepCall::MapGpaPages {
+                    p: c1,
+                    first: Gfn::Low(0x11),
+                    rights: READ_WRITE,
+                    large: false,
+                    frames: vec![Frame::Any(u64::MAX)],
+                }),
+                map(c1, 0x12, &[0x80], READ_WRITE),
+                protect(c1, 0x13, 1, READ),
                 CreatePartition,
-                reps(vec![
-                    map(c1, 0x14, 0x30, READ_WRITE),
-                    map(c2, 0x14, 0x30, READ_WRITE),
-                    map(c1, 0x15, 0x30, READ_WRITE),
-                ]),
+                map(c1, 0x14, &[0x30], READ_WRITE),
+                map(c2, 0x14, &[0x30], READ_WRITE),
+                map(c1, 0x15, &[0x30], READ_WRITE),
             ]),
         ),
         (
             "delete-while-mapped",
             run(vec![
                 CreatePartition,
-                reps(vec![map(c1, 0x40, 0x40, READ_WRITE)]),
+                map(c1, 0x40, &[0x40], READ_WRITE),
                 DeletePartition { p: c1 },
-                reps(vec![unmap(c1, 0x40)]),
+                unmap(c1, 0x40, 1),
                 DeletePartition { p: c1 },
             ]),
         ),
         (
             "deposit-withdraw",
             run(vec![
-                reps(vec![deposit(0x20), deposit(0x21), deposit(0x22)]),
+                deposit(&[0x20, 0x21, 0x22]),
                 CreatePartition,
-                reps(vec![map(c1, 0x10, 0x23, READ_WRITE)]),
-                reps(vec![
-                    deposit(0x23),
-                    Rep::DepositMemory {
-                        frame: Frame::Hv(0),
-                    },
-                    deposit(0x20),
-                ]),
-                reps(vec![Rep::WithdrawMemory; 12]),
+                map(c1, 0x10, &[0x23], READ_WRITE),
+                deposit(&[0x23]),
+                reps(RepCall::DepositMemory {
+                    frames: vec![Frame::Hv(0)],
+                }),
+                deposit(&[0x20]),
+                withdraw(12),
                 RootRam { frame: ram(0x20) },
                 RootRam { frame: ram(0x23) },
                 RootRam { frame: ram(0x80) },
@@ -293,15 +302,15 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "no-table-for-a-split",
             run(vec![
                 full(true, false),
-                reps(vec![deposit(0x30)]),
+                deposit(&[0x30]),
                 RootRam { frame: ram(0x30) },
                 full(false, true),
-                reps(vec![deposit(0x30)]),
+                deposit(&[0x30]),
                 RootRam { frame: ram(0x30) },
                 full(false, false),
-                reps(vec![deposit(0x30)]),
+                deposit(&[0x30]),
                 RootRam { frame: ram(0x30) },
-                reps(vec![Rep::WithdrawMemory]),
+                withdraw(1),
                 RootRam { frame: ram(0x30) },
             ]),
         ),
@@ -309,7 +318,9 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "drain-times-out",
             run(vec![
                 Call::Reps {
-                    reps: vec![deposit(0x30)],
+                    call: RepCall::DepositMemory {
+                        frames: vec![ram(0x30)],
+                    },
                     drain_times_out: true,
                 },
                 CreatePartition,
@@ -320,15 +331,42 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 CreatePartition,
                 CreatePartition,
-                reps(vec![large_page(c1)]),
+                large_page(c1),
                 QueryGpaPages {
                     p: c1,
                     gfn: Gfn::Low(0x3ff),
                 },
-                reps(vec![protect_large(c1, Gfn::Run(1), READ_EXECUTE)]),
-                reps(vec![unmap(c1, 0x200), protect(c1, 0x201, READ)]),
-                reps(vec![unmap_large(c1, Gfn::Run(1))]),
+                protect_large(c1, Gfn::Run(1), READ_EXECUTE),
+                unmap(c1, 0x200, 1),
+                protect(c1, 0x201, 1, READ),
+                unmap_large(c1, Gfn::Run(1)),
                 DeletePartition { p: c1 },
+            ]),
+        ),
+        (
+            "large-rep-calls",
+            run(vec![
+                CreatePartition,
+                reps(RepCall::MapGpaPages {
+                    p: c1,
+                    first: Gfn::Run(1),
+                    rights: READ_WRITE,
+                    large: true,
+                    frames: vec![Frame::Large(2), Frame::Large(3)],
+                }),
+                reps(RepCall::ProtectGpaPages {
+                    p: c1,
+                    first: Gfn::Run(1),
+                    rights: READ,
+                    large: true,
+                    count: 2,
+                }),
+                reps(RepCall::UnmapGpaPages {
+                    p: c1,
+                    first: Gfn::Run(1),
+                    large: true,
+                    count: 3,
+                }),
             ]),
         ),
         (
@@ -336,26 +374,20 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 CreatePartition,
                 CreatePartition,
-                reps(vec![
-                    map_large(c1, Gfn::Low(0x201), Frame::Large(2), READ_WRITE),
-                    map_large(c1, Gfn::Run(1), ram(0x401), READ_WRITE),
-                    map_large(c1, Gfn::Top(0), Frame::Large(2), READ_WRITE),
-                    map_large(c1, Gfn::Run(1), Frame::Large(2), EXECUTE),
-                    map_large(child(3), Gfn::Run(1), Frame::Large(2), READ_WRITE),
-                ]),
-                reps(vec![
-                    map(c1, 0x3ff, 0x20, READ_WRITE),
-                    large_page(c1),
-                    map(c2, 0x10, 0x5ff, READ_WRITE),
-                    map_large(c1, Gfn::Run(2), Frame::Large(2), READ_WRITE),
-                ]),
-                reps(vec![
-                    map_large(c1, Gfn::Run(2), Frame::Large(0), READ_WRITE),
-                    map_large(c1, Gfn::Run(2), Frame::Large(1), READ_WRITE),
-                    map_large(c1, Gfn::Run(2), Frame::Any(0x800), READ_WRITE),
-                    map_large(c1, Gfn::Run(2), Frame::Any(1 << 24), READ_WRITE),
-                    map_large(c1, Gfn::Run(2), Frame::Any(u64::MAX - 0x1ff), READ_WRITE),
-                ]),
+                map_large(c1, Gfn::Low(0x201), Frame::Large(2), READ_WRITE),
+                map_large(c1, Gfn::Run(1), ram(0x401), READ_WRITE),
+                map_large(c1, Gfn::Top(0), Frame::Large(2), READ_WRITE),
+                map_large(c1, Gfn::Run(1), Frame::Large(2), EXECUTE),
+                map_large(child(3), Gfn::Run(1), Frame::Large(2), READ_WRITE),
+                map(c1, 0x3ff, &[0x20], READ_WRITE),
+                large_page(c1),
+                map(c2, 0x10, &[0x5ff], READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Large(2), READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Large(0), READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Large(1), READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Any(0x800), READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Any(1 << 24), READ_WRITE),
+                map_large(c1, Gfn::Run(2), Frame::Any(u64::MAX - 0x1ff), READ_WRITE),
             ]),
         ),
         (
@@ -364,8 +396,9 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                 boot_pool: 1,
                 ..run(vec![
                     CreatePartition,
-                    reps(vec![large_page(c1)]),
-                    reps(vec![deposit(0x20), large_page(c1)]),
+                    large_page(c1),
+                    deposit(&[0x20]),
+                    large_page(c1),
                 ])
             },
         ),
@@ -374,15 +407,14 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 CreatePartition,
                 CreatePartition,
-                reps(vec![large_page(c1), map(c1, 0x400, 0x20, READ_WRITE)]),
-                reps(vec![
-                    protect_large(c1, Gfn::Low(0x201), READ_EXECUTE),
-                    protect_large(c1, Gfn::Low(0x3ff), READ_EXECUTE),
-                    protect_large(c1, Gfn::Run(2), READ_EXECUTE),
-                    protect_large(c1, Gfn::Run(3), READ_EXECUTE),
-                    protect_large(c1, Gfn::Run(1), EXECUTE),
-                    protect_large(child(3), Gfn::Run(1), READ_EXECUTE),
-                ]),
+                large_page(c1),
+                map(c1, 0x400, &[0x20], READ_WRITE),
+                protect_large(c1, Gfn::Low(0x201), READ_EXECUTE),
+                protect_large(c1, Gfn::Low(0x3ff), READ_EXECUTE),
+                protect_large(c1, Gfn::Run(2), READ_EXECUTE),
+                protect_large(c1, Gfn::Run(3), READ_EXECUTE),
+                protect_large(c1, Gfn::Run(1), EXECUTE),
+                protect_large(child(3), Gfn::Run(1), READ_EXECUTE),
             ]),
         ),
         (
@@ -390,18 +422,15 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 CreatePartition,
                 CreatePartition,
-                reps(vec![
-                    map(c1, 0x200, 0x20, READ_WRITE),
-                    map(c1, 0x3ff, 0x21, READ_WRITE),
-                    map(c1, 0x400, 0x22, READ_WRITE),
-                ]),
-                reps(vec![unmap_large(c1, Gfn::Run(1))]),
-                reps(vec![
-                    unmap_large(c1, Gfn::Run(1)),
-                    unmap_large(c1, Gfn::Any(0xffff_ffff_ffff_fe00)),
-                    unmap_large(c1, Gfn::Low(0x401)),
-                    unmap_large(child(3), Gfn::Run(2)),
-                ]),
+                map(c1, 0x200, &[0x20], READ_WRITE),
+                map(c1, 0x3ff, &[0x21], READ_WRITE),
+                map(c1, 0x400, &[0x22], READ_WRITE),
+                unmap_large(c1, Gfn::Run(1)),
+                unmap_large(c1, Gfn::Run(1)),
+                // Past hv-hypercall's range of guest frames: it runs no rep.
+                unmap_large(c1, Gfn::Any(0xffff_ffff_ffff_fe00)),
+                unmap_large(c1, Gfn::Low(0x401)),
+                unmap_large(child(3), Gfn::Run(2)),
                 QueryGpaPages {
                     p: c1,
                     gfn: Gfn::Run(2),
@@ -428,7 +457,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                 ..run(vec![
                     CreatePartition,
                     full(true, false),
-                    reps(vec![deposit(0x400)]),
+                    deposit(&[0x400]),
                     full(false, false),
                     retype(7, false),
                     RootRam { frame: ram(0x400) },
@@ -439,7 +468,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "root-ram",
             run(vec![
                 CreatePartition,
-                reps(vec![map(c1, 0x10, 0x30, READ_WRITE)]),
+                map(c1, 0x10, &[0x30], READ_WRITE),
                 RootRam { frame: ram(0x30) },
                 RootRam { frame: ram(0x31) },
                 RootRam { frame: ram(0x80) },
@@ -460,7 +489,6 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ),
     ]
 }
-
 impl Input {
     /// The bytes that libFuzzer passes for this input.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -505,11 +533,11 @@ impl Call {
                 gfn.encode(out);
             }
             Call::Reps {
-                reps,
+                call,
                 drain_times_out,
             } => {
                 variant(out, 6);
-                out.items(reps, Rep::encode);
+                call.encode(out);
                 out.bool(*drain_times_out);
             }
             Call::RootMapsFull { ept, iommu } => {
@@ -530,53 +558,63 @@ impl Call {
     }
 }
 
-impl Rep {
+impl RepCall {
     const VARIANTS: u64 = 5;
 
     fn encode(&self, out: &mut Encoder) {
         let variant = |out: &mut Encoder, index| out.variant(index, Self::VARIANTS);
         match self {
-            Rep::MapGpaPages {
+            RepCall::MapGpaPages {
                 p,
-                gfn,
-                frame,
+                first,
                 rights,
                 large,
+                frames,
             } => {
                 variant(out, 0);
                 p.encode(out);
-                gfn.encode(out);
-                frame.encode(out);
+                first.encode(out);
                 out.u8(*rights);
                 out.bool(*large);
+                out.items(frames, Frame::encode);
             }
-            Rep::UnmapGpaPages { p, gfn, large } => {
+            RepCall::UnmapGpaPages {
+                p,
+                first,
+                large,
+                count,
+            } => {
                 variant(out, 1);
                 p.encode(out);
-                gfn.encode(out);
+                first.encode(out);
                 out.bool(*large);
+                out.u8(*count);
             }
-            Rep::ProtectGpaPages {
+            RepCall::ProtectGpaPages {
                 p,
-                gfn,
+                first,
                 rights,
                 large,
+                count,
             } => {
                 variant(out, 2);
                 p.encode(out);
-                gfn.encode(out);
+                first.encode(out);
                 out.u8(*rights);
                 out.bool(*large);
+                out.u8(*count);
             }
-            Rep::DepositMemory { frame } => {
+            RepCall::DepositMemory { frames } => {
                 variant(out, 3);
-                frame.encode(out);
+                out.items(frames, Frame::encode);
             }
-            Rep::WithdrawMemory => variant(out, 4),
+            RepCall::WithdrawMemory { count } => {
+                variant(out, 4);
+                out.u8(*count);
+            }
         }
     }
 }
-
 impl Partition {
     fn encode(&self, out: &mut Encoder) {
         match self {
