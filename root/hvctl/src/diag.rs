@@ -17,13 +17,16 @@ const POLL: Duration = Duration::from_millis(250);
 /// Writes hv's log to `out`, from the oldest byte that hv keeps, up to its end; with `follow`,
 /// keeps writing what hv logs next. A closed pipe ends it quietly.
 pub fn log(hv: &Hv, out: &mut impl Write, follow: bool) -> Result<()> {
-    let mut position = 0;
+    let (mut position, mut line_start) = (0, true);
     loop {
         let chunk = hv.read_log(position)?;
         position = chunk.next;
-        match write(out, &chunk) {
+        match write(out, &chunk, line_start) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             result => result.context("failed to write hv's log")?,
+        }
+        if let Some(&last) = chunk.bytes.last() {
+            line_start = last == b'\n';
         }
         if chunk.bytes.is_empty() {
             if !follow {
@@ -34,8 +37,14 @@ pub fn log(hv: &Hv, out: &mut impl Write, follow: bool) -> Result<()> {
     }
 }
 
-fn write(out: &mut impl Write, chunk: &LogChunk) -> io::Result<()> {
+/// Writes `chunk`, after a line that marks what hv overwrote before it, if anything. A read can
+/// end inside a record, so the mark starts a new line unless `line_start` says that the output
+/// so far ends one.
+fn write(out: &mut impl Write, chunk: &LogChunk, line_start: bool) -> io::Result<()> {
     if chunk.lost != 0 {
+        if !line_start {
+            writeln!(out)?;
+        }
         writeln!(
             out,
             "[hvctl: hv overwrote {} bytes of its log here]",

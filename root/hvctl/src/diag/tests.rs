@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 use libhv::Hv;
+use libhv::hv_abi::diag::LOG_READ_MAX;
 use libhv_fake::FakeHv;
 
 use super::{log, stats};
@@ -33,6 +34,40 @@ fn log_marks_what_hv_overwrote() {
         text,
         "[hvctl: hv overwrote 8 bytes of its log here]\nhv: two\n"
     );
+}
+
+#[test]
+fn log_puts_the_mark_on_a_line_of_its_own() {
+    /// hvctl's output, which makes hv's ring overwrite bytes once hvctl has written a read.
+    struct Out {
+        overwrite: Option<FakeHv>,
+        text: Vec<u8>,
+    }
+    impl Write for Out {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.text.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(fake) = self.overwrite.take() {
+                fake.overwrite_log(LOG_READ_MAX as u64 + 8);
+            }
+            Ok(())
+        }
+    }
+    let fake = FakeHv::new();
+    // The first read ends after the second record's first byte.
+    let first = format!("{}\n", "x".repeat(LOG_READ_MAX as usize - 2));
+    fake.log(&first);
+    fake.log("hv: split record\n");
+    let mut out = Out {
+        overwrite: Some(fake.clone()),
+        text: Vec::new(),
+    };
+    log(&Hv::with_device(fake), &mut out, false).unwrap();
+    let text = String::from_utf8(out.text).unwrap();
+    let mark = "[hvctl: hv overwrote 8 bytes of its log here]";
+    assert_eq!(text, format!("{first}h\n{mark}\n record\n"));
 }
 
 #[test]
