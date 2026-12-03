@@ -255,6 +255,10 @@ impl Vps for Directory {
                 state[at..at + 16].copy_from_slice(&value.to_le_bytes());
             }
         }
+        // Without SSE's state, MXCSR holds its initial value, as hv-spec's `xsave::rest` says.
+        if state[512] & 2 == 0 {
+            state[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+        }
         state[512] |= 2;
         // hv writes the root's RAM through a shared reference to the directory.
         let mut root = self.root.borrow_mut();
