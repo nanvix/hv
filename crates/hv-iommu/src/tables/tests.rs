@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mem::VtdMem;
-use crate::regs::sim::HostFrames;
+use crate::regs::sim::{HostFrames, host_clflush};
 
 /// Entry `i` of the table at `table`, a host page.
 fn entry(table: u64, i: u64) -> Entry128 {
@@ -17,11 +17,12 @@ fn entry(table: u64, i: u64) -> Entry128 {
     }
 }
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+/// Memory for tables in host pages, which it reaches at their addresses, and which flushes its
+/// writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables use, and x86-64 hosts have
-    // `clflush`.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables use, and the memory
+    // flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 #[test]
