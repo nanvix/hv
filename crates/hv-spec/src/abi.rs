@@ -21,7 +21,7 @@ use crate::exit::Exit;
 use crate::hypercall::vp::max_vps;
 use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
-use crate::state::{CpuidKey, Vp};
+use crate::state::{CpuidKey, Platform, Vp};
 
 pub mod decode;
 pub mod encode;
@@ -162,7 +162,7 @@ pub open spec fn result_value(st: Status, reps: nat) -> nat {
 /// `regs` with RIP past the VMCALL.
 pub open spec fn past_vmcall(regs: Regs) -> Regs {
     let rip = reg(register_name::RIP);
-    regs.insert(rip, (regs[rip] + VMCALL_LENGTH) % (U64_RANGE as int))
+    regs.insert(rip, (reg_value(regs, rip) + VMCALL_LENGTH) % (U64_RANGE as int))
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL (`hypercall::vmcall_return`).
@@ -176,7 +176,7 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
             result_value(st, outcome.reps) as int,
         ),
         None => {
-            let rcx = regs[reg(register_name::RCX)] as nat;
+            let rcx = reg_value(regs, reg(register_name::RCX)) as nat;
             let next = control_word(code(rcx), fast(rcx), rep_count(rcx), outcome.reps);
             regs.insert(reg(register_name::RCX), next as int)
         },
@@ -213,7 +213,7 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
 /// which the TLFS segment format holds at bit 112.
 pub open spec fn cpl(regs: Regs) -> nat {
-    field(regs[reg(register_name::SS)] as nat, 117, 4)
+    field(reg_value(regs, reg(register_name::SS)) as nat, 117, 4)
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
@@ -296,9 +296,10 @@ pub open spec fn register_value_valid(
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
-/// on a platform whose TSC counts at `tsc_frequency` Hz, as hv calibrated it at boot. v0 offers no
+/// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
+/// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
 /// features, and the root may make every call.
-pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat) {
+pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
             discovery::LEAF_MAX as nat,
@@ -311,9 +312,9 @@ pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat
     } else if leaf == discovery::LEAF_PRIVILEGES as nat {
         (privileges::ROOT.0 as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_LIMITS as nat {
-        (max_vps(), guest_width(), 0, 0)
+        (max_vps(), guest_width(), platform.partition_cap, 0)
     } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
-        (tsc_frequency % pow2(32), tsc_frequency / pow2(32), 0, 0)
+        (platform.tsc_frequency % pow2(32), platform.tsc_frequency / pow2(32), 0, 0)
     } else {
         (0, 0, 0, 0)
     }
