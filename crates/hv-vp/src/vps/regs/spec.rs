@@ -14,6 +14,7 @@ use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
 use super::Loc;
@@ -170,6 +171,156 @@ pub open spec fn placed(l: Loc) -> bool {
         Loc::Mtrr(k) => k < 28,
         Loc::Xmm(k) => k < 16,
         _ => true,
+    }
+}
+
+/// The attributes of segment register `s` in the reset state (Intel SDM Vol. 3A, Table 10-1):
+/// present and accessed, a read/write data segment, but CS, a read/execute code segment, LDTR, an
+/// LDT, and TR, a busy 32-bit TSS.
+pub open spec fn reset_attributes(s: Segment) -> u64 {
+    match s {
+        Segment::Cs => 0x9b,
+        Segment::Ldtr => 0x82,
+        Segment::Tr => 0x8b,
+        _ => 0x93,
+    }
+}
+
+/// The control block's register `r` in the reset state (Intel SDM Vol. 3A, Table 10-1): RIP at the
+/// reset vector, CS's base FFFF_0000h and selector F000h, every segment and descriptor table with
+/// limit FFFFh, RFLAGS, DR6, DR7, and PAT at their power-up values, and every other one 0.
+pub open spec fn reset_reg(r: Reg) -> u64 {
+    match r {
+        Reg::Rip => 0xfff0,
+        Reg::Rflags => 2,
+        Reg::Dr6 => 0xffff_0ff0,
+        Reg::Dr7 => 0x400,
+        Reg::Pat => 0x0007_0406_0007_0406,
+        Reg::Selector(Segment::Cs) => 0xf000,
+        Reg::Base(Segment::Cs) => 0xffff_0000,
+        Reg::Limit(_) | Reg::GdtrLimit | Reg::IdtrLimit => 0xffff,
+        Reg::Attributes(s) => reset_attributes(s),
+        _ => 0,
+    }
+}
+
+/// The control block's registers that `regs::reset` sets: every one but CR0 and CR4, which
+/// `child_block` sets, and IA32_DEBUGCTL, which no register of v0's holds.
+pub open spec fn resettable(r: Reg) -> bool {
+    match r {
+        Reg::Cr0 | Reg::Cr4 | Reg::DebugCtl => false,
+        _ => r.wf(),
+    }
+}
+
+/// The control block's registers that hold the segment registers' fields.
+pub open spec fn segment_field(r: Reg) -> bool {
+    r is Base || r is Limit || r is Selector || r is Attributes
+}
+
+/// Segment register `s` of guest `g` is in its reset state.
+pub open spec fn segment_reset(g: Guest, s: Segment) -> bool {
+    &&& g.reg(Reg::Base(s)) == reset_reg(Reg::Base(s))
+    &&& g.reg(Reg::Limit(s)) == reset_reg(Reg::Limit(s))
+    &&& g.reg(Reg::Selector(s)) == reset_reg(Reg::Selector(s))
+    &&& g.reg(Reg::Attributes(s)) == reset_reg(Reg::Attributes(s))
+}
+
+/// The control block's registers that `regs::reset_misc` sets: those that neither the general,
+/// debug-address, nor segment registers' loops of `regs::reset` reach.
+pub open spec fn misc(r: Reg) -> bool {
+    match r {
+        Reg::Rip
+        | Reg::Rflags
+        | Reg::Cr2
+        | Reg::Cr3
+        | Reg::Dr6
+        | Reg::Dr7
+        | Reg::Efer
+        | Reg::Pat
+        | Reg::SysenterCs
+        | Reg::SysenterEip
+        | Reg::SysenterEsp
+        | Reg::GdtrBase
+        | Reg::GdtrLimit
+        | Reg::IdtrBase
+        | Reg::IdtrLimit => true,
+        _ => false,
+    }
+}
+
+/// The TLFS place of segment register `s` after ES (`segment_at`'s inverse).
+pub open spec fn segment_index(s: Segment) -> nat {
+    match s {
+        Segment::Es => 0,
+        Segment::Cs => 1,
+        Segment::Ss => 2,
+        Segment::Ds => 3,
+        Segment::Fs => 4,
+        Segment::Gs => 5,
+        Segment::Ldtr => 6,
+        Segment::Tr => 7,
+    }
+}
+
+/// The TLFS name of the register that place `l` holds (`loc`'s inverse), or 0 if none.
+pub open spec fn name_of(l: Loc) -> nat {
+    match l {
+        Loc::Cr0 => name::CR0.0 as nat,
+        Loc::Cr4 => name::CR4.0 as nat,
+        Loc::Block(r) => match r {
+            Reg::Gpr(k) => (name::RAX.0 + k) as nat,
+            Reg::Rip => name::RIP.0 as nat,
+            Reg::Rflags => name::RFLAGS.0 as nat,
+            Reg::Cr2 => name::CR2.0 as nat,
+            Reg::Cr3 => name::CR3.0 as nat,
+            Reg::Dr(k) => (name::DR0.0 + k) as nat,
+            Reg::Dr6 => name::DR6.0 as nat,
+            Reg::Dr7 => name::DR7.0 as nat,
+            Reg::Efer => name::EFER.0 as nat,
+            Reg::Pat => name::PAT.0 as nat,
+            Reg::SysenterCs => name::SYSENTER_CS.0 as nat,
+            Reg::SysenterEip => name::SYSENTER_EIP.0 as nat,
+            Reg::SysenterEsp => name::SYSENTER_ESP.0 as nat,
+            _ => 0,
+        },
+        Loc::Segment(s) => (name::ES.0 + segment_index(s)) as nat,
+        Loc::Table(gdtr) => if gdtr {
+            name::GDTR.0 as nat
+        } else {
+            name::IDTR.0 as nat
+        },
+        Loc::Interrupt => name::INTERRUPT_STATE.0 as nat,
+        Loc::Msr(k) => if k == 0 {
+            name::STAR.0 as nat
+        } else if k == 1 {
+            name::LSTAR.0 as nat
+        } else if k == 2 {
+            name::CSTAR.0 as nat
+        } else if k == 3 {
+            name::SFMASK.0 as nat
+        } else if k == 4 {
+            name::KERNEL_GS_BASE.0 as nat
+        } else if k == 5 {
+            name::TSC_AUX.0 as nat
+        } else {
+            name::XSS.0 as nat
+        },
+        Loc::Mtrr(k) => if k == 0 {
+            name::MTRR_DEF_TYPE.0 as nat
+        } else if k < 9 {
+            (name::MTRR_PHYS_BASE0.0 + k - 1) as nat
+        } else if k < 17 {
+            (name::MTRR_PHYS_MASK0.0 + k - 9) as nat
+        } else {
+            (name::MTRR_FIX64K_00000.0 + k - 17) as nat
+        },
+        Loc::Xmm(k) => (name::XMM0.0 + k) as nat,
+        Loc::Cr8 => name::CR8.0 as nat,
+        Loc::Xcr0 => name::XFEM.0 as nat,
+        Loc::Pending => name::PENDING_INTERRUPTION.0 as nat,
+        Loc::Event => name::PENDING_EVENT0.0 as nat,
+        Loc::Zero => 0,
     }
 }
 

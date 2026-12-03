@@ -23,13 +23,15 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
-use super::xsave::spec::features_ok;
+use super::xsave::spec::{features_ok, lemma_features_ok};
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -524,37 +526,220 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
     }
 }
 
-/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
-/// `reset_value` gives it) but CR0 and CR4, which `child_block` sets.
-#[verifier::external_body]
-fn reset<B: ControlBlock>(b: &mut B) {
+/// Sets segment register `s` of control block `b` to its reset state (`spec::reset_reg`).
+fn reset_segment<B: ControlBlock>(b: &mut B, s: Segment)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest { regs: final(b).guest().regs, ..old(b).guest() }),
+        segment_reset(final(b).guest(), s),
+        forall|r: Reg|
+            !(r == Reg::Base(s) || r == Reg::Limit(s) || r == Reg::Selector(s) || r
+                == Reg::Attributes(s)) ==> #[trigger] final(b).guest().reg(r) == old(b).guest().reg(
+                r,
+            ),
+{
+    let (base, selector, attributes) = match s {
+        Segment::Cs => (0xffff_0000, 0xf000, 0x9b),
+        Segment::Ldtr => (0, 0, 0x82),
+        Segment::Tr => (0, 0, 0x8b),
+        _ => (0, 0, 0x93),
+    };
+    b.set_reg(Reg::Base(s), base);
+    b.set_reg(Reg::Limit(s), 0xffff);
+    b.set_reg(Reg::Selector(s), selector);
+    b.set_reg(Reg::Attributes(s), attributes);
+}
+
+/// Sets the reset state of the registers of control block `b` that no loop of `reset` sets
+/// (`spec::misc`), and makes it active with no interrupt shadow or NMI blocking.
+fn reset_misc<B: ControlBlock>(b: &mut B)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest {
+            regs: final(b).guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..old(b).guest()
+        }),
+        forall|r: Reg| #[trigger]
+            final(b).guest().reg(r) == if misc(r) {
+                reset_reg(r)
+            } else {
+                old(b).guest().reg(r)
+            },
+{
     b.set_reg(Reg::Rip, 0xfff0);
     b.set_reg(Reg::Rflags, 2);
+    b.set_reg(Reg::Cr2, 0);
+    b.set_reg(Reg::Cr3, 0);
     b.set_reg(Reg::Dr6, 0xffff_0ff0);
     b.set_reg(Reg::Dr7, 0x400);
+    b.set_reg(Reg::Efer, 0);
     b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
-    let segments = [
-        (Segment::Es, 0x93),
-        (Segment::Cs, 0x9b),
-        (Segment::Ss, 0x93),
-        (Segment::Ds, 0x93),
-        (Segment::Fs, 0x93),
-        (Segment::Gs, 0x93),
-        (Segment::Ldtr, 0x82),
-        (Segment::Tr, 0x8b),
-    ];
-    let mut k: usize = 0;
-    while k < 8 {
-        let (s, attributes) = segments[k];
-        b.set_reg(Reg::Limit(s), 0xffff);
-        b.set_reg(Reg::Attributes(s), attributes);
+    b.set_reg(Reg::SysenterCs, 0);
+    b.set_reg(Reg::SysenterEip, 0);
+    b.set_reg(Reg::SysenterEsp, 0);
+    b.set_reg(Reg::GdtrBase, 0);
+    b.set_reg(Reg::GdtrLimit, 0xffff);
+    b.set_reg(Reg::IdtrBase, 0);
+    b.set_reg(Reg::IdtrLimit, 0xffff);
+    b.set_blocking(false, false);
+    b.set_activity(Activity::Active);
+}
+
+/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
+/// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
+/// sets, active, and with no interrupt shadow or NMI blocking.
+fn reset<B: ControlBlock>(b: &mut B)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest {
+            regs: final(b).guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..old(b).guest()
+        }),
+        forall|r: Reg| #[trigger] resettable(r) ==> final(b).guest().reg(r) == reset_reg(r),
+        final(b).guest().reg(Reg::Cr0) == old(b).guest().reg(Reg::Cr0),
+        final(b).guest().reg(Reg::Cr4) == old(b).guest().reg(Reg::Cr4),
+{
+    let ghost g = b.guest();
+    let mut k: u8 = 0;
+    while k < 16
+        invariant
+            k <= 16,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k {
+                    0
+                } else {
+                    g.reg(r)
+                },
+        decreases 16 - k,
+    {
+        let ghost before = b.guest();
+        b.set_reg(Reg::Gpr(k), 0);
+        proof {
+            assert forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k + 1 {
+                    0
+                } else {
+                    g.reg(r)
+                } by {
+                assert(before.reg(r) == if r is Gpr && r->Gpr_0 < k {
+                    0
+                } else {
+                    g.reg(r)
+                });
+            }
+        }
         k += 1;
     }
-    b.set_reg(Reg::Selector(Segment::Cs), 0xf000);
-    b.set_reg(Reg::Base(Segment::Cs), 0xffff_0000);
-    b.set_reg(Reg::GdtrLimit, 0xffff);
-    b.set_reg(Reg::IdtrLimit, 0xffff);
-    b.set_activity(Activity::Active);
+    let ghost g1 = b.guest();
+    let mut k: u8 = 0;
+    while k < 4
+        invariant
+            k <= 4,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Dr && r->Dr_0 < k {
+                    0
+                } else {
+                    g1.reg(r)
+                },
+        decreases 4 - k,
+    {
+        let ghost before = b.guest();
+        b.set_reg(Reg::Dr(k), 0);
+        proof {
+            assert forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Dr && r->Dr_0 < k + 1 {
+                    0
+                } else {
+                    g1.reg(r)
+                } by {
+                assert(before.reg(r) == if r is Dr && r->Dr_0 < k {
+                    0
+                } else {
+                    g1.reg(r)
+                });
+            }
+        }
+        k += 1;
+    }
+    let ghost g2 = b.guest();
+    let mut k: u32 = 0;
+    while k < 8
+        invariant
+            k <= 8,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|j: int| 0 <= j < k ==> #[trigger] segment_reset(b.guest(), spec::segment_at(j)),
+            forall|r: Reg| !segment_field(r) ==> #[trigger] b.guest().reg(r) == g2.reg(r),
+        decreases 8 - k,
+    {
+        let ghost before = b.guest();
+        let s = segment_at(k);
+        reset_segment(b, s);
+        proof {
+            lemma_segment_at(k as int);
+            assert forall|j: int| 0 <= j < k + 1 implies #[trigger] segment_reset(
+                b.guest(),
+                spec::segment_at(j),
+            ) by {
+                if j < k {
+                    let t = spec::segment_at(j);
+                    assert(segment_reset(before, t));
+                    assert(b.guest().reg(Reg::Base(t)) == before.reg(Reg::Base(t)));
+                    assert(b.guest().reg(Reg::Limit(t)) == before.reg(Reg::Limit(t)));
+                    assert(b.guest().reg(Reg::Selector(t)) == before.reg(Reg::Selector(t)));
+                    assert(b.guest().reg(Reg::Attributes(t)) == before.reg(Reg::Attributes(t)));
+                }
+            }
+            assert forall|r: Reg| !segment_field(r) implies #[trigger] b.guest().reg(r) == g2.reg(
+                r,
+            ) by {
+                assert(b.guest().reg(r) == before.reg(r));
+            }
+        }
+        k += 1;
+    }
+    let ghost g3 = b.guest();
+    proof {
+        lemma_segments_reset(g3);
+    }
+    reset_misc(b);
+    proof {
+        assert forall|r: Reg| #[trigger] resettable(r) implies b.guest().reg(r) == reset_reg(r) by {
+            assert(b.guest().reg(r) == if misc(r) {
+                reset_reg(r)
+            } else {
+                g3.reg(r)
+            });
+            if !misc(r) {
+                match r {
+                    Reg::Base(s) | Reg::Limit(s) | Reg::Selector(s) | Reg::Attributes(s) => {
+                        assert(segment_reset(g3, s));
+                    },
+                    _ => {
+                        assert(g3.reg(r) == g2.reg(r));
+                        assert(g2.reg(r) == g1.reg(r) || r is Dr);
+                        assert(g1.reg(r) == g.reg(r) || r is Gpr);
+                    },
+                }
+            }
+        }
+        assert(g3.reg(Reg::Cr0) == g2.reg(Reg::Cr0) && g2.reg(Reg::Cr0) == g1.reg(Reg::Cr0));
+        assert(g1.reg(Reg::Cr0) == g.reg(Reg::Cr0));
+        assert(g3.reg(Reg::Cr4) == g2.reg(Reg::Cr4) && g2.reg(Reg::Cr4) == g1.reg(Reg::Cr4));
+        assert(g1.reg(Reg::Cr4) == g.reg(Reg::Cr4));
+        assert(b.guest().reg(Reg::Cr0) == g3.reg(Reg::Cr0));
+        assert(b.guest().reg(Reg::Cr4) == g3.reg(Reg::Cr4));
+    }
 }
 
 /// The record of a new VP of the partition whose nested tables' root is at physical address
@@ -566,7 +751,6 @@ fn reset<B: ControlBlock>(b: &mut B) {
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
-#[verifier::external_body]
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
     ept: u64,
@@ -603,7 +787,12 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     // SAFETY: the caller took `region` from hv's pool for the block.
     let mut block = unsafe { child_block::<B, M>(region, ept) };
     reset(&mut block);
-    Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm))
+    let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
+    proof {
+        lemma_reset_record(r);
+        lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
+    }
+    r
 }
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
@@ -637,7 +826,6 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 /// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
 /// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
 /// that any CPU may load.
-#[verifier::external_body]
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -659,8 +847,19 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
 {
     let _ = features;
+    let ghost before = *rec;
+    proof {
+        lemma_agrees(vp, features, before);
+        lemma_features_ok(vp.cpuid, features);
+        lemma_valid_fits(vp.cpuid, n as nat, value as int);
+    }
     write::<B, M>(rec, n, value);
+    let ghost mid = *rec;
     rec.last_cpu = None;
+    proof {
+        lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
+        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+    }
 }
 
 /// Makes VP `vp`, whose record is `rec` and whose XSAVE components are `features`, active, as

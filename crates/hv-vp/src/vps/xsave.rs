@@ -10,7 +10,7 @@ use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::register::register_name as name;
-use hv_hypercall::page::{Page, read_u32, read_u64};
+use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_partition::partition::vp::spec::regs_of;
 #[cfg(verus_only)]
@@ -35,8 +35,10 @@ use super::regs::spec::agrees;
 use crate::directory::Records;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
-use spec::features_ok;
+use spec::{features_ok, reset_bytes};
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -47,17 +49,26 @@ pub const RESET_FEATURES: u64 = 3;
 
 /// The XSAVE area of a VP whose CPUID table enables components `e` (hv-spec's `xsave::features`),
 /// in its reset state: MXCSR's power-up value, SSE's state present, and XCOMP_BV for `e`.
-#[verifier::external_body]
-pub fn reset_area(e: u64) -> XsaveArea {
+pub fn reset_area(e: u64) -> (area: XsaveArea)
+    ensures
+        reset_bytes(e, area@),
+{
+    proof {
+        broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
+
+    }
     let mut area = [0u8;4096];
     area[24] = 0x80;
     area[25] = 0x1f;
     area[512] = 2;
-    let xcomp = e | 0x8000_0000_0000_0000;
-    let mut k: usize = 0;
-    while k < 8 {
-        area[520 + k] = (xcomp >> (8 * k as u64)) as u8;
-        k += 1;
+    let ghost zeroed = area@;
+    write_u64(&mut area, 520, e | 0x8000_0000_0000_0000);
+    proof {
+        assert forall|k: int|
+            0 <= k < 4096 && k != 24 && k != 25 && k != 512 && !(520 <= k
+                < 528) implies #[trigger] area@[k] == 0 by {
+            assert(zeroed[k] == 0);
+        }
     }
     area
 }
