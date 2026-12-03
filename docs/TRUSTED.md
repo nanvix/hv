@@ -31,11 +31,13 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   them: one whose path a metavariable gives (`#[$attr]`), or that one gives whole (`# $attr`), or a `verifier`,
   `verus_verify`, or `cfg_attr` attribute, by its bare name or a qualified path, raw or not, that holds one
   (`#[verifier::$kind]`, `#[verus_builtin_macros::verus_verify($kind)]`). Such an attribute counts even when the
-  macro is given its `#` (`$hash[verifier::external_body]`). In these packages and in the verified
+  macro is given its `#` (`$hash[verifier::external_body]`), and none counts in a matcher, which emits nothing
+  (`(#[$attr:meta]) => { ... }`). In these packages and in the verified
   crates, no `macro_rules!` or
   `use ... as` may take a name that the report trusts, or a name that a macro generates (`macro_rules! $name`), and
   no `use` may rename `verus_verify`, whose trusting arguments would hide behind the new name. The
-  identifier `include` may not appear, so no code comes from `include!` under any name, and nor may `macro_rules`
+  identifier `include` may not appear, so no code comes from `include!` under any name, and nor may `assume` or `admit`
+  other than in a call, which the inventory reports, so that no macro can be given one to call. Nor may `macro_rules`
   other than in a definition, a definition in a macro's arguments, which the macro could pass on under any name (an
   outermost `verus!`'s arguments are items), or a definition whose `macro_rules` a macro passes on
   (`$kw! name { ... }`). The keyword `mod` appears only
