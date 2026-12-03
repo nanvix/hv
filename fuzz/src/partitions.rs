@@ -28,6 +28,12 @@ use vstd::prelude::Ghost;
 
 use crate::ports::{Cpus, Directory, Domain, Ept, Hidden, Ram, RootMap, Space, Switch};
 
+mod seeds;
+#[cfg(test)]
+mod tests;
+
+pub use seeds::seeds;
+
 type Table = Partitions<Space, Cpus, Ept, Domain, Directory>;
 
 /// What a run turns on and off, and reads, of the doubles that the partition table owns: the
