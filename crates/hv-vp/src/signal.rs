@@ -172,7 +172,8 @@ pub fn apply<B: ControlBlock, L: Local>(
 }
 
 /// Resets the vCPU to the architectural INIT state (SDM Vol. 3A Table 12-1), in which it waits
-/// for a SIPI. INIT also discards an event in delivery and the blocking by STI, MOV SS, and NMI.
+/// for a SIPI. INIT also discards an event in delivery, the pending debug exceptions, and the
+/// blocking by STI, MOV SS, and NMI.
 fn reset<B: ControlBlock>(block: &mut B, signature: u32)
     ensures
         final(block).guest() == after_init(old(block).guest(), signature),
@@ -227,6 +228,7 @@ fn reset_control<B: ControlBlock>(block: &mut B)
     block.set_reg(Reg::Dr(3), 0);
     block.set_reg(Reg::Dr6, 0xffff_0ff0);
     block.set_reg(Reg::Dr7, 0x400);
+    block.set_reg(Reg::PendingDebug, 0);
     block.set_reg(Reg::Efer, 0);
 }
 
