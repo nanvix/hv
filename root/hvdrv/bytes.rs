@@ -8,7 +8,10 @@
 use kernel::transmute::{AsBytes, FromBytes};
 
 use crate::{
-    hv_abi::partition::{CreatePartitionInput, CreatePartitionOutput},
+    hv_abi::{
+        memory::{DepositHeader, WithdrawHeader},
+        partition::{CreatePartitionInput, CreatePartitionOutput},
+    },
     uapi,
 };
 
@@ -27,6 +30,9 @@ plain!(
     uapi::Info,
     uapi::CreatePartition,
     uapi::Partition,
+    uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
+    DepositHeader,
+    WithdrawHeader,
 );
