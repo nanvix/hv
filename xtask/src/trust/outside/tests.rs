@@ -252,6 +252,20 @@ const _: () = {
 const LIST: [fn(u8, u8); 2] = [#[cfg(test)] |_, _| { fn list_test() {} }, |_, _| { fn listed() {} }];
 const FIELDS: H = H { #[cfg(test)] t: |_, _| { fn field_closure_test() {} }, f: || () };
 const ARMS: () = match () { #[cfg(test)] () if { fn guard_test() {} true } => { fn arm_test() {} }, _ => { fn arm() {} } };
+const NESTED: () = match match 0 { _ => 0 } { #[cfg(test)] 1 => {} _ => { fn after_scrutinee() {} } };
+const WITH_BLOCKS: () = match 1 {
+    #[cfg(test)] 0 => if true { fn if_arm_test() {} } else {}
+    #[cfg(test)] 1 => match x { _ => { fn match_arm_test() {} } }
+    #[cfg(test)] 2 => 'a: loop { fn loop_arm_test() {} }
+    #[cfg(test)] 3 => while let Some(_) = s { fn while_arm_test() {} }
+    #[cfg(test)] 4 => if match x { _ => true } { fn condition_arm_test() {} } else if y {} else {}
+    #[cfg(test)] 5 => unsafe { 1 }.max({ fn method_arm_test() {} 0 }),
+    6 => for _ in 0.. { fn for_arm() {} }
+    #[cfg(test)] 7 => {}
+    ..=8 => { fn after_arms() {} }
+    _ => const {}
+};
+const RETURNS: [fn() -> Result<(), u8>; 1] = [#[cfg(test)] || -> Result<(), u8> { fn returns_test() {} Ok(()) }, || -> Result<(), u8> { fn returns() {} Ok(()) }];
 "#;
     // A field's or a parameter's type is a type, where every `<` opens generic arguments, so their
     // commas don't end a test-only one. An `if` ends at its last braces, past a struct pattern's,
@@ -260,8 +274,11 @@ const ARMS: () = match () { #[cfg(test)] () if { fn guard_test() {} true } => { 
     // `=` after a struct pattern: a block or a `-` after its braces starts another statement. Its
     // body is the first braces after an operand's end, a range's `..`, a label, a macro's `!`, or
     // closed generic arguments, not the braces of an operand or a pattern before it. A closure's
-    // parameters don't end a test-only element or field, and a test-only arm takes its guard and
-    // its body with it.
+    // parameters and return type don't end a test-only element or field, and a test-only arm takes
+    // its guard and its body with it, which ends at its comma or after the last braces of an
+    // expression with a block, past those of its condition or scrutinee, unless a method call goes
+    // on from them. A `match`'s arms are its arms whatever its scrutinee holds, another `match`'s
+    // arms included.
     let expected = [
         "hv_x::named",
         "hv_x::tuple",
@@ -281,6 +298,11 @@ const ARMS: () = match () { #[cfg(test)] () if { fn guard_test() {} true } => { 
         "hv_x::listed",
         "hv_x::{closure}",
         "hv_x::arm",
+        "hv_x::after_scrutinee",
+        "hv_x::for_arm",
+        "hv_x::after_arms",
+        "hv_x::{closure}",
+        "hv_x::returns",
     ];
     assert_eq!(unverified(source), expected);
 }

@@ -547,8 +547,12 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
                     && j > 0
                     && (matches!(&tokens[j - 1], TokenTree::Ident(ident) if ident != "const")
                         || is_punct(tokens, j - 1, '>'));
+                // A `match`'s arms are the braces with a `=>` of their own that aren't a macro's
+                // arguments, wherever its scrutinee ends, as in `match match x { ... } { ... }`.
+                let arms_group = has_arrow(group) && !(j > 0 && is_punct(tokens, j - 1, '!'));
                 match group.delimiter() {
                     Delimiter::Brace if struct_pattern => scan_code(&inner, place, found, false),
+                    Delimiter::Brace if arms_group => arms(&inner, place, found),
                     Delimiter::Brace => items(&inner, place, Scope::Block, found),
                     _ => scan_code(&inner, place, found, closures),
                 }
@@ -588,26 +592,6 @@ fn scan_code(tokens: &[TokenTree], place: &mut Place, found: &mut Outside, closu
                     code(&tokens[colon + 1..eq], place, found);
                 }
                 j = eq;
-            }
-            // A `match`: the scrutinee, then the arms, whose patterns hold no closures. The arms
-            // are the first braces after `match` with a `=>` of their own that aren't a macro's
-            // arguments: braces before them, as in `match { ... } { arms }`, are in the scrutinee.
-            TokenTree::Ident(ident) if ident == "match" => {
-                let arms_at = (j + 1..tokens.len()).find(|&b| {
-                    matches!(&tokens[b], TokenTree::Group(g) if g.delimiter() == Delimiter::Brace && has_arrow(g))
-                        && !is_punct(tokens, b - 1, '!')
-                });
-                if let Some(arms_at) = arms_at
-                    && let TokenTree::Group(group) = &tokens[arms_at]
-                {
-                    code(&tokens[j + 1..arms_at], place, found);
-                    arms(
-                        &group.stream().into_iter().collect::<Vec<_>>(),
-                        place,
-                        found,
-                    );
-                    j = arms_at;
-                }
             }
             // A macro invocation in an expression or a type, such as a constant's `make!()`. The
             // loop scans its arguments next, as a group, unless they never run.
@@ -679,17 +663,8 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
             code(&tokens[start..], place, found);
             return;
         };
-        // The body: a block, unless a method call or a `?` goes on from it, as in
-        // `{ x }.wrapping_add(1)`, or else everything up to the next comma between arms.
         let body = arrow + 2;
-        let block = matches!(tokens.get(body), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace)
-            && !is_punct(tokens, body + 1, '.')
-            && !is_punct(tokens, body + 1, '?');
-        let end = if block {
-            body + 1
-        } else {
-            list_comma(tokens, body).unwrap_or(tokens.len())
-        };
+        let end = arm_end(tokens, body);
         // A test-only arm is gone outside tests, with its guard and its body.
         if !test_only(&tokens[start..arrow]) {
             let guard = outside_generics(tokens, start, |g| is_ident(tokens, g, "if"))
@@ -702,6 +677,112 @@ fn arms(tokens: &[TokenTree], place: &mut Place, found: &mut Outside) {
         }
         start = end + usize::from(is_punct(tokens, end, ','));
     }
+}
+
+/// Where the body of a `match` arm that starts at `body` in `tokens`, the arms, ends: after the
+/// last braces of an expression with a block, as [`block_end`] reads it, which needs no comma
+/// after it, as in `0 => if c { ... } else { ... } _ => ...`, unless a method call or a `?` goes on
+/// from them, as in `{ x }.wrapping_add(1)`; or else at the next comma between arms. A range's
+/// `..` after them starts the next arm's pattern, as in `..=5`, and an `async` block or a macro
+/// invocation in braces needs its comma.
+fn arm_end(tokens: &[TokenTree], body: usize) -> usize {
+    let postfix = |end: usize| {
+        is_punct(tokens, end, '?')
+            || matches!(tokens.get(end), Some(TokenTree::Punct(dot)) if dot.as_char() == '.' && dot.spacing() == Spacing::Alone)
+    };
+    block_end(tokens, body)
+        .filter(|&end| !postfix(end))
+        .or_else(|| list_comma(tokens, body))
+        .unwrap_or(tokens.len())
+}
+
+/// Where the expression with a block that starts at `k` in `tokens` ends, if one does: after a
+/// block, a labeled one, or an `unsafe`, `const`, or `try` one; after a loop's body; after an
+/// `if`'s last body, past each `else`; or after a `match`'s arms. A condition, a scrutinee, or
+/// an iterator ends as [`body_after`] says.
+fn block_end(tokens: &[TokenTree], k: usize) -> Option<usize> {
+    let braces = |j: usize| matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
+    // A label, as in `'outer: loop { ... }`.
+    let k = if is_punct(tokens, k, '\'') && is_punct(tokens, k + 2, ':') {
+        k + 3
+    } else {
+        k
+    };
+    if braces(k) {
+        return Some(k + 1);
+    }
+    let Some(TokenTree::Ident(keyword)) = tokens.get(k) else {
+        return None;
+    };
+    match keyword.to_string().as_str() {
+        "unsafe" | "const" | "try" | "loop" if braces(k + 1) => Some(k + 2),
+        "while" | "match" => body_after(tokens, k + 1).map(|body| body + 1),
+        "for" => {
+            let iterator = outside_generics(tokens, k + 1, |i| is_ident(tokens, i, "in"))?;
+            body_after(tokens, iterator + 1).map(|body| body + 1)
+        }
+        "if" => {
+            let end = body_after(tokens, k + 1)? + 1;
+            if !is_ident(tokens, end, "else") {
+                Some(end)
+            } else if braces(end + 1) {
+                Some(end + 2)
+            } else {
+                block_end(tokens, end + 1)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Where the braces of the body after the condition, the scrutinee, or the iterator that starts at
+/// `from` in `tokens` are: the first ones after an operand's end, outside generic arguments, as
+/// [`outside_generics`] reads them, as no struct expression can be there. Braces where an
+/// expression starts, such as a block's or an `async` block's, a macro's arguments, and those
+/// after `!` or `-`, are an operand, and so is an expression with a block, as in
+/// `match match x { ... } { ... }`. A `let`'s pattern goes up to its `=`, as in
+/// `if let S { x } = s { ... }`. After a range's `..` or the `>` that closes generic arguments, as
+/// in `S::<u8> { ... }`, braces are the body.
+fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
+    // The depth of generic arguments, and where they last closed.
+    let (mut depth, mut closed) = (0usize, None);
+    let mut j = from;
+    while j < tokens.len() {
+        let range = j >= 2 && is_punct(tokens, j - 1, '.') && is_punct(tokens, j - 2, '.');
+        let operand = expression_start(tokens, j) && closed != Some(j - 1) && !range;
+        if depth == 0 && is_ident(tokens, j, "let") {
+            j = outside_generics(tokens, j + 1, |e| binding(tokens, e))? + 1;
+            continue;
+        }
+        if depth == 0
+            && operand
+            && let Some(end) = block_end(tokens, j)
+        {
+            j = end;
+            continue;
+        }
+        match &tokens[j] {
+            TokenTree::Punct(punct)
+                if punct.as_char() == '<' && (depth > 0 || expression_start(tokens, j)) =>
+            {
+                depth += 1;
+            }
+            TokenTree::Punct(punct)
+                if punct.as_char() == '>' && depth > 0 && !is_punct(tokens, j - 1, '-') =>
+            {
+                depth -= 1;
+                closed = (depth == 0).then_some(j).or(closed);
+            }
+            TokenTree::Group(group)
+                if group.delimiter() == Delimiter::Brace && depth == 0 && !operand =>
+            {
+                return Some(j);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
 }
 
 /// The first position from `start` on in `tokens` where `wanted` holds, outside the generic
@@ -767,7 +848,7 @@ fn outside_type_generics(
 
 /// The first comma from `start` on in `tokens`, a list's elements, a struct expression's fields,
 /// or a `match`'s arms, outside generic arguments, as [`outside_generics`] reads them, and outside
-/// a closure's parameters, as in `|_, _| ()`.
+/// a closure's parameters and return type, as in `|_, _| ()` and `|| -> Result<(), u8> { ... }`.
 fn list_comma(tokens: &[TokenTree], start: usize) -> Option<usize> {
     let mut from = start;
     loop {
@@ -777,8 +858,17 @@ fn list_comma(tokens: &[TokenTree], start: usize) -> Option<usize> {
         if is_punct(tokens, at, ',') {
             return Some(at);
         }
-        // A closure's parameters end at the next `|`.
-        from = (at + 1..tokens.len()).find(|&bar| is_punct(tokens, bar, '|'))? + 1;
+        // A closure's parameters end at the next `|`, and its return type, a type, where every `<`
+        // opens generic arguments, at the braces of the body that follows it.
+        let bar = (at + 1..tokens.len()).find(|&bar| is_punct(tokens, bar, '|'))?;
+        from = if is_punct(tokens, bar + 1, '-') && is_punct(tokens, bar + 2, '>') {
+            outside_type_generics(tokens, bar + 3, |b| {
+                matches!(&tokens[b], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
+            })
+            .map_or(bar + 1, |body| body + 1)
+        } else {
+            bar + 1
+        };
     }
 }
 
