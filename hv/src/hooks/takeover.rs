@@ -6,6 +6,7 @@
 //! would leave them (docs/architecture/boot.md, "VT-d first").
 
 use hv_boot::info::Frames;
+use hv_boot::regions::Region;
 #[cfg(feature = "test-queue-stays-on")]
 use hv_iommu::descriptor;
 use hv_iommu::regs::{Bus, GSTS, Mmio, QIE, TE};
@@ -18,8 +19,8 @@ use crate::vtd::{self, Dmar, Vtd};
 
 /// Logs whether each unit that `dmar` describes translates and runs a queue, and then takes the
 /// units over from `vtd` with new tables and queues, through the path that takes them over from
-/// firmware.
-pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, pool: Frames) {
+/// firmware, with the memory map's `regions`.
+pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, regions: &[Region], pool: Frames) {
     for &(base, _) in &dmar.windows {
         // SAFETY: test hook: the unit's registers are on the entry identity map, and reading
         // GSTS_REG has no side effect. The driver in `vtd` doesn't run meanwhile.
@@ -32,7 +33,7 @@ pub fn retake(vtd: &mut Vtd, dmar: &Dmar, table: &FrameTable, pool: Frames) {
         #[cfg(feature = "test-queue-stays-on")]
         end_without_a_wait(base);
     }
-    *vtd = vtd::start(dmar, table, pool);
+    *vtd = vtd::start(dmar, table, regions, pool);
 }
 
 /// Submits a global IOTLB invalidation with no wait after it to the queue of the unit whose

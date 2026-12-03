@@ -104,9 +104,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
-    let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
-    hooks::takeover::retake(&mut vtd, &dmar, &table, layout.pool);
+    hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
