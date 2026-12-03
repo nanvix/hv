@@ -56,7 +56,7 @@ pub struct Rights {
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
 /// keeps only its root table. A large mapping is whole: nothing maps or unmaps part of it, so
 /// unmapping never needs memory. It never invalidates what CPUs cache: its callers do that once a
-/// change removes or narrows a translation.
+/// change removes or narrows a translation, or unlinks a table, which only an unmap does.
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -135,8 +135,9 @@ pub trait AddressSpace: Sized {
     ;
 
     /// Maps guest frame `gfn` of child `p`, which isn't mapped, to frame `frame` with rights
-    /// `rights`, which are readable. The tables it adds come from the pool; when it fails, the
-    /// translations are unchanged.
+    /// `rights`, which are readable. The tables it adds come from the pool. When it fails, the
+    /// translations and the tables are unchanged: it links no table that it would have to unlink
+    /// again, which a CPU could still reach through what it caches, with no invalidation to follow.
     fn map(&mut self, frames: &mut Frames, p: u16, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -162,7 +163,9 @@ pub trait AddressSpace: Sized {
                 gfn as nat,
                 Mapping { frame: frame as nat, perms: rights@ },
             ),
-            r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).view() == old(self).view() && final(self).tables() == old(
+                self,
+            ).tables(),
             final(self).large() == old(self).large(),
     ;
 
@@ -244,7 +247,8 @@ pub trait AddressSpace: Sized {
     /// Maps the large page of child `p` from guest frame `gfn` on, none of whose guest frames is
     /// mapped, to the frames from `frame` on with rights `rights`, which are readable, as one
     /// whole: a 2 MiB leaf, or a table of 512 4 KiB entries (`LARGE_PAGE`). Both are multiples of
-    /// 512. The tables it adds come from the pool; when it fails, the translations are unchanged.
+    /// 512. The tables it adds come from the pool. When it fails, the translations and the tables
+    /// are unchanged, as for `map`.
     fn map_large(
         &mut self,
         frames: &mut Frames,
@@ -283,6 +287,7 @@ pub trait AddressSpace: Sized {
             r is Err ==> {
                 &&& final(self).view() == old(self).view()
                 &&& final(self).large() == old(self).large()
+                &&& final(self).tables() == old(self).tables()
             },
     ;
 
