@@ -5,13 +5,16 @@
 //! stacks that the interrupt stack table (IST) switches to for exceptions that may arrive on a
 //! broken stack.
 
+use core::mem;
+
 use hv_intrinsics::segment;
 
 /// The selector of hv's 64-bit code segment.
 pub const CODE_SELECTOR: u16 = 0x08;
 /// The selector of hv's data segment.
 pub const DATA_SELECTOR: u16 = 0x10;
-const TSS_SELECTOR: u16 = 0x18;
+/// The selector of the CPU's TSS.
+pub const TSS_SELECTOR: u16 = 0x18;
 
 /// A 64-bit code segment: present, DPL 0, execute/read, accessed.
 const CODE_DESCRIPTOR: u64 = 0x00af_9b00_0000_ffff;
@@ -66,6 +69,17 @@ impl CpuTables {
                 io_map_base: 0,
             },
         }
+    }
+
+    /// The linear address of the GDT in the tables at `tables`. It's address arithmetic, with no
+    /// reference to the tables, so it can't conflict with [`load`]'s, even on another CPU.
+    pub fn gdt_base(tables: *const Self) -> u64 {
+        tables as u64 + mem::offset_of!(Self, gdt) as u64
+    }
+
+    /// The linear address of the TSS in the tables at `tables`, computed as [`Self::gdt_base`].
+    pub fn tss_base(tables: *const Self) -> u64 {
+        tables as u64 + mem::offset_of!(Self, tss) as u64
     }
 }
 
