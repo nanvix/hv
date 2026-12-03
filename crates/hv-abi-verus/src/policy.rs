@@ -1,0 +1,87 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! [`hv_abi::policy`] for verified crates: its types, and its constants as verified constants.
+use vstd::prelude::*;
+
+pub use hv_abi::policy::*;
+
+pub mod call_code;
+pub mod cpuid_entry;
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+verus! {
+
+pub const SUPPORTED_CPUID_MAX: u32 = 256;
+
+pub const SET_CPUID_MAX: u32 = 127;
+
+pub const MSR_POLICY_MAX: u32 = 510;
+
+pub const HANDLEABLE_MSRS: [u32; 16] = [
+    0x174,
+    0x175,
+    0x176,
+    0x1d9,
+    0x277,
+    0x48,
+    0xda0,
+    0xc000_0080,
+    0xc000_0081,
+    0xc000_0082,
+    0xc000_0083,
+    0xc000_0084,
+    0xc000_0100,
+    0xc000_0101,
+    0xc000_0102,
+    0xc000_0103,
+];
+
+pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
+
+pub const LEAF_7_0_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0xffff_ffef, 0xffff_ffff];
+
+pub const LEAF_7_N_FEATURES: [u32; 4] = [0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0001_FEATURES: [u32; 4] = [0, 0, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, 0xffff_ffff];
+
+pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
+
+pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
+} // verus!
+
+const _: () = {
+    const fn same(a: [u32; 4], b: [u32; 4]) -> bool {
+        a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+    }
+
+    assert!(SUPPORTED_CPUID_MAX == hv_abi::policy::SUPPORTED_CPUID_MAX);
+    assert!(SET_CPUID_MAX == hv_abi::policy::SET_CPUID_MAX);
+    assert!(MSR_POLICY_MAX == hv_abi::policy::MSR_POLICY_MAX);
+    assert!(HANDLEABLE_MSRS.len() == hv_abi::policy::HANDLEABLE_MSRS.len());
+    let mut i = 0;
+    while i < HANDLEABLE_MSRS.len() {
+        assert!(HANDLEABLE_MSRS[i] == hv_abi::policy::HANDLEABLE_MSRS[i]);
+        i += 1;
+    }
+    assert!(same(LEAF_1_FEATURES, hv_abi::policy::LEAF_1_FEATURES));
+    assert!(same(LEAF_7_0_FEATURES, hv_abi::policy::LEAF_7_0_FEATURES));
+    assert!(same(LEAF_7_N_FEATURES, hv_abi::policy::LEAF_7_N_FEATURES));
+    assert!(same(
+        LEAF_8000_0001_FEATURES,
+        hv_abi::policy::LEAF_8000_0001_FEATURES
+    ));
+    assert!(same(
+        LEAF_8000_0007_FEATURES,
+        hv_abi::policy::LEAF_8000_0007_FEATURES
+    ));
+    assert!(same(
+        LEAF_8000_0008_FEATURES,
+        hv_abi::policy::LEAF_8000_0008_FEATURES
+    ));
+    assert!(XSAVE_COMPONENTS == hv_abi::policy::XSAVE_COMPONENTS);
+};
