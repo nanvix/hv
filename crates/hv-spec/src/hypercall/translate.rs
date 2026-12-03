@@ -210,46 +210,94 @@ pub open spec fn walk(
 ) -> (nat, nat) {
     let m = mem(aspace, memory);
     let pae = linear::paging_kind(regs) is Pae;
-    let pdptes = if pae {
-        Seq::new(4, |k: int| m(pdpte_addr(regs.cr3, k as u64)))
-    } else {
-        seq![0u64, 0, 0, 0]
-    };
     let mode = PaeMode { nxe: bit(regs.efer, 11), maxphyaddr: features.maxphyaddr };
-    let lr = LinearRegs { pdptes, ..regs };
+    let lr = LinearRegs { pdptes: pdptes(m, regs), ..regs };
     let la = (gva * 4096) as u64;
     if gva >= 0x10_0000_0000_0000 {
         (result::PAGE_NOT_PRESENT.0 as nat, 0)
     } else if pae && !readable(aspace, pdpte_addr(regs.cr3, 0) as nat) {
         (unreadable(aspace, pdpte_addr(regs.cr3, 0) as nat), 0)
-    } else if pae && exists|k: int| 0 <= k < 4 && #[trigger] pdpte_refused(mode, pdptes[k]) {
+    } else if pae && pdptes_refused(mode, pdptes(m, regs)) {
         (result::INVALID_PAGE_TABLE_FLAGS.0 as nat, 0)
-    } else if exists|a: u64| #[trigger]
-        reads(m, features, lr, la, a) && !readable(aspace, a as nat) {
-        let a = choose|a: u64| #[trigger]
-            reads(m, features, lr, la, a) && !readable(aspace, a as nat);
-        (unreadable(aspace, a as nat), 0)
+    } else if faults(features, aspace, m, lr, la) {
+        (unreadable(aspace, fault(features, aspace, m, lr, la) as nat), 0)
     } else {
-        match linear::translate(m, features, lr, la) {
-            LinearResult::Unpaged(pa) => (result::SUCCESS.0 as nat, (pa / 4096) as nat),
-            LinearResult::Paged(WalkResult::Translated(t)) => if permits(
-                features,
-                lr,
-                t,
-                f,
-                ss,
-                rflags,
-            ) {
-                (result::SUCCESS.0 as nat, (paging::phys_addr(t, la) / 4096) as nat)
-            } else {
-                (result::PRIVILEGE_VIOLATION.0 as nat, 0)
-            },
-            LinearResult::Paged(WalkResult::ReservedBit) => (
-                result::INVALID_PAGE_TABLE_FLAGS.0 as nat,
-                0,
-            ),
-            LinearResult::Paged(_) => (result::PAGE_NOT_PRESENT.0 as nat, 0),
-        }
+        outcome(features, m, lr, la, f, ss, rflags)
+    }
+}
+
+/// The PDPTEs that a walk with registers `regs` reads through memory `m`: in PAE mode, the 4 at
+/// CR3 bits 31:5, as MOV to CR3 loads them; none in the other modes.
+pub open spec fn pdptes(m: PhysMem, regs: LinearRegs) -> Seq<u64> {
+    if linear::paging_kind(regs) is Pae {
+        Seq::new(4, |k: int| m(pdpte_addr(regs.cr3, k as u64)))
+    } else {
+        seq![0u64, 0, 0, 0]
+    }
+}
+
+/// Whether MOV to CR3 refuses PDPTEs `pdptes` in PAE paging `mode`: a present one sets a reserved
+/// bit.
+pub open spec fn pdptes_refused(mode: PaeMode, pdptes: Seq<u64>) -> bool {
+    exists|k: int| 0 <= k < 4 && #[trigger] pdpte_refused(mode, pdptes[k])
+}
+
+/// Whether translating `la` through memory `m`, with registers `lr` on CPUs with `features`, reads
+/// a word that address space `aspace` doesn't let its partition read.
+pub open spec fn faults(
+    features: Features,
+    aspace: Map<Gfn, Mapping>,
+    m: PhysMem,
+    lr: LinearRegs,
+    la: u64,
+) -> bool {
+    exists|a: u64| #[trigger] reads(m, features, lr, la, a) && !readable(aspace, a as nat)
+}
+
+/// The word that translating `la` reads and the partition can't, if `faults` holds. A word that it
+/// can't read reads as 0 (`mem`), so translation, which goes on only past present entries, reads at
+/// most one such word.
+pub open spec fn fault(
+    features: Features,
+    aspace: Map<Gfn, Mapping>,
+    m: PhysMem,
+    lr: LinearRegs,
+    la: u64,
+) -> u64 {
+    choose|a: u64| #[trigger] reads(m, features, lr, la, a) && !readable(aspace, a as nat)
+}
+
+/// The result code and guest-physical page of translating `la` through memory `m`, with registers
+/// `lr` on CPUs with `features`, SS's attributes `ss`, and RFLAGS `rflags`, as an access with the
+/// checks `f` would make it, where the walk reads only words that the partition can read.
+pub open spec fn outcome(
+    features: Features,
+    m: PhysMem,
+    lr: LinearRegs,
+    la: u64,
+    f: nat,
+    ss: u64,
+    rflags: u64,
+) -> (nat, nat) {
+    match linear::translate(m, features, lr, la) {
+        LinearResult::Unpaged(pa) => (result::SUCCESS.0 as nat, (pa / 4096) as nat),
+        LinearResult::Paged(WalkResult::Translated(t)) => if permits(
+            features,
+            lr,
+            t,
+            f,
+            ss,
+            rflags,
+        ) {
+            (result::SUCCESS.0 as nat, (paging::phys_addr(t, la) / 4096) as nat)
+        } else {
+            (result::PRIVILEGE_VIOLATION.0 as nat, 0)
+        },
+        LinearResult::Paged(WalkResult::ReservedBit) => (
+            result::INVALID_PAGE_TABLE_FLAGS.0 as nat,
+            0,
+        ),
+        LinearResult::Paged(_) => (result::PAGE_NOT_PRESENT.0 as nat, 0),
     }
 }
 
