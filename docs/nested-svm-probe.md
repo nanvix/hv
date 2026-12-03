@@ -27,9 +27,12 @@ through `isa-debug-exit`: QEMU exits with 33 when every check passed, 35 otherwi
      TSC_OFFSET alone, and lets every VMRUN reload the whole VMCB.
 
   Those fallbacks would run only under TCG, unless hv also uses them on hardware, so they'd be tested only in CI.
-  The `svm-backend` work has to choose between writing them and running SVM scenarios only on AMD hardware.
+  **The owner's decision (2026-12-03):** hv's SVM backend does without next-RIP saving, decode assists, flush by
+  ASID, and vNMI, on hardware too, through the fallbacks above. One code path then runs everywhere, and CI runs the
+  backend's SVM scenarios under TCG.
 - TCG flushes its TLB on every VMRUN, whatever the ASID and TLB_CONTROL. CI under TCG therefore can't catch a missing
-  TLB invalidation; those bugs show only on AMD hardware.
+  TLB invalidation; those bugs show only on AMD hardware, so a manual run on an AMD machine checks the backend's TLB
+  behavior.
 - An exit's round trip costs about 14 to 36 µs under TCG on the development host: 40,000 to 104,000 TSC ticks for a
   CPUID exit, over 100,000 of them. TCG's TSC runs at about the host's 2.9 GHz (the checks' ticks against the run's
   wall-clock time), and the spread follows the host's load.
