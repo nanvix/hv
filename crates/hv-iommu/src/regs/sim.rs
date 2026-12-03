@@ -30,6 +30,8 @@ pub struct Sim {
     pub commands: RefCell<Vec<u32>>,
 }
 
+impl sealed::Sealed for &Sim {}
+
 impl Bus for &Sim {
     fn read32(&self, offset: usize) -> u32 {
         match offset {
