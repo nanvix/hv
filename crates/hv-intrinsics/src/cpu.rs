@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, spin-waiting, and halting: `cpuid`, `rdtsc`, `pause`, and
-//! `hlt` (SDM Vol. 2).
+//! Processor identification, timing, spin-waiting, halting, and writing cache lines back to memory:
+//! `cpuid`, `rdtsc`, `pause`, `hlt`, and `clflush` (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -43,6 +43,31 @@ pub fn read_tsc() -> u64
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// Reads the time-stamp counter in program order: after every earlier instruction has executed
+/// and every earlier load is globally visible, and before any later instruction starts (SDM Vol.
+/// 2B, RDTSC: `lfence` before and after it). It isn't `nomem`, so the compiler doesn't move memory
+/// accesses across it either.
+#[verifier::external_body]
+pub fn read_tsc_ordered() -> u64
+    opens_invariants none
+    no_unwind
+{
+    let (low, high): (u32, u32);
+    // SAFETY: `lfence` only orders the processor's instructions, and `rdtsc` only reads the
+    // time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            "lfence",
+            out("eax") low,
+            out("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
 /// Tells the processor that it's in a spin-wait loop. That saves power, lets a sibling hardware
 /// thread run, avoids the memory-order machine clear when the loop ends, and lets a hypervisor
 /// below hv see the spin (pause-loop exiting).
@@ -65,6 +90,25 @@ pub fn halt()
 {
     // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
     unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+
+/// Writes the cache line that holds the linear address `address` back to memory, if it holds
+/// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
+/// `clflush` is ordered with respect to writes, so the memory gets every earlier write to the
+/// line. It isn't `nomem`, so the compiler doesn't move memory accesses across it either.
+///
+/// # Safety
+///
+/// `address` must be mapped, so that the access doesn't fault, and CPUID must report `clflush`
+/// (CPUID.01H:EDX\[19\]), without which the instruction raises #UD.
+#[verifier::external_body]
+pub unsafe fn clflush(address: u64)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that `address` is mapped and that the processor has
+    // `clflush`. `clflush` changes no data, only where it's cached.
+    unsafe { asm!("clflush [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
 } // verus!

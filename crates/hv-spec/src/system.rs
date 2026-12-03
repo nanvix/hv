@@ -19,8 +19,8 @@ verus! {
 /// A step of the system. Every input and every result is part of the step, so the step
 /// relation is deterministic: a state and a step determine the next state.
 pub enum Step {
-    /// The root VP on `cpu` executes VMCALL, a hypercall.
-    Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome },
+    /// The root VP on `cpu` executes VMCALL, a hypercall, with an instruction `len` bytes long.
+    Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat },
     /// The VP that `cpu` runs takes a VM exit, which the VMCS reports with `info`.
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
@@ -38,17 +38,20 @@ pub enum Step {
     Ipi { cpu: CpuId, target: VpRef, vector: nat },
     PoolTake { partition: PartitionId, frame: Frame },
     PoolRelease { frame: Frame },
+    /// hv gives a partition its next generation and has the CPUs running it flush.
+    Invalidate { partition: PartitionId },
 }
 
 /// `step` takes the system from `pre` to `post`.
 pub open spec fn next(pre: State, post: State, step: Step) -> bool {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
@@ -63,6 +66,18 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
         Step::Ipi { cpu, target, vector } => env::ipi(pre, post, cpu, target, vector),
         Step::PoolTake { partition, frame } => env::pool_take(pre, post, partition, frame),
         Step::PoolRelease { frame } => env::pool_release(pre, post, frame),
+        Step::Invalidate { partition } => env::invalidate(pre, post, partition),
+    }
+}
+
+/// `steps` take the system from `s` to `t`, one after the other.
+pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
+    decreases steps.len(),
+{
+    if steps.len() == 0 {
+        s == t
+    } else {
+        exists|mid: State| #[trigger] next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t)
     }
 }
 
