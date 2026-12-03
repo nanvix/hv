@@ -59,7 +59,10 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
         write: true,
         execute: false,
     };
-    assert_eq!(t.map_gpa(1, 0, 0x20, rights, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        t.map_gpa(1, 0, 0x20, rights, false, Ghost::assume_new()).0,
+        Ok(())
+    );
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(deposit(&mut t, 0x20), Err(Error::Invalid(Reason::InUse)));
     for frame in [0x80, 0x100, 0x1ff, 1 << 24, u64::MAX] {
@@ -71,12 +74,26 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
 }
 
 #[test]
+fn deposits_refuse_a_vps_run_page() {
+    let mut t = table(4, 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    // A VP whose run page is frames 0x30 and 0x31, as CreateVp registers it.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    for frame in [0x30, 0x31] {
+        assert_eq!(deposit(&mut t, frame), Err(Error::Invalid(Reason::InUse)));
+        assert_eq!(t.frames.table().owner(frame), Owner::Root);
+        assert!(!hidden(&t, frame));
+    }
+    assert_eq!(deposit(&mut t, 0x32), Ok(()));
+}
+
+#[test]
 fn a_deposit_that_needs_memory_changes_nothing() {
     let mut t = table(4, 0);
-    t.root.ept.full = true;
+    t.root.ept.full.set(true);
     assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
-    t.root.ept.full = false;
-    t.root.iommu.map.full = true;
+    t.root.ept.full.set(false);
+    t.root.iommu.map.full.set(true);
     assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
     assert!(!hidden(&t, 0x10));
     assert_eq!(t.frames.table().owner(0x10), Owner::Root);
@@ -92,7 +109,7 @@ fn a_deposit_that_needs_memory_changes_nothing() {
 #[test]
 fn a_drain_that_times_out_fails_the_end_of_the_reps() {
     let mut t = table(4, 0);
-    t.root.iommu.stuck = true;
+    t.root.iommu.stuck.set(true);
     assert_eq!(deposit(&mut t, 0x10), Ok(()));
     assert_eq!(t.end_reps(), Err(Timeout));
 }

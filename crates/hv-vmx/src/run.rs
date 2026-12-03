@@ -11,8 +11,9 @@
 //! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
 //! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
-//! the processor holds, and the next entry checks it again. The shadow's controls stay the
-//! caller's: they say how the next entry goes (`run`).
+//! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
+//! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
+//! the next entry goes (`run`).
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
@@ -26,6 +27,8 @@ use crate::vmcs::{Vmcs, field};
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -262,28 +265,10 @@ fn read_segment(index: u32) -> Result<Segment, VmFail>
     )
 }
 
-/// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its region, its
-/// controls, its host state, and the fields beside them but the guest's RSP and
-/// IA32_SYSENTER_CS.
-pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
-    &&& new.region == old.region
-    &&& new.checked.controls == old.checked.controls
-    &&& new.checked.host == old.checked.host
-    &&& new.unchecked.host_sysenter_cs == old.unchecked.host_sysenter_cs
-    &&& new.unchecked.exception_bitmap == old.unchecked.exception_bitmap
-    &&& new.unchecked.pf_error_code_mask == old.unchecked.pf_error_code_mask
-    &&& new.unchecked.pf_error_code_match == old.unchecked.pf_error_code_match
-    &&& new.unchecked.cr0_mask == old.unchecked.cr0_mask
-    &&& new.unchecked.cr0_read_shadow == old.unchecked.cr0_read_shadow
-    &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
-    &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
-    &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
-}
-
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
 fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
-        kept(*old(v), *final(v)),
+        spec::kept(*old(v), *final(v)),
         final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
 {
     v.checked.guest.cr0 = vmx::vmread(field::GUEST_CR0)?;
@@ -392,7 +377,7 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// what it may use.
 pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
     ensures
-        kept(*old(vmcs), *final(vmcs)),
+        spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
             caps@,
             old(vmcs).checked,

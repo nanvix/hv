@@ -27,6 +27,11 @@ verus! {
 /// 1, and BLD (bit 11) and RTM (bit 16), which are active low.
 pub const DR6_ACTIVE_LOW: u64 = 0xffff_0ff0;
 
+/// The DR6 bits that every #DB sets unless it reports their condition: `DR6_ACTIVE_LOW` but BLD,
+/// which other debug exceptions leave as it was, so that a bus lock's report stays until software
+/// sets the bit again (SDM Vol. 3B, "Debug Status Register (DR6)").
+pub const DR6_SET: u64 = 0xffff_07f0;
+
 /// The conditions that a #DB's payload can report, active high: B0 to B3 (bits 3:0), BLD (11),
 /// BD (13), BS (14), BT (15), and RTM (16).
 pub const DEBUG_CONDITIONS: u64 = 0x1_e80f;
@@ -72,10 +77,11 @@ pub enum Reflection {
 }
 
 /// DR6 once the CPU delivers a #DB with conditions `payload` to a guest whose DR6 is `dr6`: B0 to
-/// B3 report this #DB's breakpoints only, the other conditions accumulate, and the bits that no
-/// condition sets read as fixed (bit 12 as 0).
+/// B3 report this #DB's breakpoints only, BLD stays as it was unless this #DB reports a bus lock,
+/// the other conditions accumulate, and the bits that no condition sets read as fixed (bit 12 as
+/// 0).
 pub open spec fn spec_debug_status(dr6: u64, payload: u64) -> u64 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 #[verifier::when_used_as_spec(spec_debug_status)]
@@ -83,7 +89,7 @@ pub fn debug_status(dr6: u64, payload: u64) -> (r: u64)
     ensures
         r == debug_status(dr6, payload),
 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 /// Delivering exception `vector` sets RF in the RFLAGS image that it pushes: every fault does,
@@ -254,7 +260,9 @@ pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
 /// What hv does once it intercepts exception exit `info` of a VP of the root (`root`) or a
 /// child, whose state that a delivery records is `before`: the exception's reflection (`reflect`),
 /// combined with the delivery that the exit interrupted (`combine`). A double fault records
-/// nothing of the exceptions that it replaces. After an exit that interrupted a delivery, as
+/// nothing else of the exceptions that it replaces, but a page fault's CR2 stays: the CPU loads
+/// CR2 whenever it detects a page fault, even one that becomes a double fault (SDM Vol. 3A,
+/// "Interrupt 14—Page-Fault Exception (#PF)"). After an exit that interrupted a delivery, as
 /// every exit of an exception-delivery loop does, hv returns a child's CPU to the root
 /// (`to_root`); at the root, it enters the root again, which only delays the root itself.
 pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -> Reflection {
@@ -274,7 +282,7 @@ pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -
         Combined::Double => Reflection::Inject {
             now: Injection::Exception { vector: 8, error_code: Some(0) },
             after: None,
-            recorded: before,
+            recorded: Recorded { cr2: reflected.1.cr2, ..before },
             to_root,
         },
         Combined::Shutdown => Reflection::Shutdown,
@@ -304,7 +312,7 @@ pub fn reflection(info: ExitInfo, before: Recorded, root: bool) -> (r: Reflectio
         Combined::Double => Reflection::Inject {
             now: Injection::Exception { vector: 8, error_code: Some(0) },
             after: None,
-            recorded: before,
+            recorded: Recorded { cr2: reflected.1.cr2, ..before },
             to_root,
         },
         Combined::Shutdown => Reflection::Shutdown,
