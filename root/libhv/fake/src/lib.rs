@@ -49,8 +49,9 @@ struct State {
     log: Vec<u8>,
     /// The position of the oldest byte that hv's ring keeps.
     log_oldest: u64,
-    /// What `GET_SUPPORTED_CPUID` answers, by leaf and subleaf, or zeros.
-    supported_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
+    /// What the CPU's CPUID reports, by leaf and subleaf, or zeros: `GET_SUPPORTED_CPUID` answers
+    /// what hv makes of it.
+    host_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
 }
 
 impl FakeHv {
@@ -73,7 +74,7 @@ impl FakeHv {
             mapped_run_pages: 0,
             log: Vec::new(),
             log_oldest: 0,
-            supported_cpuid: BTreeMap::new(),
+            host_cpuid: BTreeMap::new(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -129,12 +130,15 @@ impl FakeHv {
         state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
     }
 
-    /// Makes `GET_SUPPORTED_CPUID` answer `registers` (EAX, EBX, ECX, EDX) for the leaf and
-    /// subleaf.
+    /// Makes the CPU report `registers` (EAX, EBX, ECX, EDX) for CPUID at the leaf and subleaf.
+    /// `GET_SUPPORTED_CPUID` answers what hv makes of it, as docs/abi.md's "Policy" says:
+    /// - the features among those that hv offers a child (hv-abi's `child_features`);
+    /// - leaf 0Dh's XSAVE layout for the components that a child may enable;
+    /// - leaf 8000_0008h's address widths;
+    /// - and zeros elsewhere: the vendor, the highest leaves, the signature, the topology, and the
+    ///   caches are the VMM's to set.
     pub fn set_supported_cpuid(&self, leaf: u32, subleaf: u32, registers: [u32; 4]) {
-        self.state()
-            .supported_cpuid
-            .insert((leaf, subleaf), registers);
+        self.state().host_cpuid.insert((leaf, subleaf), registers);
     }
 
     /// The VP's CPUID table, by leaf, subleaf, and flags.
