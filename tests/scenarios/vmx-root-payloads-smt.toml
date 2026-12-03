@@ -1,0 +1,33 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads on four cores of two threads each (docs/PLAN.md sections 8.2 and 9.4,
+# `root-test-payloads`). SMT is off by default, so hv parks one thread of each core as an SMT
+# sibling, and the root's MADT lists only the other: x2APIC IDs 0, 2, 4, and 6. The payloads start
+# those three APs, and run every CPU's checks on all four. hv's log line, from listing the CPUs and
+# their roles, shows that it found the siblings.
+#
+# This needs `root-vmx`: until hv enters its root, the run ends without the payloads' exit value,
+# and the scenario fails.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = ["hv: 8 CPUs, 4 of them SMT siblings", "hv: starting the root"]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 4 runs the cases",
+    "PASS: smp: cpu 6 runs the cases",
+    "payloads: passed",
+]
