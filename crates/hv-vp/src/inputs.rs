@@ -22,6 +22,8 @@ use crate::vps::regs::Loc;
 #[cfg(verus_only)]
 use crate::vps::regs::spec::{area, at, fits, interrupt_bits, kept, loc, placed};
 use crate::vps::regs::{read, write};
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::without_shadow;
 
 verus! {
 
@@ -34,6 +36,48 @@ pub const MAX_FIELDS: usize = 30;
 pub struct Inputs {
     pub fields: [(u32, u128); MAX_FIELDS],
     pub len: usize,
+}
+
+impl Inputs {
+    /// Each field is a register-page field with a value of its width, in increasing order of name,
+    /// as the register page lists them.
+    pub open spec fn wf(self) -> bool {
+        &&& self.len <= MAX_FIELDS
+        &&& forall|k: int|
+            0 <= k < self.len ==> field(#[trigger] self.fields@[k].0, self.fields@[k].1)
+        &&& forall|j: int, k: int|
+            #![trigger self.fields@[j], self.fields@[k]]
+            0 <= j < k < self.len ==> self.fields@[j].0 < self.fields@[k].0
+    }
+
+    /// The fields' names.
+    pub open spec fn names(self) -> Seq<u32> {
+        Seq::new(self.len as nat, |k: int| self.fields@[k].0)
+    }
+
+    /// RIP is among the fields, so taking them ends an STI or MOV SS interrupt shadow.
+    pub open spec fn rip(self) -> bool {
+        exists|k: int| 0 <= k < self.len && #[trigger] self.fields@[k].0 == name::RIP.0
+    }
+}
+
+/// Record `after` is `before` with the fields of `inputs` taken, as SetVpRegisters takes them (hv-
+/// spec's `take_inputs` of `taken`): each field's place holds the field's value; with RIP among
+/// them, the interrupt state holds its value without a shadow; and every other place holds
+/// `before`'s.
+pub open spec fn took<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    inputs: Inputs,
+) -> bool {
+    &&& forall|k: int|
+        0 <= k < inputs.len ==> at(after, loc(#[trigger] inputs.fields@[k].0 as nat))
+            == inputs.fields@[k].1 as int
+    &&& inputs.rip() ==> at(after, Loc::Interrupt) == without_shadow(at(before, Loc::Interrupt))
+    &&& forall|m: Loc|
+        #![trigger at(after, m)]
+        placed(m) && none_of(m, inputs.names(), 0, inputs.len as int) && !(inputs.rip() && m
+            == Loc::Interrupt) ==> at(after, m) == at(before, m)
 }
 
 /// What `take` replaced in a record: the value before of each field that it took, and of the
@@ -93,6 +137,19 @@ proof fn lemma_held_fits<B: ControlBlock>(rec: Record<B>, n: u32)
 proof fn lemma_interrupt_loc()
     ensures
         loc(name::INTERRUPT_STATE.0 as nat) == Loc::Interrupt,
+{
+}
+
+/// Distinct register-page fields have distinct places, each one where a register is, and none is
+/// the interrupt state's.
+proof fn lemma_field_places(n1: u32, n2: u32)
+    requires
+        page_register(n1),
+        page_register(n2),
+    ensures
+        n1 != n2 ==> loc(n1 as nat) != loc(n2 as nat),
+        placed(loc(n1 as nat)),
+        loc(n1 as nat) != Loc::Interrupt,
 {
 }
 
@@ -181,7 +238,8 @@ impl Undo {
 /// Takes the fields of `inputs` into record `rec`, as SetVpRegisters would set them: a change of
 /// RIP also ends an STI or MOV SS interrupt shadow, keeping NMI blocking (docs/abi.md, "The run
 /// page"). Returns what it replaced, for `restore`, or none, with nothing changed, if a field isn't
-/// one of the register page's or its value doesn't fit it.
+/// one of the register page's, its value doesn't fit it, or the fields aren't in increasing order
+/// of name, as the register page lists them.
 pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs: &Inputs) -> (u:
     Option<Undo>)
     requires
@@ -189,7 +247,12 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
     ensures
         final(rec).areas::<M>(),
         u is None ==> *final(rec) == *old(rec),
-        u matches Some(u) ==> kept(*old(rec), *final(rec)) && u.undoes(*old(rec), *final(rec)),
+        u matches Some(u) ==> {
+            &&& inputs.wf()
+            &&& kept(*old(rec), *final(rec))
+            &&& took(*old(rec), *final(rec), *inputs)
+            &&& u.undoes(*old(rec), *final(rec))
+        },
 {
     let len = inputs.len;
     if len > MAX_FIELDS {
@@ -204,10 +267,25 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             rec.areas::<M>(),
             forall|j: int|
                 0 <= j < k ==> field(#[trigger] inputs.fields@[j].0, inputs.fields@[j].1),
+            forall|i: int, j: int|
+                #![trigger inputs.fields@[i], inputs.fields@[j]]
+                0 <= i < j < k ==> inputs.fields@[i].0 < inputs.fields@[j].0,
         decreases len - k,
     {
         if !is_field(inputs.fields[k].0, inputs.fields[k].1) {
             return None;
+        }
+        if k > 0 && inputs.fields[k - 1].0 >= inputs.fields[k].0 {
+            return None;
+        }
+        proof {
+            assert forall|i: int, j: int|
+                #![trigger inputs.fields@[i], inputs.fields@[j]]
+                0 <= i < j < k + 1 implies inputs.fields@[i].0 < inputs.fields@[j].0 by {
+                if j == k && i < k - 1 {
+                    assert(inputs.fields@[i].0 < inputs.fields@[k - 1].0);
+                }
+            }
         }
         k += 1;
     }
@@ -221,11 +299,11 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             k <= len,
             *rec == *old(rec),
             rec.areas::<M>(),
-            forall|j: int|
-                0 <= j < len ==> field(#[trigger] inputs.fields@[j].0, inputs.fields@[j].1),
+            inputs.wf(),
             forall|j: int| 0 <= j < k ==> #[trigger] names@[j] == inputs.fields@[j].0,
             forall|j: int|
                 0 <= j < k ==> #[trigger] olds@[j] as int == at(*rec, loc(names@[j] as nat)),
+            rip == exists|j: int| 0 <= j < k && #[trigger] inputs.fields@[j].0 == name::RIP.0,
         decreases len - k,
     {
         let n = inputs.fields[k].0;
@@ -256,9 +334,11 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             k <= len,
             rec.areas::<M>(),
             kept(before, *rec),
-            forall|j: int|
-                0 <= j < len ==> field(#[trigger] inputs.fields@[j].0, inputs.fields@[j].1),
+            inputs.wf(),
             forall|j: int| 0 <= j < len ==> #[trigger] names@[j] == inputs.fields@[j].0,
+            forall|j: int|
+                0 <= j < k ==> at(*rec, loc(#[trigger] names@[j] as nat))
+                    == inputs.fields@[j].1 as int,
             same_but(*rec, before, names@, 0, k as int),
         decreases len - k,
     {
@@ -277,6 +357,13 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
                 assert(m != loc(names@[k as int] as nat));
                 assert(at(mid, m) == at(before, m));
             }
+            assert forall|j: int| 0 <= j < k + 1 implies at(*rec, loc(#[trigger] names@[j] as nat))
+                == inputs.fields@[j].1 as int by {
+                if j < k {
+                    lemma_field_places(names@[j], n);
+                    assert(at(mid, loc(names@[j] as nat)) == inputs.fields@[j].1 as int);
+                }
+            }
         }
         k += 1;
     }
@@ -286,10 +373,23 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
         let ended = i & 2;
         proof {
             assert(i & 2 < 4) by (bit_vector);
+            assert(i & 2 == if i >= 2 {
+                2u128
+            } else {
+                0u128
+            }) by (bit_vector)
+                requires
+                    i < 4,
+            ;
         }
         write::<B, M>(rec, name::INTERRUPT_STATE.0, ended);
         proof {
             lemma_kept_trans(before, fields, *rec);
+            assert forall|j: int| 0 <= j < len implies at(*rec, loc(#[trigger] names@[j] as nat))
+                == inputs.fields@[j].1 as int by {
+                lemma_field_places(names@[j], names@[j]);
+                assert(at(fields, loc(names@[j] as nat)) == inputs.fields@[j].1 as int);
+            }
         }
     }
     let u = Undo { names, olds, len, interrupt };
@@ -304,6 +404,20 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             == at(before, m) by {
             assert(none_of(m, names@, 0, len as int));
             assert(at(fields, m) == at(before, m));
+        }
+        assert forall|j: int| 0 <= j < len implies inputs.names()[j] == #[trigger] names@[j] by {}
+        assert forall|m: Loc|
+            #![trigger at(*rec, m)]
+            placed(m) && none_of(m, inputs.names(), 0, len as int) && !(inputs.rip() && m
+                == Loc::Interrupt) implies at(*rec, m) == at(before, m) by {
+            assert(none_of(m, names@, 0, len as int));
+            assert(at(fields, m) == at(before, m));
+        }
+        assert forall|k: int| 0 <= k < len implies at(
+            *rec,
+            loc(#[trigger] inputs.fields@[k].0 as nat),
+        ) == inputs.fields@[k].1 as int by {
+            assert(names@[k] == inputs.fields@[k].0);
         }
     }
     Some(u)
