@@ -15,17 +15,22 @@ mod gdt;
     feature = "test-gp",
     feature = "test-ud",
     feature = "test-pf",
-    feature = "test-crash"
+    feature = "test-crash",
+    feature = "test-hang",
+    feature = "test-mce"
 ))]
 mod hooks;
 mod idt;
 mod log;
+mod mce;
 mod memory;
 mod nmi;
 mod paging;
 mod percpu;
+mod sipi;
 mod smp;
 mod stacks;
+mod stats;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -33,6 +38,7 @@ mod validation;
 mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
+mod watchdog;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -55,7 +61,8 @@ const CR4_MCE: u64 = 1 << 6;
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
 /// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
-/// other CPUs, checks that NMI kicks reach every CPU, and then stops.
+/// other CPUs, checks that NMI kicks reach every CPU and that the root's INIT and SIPI start and
+/// restart the vCPUs of its APs, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -107,6 +114,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
+    #[cfg(feature = "test-mce")]
+    hooks::raise_machine_check();
     // The first address past the entry identity map is mapped nowhere, on the entry page tables
     // or on hv's.
     #[cfg(feature = "test-pf")]
@@ -144,6 +153,9 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    #[cfg(feature = "test-hang")]
+    hooks::watch();
+    sipi::smoke();
     stop::done()
 }
 
