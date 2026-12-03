@@ -24,6 +24,7 @@ com1 = [
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: error: panic at ",
+    "hv: panic screen shown; the platform resets in 3 seconds",
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 1; boot 0 ended with:",
     "hv: previous boot: error: panic at ",
