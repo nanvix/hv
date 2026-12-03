@@ -17,9 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
-`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
-to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy, `verusfmt --check`, and, when everything is in scope, actionlint on the workflows.
+`cargo xtask trust-report` lists every `external_body`, `assume_specification`, `#[verifier::external]` item, and
+external type specification, plus any `assume` or `admit`, to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
@@ -49,7 +49,7 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
-| `lifecycle-churn` | `child-tests` | Repeated create/start/stop/destroy cycles leak no frames, per the ownership table |
+| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children, and as many pool frames that hold metadata, as before the first (`hvctl stats`). The driver runs from hv's ESP, as `child-linux`'s does |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
 
