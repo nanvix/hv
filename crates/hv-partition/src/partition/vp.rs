@@ -605,12 +605,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).refines(r.1@),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
-                let call = Call::TranslateGva { vp: v, gva: gva_page as nat };
                 match r.0 {
                     Ok(_) => {
                         &&& refreshed(pre@, r.1@, v)
                         &&& inv(r.1@)
-                        &&& valid(r.1@, call)
+                        &&& forall|dirty: Regs, memory: Map<nat, nat>|
+                            #[trigger] valid(
+                                r.1@,
+                                Call::TranslateGva {
+                                    vp: v,
+                                    gva: gva_page as nat,
+                                    flags: flags as nat,
+                                    dirty,
+                                    memory,
+                                },
+                            )
                     },
                     Err(e) => {
                         &&& r.1@ == pre@
