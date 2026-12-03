@@ -273,7 +273,8 @@ fn plans_and_intercepts_set_their_controls() {
 #[test]
 fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
-    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them.
+    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them. A child's
+    // #MC exits too, since hv takes the machine check itself (#1018).
     let (caps, mut block) = block_of(true);
     block.set_translation(0x20_0000, 1);
     assert!(block.child() && !translated().1.child());
@@ -292,7 +293,10 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     let x = asked.for_child();
     assert!(x.child_safe() && caps.offer().allows(x));
     block.set_intercepts(x);
-    assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
+    assert_eq!(
+        block.vmcs.unchecked.exception_bitmap,
+        (1 << 1) | (1 << 17) | (1 << 18)
+    );
     assert!(block.vmcs.check(&caps));
 }
 
