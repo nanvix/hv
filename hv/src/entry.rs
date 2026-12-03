@@ -8,12 +8,17 @@
 
 use core::arch::global_asm;
 
-const BOOT_STACK_SIZE: usize = 64 << 10;
+/// Room for unoptimized builds, which the QEMU scenarios run and whose frames are large: once the
+/// bootstrap processor runs the root's first vCPU on this stack, it has needed 52 KiB of it under
+/// hvdrv's run-loop stress.
+const BOOT_STACK_SIZE: usize = 128 << 10;
 
-/// The bootstrap processor's stack until hv starts its other CPUs.
+/// The bootstrap processor's stack, which it keeps. The linker script puts it above a page that
+/// hv's page tables leave unmapped, so that an overflow faults instead of running into `.bss`.
 #[repr(C, align(4096))]
 struct BootStack([u8; BOOT_STACK_SIZE]);
 
+#[unsafe(link_section = ".boot_stack")]
 static mut BOOT_STACK: BootStack = BootStack([0; BOOT_STACK_SIZE]);
 
 global_asm!(
