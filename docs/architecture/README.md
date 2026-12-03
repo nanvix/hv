@@ -23,10 +23,11 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 
 1. This page, then the [threat model](../threat-model.md).
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
-3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md), and
-   [exits and interrupts](exits-and-interrupts.md): how children run.
-4. [The hypercall interface](hypercall-interface.md) and [root-side software](root-software.md): how the root
-   drives hv.
+3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
+   [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
+   how children run.
+4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
+   [root-side software](root-software.md): how the root drives hv.
 5. [Consoles and logging](consoles-and-logging.md).
 6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
 
@@ -74,8 +75,8 @@ flowchart TB
 
 | Component | Responsibility | Crates |
 |---|---|---|
-| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader` |
-| Entry and wiring | Entry (trusted assembly), per-CPU setup, composition of the components below | `hv` |
+| Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
+| Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
@@ -91,7 +92,7 @@ flowchart TB
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
 | Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
-| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root | `hv-abi` |
+| Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its view for verified crates (type specifications and checked constants) | `hv-abi`, `hv-abi-verus` |
 | Specifications | Trusted hardware models; the abstract model, theorems, and ABI semantics | `hv-hwspec`, `hv-spec` |
 
 **Root-partition software** is trusted by the children but not verified (see [root-side software](root-software.md)):
@@ -140,7 +141,7 @@ flowchart LR
 | B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |
-| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) | — |
+| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) and [approved](verification.md#growing-the-trusted-base) before it merges | — |
 
 The root is trusted *by its children*: it can read and write their memory and it controls their devices. hv
 doesn't trust the root for its own integrity, though: whatever the root does, it can't reach hv's memory or
@@ -154,17 +155,21 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [glossary.md](glossary.md) | Terms used across these pages | — |
 | [boot.md](boot.md) | Firmware to a running root; VT-d first; BootInfo; INIT/SIPI; the Linux boot contract | §4.2 |
 | [root-partition.md](root-partition.md) | Trust, identity EPT, LAPIC, NMI, memory types, CPUID, intercepts | §4.3 |
-| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, run ownership, state switching, VMCS migration | §4.4 |
+| [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
+| [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
-[testing](../testing.md), [bare metal](../bare-metal.md), and [verification commands](../verification.md).
+[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md),
+[hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md), and the
+[Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 
@@ -173,9 +178,10 @@ records, and protocols; invariants, with the theorems they serve; protocols, as 
 trust boundaries; and brief rationale (why this design over the alternatives in PLAN.md §2.2).
 
 **What belongs elsewhere:** plans, status, and decisions go in [PLAN.md](../PLAN.md); ABI encodings in
-[abi.md](../abi.md); verification commands in [verification.md](../verification.md); trusted items in
-[TRUSTED.md](../TRUSTED.md); tests in [testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md);
-implementation details (functions, types, files, data layouts) in the code and its rustdoc.
+[abi.md](../abi.md); `/dev/hv`'s operations in [hvdrv.md](../hvdrv.md); verification commands in
+[verification.md](../verification.md); trusted items in [TRUSTED.md](../TRUSTED.md); tests in
+[testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md); implementation details (functions,
+types, files, data layouts) in the code and its rustdoc.
 
 **Rules:**
 - Update the page in the same PR that changes the architecture. If the page hasn't landed yet, put the text in
