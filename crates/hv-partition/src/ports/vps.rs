@@ -27,7 +27,7 @@ use vstd::prelude::*;
 
 use super::NoMemory;
 #[cfg(verus_only)]
-use super::spec::{pool_of, retabled};
+use super::spec::{msr_set, pool_of, retabled};
 
 #[cfg(test)]
 pub mod mock;
@@ -77,6 +77,14 @@ pub trait Vps: Sized {
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
 
+    /// The MSR policy of the child in slot `p`, if its VMM set one: the MSRs that hv handles for
+    /// the child, by passing them through or switching them, while its VPs' accesses to every
+    /// other MSR exit to the VMM. A child whose VMM set none has hv-abi's default policy.
+    spec fn msrs(&self, p: nat) -> Option<Set<nat>>;
+
+    /// The MSRs that hv can handle for a child (hv-abi's `handleable_msrs`).
+    spec fn handleable() -> Set<nat>;
+
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
 
@@ -107,6 +115,8 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == 0,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).msrs(p as nat) is None,
+            forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// The setup of child `p` ends: its VPs can run.
@@ -122,6 +132,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -138,6 +149,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// Whether child `p` has no VPs.
@@ -191,6 +203,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
@@ -240,6 +253,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
@@ -281,6 +295,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             match r {
                 Ok(()) => {
                     let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
@@ -314,6 +329,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
@@ -349,6 +365,7 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == offset,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
@@ -390,6 +407,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
     ;
 
@@ -415,6 +433,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
     ;
 
@@ -438,6 +457,34 @@ pub trait Vps: Sized {
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Whether hv can handle every MSR from `first` to `last`.
+    fn handles(&self, first: u32, last: u32) -> (r: bool)
+        requires
+            first <= last,
+        ensures
+            r == forall|m: nat| first <= m <= last ==> #[trigger] Self::handleable().contains(m),
+    ;
+
+    /// Sets the MSR policy of child `p`, which is in setup, to the MSRs of `ranges`, each from its
+    /// first MSR to its last, which hv can handle. Its VPs don't run before it's finalized.
+    fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)])
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup),
+            forall|k: int| 0 <= k < ranges@.len() ==> #[trigger] ranges@[k].0 <= ranges@[k].1,
+            msr_set(ranges@) <= Self::handleable(),
+        ensures
+            final(self).wf(),
+            final(self).msrs(p as nat) == Some(msr_set(ranges@)),
+            forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             final(self).held() == old(self).held(),
