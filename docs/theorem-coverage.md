@@ -193,8 +193,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The ABI's encodings, decoding, status explanations, and outputs (#245, #316, #326, #327, #334, #345, #351, #725,
     #805, #812), hv-abi-v0; the XSAVE state's encoding and decoding for GetVpState and SetVpState (#702),
     hypercall-core.
-  - The dispatcher: every root VMCALL that hv handles refines the model's hypercall step, including continuing rep
-    calls and fast and memory outputs, in the stack from #375 to #589 and #755, with adapters (#609, #611, #686),
+  - The dispatcher: every root VMCALL that hv handles is one of the model's hypercall steps, from the state at its
+    linearization point, up to the pool frames that the handlers take and return and to what other CPUs do
+    meanwhile, as T7 states. That includes continuing rep calls, whose every execution is a step, and fast and
+    memory outputs. It's in the stack from #375 to #589 and #755, with adapters (#609, #611, #686),
     hypercall-core. The glue and hookup (#679, #749) serve every call but DispatchVp from the root, and discovery's
     limits leaf reports the partition cap (#779). CreatePartition refuses a full table with NO_RESOURCES (#854),
     hypercall-core.
@@ -227,8 +229,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   assumes (#615, smp-bringup), and the root's CR0 mode switches (#684, #685), root-vmx.
 - **Open.**
   - Nothing states the model's T8 predicate for hv yet. vmx-enable is proving it in hv-vmx: first that the checked
-    path writes every field the checks read, with the shadow's values, and then the predicate. Two review facts will
-    remain: only that path executes VMWRITE, VMLAUNCH, and VMRESUME, and the field encodings match the SDM's.
+    path writes every field the checks read, with the shadow's values (#894), and then the predicate. Two review
+    facts will remain: only that path executes VMWRITE, VMLAUNCH, and VMRESUME, and the field encodings match the
+    SDM's.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
@@ -263,9 +266,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Composition.** No theorem yet says that hv's execution as a whole is a run of the model's steps. Each crate
   refines its own transitions against its ports, and the wiring connects them under the assumptions in its
   TRUSTED.md rows. No workstream owns that statement yet.
-- **Boot inputs.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct map's base come from
-  trusted wiring (hv-early, vtd-iommu). From them, hv-mm builds exactly the model's initial frame table, or refuses
-  to start.
+- **Boot inputs and the initial state.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct
+  map's base come from trusted wiring (hv-early, vtd-iommu). From them, hv-mm builds exactly the model's initial
+  frame table, or refuses to start. The rest of the model's initial state has no such proof yet: verified code
+  builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at boot, with
+  the root's VPs, the CPUs, and the platform facts that the invariant records (the lock bits, SMT, the TSC
+  frequency, and the partition cap), to one of the model's initial states. It's part of the composition above.
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** The entry-check model has no real-CPU probe, VT-d takeover is unvalidated on bare
