@@ -310,8 +310,10 @@ sequenceDiagram
   zeroed as it goes back on the pool's free list, and a withdrawal zeroes each page before the root gets it, so
   every page that a withdrawal returns is zero, a deposited page that hv never used included (owner decision,
   2026-12-02). A withdrawal comes long after the drain that ended the page's deposit, so no DMA still writes the
-  page. hv zeroes a frame with aligned 8-byte stores, so a CPU that walks a just-freed table through a stale
-  pointer reads each entry either as it was or as not present, never torn.
+  page. A frame's last hardware use ends before it goes back on the free list: a VMCS, for instance, is cleared on
+  the CPU that last loaded it. hv zeroes a frame with aligned 8-byte stores, so a CPU that still walks a just-freed
+  table through a stale pointer, until the call's invalidation, reads each entry either as it was or as not
+  present, never torn: at worst it faults on a translation that the call already removed.
 - Taking a page from the pool doesn't zero it: a deposited page that hv never used still holds the root's old data.
   So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
