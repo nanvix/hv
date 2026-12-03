@@ -44,8 +44,9 @@ const NONE: u32 = u32::MAX;
 /// place, mapping what they map now, until every AP has moved onto hv's page tables or got INIT.
 pub unsafe fn start(trampoline: &Trampoline) {
     for cpu in percpu::cpus().iter().skip(1) {
-        // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and this AP's
-        // stack is its own.
+        // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and
+        // `stacks::top` gives the page-aligned top of this AP's own stack, in hv's stack region,
+        // which the startup tables reach through the upper half that they share.
         unsafe { trampoline.prepare(ap_main, cpu, stacks::top(cpu.index)) };
         STARTING.store(cpu.index, Ordering::Relaxed);
         apic::send(Icr::init(cpu.apic_id));
