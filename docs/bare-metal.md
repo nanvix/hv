@@ -118,6 +118,9 @@ to the end.
    logged in automatically. Root has no password: log in over SSH with the key that the image build generated,
    `ssh -i target/images/ssh/id_ed25519 root@<address>`.
 
+The root's boot in step 3, and step 4, wait for `root-linux-boot` (#742): until then, hv stops once it has checked
+its CPUs, so `usb-boot` and a stick get as far as hv's start-up log.
+
 ## Debugging
 
 `\EFI\hv\hv.toml` on the stick is a text file on a FAT32 volume, which any OS can edit between boots:
@@ -125,10 +128,12 @@ to the end.
 - **hv's log:** `log = "debug"` or `"trace"` under `[hv]` shows more of it (the default is `"info"`).
 - **hv's serial console:** `serial` under `[hv]` picks the port, `"com1"` (the default) to `"com4"`, or `"none"`
   without one. With IPMI SOL, pick the port that the BMC redirects. The root's console then needs another port in
-  `[root] cmdline`.
-- **The panic screen:** after a fatal error, hv shows its report on the display for `panic_seconds` (30 by default)
-  under `[hv]`, then resets the platform; raise it to read or photograph the report, or set 0 to reset at once
-  ([crash diagnostics](architecture/crash-diagnostics.md)).
+  `[root] cmdline`, and its automatic login doesn't follow: the image sets it up on ttyS1 (COM2) only
+  (`images/azurelinux/root.yaml`), so log in over SSH, or move that getty override and rebuild the image.
+- **The panic screen:** once hv draws one (`crash-diagnostics`, #866), a fatal error after BootInfo's validation
+  leaves hv's report on the display for `panic_seconds` (30 by default) under `[hv]` before the reset; raise it to
+  read or photograph the report, or set 0 to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)).
+  Until then, hv resets at once, and the report is only on its consoles.
 - **The root's command line:** `cmdline` under `[root]`. For example, replace `rd.shell=0` with `rd.shell rd.debug`
   to get the initramfs's shell when it can't find the root partition, or add `systemd.log_level=debug`. hv appends
   its own parameters after it ([boot](architecture/boot.md)).
@@ -141,8 +146,16 @@ stops the boot rather than being ignored.
 ## What hv refuses on bare metal
 
 hv refuses to start on a machine whose firmware or hardware would leave a hole in its protections. It logs the
-reason on its consoles, then stops as after any fatal error: it resets the platform, after its panic screen
-([crash diagnostics](architecture/crash-diagnostics.md)). The refusals that real firmware may trip:
+reason, then stops as after any fatal error, by resetting the platform ([crash
+diagnostics](architecture/crash-diagnostics.md)). Where the report shows depends on how far hv got:
+
+- Once BootInfo is valid, on every console: COM1, the log ring, and the display, with the panic screen once hv
+  draws one.
+- With an invalid BootInfo, only on the serial console, since hv starts the GOP console after validation.
+- When hvloader and hv disagree on BootInfo's magic or version, nowhere: hv resets before its consoles start, so a
+  stick that resets right after hvloader's "starting hv" points there.
+
+The refusals that real firmware may trip:
 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
