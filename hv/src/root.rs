@@ -312,8 +312,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
         // A halted vCPU enters in the HLT activity state where the CPUs offer it, or else as
-        // active, and retries its HLT: hv-vmx offers no HLT state under a hypervisor, whose nested
-        // VMX may fail entries in it (docs/nested-probe.md, finding 4).
+        // active, past its HLT, and the root's idle loop halts again: hv-vmx offers no HLT state
+        // under a hypervisor, whose nested VMX may fail entries in it (docs/nested-probe.md,
+        // fallback 4).
         if block.activity() == Activity::Halted && !caps.halt_state {
             block.set_activity(Activity::Active);
         }
