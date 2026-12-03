@@ -216,7 +216,11 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 self.contents().contains_key(t) ==> t % 0x1000 == 0 && t < self.spec_max_phys(),
     {
         self.table.lemma_frames();
-        self.table.lemma_frames_aligned();
+        self.table.lemma_frames_ok();
+        assert forall|t: u64| #[trigger] self.contents().contains_key(t) implies t % 0x1000 == 0
+            && t < self.spec_max_phys() by {
+            assert(self.table.frames().contains(t));
+        }
     }
 
     /// The domain keeps its own tables.
