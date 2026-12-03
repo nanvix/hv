@@ -70,3 +70,23 @@ fn direct_load_reads_through_the_same_mapping() {
     // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
     unsafe { dealloc(base as *mut u8, layout) };
 }
+
+#[test]
+fn direct_ram_loads_words_at_their_address_plus_the_offset() {
+    let layout = Layout::from_size_align(0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    let words = base as *mut u64;
+    // SAFETY: the loads below reach only frame 0x7000, which is the buffer.
+    let ram = unsafe { DirectRam::new(base - 0x7000) };
+    // SAFETY: words 3 and 511 are in the buffer.
+    unsafe { words.add(3).write(0x1122_3344_5566_7788) };
+    assert_eq!(ram.load(0x7018), 0x1122_3344_5566_7788);
+    assert_eq!(ram.load(0x7000), 0);
+    // SAFETY: as above.
+    unsafe { words.add(511).write(9) };
+    assert_eq!(ram.load(0x7ff8), 9);
+    // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
+    unsafe { dealloc(base as *mut u8, layout) };
+}
