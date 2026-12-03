@@ -214,6 +214,7 @@ What the requirements mean here:
 | Trusted-base approvals (2026-12-02, owner) | The owner delegates routine `docs/TRUSTED.md` additions to the orchestrator, who approves each explicitly: assembly, thin hardware-access wrappers, wiring that only connects verified components, boot glue and the linker layout, external type specifications for plain data, and test-only items. Novel additions still go to the owner: new axioms or library specifications, new or changed hardware models, and trusted code that makes an isolation or security decision by itself. A widened entry is judged by what it adds: routine if the added trust falls in a routine category, the owner's if it adds a new kind of assumption (orchestrator clarification). A PR's "Trusted base" section records the approval, and the owner gets a daily digest of the rows added on `main` (§6.4) | The owner approving every addition | Entries widen as hv's glue grows |
 | Hardware models (2026-12-02, owner) | Approved as trusted (`hv-hwspec`): paging, EPT, memory types, VT-d, the TLB and IOTLB, with their bit, address, and table helpers; the VMX capabilities, controls, host and guest state, entry checks, exits, and exit information; control-register and MSR accesses; the APIC; and registers. Then INIT/SIPI state, 32-bit and PAE paging, protection keys, linear addresses, and instruction fetch. Three corrections to the APIC model: an x2APIC ICR write ignores bit 12 instead of raising #GP; with interrupt or NMI exiting, STI or MOV SS blocking may leave an IPI pending instead of causing an exit at once; and with external-interrupt exiting, a fixed IPI's exit may wait until the processor priority lets the local APIC dispatch it, while NMI, INIT, and SIPI are unchanged (§6.2, §6.3) | | T8 relies on one assumption: the entry-check model is sound in one direction, so a state that passes its checks passes the processor's. The SDM removes the delivery-status bit in x2APIC mode, and KVM ignores it too; the weaker pending-IPI models make proofs over them hold on more CPUs. Accepted caveats: no real-CPU probe yet (a probe child once children run), and the differential reference model has the same author as the paging models |
 | Partition-table capacity (2026-12-02) | 256 partitions by default, with an `hv.toml` key to raise it up to `hv-mm`'s limit of 16,384 (§4.5) | | Each slot costs boot-pool memory and shootdown state; reversible |
+| Partition cap and freed memory (2026-12-02, owner) | When the partition table is full, `CreatePartition` fails with `NO_RESOURCES`, never `INSUFFICIENT_MEMORY`, so hv's answer never asks for a deposit; discovery also reports the cap, so tools can refuse early and show it. The root counts toward the cap, so there are at most cap − 1 children, and `hvdrv` maps the status to `ENOSPC`. Every frame that returns to hv's pool, from `DeleteVp`, `DeletePartition`, pruned tables, or anything else that hv frees, is zeroed before hv reuses it or the root withdraws it, so withdrawn pages are zero (§4.5, §4.8) | The status alone, or the discovery value alone; zeroing only a deleted VP's pages, or not scrubbing at all because the root is trusted | Answering a full table with `INSUFFICIENT_MEMORY` made `hvdrv` deposit until hv's pool was full; `hvdrv` also gives up after 4 deposits in a row that don't let a call progress (#723). The status changes `CreatePartition`'s verified contract in `hv-spec`: a full table is an invalid call that changes nothing. As `hv-abi-v0` asked |
 | `hvctl stats` in v0 (2026-12-02) | hv-wide counters only. A partition's own counters stay readable only through its VMM's `/dev/hv` file, under the one-file-per-VMM rule (§4.9) | | VMM-served stats, or a read-only `STATS` for any opener, can come later if operators need them. As `libhv-hvctl` recommended; reversible |
 | Physical NMIs (2026-12-02) | hv owns them, because its kicks are NMIs: every guest that hv enters, the root and children alike, runs with NMI exiting and virtual NMIs, and capability discovery refuses a CPU without virtual NMIs. The window from a per-CPU gate check to VM entry is a restartable sequence that hv's NMI handler rewinds, so a kick that hv acknowledges in host mode just before an entry can't be lost (§4.3) | Closing that window with the VMX-preemption timer, which nested VMX lacks, or with interrupt-window exits, which never fire for an AP in `cli; hlt` | Orchestrator ruling from the review of #572 and #575. NMI-window exiting stays an optional optimization. The window is trusted assembly with a `docs/TRUSTED.md` entry, and its protocol is verified abstractly; Linux and Xen use the same pattern |
 | The root's CR0.PE and CR0.PG (2026-12-02) | hv owns them on every machine: only a MOV to CR0 that toggles one of them, or an LMSW that sets PE, exits, and hv applies it as the processor would, with the IA-32e-mode entry control following EFER.LMA. A switch to legacy PAE paging resets the platform (§4.3) | Owning them only under nesting; leaving CR0 to the hardware | Under WHPX, a root AP's `mov cr0` that sets PG with EFER.LME set kills the VP at L0 unless hv intercepts it. One KVM-style path serves bare metal and nesting, and with it the SMP root payload passes under WHPX (509 tests, 4 PKU skips). Orchestrator ruling on #684 and #685 |
@@ -573,11 +574,15 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   of the root's RAM frames by default (with 64 GiB of RAM, up to 1 GiB of pool pages), and an `hv.toml` key
   overrides it (2026-12-02). The partition table holds 256 partitions by default, and another `hv.toml` key
   raises that up to `hv-mm`'s limit of 16,384, since each slot costs boot-pool memory and shootdown state
-  (2026-12-02).
+  (2026-12-02). The root takes one slot, and when the table is full, `CreatePartition` fails with `NO_RESOURCES`,
+  since no deposit would help (owner, 2026-12-02).
   - Deposits are accepted only from a dedicated `hvdrv` allocator: pages that were never DMA-mapped and stay
     allocated until they are withdrawn.
   - On deposit, hv removes the pages from the root's EPT, invalidates the root context on all CPUs (lazy
     generation plus NMI kicks), and invalidates the IOTLB with drain before using the pages.
+  - Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or anything else that
+    hv frees, is zeroed before hv reuses it or the root withdraws it, so withdrawn pages are zero (owner,
+    2026-12-02).
 
 ### 4.6 Exits and I/O
 - **Handled inside hv:**
@@ -631,9 +636,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
 
 ### 4.8 Hypercall ABI v0 (hv's own, TLFS-style)
 - **Discovery:** CPUID `0x4000_0000..` returns the vendor signature, version, features, privileges, limits (at
-  most 256 VPs per partition and 48-bit guest-physical addresses in v0, #563), and the TSC frequency. Only the
-  root sees these leaves: for a child, the hypervisor leaves `0x4000_0000`–`0x4FFF_FFFF` belong to its VMM, which
-  puts the HV#1 leaves there.
+  most 256 VPs per partition and 48-bit guest-physical addresses in v0, #563, and the partition table's cap), and
+  the TSC frequency. Only the root sees these leaves: for a child, the hypervisor leaves `0x4000_0000`–`0x4FFF_FFFF`
+  belong to its VMM, which puts the HV#1 leaves there.
 - **Versioning:** ABI v0 is tagged `abi-v0` (owner, 2026-12-02). Later changes are additive (calls, fields, and
   message types that feature bits announce) or go into a later version, and `docs/abi.md` says which.
 - **Calling convention** (TLFS style, decided 2026-12-01): VMCALL.
@@ -651,11 +656,13 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   `virt_mshv`'s decoding. Call codes and semantics stay hv's own: there's no Microsoft hypervisor ABI
   compatibility (§2.2).
 - **Root-only calls:**
-  - partitions: create, delete, get/set properties, finalize. Delete takes only an empty child, with no mapped
-    guest pages and no VPs, so every call does bounded work and hv has no "deleting" state: `hvdrv` tears a child
-    down with unmap, delete for each VP, delete, and then withdraw;
+  - partitions: create, delete, get/set properties, finalize. Create fails with `NO_RESOURCES` when the partition
+    table is full (owner, 2026-12-02). Delete takes only an empty child, with no mapped guest pages and no VPs, so
+    every call does bounded work and hv has no "deleting" state: `hvdrv` tears a child down with unmap, delete for
+    each VP, delete, and then withdraw;
   - memory: deposit and withdraw, where a withdrawal never needs memory, so it never fails with
-    `INSUFFICIENT_MEMORY` (#634); map, unmap, protect, and query GPA ranges (rep calls);
+    `INSUFFICIENT_MEMORY` (#634), and the pages that it returns are zero (owner, 2026-12-02); map, unmap, protect,
+    and query GPA ranges (rep calls);
   - vCPUs: create and delete VPs, where a new VP starts in the architectural power-up state (Intel SDM Vol. 3A,
     Table 10-1) and a register keeps its reset value until the VMM sets it or the VP runs (#576); `DispatchVp`;
     get/set registers and state (XSAVE, APIC), where a get into too small a buffer fails with
@@ -710,6 +717,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `RUN_VP` returns `EINTR` on a signal, never `ERESTARTSYS`. An ioctl that makes hypercalls reports in its
     argument the exact `HV_STATUS` of the one that failed, except `DELETE_PARTITION`, whose teardown can finish
     after the ioctl returns. The ioctl type is `0xB9`.
+  - `CREATE_PARTITION` fails with `ENOSPC` when hv's partition table is full (`NO_RESOURCES`; owner, 2026-12-02).
+    For any call, `hvdrv` stops depositing after 4 deposits in a row that let it complete no rep, and fails it
+    with `ENOMEM` (#723).
   - A udev rule creates the device node, plus an SELinux policy module if SELinux is enforcing.
   - Build rules are in §7.3: a small C file inside the module wraps only the kernel functions that are macros or
     inline in C, and `hvdrv` stays unsigned for now (owner, 2026-12-02).
@@ -1665,9 +1675,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - **Dispatcher:** root-only privilege checks, TOCTOU-safe copies of the input and output pages, and rep calls
     with continuation.
-  - **Partition manager:** create, delete, properties, finalize.
+  - **Partition manager:** create, delete, properties, finalize; create fails with `NO_RESOURCES` when the table is
+    full (§4.5).
   - **Deposit and withdraw:** only pages from the dedicated `hvdrv` allocator are accepted. They're removed from
-    the root's EPT and IOMMU domain, with invalidation on all CPUs and an IOTLB drain.
+    the root's EPT and IOMMU domain, with invalidation on all CPUs and an IOTLB drain. Every frame that returns to
+    the pool is zeroed before hv reuses it or the root withdraws it (§4.5).
   - **GPA map, unmap, and protect,** under the v0 lock that serializes the partition and memory calls, with the
     acked unmap protocol (§4.5).
   - **VPs and policy:** VP create and delete; get/set registers and state; `TranslateGva`; assert interrupt /
@@ -1676,7 +1688,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - Proofs that every call preserves the global invariant (T1–T5, T7, T10).
 - **Done when:**
   - Every v0 root hypercall except `DispatchVp`, which belongs to `world-switch`, is implemented and verified.
-  - Negative tests pass: malformed inputs, overlapping or non-root frames, and rep continuation.
+  - Negative tests pass: malformed inputs, overlapping or non-root frames, a full partition table, and rep
+    continuation.
   - The calls are exercised from a root-side test tool.
 
 #### `world-switch` — Implementing the root-dispatched world switch
@@ -2033,7 +2046,6 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   the RSDP.
 - **Unspecified behavior:**
   - physical INITs that arrive while a child runs (`world-switch`);
-  - whether hv scrubs pages on withdrawal (`hypercall-core`, `hv-abi-v0`);
   - how mitigations are chosen per CPU model (`world-switch`).
 - **Settled since:** a root frame maps into a child at most once (owner, 2026-12-01); child RAM is mapped
   write-back with the child's PAT in effect, except on a CPU without self-snoop, where hv ignores the child's PAT
@@ -2053,7 +2065,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   `docs/architecture/partitions-and-world-switch.md`). hv never intercepts the root's WBINVD, on any platform,
   while INVD always exits and runs as WBINVD; the root's virtual MTRRs are partition-wide, one shadow, since Linux
   programs the same MTRRs on every CPU (`root-vmx`, §4.3). A root access to the hidden IOMMU registers, or to hv's
-  frames, is an EPT violation, which resets the platform (owner, 2026-12-02, §4.3).
+  frames, is an EPT violation, which resets the platform (owner, 2026-12-02, §4.3). hv zeroes every frame that
+  returns to its pool before it reuses it or the root withdraws it, so withdrawn pages are zero (owner, 2026-12-02,
+  §4.5).
 - **Risk: no interrupt remapping.** Without it (`vtd-iommu` defers it, and WHPX can't offer it), any root device
   can forge interrupt messages, including NMIs and INITs, to any CPU.
 
