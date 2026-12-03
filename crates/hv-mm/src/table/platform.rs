@@ -5,7 +5,8 @@
 //! regions, as hv-boot sorts them; the layout of hv's memory, as hv-boot validates it from
 //! BootInfo; the processor's physical-address width; and the DMAR's records. hv's glue only
 //! reads these out of the firmware's structures and CPUID: which frames are hv's, the root's, or
-//! reserved is decided here.
+//! reserved is decided here. The table holds only hv's, root, and reserved frames, as hv-spec's
+//! initial states do (`frames::refinement::lemma_initial`).
 
 use alloc::vec::Vec;
 
@@ -54,6 +55,10 @@ impl FrameTable {
     /// ranges in `layout` (`Layout::hv`: its own memory, and the memory that hvloader hands over
     /// with it) made hv's for good; and with the DMAR's `rmrrs` reserved and its `units`'
     /// registers made hv's, as [`FrameTable::boot_dmar`] does. hv refuses to start on an error.
+    ///
+    /// So only hv's frames are out of the root's reach: hv's ranges and the units' registers are
+    /// hv's (T2), the RMRRs stay reserved, which the root and its devices reach (T3), and a frame
+    /// is the root's only if the memory map lists it as RAM.
     pub fn from_platform(
         regions: &[hv_boot::regions::Region],
         layout: &Layout,
@@ -68,12 +73,14 @@ impl FrameTable {
                     &&& table.spec_frames() == spec::frame_limit(address_sizes)
                     &&& build::spec::booting(table@)
                     &&& table@ == spec::platform(regions@, *layout, address_sizes, rmrrs@, units@)
+                    &&& spec::hv_frames(table@, layout.hv())
                     &&& build::spec::hv_ranges(
                         table@,
                         dmar::spec::unit_ranges(units@),
                         units@.len() as int,
                     )
                     &&& dmar::spec::reserved(table@, rmrrs@)
+                    &&& spec::root_ram(table@, regions@)
                 },
                 Err(Refusal::Rmrr(rmrr)) => rmrrs@.contains(rmrr) && !rmrr.valid(),
                 Err(Refusal::RmrrUnit { rmrr, unit }) => {
@@ -92,7 +99,25 @@ impl FrameTable {
         let limit = frame_limit(address_sizes);
         let described = table_regions(regions);
         let hv = hv_ranges(layout);
-        FrameTable::boot_dmar(described.as_slice(), limit, hv.as_slice(), rmrrs, units)
+        let table = FrameTable::boot_dmar(
+            described.as_slice(),
+            limit,
+            hv.as_slice(),
+            rmrrs,
+            units,
+        )?;
+        proof {
+            proofs::lemma_hv_frames(table@, layout.hv());
+            proofs::lemma_root_ram(
+                table@,
+                regions@,
+                limit as nat,
+                hv@,
+                dmar::spec::rmrr_ranges(rmrrs@),
+                dmar::spec::unit_ranges(units@),
+            );
+        }
+        Ok(table)
     }
 }
 
