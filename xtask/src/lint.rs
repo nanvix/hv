@@ -48,9 +48,13 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             checks.extend([clippy, check]);
         }
     }
-    checks.extend(fuzz::lint(workspace)?);
+    // A stale fuzz/Cargo.lock leaves fuzz/'s checks out, and fails the lint after the others.
+    let stale = fuzz::stale_lock(workspace)?;
+    if stale.is_none() {
+        checks.extend(fuzz::lint(workspace)?);
+    }
     checks.extend(actionlint(workspace)?);
-    process::run_all(checks)
+    fuzz::finish(process::run_all(checks), stale)
 }
 
 /// actionlint on each workflow in .github/workflows/, when the lint covers everything, as it does
