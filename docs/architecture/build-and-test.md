@@ -233,8 +233,8 @@ no executable form, so a target checks the outcomes that the documentation state
   toolchain when it changes, or when a crate that it fuzzes does.
 - Each target's corpus starts from the seeds in `fuzz/corpus/<target>/`, derived from the crate's tests, and the
   nightly runs on `main` keep growing it in their cache.
-- The ACPI parsers' targets started in `crates/hv-acpi/fuzz`, with a script of their own, and are moving into `fuzz/`,
-  as the guest page-table walker's did.
+- A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
+  the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 
 ## Design rationale
 
