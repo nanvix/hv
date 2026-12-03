@@ -175,6 +175,18 @@ pub open spec fn long_mode(regs: Regs) -> bool {
     &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
 }
 
+/// The TLFS call code of a child's VMCALL from a VP with registers `regs` (docs/abi.md,
+/// "Enlightenment fast paths"): bits 15:0 of the TLFS control word, which the 64-bit form passes
+/// in RCX and the 32-bit form, outside 64-bit mode, in EDX:EAX, so in EAX's low bits.
+pub open spec fn child_code(regs: Regs) -> nat {
+    let word = if long_mode(regs) {
+        reg_value(regs, reg(register_name::RCX))
+    } else {
+        reg_value(regs, reg(register_name::RAX))
+    };
+    field(word as nat, 0, 0x10000)
+}
+
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
 /// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
 /// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
