@@ -26,6 +26,12 @@ use vstd::prelude::Ghost;
 
 use crate::ports::{Cpus, Domain, Ram, RootMap, Space, Switch};
 
+mod seeds;
+#[cfg(test)]
+mod tests;
+
+pub use seeds::seeds;
+
 type Table = Partitions<Space, Cpus, RootMap, Domain>;
 
 /// The failures that a run turns on and off: the root's identity maps' hides, and the IOTLB
