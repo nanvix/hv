@@ -36,7 +36,7 @@ use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{tsc_register, values_valid};
+use hv_spec::hypercall::vp::{idle_child_vp, tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
@@ -331,8 +331,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SET_VP_STATE from input page `input`, from CPU `me`: the XSAVE state of the VP that the
     /// header names, from the root pages that the input lists, over what it takes from the VP's
     /// register page. It returns what GET_VP_STATE does, with no output, and the state copy that
-    /// it decoded: the first page's, or, when the call fails before it copies the page, a state
-    /// that the VP can take, since the call then fails as its validity says.
+    /// it decoded, the first page's: the decoding reads it only for an idle VP of a child.
     pub fn set_vp_state_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: StateRan)
         requires
             old(self).refines(pre@),
@@ -393,14 +392,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
-        let ghost copy = match r {
-            Err(Error::Invalid(Reason::Partition))
-            | Err(Error::Invalid(Reason::VpIndex))
-            | Err(Error::Invalid(Reason::VpState)) => proofs::empty_area(lin@.vp(v)),
-            _ => state@,
-        };
+        let ghost copy = state@;
         proof {
-            proofs::lemma_empty_area(lin@.vp(v));
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_STATE,
@@ -409,23 +402,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         let ghost xregs = xsave_regs(lin@.vp(v), copy)->Some_0;
-        let ghost call = Call::SetVpState {
-            vp: v,
-            regs: if lin@.has_vp(v) {
-                decode::vp::taken(page@, lin@.vp(v))
-            } else {
-                Map::empty()
-            }.union_prefer_right(xregs),
-            activity: lin@.vp(v).activity,
+        let ghost low = if decode::vp::has_run_page(lin@, v) {
+            decode::vp::taken(page@, lin@.vp(v))
+        } else {
+            Map::empty()
         };
+        let ghost call = if idle_child_vp(lin@, v) {
+            Call::SetVpState {
+                vp: v,
+                regs: decode::vp::merged(lin@.vp(v), low, xregs),
+                activity: lin@.vp(v).activity,
+            }
+        } else {
+            Call::SetVpState { vp: v, regs: low, activity: lin@.vp(v).activity }
+        };
+        proof {
+            decode::vp::lemma_merged(lin@.vp(v), low, xregs);
+        }
         match r {
             Ok(()) => {
                 proof {
                     assert(lin@.has_vp(v));
-                    assert(call->regs == crate::partition::vp::spec::taken::<V>(
+                    assert(low == crate::partition::vp::spec::taken::<V>(
                         decode::vp::dirty(page@),
                         lin@.vp(v),
-                    ).union_prefer_right(xregs));
+                    ));
+                    assert(call->regs == low.union_prefer_right(xregs));
                     hv_spec::env::proofs::lemma_pool_moves_refl(post@);
                 }
                 (code::SUCCESS, 0, post, Ghost(Output::None), lin, post, Ghost(page@), Ghost(copy))
@@ -441,10 +443,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
                         vp_proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if held {
-                        assert(call->regs == crate::partition::vp::spec::taken::<V>(
+                        assert(low == crate::partition::vp::spec::taken::<V>(
                             decode::vp::dirty(page@),
                             lin@.vp(v),
-                        ).union_prefer_right(xregs));
+                        ));
                         vp_proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if !decoded {
                         vp_proofs::lemma_ran(pre@, post@, call, Err(e));
