@@ -224,7 +224,7 @@ fn area_size<B: ControlBlock, M: Blocks<B>>(e: u64) -> (n: u64)
                 }
                 end = m & !63u64;
             }
-            end = end + r[0] as u64;
+            end += r[0] as u64;
             proof {
                 proofs::lemma_area_end_grows(e, (c + 1) as nat, end as nat);
             }
