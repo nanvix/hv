@@ -32,13 +32,14 @@ use crate::{
         hypercall::{CallCode, Status},
         memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
-        vp::VpIndex,
+        vp::{StateType, VpIndex},
     },
     hypercall::{self, Pages},
     memory::GuestMemory,
     partition::Partition,
     passthrough::{self, Names},
     run::Marks,
+    state::STATE_MAX,
     uapi,
 };
 
@@ -173,6 +174,8 @@ impl MiscDevice for HvFile {
             uapi::CREATE_VP => me.create_vp(user),
             uapi::DELETE_VP => status_only(me.delete_vp(user.reader())),
             uapi::RUN_VP => status_only(me.run_vp(user.reader())),
+            uapi::GET_VP_STATE => me.get_vp_state(user),
+            uapi::SET_VP_STATE => status_only(me.set_vp_state(user.reader())),
             uapi::HVCALL => status_only(me.hvcall(user.reader())),
             _ => Err(ENOTTY),
         }?;
@@ -334,6 +337,37 @@ impl HvFile {
         partition.run_vp(VpIndex(arg.vp), &self.device.marks)
     }
 
+    /// `GET_VP_STATE`, whose argument's size is an output too.
+    fn get_vp_state(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::VpState = reader.read()?;
+        let result = self.vp_state(&arg, false);
+        if let Ok((_, size)) = &result {
+            arg.size = *size;
+        }
+        let result = result.map(|(status, _)| status);
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
+    }
+
+    fn set_vp_state(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::VpState = reader.read()?;
+        Ok(self.vp_state(&arg, true)?.0)
+    }
+
+    /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`: the call's status, and the size of the VP's
+    /// state for a get.
+    fn vp_state(&self, arg: &uapi::VpState, set: bool) -> Result<(Status, u64)> {
+        let size = usize::try_from(arg.size)?;
+        if arg.reserved != [0; 3] || size > STATE_MAX {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let buffer = UserPtr::from_addr(usize::try_from(arg.buffer)?);
+        let (vp, state) = (VpIndex(arg.vp), StateType(arg.state));
+        partition.vp_state(vp, state, buffer, size, set)
+    }
+
     fn hvcall(&self, mut reader: UserSliceReader) -> Result<Status> {
         let arg: uapi::Hvcall = reader.read()?;
         let code = CallCode(arg.code);
@@ -403,6 +437,7 @@ fn status_offset(cmd: u32) -> Option<usize> {
         uapi::UNMAP_GPA => offset_of!(uapi::UnmapGpa, status),
         uapi::CREATE_VP => offset_of!(uapi::CreateVp, status),
         uapi::DELETE_VP | uapi::RUN_VP => offset_of!(uapi::Vp, status),
+        uapi::GET_VP_STATE | uapi::SET_VP_STATE => offset_of!(uapi::VpState, status),
         uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })

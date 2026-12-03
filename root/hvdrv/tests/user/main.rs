@@ -26,6 +26,7 @@ mod hvcall;
 mod memory;
 mod partitions;
 mod run;
+mod state;
 mod vps;
 
 unsafe extern "C" {
@@ -66,7 +67,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 22] = [
+const CASES: [Case; 24] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -82,6 +83,8 @@ const CASES: [Case; 22] = [
     ("vps", vps::lifecycle),
     ("vp-mappings", vps::mappings),
     ("vp-file-lifetime", vps::file_lifetime),
+    ("vp-state", state::lifecycle),
+    ("vp-state-arguments", state::arguments),
     ("run", run::lifecycle),
     ("run-immediate-exit", run::immediate_exit),
     ("run-interruptions", run::interruptions),
