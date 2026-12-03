@@ -149,12 +149,21 @@ oops() {
         grep -E '^\[[ 0-9.]+\] (Oops|RIP): ' | head -n 2 | paste -s -d '|'
 }
 
-# Waits for every child to be up, and, if it powers off, for its VMM to exit.
+# halted <name>: OpenVMM's lines that say that it stopped the partition's child, if any, on one
+# line. OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason but
+# power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says so.
+halted() {
+    output "$1" | grep -E 'fatal error err=|guest halted reason=' | grep -v -F 'reason=PowerOff' |
+        head -n 2 | paste -s -d '|'
+}
+
+# Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
+# child, also one that's up already, so that one that fails while the others come up shows at once.
 deadline=$((SECONDS + timeout))
-pending=("${children[@]}")
 while :; do
+    # The children not up yet.
     left=()
-    for name in "${pending[@]}"; do
+    for name in "${children[@]}"; do
         # The state first: the output read after it holds whatever the VMM wrote before it ended.
         now=$(status "$name")
         out=$(output "$name")
@@ -168,12 +177,8 @@ while :; do
             done
             ;;
         esac
-        # OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason
-        # but power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says
-        # that the child stopped.
-        halted=$(grep -E 'fatal error err=|guest halted reason=' <<<"$out" | grep -v -F 'reason=PowerOff' |
-            head -n 2 | paste -s -d '|')
-        [[ -z $halted ]] || fail "$name: OpenVMM stopped the child ($now): $halted"
+        why=$(halted "$name")
+        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -196,14 +201,13 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    pending=("${left[@]}")
     # A VMM that the root's kernel oopsed under never ends by itself.
     oops=$(oops)
-    [[ -z $oops ]] || fail "the root's kernel oopsed while ${pending[*]} wasn't up: $oops"
+    [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     if ((SECONDS >= deadline)); then
         # Each child's state and its VMM's last lines.
         why=
-        for name in "${pending[@]}"; do
+        for name in "${left[@]}"; do
             out=$(output "$name")
             why+="${why:+; }$name ($(status "$name")): $(last "$name")"
         done
@@ -231,14 +235,21 @@ for name in "${children[@]}"; do
     say "$name is up${powers_off:+, and powered off}"
 done
 
-# Children that run until `hvctl stop` must all run now, at once, right before it stops them.
+# Children that run until `hvctl stop` must all run now, at once, right before it stops them, and
+# OpenVMM mustn't have stopped any of them.
 if [[ -z $powers_off ]]; then
     for name in "${children[@]}"; do
         now=$(status "$name")
         [[ $now == running* ]] || fail "$name ended by itself after it was up ($now)"
+        why=$(halted "$name")
+        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
     done
     ((${#children[@]} == 1)) || say "${#children[@]} children run at once"
     for name in "${children[@]}"; do
+        # Each one must still run right before its own stop, which is otherwise a no-op that
+        # leaves it stopped too.
+        now=$(status "$name")
+        [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
         hvctl stop "$name" || fail "hvctl stop $name failed"
         now=$(status "$name")
         [[ $now == stopped ]] || fail "hvctl stop left $name $now"
