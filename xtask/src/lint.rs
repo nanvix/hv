@@ -46,6 +46,10 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             checks.extend([clippy, check]);
         }
     }
-    checks.extend(fuzz::lint(workspace)?);
-    process::run_all(checks)
+    // A stale fuzz/Cargo.lock leaves fuzz/'s checks out, and fails the lint after the others.
+    let stale = fuzz::stale_lock(workspace)?;
+    if stale.is_none() {
+        checks.extend(fuzz::lint(workspace)?);
+    }
+    fuzz::finish(process::run_all(checks), stale)
 }
