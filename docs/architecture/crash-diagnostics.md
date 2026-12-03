@@ -189,8 +189,9 @@ errors to the root is to be revisited on the bare-metal test machine.
 
 How each case is handled:
 
-- **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack. The exception handler
-  reports the frame as for any exception, then the machine-check registers: IA32_MCG_STATUS, the
+- **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack, where CPUID reports
+  machine-check exceptions (CPUID.01H:EDX[7]); without them, hv leaves CR4.MCE clear and logs a warning. The
+  exception handler reports the frame as for any exception, then the machine-check registers: IA32_MCG_STATUS, the
   bank count from IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and
   IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
   architecture. A scenario checks the report: a test hook runs the #MC handler as a machine check would, though no
@@ -208,7 +209,9 @@ How each case is handled:
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
 them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
-serves it comes with the hypercall line ([open points](#open-points)).
+serves it comes with the hypercall line ([open points](#open-points)). Its frames scope, refused the same way for
+now, is to count the frames of hv's frame table by owner, which `hvctl stats --frames` prints: a frame that a
+deleted child left mapped would show as `shared`.
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
 reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`

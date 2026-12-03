@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! T4 for the caches that hv's CPUs really hold (§4.5), assembled where the partition table keeps
-//! what it needs: hv-shootdown's protocol state, part of which the table's lock holds
+//! what it needs: hv-shootdown's protocol state, part of which only the table's calls change
 //! (`Shootdown::ops`, `gens`, `last`), the coverage of every partition's EPT (`covers`), and
 //! paging-ept's `lemma_caches`, which turns them into hv-spec's invariant for the CPUs' caches.
 
@@ -20,7 +20,9 @@ use super::*;
 verus! {
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The fields of shootdown protocol state `s` that the table's lock holds are the table's.
+    /// The fields of shootdown protocol state `s` that only the table's calls change, under its
+    /// lock, are the table's: what each identifier is doing, its generation, and the last
+    /// generation.
     pub open(super) spec fn agrees(&self, s: ShootdownProtocol::State) -> bool {
         &&& s.ops == self.cpus.ops()
         &&& s.gens == self.cpus.gens()
@@ -30,7 +32,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// T4 between calls, for the caches that the CPUs really hold, `reads`: hv-spec's invariant
     /// for the CPUs' caches holds of `st`, which the table refines, and what each CPU really
     /// caches is within what hv-spec's CPU caches. It holds of any state `s` of the shootdown
-    /// protocol whose invariant holds and whose fields that the table's lock holds are the
+    /// protocol whose invariant holds and whose fields that only the table's calls change are the
     /// table's, when hv-spec's CPUs are the protocol's, each in the partition that it runs, the
     /// IOTLBs cache only current translations, and every CPU reads each partition's EPT only from
     /// the memories from the one at which a generation that it flushed began (O1).
