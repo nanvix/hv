@@ -161,19 +161,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv-hwspec's TLB model covers. Its lift to the EPTs, ept-manager: a whole call's changes keep what a processor
     may cache (#955), where each EPT's discipline starts (#1004), what each CPU really caches meets the assembly's
     reads premise under hypotheses that the table must instantiate (#971), maps and every root EPT call drop no
-    table, so the root needs no quarantine (#1001), and guests' writes between calls keep the tables that fills read
-    (#1032). The root EPT's tables are in hv's own memory (#1065). verification.md and composition.md say which of
-    the fill hypotheses are proved (#1002, #1048). O2, a flush follows its generation's publication, on the
-    protocol's side: every pair in a CPU's TLB is at its last flush of the pair's partition (#984).
+    table, so the root needs no quarantine (#1001), writes to frames that hold no table keep what fills read
+    (#1032), and hv-ept says which frames hold the root EPT's tables (#1065). verification.md and composition.md
+    say which of the fill hypotheses are proved (#1002, #1048). O2, a flush follows its generation's publication, on
+    the protocol's side: every pair in a CPU's TLB is at its last flush of the pair's partition (#984).
 - **In review.**
   - hv-hypercall states T4 next to T7 from the assembly's one fact (#956), hypercall-core.
   - O1 applied to the partition table, CPU by CPU: what each CPU really caches stays within hv-paging's model
     through every step (#986, ept-manager), with #986's hypotheses taken from the table's invariant: each EPT's
     history disciplined from every generation's start, what each CPU may use within the reads premise, distinct
     partitions' EPT roots distinct, as boot checks, and quarantined tables kept out of their EPT until released
-    (#1010, #1016, #1023, #1030), hypercall-core. Guests' writes between calls keep the fill facts (#1047), and the
-    root EPT's port names its tables and their reserve, which `Partitions::new` checks are hv's (#1079),
-    ept-manager.
+    (#1010, #1016, #1023, #1030), hypercall-core. Guests' writes between calls miss the tables, so they keep the fill
+    facts (#1047), and the root EPT's tables are in hv's own memory: its port names them and their reserve, which
+    `Partitions::new` checks are hv's (#1079), ept-manager.
   - Devices' writes: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every
     table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds
     (`memory_ok`, #1089), ept-manager. hv-iommu's cache invariant after every table write, and the drain (#436,
