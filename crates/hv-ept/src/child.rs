@@ -15,7 +15,7 @@ use crate::root::GPA_END;
 #[cfg(verus_only)]
 use hv_paging::table::{
     Leaf,
-    spec::{disciplined, same_page, shrinking, walk},
+    spec::{disciplined, growing, same_page, shrinking, walk},
 };
 
 #[cfg(verus_keep_ghost)]
@@ -606,6 +606,7 @@ impl<M: TableMem> ChildEpt<M> {
                 final(self).view(),
             ),
             final(self).steps_from(old(self)),
+            growing(final(self).history(), old(self).history().len() - 1),
     {
         if frame >= self.table.max_phys() / 0x1000 {
             proof {
@@ -848,6 +849,7 @@ impl<M: TableMem> ChildEpt<M> {
                 final(self).view(),
             ),
             final(self).steps_from(old(self)),
+            growing(final(self).history(), old(self).history().len() - 1),
     {
         let frames = self.table.max_phys() / 0x1000;
         if frame >= frames || frames - frame < 512 {
