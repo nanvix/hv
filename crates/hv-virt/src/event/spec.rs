@@ -4,8 +4,8 @@
 use vstd::prelude::*;
 
 use hv_spec::exit as model;
-use hv_spec::prim::CpuId;
-use hv_spec::state::{Event, State, Vp};
+use hv_spec::prim::{CpuId, Regs};
+use hv_spec::state::{Activity, Event, State, Vp};
 
 use super::*;
 
@@ -74,6 +74,41 @@ pub open spec fn after_inject(s: State, cpu: CpuId, e: Event) -> State {
         v,
         Vp { regs: model::injected(s.vp(v).regs, e), events: s.vp(v).events.remove(e), ..s.vp(v) },
     )
+}
+
+/// A snapshot of the events asserted for a VP, whether an NMI is (`nmi`) and the vectors of the
+/// external interrupts that are (`vectors`), stands for hv-spec's pending events `events`: every
+/// pending event has an x86 vector, an NMI is asserted exactly when one is pending (vector 2), and
+/// the asserted vectors are exactly those of the other pending events. Vector 2 is an NMI's, never
+/// an external interrupt's.
+pub open spec fn stands_for(events: Set<Event>, nmi: bool, vectors: Set<nat>) -> bool {
+    &&& forall|f: Event| #[trigger] events.contains(f) ==> f.vector < 256
+    &&& nmi == exists|f: Event| #[trigger] events.contains(f) && f.vector == 2
+    &&& forall|v: nat| #[trigger]
+        vectors.contains(v) == (v != 2 && exists|f: Event| events.contains(f) && f.vector == v)
+}
+
+/// `interrupt` is the highest of `vectors`, or `None` if there's none.
+pub open spec fn highest(vectors: Set<nat>, interrupt: Option<u8>) -> bool {
+    match interrupt {
+        Some(v) => vectors.contains(v as nat) && forall|w: nat| #[trigger]
+            vectors.contains(w) ==> w <= v,
+        None => vectors == Set::<nat>::empty(),
+    }
+}
+
+/// hv's view of what a VP whose registers are `regs` and whose activity is `activity` can take,
+/// `state`, agrees with hv-spec's `exit::can_take`: exactly for an NMI, and for an external
+/// interrupt, hv injects it only if hv-spec lets the VP take it.
+pub open spec fn agrees(state: Interruptibility, regs: Regs, activity: Activity) -> bool {
+    &&& forall|f: Event|
+        #![trigger model::can_take(regs, activity, f)]
+        f.vector == 2 ==> model::can_take(regs, activity, f) == state.can_take(Injection::Nmi)
+    &&& forall|f: Event|
+        #![trigger model::can_take(regs, activity, f)]
+        f.vector != 2 && f.vector < 256 && state.can_take(
+            Injection::Interrupt { vector: f.vector as u8 },
+        ) ==> model::can_take(regs, activity, f)
 }
 
 } // verus!

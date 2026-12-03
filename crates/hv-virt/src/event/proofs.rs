@@ -5,7 +5,7 @@ use vstd::prelude::*;
 
 use hv_spec::exit as model;
 use hv_spec::prim::CpuId;
-use hv_spec::state::{Event, State};
+use hv_spec::state::{Event, IrqSource, State};
 
 use super::spec::*;
 use super::*;
@@ -54,6 +54,73 @@ pub proof fn lemma_plan_injects_pending(
             delivers(i, e) && model::inject(s, after_inject(s, cpu, e), cpu, e)
         },
 {
+}
+
+/// What `plan` injects fresh, from a snapshot of the events asserted for the VP that `cpu` runs
+/// (`nmi`, and `interrupt`, the highest of `vectors`) that stands for hv-spec's pending events,
+/// with hv's view of what the VP can take (`state`) agreeing with hv-spec's, is hv-spec's
+/// injection of a pending event `e` that comes first in hv-abi's order: the child loop's premises
+/// for `lemma_plan_injects_pending` (T5).
+pub proof fn lemma_plan_injects_first(
+    s: State,
+    cpu: CpuId,
+    nmi: bool,
+    vectors: Set<nat>,
+    interrupt: Option<u8>,
+    state: Interruptibility,
+) -> (e: Event)
+    requires
+        s.cpus.contains_key(cpu),
+        stands_for(s.vp(s.running(cpu)).events, nmi, vectors),
+        highest(vectors, interrupt),
+        agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
+    ensures
+        chosen(None, nmi, interrupt, state) matches Some(i) ==> {
+            &&& s.vp(s.running(cpu)).events.contains(e)
+            &&& delivers(i, e)
+            &&& model::inject(s, after_inject(s, cpu, e), cpu, e)
+        },
+{
+    let vp = s.vp(s.running(cpu));
+    // Without a pending NMI, an event with an NMI's vector still tells what `state` says of NMIs.
+    let nmi_event = if nmi {
+        choose|f: Event| vp.events.contains(f) && f.vector == 2
+    } else {
+        Event { source: IrqSource::Vmm, vector: 2 }
+    };
+    let interrupt_event = match interrupt {
+        Some(v) => {
+            assert(vectors.contains(v as nat));
+            choose|f: Event| vp.events.contains(f) && f.vector == v as nat
+        },
+        None => nmi_event,
+    };
+    assert(first_pending(vp, nmi, interrupt, state)) by {
+        assert forall|f: Event| #[trigger]
+            vp.events.contains(f) && f.vector == 2 && !(nmi && state.can_take(
+                Injection::Nmi,
+            )) implies !model::can_take(vp.regs, vp.activity, f) by {
+            assert(model::can_take(vp.regs, vp.activity, f) == state.can_take(Injection::Nmi));
+        }
+        if let Some(v) = interrupt {
+            assert forall|f: Event| #[trigger]
+                vp.events.contains(f) && f.vector != 2 && model::can_take(
+                    vp.regs,
+                    vp.activity,
+                    f,
+                ) implies f.vector <= v as nat by {
+                assert(vectors.contains(f.vector));
+            }
+        }
+    }
+    if let Some(v) = interrupt {
+        assert(interrupt_event.vector == v as nat && interrupt_event.vector < 256);
+    }
+    lemma_plan_injects_pending(s, cpu, nmi, interrupt, state, nmi_event, interrupt_event);
+    match chosen(None, nmi, interrupt, state) {
+        Some(Injection::Nmi) => nmi_event,
+        _ => interrupt_event,
+    }
 }
 
 } // verus!
