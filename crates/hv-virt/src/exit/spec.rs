@@ -9,14 +9,16 @@ use hv_spec::state::{State, Vp};
 
 use crate::guest::Reg;
 use crate::guest::spec::Guest;
+use crate::reflect::DEBUG_CONDITIONS;
 
 use super::*;
 
 verus! {
 
 impl Exit {
-    /// An exit as a backend decodes it: general registers numbered 0 to 15, and port I/O of 1, 2,
-    /// or 4 bytes.
+    /// An exit as a backend decodes it: general registers numbered 0 to 15, port I/O of 1, 2,
+    /// or 4 bytes, and exception vectors below 32. Only #DB and #PF carry a payload, and #DB's
+    /// holds only debug conditions. Only INT1, INT3, and INTO are software exceptions.
     pub open spec fn wf(self) -> bool {
         match self {
             Exit::CrAccess { op, .. } => match op {
@@ -25,6 +27,13 @@ impl Exit {
                 _ => true,
             },
             Exit::PortIo { size, .. } => size == 1 || size == 2 || size == 4,
+            Exit::Exception { vector, error_code, payload, software } => {
+                &&& vector < 32
+                &&& vector == 1 ==> payload & !DEBUG_CONDITIONS == 0
+                &&& vector != 1 && vector != 14 ==> payload == 0
+                &&& software ==> (vector == 1 || vector == 3 || vector == 4) && error_code is None
+                    && payload == 0
+            },
             _ => true,
         }
     }
@@ -38,14 +47,20 @@ impl ExitInfo {
 }
 
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
-/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR, and `insn`
-/// holds the instruction bytes that hv fetched for a child's nested fault or string port I/O
-/// (other port I/O carries none). The other exits are no exit step: a window only leads to
-/// injections, hv drops a native INIT, the root's NMIs are mailbox work, its hypercalls are the
-/// dispatcher's steps, and a reset ends the system.
-pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: Seq<u8>) -> Option<
-    model::Exit,
-> {
+/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
+/// `vmm_window` whether a child's window is one that its VMM asked for, and `insn` holds the
+/// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
+/// port I/O carries none). The other exits are no exit step: a window of hv's own only leads
+/// to injections, hv drops a native INIT, the root's NMIs are mailbox work, its hypercalls are
+/// the dispatcher's steps, and a reset ends the system.
+pub open spec fn model_exit(
+    e: Exit,
+    g: Guest,
+    root: bool,
+    covered: bool,
+    vmm_window: bool,
+    insn: Seq<u8>,
+) -> Option<model::Exit> {
     match e {
         Exit::Cpuid => Some(
             model::Exit::Cpuid {
@@ -53,6 +68,11 @@ pub open spec fn model_exit(e: Exit, g: Guest, root: bool, covered: bool, insn: 
                 subleaf: (g.reg(Reg::Gpr(1)) & 0xffff_ffff) as nat,
             },
         ),
+        Exit::InterruptWindow | Exit::NmiWindow => if !root && vmm_window {
+            Some(model::Exit::Deliverable)
+        } else {
+            None
+        },
         Exit::Xsetbv => Some(model::Exit::Xsetbv),
         Exit::CrAccess { .. } => Some(model::Exit::CrAccess),
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
@@ -153,7 +173,8 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
 /// about it (`info`): return the CPU to the root, or serve the exit and keep the VP running. A
-/// window, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit step.
+/// window of hv's own, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit
+/// step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,
