@@ -72,8 +72,9 @@ flowchart TB
   that come from 11.1.0, until the first complete 11.2 installer ships and replaces the pin.
 - Nesting needs QEMU's in-kernel APIC, the default under WHPX, so there's no split irqchip, and with it no
   interrupt remapping: `intel-iommu` does DMA remapping only.
-- QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, and its VT-d keeps a single fault record.
-  Real hardware may differ in both.
+- QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, so QEMU runs set hv's development-only
+  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record. Real
+  hardware may differ in both.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
