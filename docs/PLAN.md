@@ -1199,7 +1199,7 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-03 05:11 UTC, checked against `main` at e102d8a1: **done** (merged, and every "Done when" item
+Status as of 2026-12-03 11:18 UTC, checked against `main` at caaa221a: **done** (merged, and every "Done when" item
 met), **in review** (the work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
@@ -1210,7 +1210,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | done |
 | 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
 | 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review: merged; the owner's review of the architecture and the threat model is outstanding |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review: open PRs revise T7, prove T6, and extend the model; the owner's review of T1–T10 is outstanding |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review: T6 is proven for the model and T8 for hv, and hv's end-to-end obligation is stated (`docs/theorem-coverage.md`, `docs/composition.md`); #883 is open, and the owner's review of T1–T10 is outstanding |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | done |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | done |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | done |
@@ -1221,7 +1221,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | done |
 | 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | done |
 | 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in review |
-| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | in review |
+| 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | done |
 | 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | done |
 | 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | in review |
 | 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | in review: merged; `vmx-root-payloads` needs `root-vmx`'s open PRs, and passes with them |
@@ -1229,19 +1229,19 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | in review: merged; the checks inside the root wait for the root's Linux boot (`linux-direct-boot`, `root-vmx`) |
 | 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | in review |
 | 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | in review: `root-azurelinux` with its checks and CPU offline and online (#742, #848), reboot, poweroff, and a triple fault (#855, #835), and `root-dma-isolation` (#863) pass locally |
-| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | in review |
-| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | in review |
+| 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | done |
+| 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | done |
 | 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
 | 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | in progress |
 | 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | in review |
-| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | in review |
-| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | pending |
-| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | pending |
+| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | in progress: `child-payload` waits for hv's hypercalls and `DispatchVp` (`hypercall-core`, `world-switch`) |
+| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | in progress, in nanvix/openvmm's `hv/main` |
+| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | in progress |
 | 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | pending |
-| 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | pending |
-| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | pending |
+| 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | in progress: an early start on the verified core; its hardware models await the owner |
+| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing has started |
 | 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review |
-| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in review: the USB image and the bring-up steps; the bring-up waits for the test machine |
+| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in review: the USB image and the bring-up steps are merged; the bring-up waits for the test machine |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
 | 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `child-tests`, `virt-arch-abstraction` | pending |
