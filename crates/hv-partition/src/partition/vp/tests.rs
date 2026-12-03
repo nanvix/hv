@@ -217,6 +217,7 @@ fn page_of(dirty: &[(u32, u128)]) -> Page {
 fn dirty_page(t: &mut Table, p: u64, index: u32, dirty: &[(u32, u128)]) {
     t.vps
         .register_pages
+        .get_mut()
         .insert((p as u16, index), page_of(dirty));
 }
 
@@ -484,7 +485,7 @@ fn a_register_page_with_a_reserved_dirty_bit_fails_the_calls() {
     let mut reserved = page_of(&[(RAX, 1)]);
     reserved[4] |= 1 << 5;
     let parameter = Err(Error::Invalid(Reason::Parameter));
-    t.vps.register_pages.insert((1, 0), reserved);
+    t.vps.register_pages.get_mut().insert((1, 0), reserved);
     let mut values = [0; 1];
     let (mut page, pre) = ([0; 4096], Ghost::assume_new());
     let r = t.get_vp_registers(1, 0, &[RAX], &mut page, &mut values, ME, pre);
@@ -492,6 +493,95 @@ fn a_register_page_with_a_reserved_dirty_bit_fails_the_calls() {
     let r = t.set_vp_registers(1, 0, &[(RBX, 2)], &mut page, ME, Ghost::assume_new());
     assert_eq!((r.0, page), (parameter, reserved));
     assert!(t.vps.held.is_none() && !t.vps.regs.contains_key(&(1, 0)));
+}
+
+const CS: u32 = ES + 1;
+const DS: u32 = ES + 3;
+
+/// A segment register's value: its base, limit, selector, and attributes.
+fn segment(base: u128, limit: u128, selector: u128, attributes: u128) -> u128 {
+    base | limit << 64 | selector << 96 | attributes << 112
+}
+
+/// VP `index` of child `p`'s register page, as hv or the VMM last wrote it.
+fn register_page(t: &Table, p: u16, index: u32) -> Page {
+    t.vps.register_pages.borrow()[&(p, index)]
+}
+
+/// The little-endian `u64` at byte `off` of register page `page`.
+fn word_at(page: &Page, off: usize) -> u64 {
+    u64::from_le_bytes(page[off..off + 8].try_into().unwrap())
+}
+
+/// The little-endian `u128` at byte `off` of register page `page`.
+fn field_at(page: &Page, off: usize) -> u128 {
+    u128::from_le_bytes(page[off..off + 16].try_into().unwrap())
+}
+
+#[test]
+fn a_new_vps_register_page_shows_its_reset_state() {
+    let t = vp();
+    let page = register_page(&t, 1, 0);
+    // Version 1, valid, VTL 0, and no field dirty.
+    assert_eq!(page[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((word_at(&page, 136), word_at(&page, 144)), (0xfff0, 2));
+    let cs = segment(0xffff_0000, 0xffff, 0xf000, 0x9b);
+    assert_eq!(field_at(&page, 272), cs);
+    assert_eq!(word_at(&page, 352), 0x6000_0010);
+}
+
+#[test]
+fn a_write_rewrites_the_register_page_so_that_a_dirty_group_keeps_what_the_write_set() {
+    // A VMM starts an AP: INIT's state through SetVpRegisters, then the SIPI's CS and RIP through
+    // the register page.
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let ds = segment(0, 0xffff, 0, 0x93);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(DS, ds), (RAX, 5)], &[(RCX, 3)]),
+        Ok(())
+    );
+    let mut page = register_page(&t, 1, 0);
+    assert_eq!(page[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((word_at(&page, 8), word_at(&page, 16)), (5, 3));
+    assert_eq!(field_at(&page, 304), ds);
+    let cs = segment(0x9_8000, 0xffff, 0x9800, 0x9b);
+    page[272..288].copy_from_slice(&cs.to_le_bytes());
+    page[136..144].copy_from_slice(&0u64.to_le_bytes());
+    // The segments and RIP.
+    page[4] = 0b1010;
+    t.vps.register_pages.get_mut().insert((1, 0), page);
+    // A read sees the dirty fields and leaves them dirty.
+    let mut values = [0; 3];
+    let mut copy = [0; 4096];
+    let r = t.get_vp_registers(
+        1,
+        0,
+        &[DS, CS, RIP],
+        &mut copy,
+        &mut values,
+        ME,
+        Ghost::assume_new(),
+    );
+    assert_eq!((r.0, values), (Ok(()), [ds, cs, 0]));
+    assert_eq!(register_page(&t, 1, 0), page);
+    // A write takes them, and the page then shows the VP's state, with no field dirty.
+    let r = t.set_vp_registers(1, 0, &[], &mut copy, ME, Ghost::assume_new());
+    assert_eq!(r.0, Ok(()));
+    let after = register_page(&t, 1, 0);
+    assert_eq!(after[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((field_at(&after, 272), field_at(&after, 304)), (cs, ds));
+    assert_eq!((word_at(&after, 8), word_at(&after, 136)), (5, 0));
+}
+
+#[test]
+fn a_failed_write_leaves_the_register_page_as_the_vmm_wrote_it() {
+    let mut t = vp();
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, INVALID)], &[(RCX, 3)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(register_page(&t, 1, 0), page_of(&[(RCX, 3)]));
 }
 
 fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
@@ -686,6 +776,11 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
     );
     assert_eq!(regs[&RAX], 1);
     assert_eq!(t.vps.states[&(1, 0)], state);
+    // The page then shows the VP's state, with no field dirty.
+    let page = register_page(&t, 1, 0);
+    assert_eq!(page[4..8], [0; 4]);
+    assert_eq!(word_at(&page, 8), 1);
+    assert_eq!((field_at(&page, 160), field_at(&page, 176)), (4, 0));
 }
 
 #[test]

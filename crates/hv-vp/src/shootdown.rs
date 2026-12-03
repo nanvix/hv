@@ -235,6 +235,28 @@ impl<'a> Held<'a> {
     spec fn pending(&self, p: nat) -> bool {
         p < self.slots.len() && self.slots[p as int].op() is Unmap
     }
+
+    /// What identifier `p` is doing between the port's calls: its slot's operation, which the type
+    /// invariant keeps free, live, or in an unmap.
+    spec fn op(&self, p: nat) -> Op {
+        let op = self.slots[p as int].op();
+        if op is Live || op is Unmap {
+            op
+        } else {
+            Op::Free
+        }
+    }
+
+    /// The generation of identifier `p`: its partition's while it's live or in an unmap, and
+    /// otherwise the last one that it took.
+    spec fn latest(&self, p: nat) -> nat {
+        let op = self.slots[p as int].op();
+        if op is Live || op is Unmap {
+            op.generation()
+        } else {
+            self.slots[p as int].last()
+        }
+    }
 }
 
 impl<'a, C: Cpus> Table<'a, C> {
@@ -293,6 +315,32 @@ impl<'a, C: Cpus> Port for Table<'a, C> {
             Some(held) => held.pending(p),
             None => false,
         }
+    }
+
+    closed spec fn ops(&self) -> Map<nat, Op> {
+        match self.held {
+            Some(held) => Map::new(
+                Set::<nat>::range(0, held.slots.len() as nat),
+                |p: nat| held.op(p),
+            ),
+            None => Map::empty(),
+        }
+    }
+
+    closed spec fn gens(&self) -> Map<nat, nat> {
+        match self.held {
+            Some(held) => Map::new(
+                Set::<nat>::range(0, held.slots.len() as nat),
+                |p: nat| held.latest(p),
+            ),
+            None => Map::empty(),
+        }
+    }
+
+    proof fn lemma_view(&self) {
+        broadcast use vstd::set_lib::range_set_properties;
+
+        assert(self.ops().dom() =~= self.gens().dom());
     }
 
     fn create(&mut self, p: u16) -> (generation: u64) {
