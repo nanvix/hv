@@ -33,8 +33,8 @@ use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
-    hold_failed, in_use, lists, names_of, refreshed, reg_value, regs_of, set_registers, state_out,
-    valid_all, written,
+    hold_failed, in_use, lists, names_of, pairs_valid, refreshed, reg_value, regs_of,
+    set_registers, state_out, valid_all, written,
 };
 
 pub mod cpuid;
@@ -468,13 +468,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `pairs`, by name and value, where a later pair for a name replaces an earlier one, over what
     /// it takes from the VP's register page: the fields that the VMM changed there, `dirty`, and
     /// with a dirty RIP the interrupt state without its shadow, since the VMM completed the
-    /// instruction that exited. Each register must be able to hold its value. Writing the TSC sets
-    /// the child's TSC offset, which all its VPs share, so that the VP's TSC reads as the value
-    /// now; writing the internal activity state makes the VP active. The call holds a finalized
-    /// child's VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the hold found
-    /// it, with output `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU
-    /// other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the
-    /// view stays `pre`.
+    /// instruction that exited. Each register must be able to hold its value, and so must every
+    /// pair's register, even when a later pair replaces it. Writing the TSC sets the child's TSC
+    /// offset, which all its VPs share, so that the VP's TSC reads as the value now; writing the
+    /// internal activity state makes the VP active. The call holds a finalized child's VP while it
+    /// works. It takes effect in `lin`, `r.2`, where the VP is as the hold found it, with output
+    /// `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU other than `me`,
+    /// the caller's, the call fails in a state `r.2` where the VP runs, and the view stays `pre`.
     pub fn set_vp_registers(
         &mut self,
         p: u64,
@@ -505,6 +505,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
+                        &&& pairs_valid::<V>(lin.vp(v).cpuid, pairs@)
                         &&& valid(lin, call)
                         &&& output(lin, call, out)
                         &&& post == model::set_state(lin, v, call->regs, call->activity, out->value)
@@ -513,7 +514,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
-                        &&& !valid(lin, call)
+                        &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid(lin, call))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
@@ -635,7 +636,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(lin.vp(v) == vp);
             assert(call->regs == written(d, state, pr));
         }
-        if !regs::values_ok(&self.vps, slot, index, pairs, changed, state) {
+        if !regs::pairs_ok(&self.vps, slot, index, pairs) || !regs::values_ok(
+            &self.vps,
+            slot,
+            index,
+            pairs,
+            changed,
+            state,
+        ) {
             if held {
                 self.vps.release();
                 proof {

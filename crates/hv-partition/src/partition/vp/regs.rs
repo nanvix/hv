@@ -3,15 +3,15 @@
 
 //! SetVpRegisters' register lists: the input's `RegisterAssoc`s, where a later pair for a name
 //! replaces an earlier one, over the fields that the VMM changed in the VP's register page and the
-//! interrupt state that a dirty RIP takes. The call checks each value that it would leave in a
-//! register before it writes any, all or none, and then writes only those values, so that a
-//! register never holds a value that it can't.
+//! interrupt state that a dirty RIP takes. The call checks every pair's value, and each value that
+//! it would leave in a register, before it writes any, all or none, and then writes only the values
+//! that stay, so that a register never holds a value that it can't.
 
 use vstd::prelude::*;
 
 use super::lookup;
 #[cfg(verus_only)]
-use super::spec::{last, lists, only_vps, regs_of, still, valid_all, written};
+use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
 use crate::ports::Vps;
 use crate::ports::vps::{INTERRUPT_STATE, TSC};
 #[cfg(verus_only)]
@@ -44,6 +44,38 @@ pub fn is_last(pairs: &[(u32, u128)], k: usize) -> (r: bool)
             return false;
         }
         j += 1;
+    }
+    true
+}
+
+/// Whether VP `i` of child `p` may hold each of the input's `pairs`, those that a later pair
+/// replaces included.
+pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        forall|k: int| 0 <= k < pairs@.len() ==> V::known(#[trigger] pairs@[k].0 as nat),
+    ensures
+        ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, pairs@),
+{
+    let ghost cpuid = vps.vps(p as nat)[i as nat].cpuid;
+    let mut k: usize = 0;
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            forall|j: int| 0 <= j < pairs@.len() ==> V::known(#[trigger] pairs@[j].0 as nat),
+            forall|m: int|
+                #![trigger pairs@[m]]
+                0 <= m < k ==> V::value_valid(cpuid, pairs@[m].0 as nat, pairs@[m].1 as int),
+        decreases pairs@.len() - k,
+    {
+        if !vps.check(p, i, pairs[k].0, pairs[k].1) {
+            return false;
+        }
+        k += 1;
     }
     true
 }
