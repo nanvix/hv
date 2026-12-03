@@ -215,6 +215,10 @@ if [[ -z $powers_off ]]; then
     done
     ((${#children[@]} == 1)) || say "${#children[@]} children run at once"
     for name in "${children[@]}"; do
+        # Each one must still run right before its own stop, which is otherwise a no-op that
+        # leaves it stopped too.
+        now=$(status "$name")
+        [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
         hvctl stop "$name" || fail "hvctl stop $name failed"
         now=$(status "$name")
         [[ $now == stopped ]] || fail "hvctl stop left $name $now"
