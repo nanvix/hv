@@ -37,13 +37,13 @@ verus! {
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The memory of partition `p`'s EPT that was current when hv last released the tables that
     /// p's changes dropped.
-    pub open(in crate::partition) spec fn released_at(&self, p: PartitionId) -> int {
+    pub(in crate::partition) open spec fn released_at(&self, p: PartitionId) -> int {
         (self.released@)(p) as int
     }
 
     /// The releases once hv released partition `q`'s quarantined tables: from then on, it counts
     /// q's changes from its EPT's current memory on.
-    pub open(in crate::partition) spec fn releasing(&self, q: PartitionId) -> spec_fn(
+    pub(in crate::partition) open spec fn releasing(&self, q: PartitionId) -> spec_fn(
         PartitionId,
     ) -> nat {
         |r: PartitionId|
@@ -76,7 +76,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 }
 
 /// Partition `p`'s frames that `before` quarantined, `after` quarantines too.
-pub open spec fn keeps_quarantined<A, S, E, I, V>(
+pub(in crate::partition) open spec fn keeps_quarantined<A, S, E, I, V>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
     p: PartitionId,
