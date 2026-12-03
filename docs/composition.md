@@ -88,7 +88,7 @@ gives:
 | Obligation | Checked by |
 |---|---|
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
-| A dropped table mapped nothing when it was dropped, and stays out of the pool until the unmap's invalidation | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them |
+| A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | Guests and devices write only frames that their partition owns (T1 and T10), never hv's, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | The model's invariant at each boundary |
 
 Nothing checks the induction that ties these together: what guests and devices reach depends on the caches that T4
