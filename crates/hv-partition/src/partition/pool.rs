@@ -95,6 +95,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         if self.root.ept.hide(frame).is_err() {
             proof {
+                super::proofs::lemma_caches_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -103,6 +104,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.root.ept.reveal(frame);
             proof {
                 assert(self.root.ept.view() =~= before.root.ept.view());
+                super::proofs::lemma_caches_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -113,6 +115,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proof {
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 assert(self.root.iommu.view() =~= before.root.iommu.view());
+                super::proofs::lemma_caches_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -121,6 +124,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost mid = *self;
         self.pend(0);
         proof {
+            super::proofs::lemma_pended(mid.quarantine@, mid.pending, 0, *self);
+            super::coverage::lemma_covers_kept(before, *self);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
@@ -150,7 +155,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             },
     {
+        // A withdrawal takes a free pool frame, so the pending invalidation, if any, is done first:
+        // no table that a CPU may still walk goes back to the root.
+        self.finish_pending();
         let ghost before = *self;
+        proof {
+            assert(before.refines_reps(pre@));
+            super::proofs::lemma_none_quarantined(before);
+        }
         let withdrawn = self.frames.withdraw();
         proof {
             hv_mm::frames::refinement::lemma_withdraw(pre@, self.frames@, withdrawn);
@@ -159,6 +171,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Ok(frame) => frame,
             Err(_) => {
                 proof {
+                    super::proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_unchanged(before, *self, pre@);
                 }
                 return (Err(Error::Invalid(Reason::NoResources)), pre);
@@ -170,6 +183,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.ept.reveal(frame);
         self.root.iommu.reveal(frame);
         proof {
+            super::proofs::lemma_caches_kept(before, *self);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
         }
         (Ok(frame), Ghost(withdraw(pre@, frame as nat)))
