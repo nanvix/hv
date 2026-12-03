@@ -295,7 +295,9 @@ impl<B: Bus> Regs<B> {
     /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
     /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
     /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
-    /// descriptors, nothing changes their slots, and the frame stays the queue's.
+    /// descriptors, nothing changes their slots, and the frame stays the queue's. Every wait
+    /// among them writes a status word that `Status::new` set up for the waits submitted through
+    /// these registers alone, and hv uses the word for nothing else until the wait completes.
     #[verifier::external_body]
     pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
@@ -334,8 +336,8 @@ impl<B: Bus> Regs<B> {
     ///
     /// # Safety
     ///
-    /// No wait names the word but those that hv submitted to this unit, and nothing else writes
-    /// it (`Status::new`).
+    /// No wait names the word but those that hv submitted through these registers since
+    /// `Status::new` zeroed it, and nothing else writes it.
     #[verifier::external_body]
     pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
         ensures
@@ -363,8 +365,8 @@ impl Status {
     /// # Safety
     ///
     /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
-    /// no device and no partition can write, and from now on only the completions of the waits
-    /// that hv submits to one unit write it.
+    /// no device and no partition can write, and only the completions of the waits that hv
+    /// submits from now on, all through one `Regs`, write it.
     #[verifier::external_body]
     pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
         requires
