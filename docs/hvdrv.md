@@ -126,7 +126,8 @@ show host frame numbers.
 **VPs and the run loop.** `CREATE_VP` allocates the VP's run page, the two pages that hv's `CreateVp` registers, and
 returns an offset at which the VMM maps it: `mmap(NULL, RUN_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
 run_page_offset)`. Each run page has its own offset in the file, and a `CREATE_VP` that can't write the offset back
-deletes its VP again. A mapping must be shared and cover the whole run
+deletes its VP again; until `CREATE_VP` returns, the VP is busy as if a thread ran it (`EBUSY`). A mapping must be
+shared and cover the whole run
 page (`EINVAL`). The mapping can't be executable, it isn't inherited across `fork`, and it keeps the pages after the
 VP is deleted. `DELETE_VP` fails with `EBUSY` while a thread runs the VP. `RUN_VP` runs the
 VP on the calling thread with PLAN §4.4's protocol: with preemption and then interrupts disabled, it checks
@@ -194,11 +195,13 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   runs a VP per CPU, each on its own thread, for 60 seconds or `seconds`, while signals hit the threads every
   millisecond, migrations move them between CPUs every 2 ms, timers interrupt every CPU every 50 µs, and CPU hotplug
   takes each CPU but the first offline and back in turn. `--no-hotplug` leaves hotplug out, and `--pin` keeps VP `i`'s
-  thread on CPU `i` instead of migrating the threads, so with both no VP changes CPUs. Every run must end for a signal
-  or `immediate_exit`, every VP must keep dispatching, every hotplug operation must succeed, and the partition must
-  tear down whole. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at the reset
-  vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts, with the
-  installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
+  thread on CPU `i`, or brings it back there after hotplug, instead of migrating the threads, so with both no VP
+  changes CPUs. Every run must end for a signal or `immediate_exit`, every thread must stop within 10 seconds of the
+  end, every VP must keep dispatching, every hotplug operation must succeed, and the partition must tear down whole,
+  leaving hv's pool no larger than it found it. With `--fake`, its VPs spin in the fake hv; without it, they spin in
+  hv on a `jmp $` at the reset vector, so physical interrupts and hv's bounds end their dispatches. That run, on a
+  root that hv hosts, with the installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s
+  done-when asks for.
 
 To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
 
