@@ -39,6 +39,8 @@ pub trait GpaReader {
 
 /// Reads the 4-byte value at `gpa`, which is 4-byte aligned, as 32-bit paging reads its entries.
 pub fn read_u32<M: GpaReader>(mem: &M, gpa: GuestPhysAddr) -> (value: Option<u64>)
+    requires
+        gpa & 3 == 0,
     ensures
         value is Some <==> mem.readable(gpa & !7u64),
         value matches Some(v) ==> v == hv_hwspec::paging32::entry32(mem.mem(), gpa),
