@@ -1,0 +1,248 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What `run` writes to the current VMCS, and the VMCS that its VM entry then finds there (T8).
+//!
+//! A VMCS's contents are a map from each field's encoding to its value. `write_fields` records its
+//! writes as such a map, from `Map::empty()`, and VM entry finds the same writes over whatever the
+//! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
+//! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents.
+
+use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
+use hv_hwspec::vmx::host::VmcsHost;
+use vstd::prelude::*;
+
+use crate::vmcs::{Checked, Vmcs, field};
+
+verus! {
+
+/// `w` with the writes that `write_segment` makes for guest segment register `s`, at index
+/// `index` in `field`'s order.
+#[verifier::opaque]
+pub open spec fn segment_writes(w: Map<u32, u64>, index: u32, s: Segment) -> Map<u32, u64> {
+    let w = w.insert((field::GUEST_ES_SELECTOR + 2 * index) as u32, s.selector as u64);
+    let w = w.insert((field::GUEST_ES_BASE + 2 * index) as u32, s.base);
+    let w = w.insert((field::GUEST_ES_LIMIT + 2 * index) as u32, s.limit as u64);
+    w.insert((field::GUEST_ES_ACCESS_RIGHTS + 2 * index) as u32, s.access_rights as u64)
+}
+
+/// `w` with the writes that `write_fields` makes for shadow `v`'s control fields, in its order.
+#[verifier::opaque]
+pub open spec fn control_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let c = v.checked.controls;
+    let u = v.unchecked;
+    let w = w.insert(field::PIN_CONTROLS, c.pin as u64);
+    let w = w.insert(field::PROC_CONTROLS, c.proc1 as u64);
+    let w = w.insert(field::PROC_CONTROLS2, c.proc2 as u64);
+    let w = w.insert(field::EXIT_CONTROLS, c.exit as u64);
+    let w = w.insert(field::ENTRY_CONTROLS, c.entry as u64);
+    let w = w.insert(field::CR3_TARGET_COUNT, c.cr3_target_count as u64);
+    let w = w.insert(field::IO_BITMAP_A, c.io_bitmap_a);
+    let w = w.insert(field::IO_BITMAP_B, c.io_bitmap_b);
+    let w = w.insert(field::MSR_BITMAP, c.msr_bitmap);
+    let w = w.insert(field::TSC_OFFSET, u.tsc_offset);
+    let w = w.insert(field::VPID, c.vpid as u64);
+    let w = w.insert(field::EPT_POINTER, c.eptp);
+    let w = w.insert(field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64);
+    let w = w.insert(field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64);
+    let w = w.insert(field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64);
+    let w = w.insert(field::ENTRY_INTERRUPTION_INFO, c.event as u64);
+    let w = w.insert(field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64);
+    let w = w.insert(field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64);
+    let w = w.insert(field::EXCEPTION_BITMAP, u.exception_bitmap as u64);
+    let w = w.insert(field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64);
+    let w = w.insert(field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64);
+    let w = w.insert(field::CR0_GUEST_HOST_MASK, u.cr0_mask);
+    let w = w.insert(field::CR0_READ_SHADOW, u.cr0_read_shadow);
+    let w = w.insert(field::CR4_GUEST_HOST_MASK, u.cr4_mask);
+    let w = w.insert(field::CR4_READ_SHADOW, u.cr4_read_shadow);
+    if c.proc2 & 0x200_0000 != 0 {
+        w.insert(field::TSC_MULTIPLIER, c.tsc_multiplier)
+    } else {
+        w
+    }
+}
+
+/// `w` with the writes that `write_fields` makes for shadow `v`'s host-state fields, in its order.
+#[verifier::opaque]
+pub open spec fn host_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let h = v.checked.host;
+    let u = v.unchecked;
+    let w = w.insert(field::HOST_CR0, h.cr0);
+    let w = w.insert(field::HOST_CR3, h.cr3);
+    let w = w.insert(field::HOST_CR4, h.cr4);
+    let w = w.insert(field::HOST_RIP, h.rip);
+    let w = w.insert(field::HOST_CS_SELECTOR, h.cs as u64);
+    let w = w.insert(field::HOST_SS_SELECTOR, h.ss as u64);
+    let w = w.insert(field::HOST_DS_SELECTOR, h.ds as u64);
+    let w = w.insert(field::HOST_ES_SELECTOR, h.es as u64);
+    let w = w.insert(field::HOST_FS_SELECTOR, h.fs as u64);
+    let w = w.insert(field::HOST_GS_SELECTOR, h.gs as u64);
+    let w = w.insert(field::HOST_TR_SELECTOR, h.tr as u64);
+    let w = w.insert(field::HOST_FS_BASE, h.fs_base);
+    let w = w.insert(field::HOST_GS_BASE, h.gs_base);
+    let w = w.insert(field::HOST_TR_BASE, h.tr_base);
+    let w = w.insert(field::HOST_GDTR_BASE, h.gdtr_base);
+    let w = w.insert(field::HOST_IDTR_BASE, h.idtr_base);
+    let w = w.insert(field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64);
+    let w = w.insert(field::HOST_SYSENTER_ESP, h.sysenter_esp);
+    let w = w.insert(field::HOST_SYSENTER_EIP, h.sysenter_eip);
+    let w = w.insert(field::HOST_PAT, h.pat);
+    w.insert(field::HOST_EFER, h.efer)
+}
+
+/// `w` with the writes that `write_fields` makes for shadow `v`'s guest-state fields but its
+/// segment registers, in its order.
+#[verifier::opaque]
+pub open spec fn guest_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let g = v.checked.guest;
+    let u = v.unchecked;
+    let w = w.insert(field::GUEST_CR0, g.cr0);
+    let w = w.insert(field::GUEST_CR3, g.cr3);
+    let w = w.insert(field::GUEST_CR4, g.cr4);
+    let w = w.insert(field::GUEST_DR7, g.dr7);
+    let w = w.insert(field::GUEST_RSP, u.rsp);
+    let w = w.insert(field::GUEST_RIP, g.rip);
+    let w = w.insert(field::GUEST_RFLAGS, g.rflags);
+    let w = w.insert(field::GUEST_GDTR_BASE, g.gdtr_base);
+    let w = w.insert(field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64);
+    let w = w.insert(field::GUEST_IDTR_BASE, g.idtr_base);
+    let w = w.insert(field::GUEST_IDTR_LIMIT, g.idtr_limit as u64);
+    let w = w.insert(field::GUEST_DEBUGCTL, g.debugctl);
+    let w = w.insert(field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64);
+    let w = w.insert(field::GUEST_SYSENTER_ESP, g.sysenter_esp);
+    let w = w.insert(field::GUEST_SYSENTER_EIP, g.sysenter_eip);
+    let w = w.insert(field::GUEST_PAT, g.pat);
+    let w = w.insert(field::GUEST_EFER, g.efer);
+    let w = w.insert(field::GUEST_ACTIVITY, g.activity as u64);
+    let w = w.insert(field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64);
+    let w = w.insert(field::GUEST_PENDING_DEBUG, g.pending_debug);
+    let w = w.insert(field::LINK_POINTER, g.link_pointer);
+    let w = w.insert(field::GUEST_PDPTE0, g.pdpte0);
+    let w = w.insert(field::GUEST_PDPTE1, g.pdpte1);
+    let w = w.insert(field::GUEST_PDPTE2, g.pdpte2);
+    w.insert(field::GUEST_PDPTE3, g.pdpte3)
+}
+
+/// `w` with the writes that `write_fields` makes for shadow `v`, in its order: its record of them
+/// from `Map::empty()`, or the current VMCS's contents from what the VMCS held before.
+pub open spec fn writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let g = v.checked.guest;
+    let w = guest_writes(host_writes(control_writes(w, v), v), v);
+    let w = segment_writes(w, 0, g.es);
+    let w = segment_writes(w, 1, g.cs);
+    let w = segment_writes(w, 2, g.ss);
+    let w = segment_writes(w, 3, g.ds);
+    let w = segment_writes(w, 4, g.fs);
+    let w = segment_writes(w, 5, g.gs);
+    let w = segment_writes(w, 6, g.ldtr);
+    let w = segment_writes(w, 7, g.tr);
+    if v.checked.controls.proc2 & 0x10_0000 != 0 {
+        w.insert(field::XSS_EXIT_BITMAP, 0)
+    } else {
+        w
+    }
+}
+
+/// Guest segment register `index`, in `field`'s order, as a VMCS with contents `m` holds it.
+pub open spec fn segment(m: Map<u32, u64>, index: u32) -> Segment {
+    Segment {
+        selector: m[(field::GUEST_ES_SELECTOR + 2 * index) as u32] as u16,
+        base: m[(field::GUEST_ES_BASE + 2 * index) as u32],
+        limit: m[(field::GUEST_ES_LIMIT + 2 * index) as u32] as u32,
+        access_rights: m[(field::GUEST_ES_ACCESS_RIGHTS + 2 * index) as u32] as u32,
+    }
+}
+
+/// The fields that VM-entry checks read, as a VMCS with contents `m`, by encoding, holds them. A
+/// 16-bit or 32-bit field keeps the low bits of the 64-bit operand that VMWRITE wrote to it (SDM
+/// Vol. 2B, VMWRITE), and the model's field has that width.
+pub open spec fn decode(m: Map<u32, u64>) -> Checked {
+    Checked {
+        controls: VmcsControls {
+            pin: m[field::PIN_CONTROLS] as u32,
+            proc1: m[field::PROC_CONTROLS] as u32,
+            proc2: m[field::PROC_CONTROLS2] as u32,
+            exit: m[field::EXIT_CONTROLS] as u32,
+            entry: m[field::ENTRY_CONTROLS] as u32,
+            cr3_target_count: m[field::CR3_TARGET_COUNT] as u32,
+            io_bitmap_a: m[field::IO_BITMAP_A],
+            io_bitmap_b: m[field::IO_BITMAP_B],
+            msr_bitmap: m[field::MSR_BITMAP],
+            vpid: m[field::VPID] as u16,
+            eptp: m[field::EPT_POINTER],
+            tsc_multiplier: m[field::TSC_MULTIPLIER],
+            exit_msr_store_count: m[field::EXIT_MSR_STORE_COUNT] as u32,
+            exit_msr_load_count: m[field::EXIT_MSR_LOAD_COUNT] as u32,
+            entry_msr_load_count: m[field::ENTRY_MSR_LOAD_COUNT] as u32,
+            event: m[field::ENTRY_INTERRUPTION_INFO] as u32,
+            event_error_code: m[field::ENTRY_EXCEPTION_ERROR_CODE] as u32,
+            entry_instruction_length: m[field::ENTRY_INSTRUCTION_LENGTH] as u32,
+        },
+        host: VmcsHost {
+            cr0: m[field::HOST_CR0],
+            cr3: m[field::HOST_CR3],
+            cr4: m[field::HOST_CR4],
+            rip: m[field::HOST_RIP],
+            cs: m[field::HOST_CS_SELECTOR] as u16,
+            ss: m[field::HOST_SS_SELECTOR] as u16,
+            ds: m[field::HOST_DS_SELECTOR] as u16,
+            es: m[field::HOST_ES_SELECTOR] as u16,
+            fs: m[field::HOST_FS_SELECTOR] as u16,
+            gs: m[field::HOST_GS_SELECTOR] as u16,
+            tr: m[field::HOST_TR_SELECTOR] as u16,
+            fs_base: m[field::HOST_FS_BASE],
+            gs_base: m[field::HOST_GS_BASE],
+            tr_base: m[field::HOST_TR_BASE],
+            gdtr_base: m[field::HOST_GDTR_BASE],
+            idtr_base: m[field::HOST_IDTR_BASE],
+            sysenter_esp: m[field::HOST_SYSENTER_ESP],
+            sysenter_eip: m[field::HOST_SYSENTER_EIP],
+            pat: m[field::HOST_PAT],
+            efer: m[field::HOST_EFER],
+        },
+        guest: VmcsGuest {
+            cr0: m[field::GUEST_CR0],
+            cr3: m[field::GUEST_CR3],
+            cr4: m[field::GUEST_CR4],
+            dr7: m[field::GUEST_DR7],
+            rip: m[field::GUEST_RIP],
+            rflags: m[field::GUEST_RFLAGS],
+            es: segment(m, 0),
+            cs: segment(m, 1),
+            ss: segment(m, 2),
+            ds: segment(m, 3),
+            fs: segment(m, 4),
+            gs: segment(m, 5),
+            ldtr: segment(m, 6),
+            tr: segment(m, 7),
+            gdtr_base: m[field::GUEST_GDTR_BASE],
+            gdtr_limit: m[field::GUEST_GDTR_LIMIT] as u32,
+            idtr_base: m[field::GUEST_IDTR_BASE],
+            idtr_limit: m[field::GUEST_IDTR_LIMIT] as u32,
+            debugctl: m[field::GUEST_DEBUGCTL],
+            sysenter_esp: m[field::GUEST_SYSENTER_ESP],
+            sysenter_eip: m[field::GUEST_SYSENTER_EIP],
+            pat: m[field::GUEST_PAT],
+            efer: m[field::GUEST_EFER],
+            activity: m[field::GUEST_ACTIVITY] as u32,
+            interruptibility: m[field::GUEST_INTERRUPTIBILITY] as u32,
+            pending_debug: m[field::GUEST_PENDING_DEBUG],
+            link_pointer: m[field::LINK_POINTER],
+            pdpte0: m[field::GUEST_PDPTE0],
+            pdpte1: m[field::GUEST_PDPTE1],
+            pdpte2: m[field::GUEST_PDPTE2],
+            pdpte3: m[field::GUEST_PDPTE3],
+        },
+    }
+}
+
+/// The fields that VM-entry checks read, as a VM entry by `run` finds them: `run` wrote shadow
+/// `v` to the current VMCS, which held `prior` before, and still does in the fields that `run`
+/// doesn't write.
+pub open spec fn entered(prior: Map<u32, u64>, v: Vmcs) -> Checked {
+    decode(writes(prior, v))
+}
+
+} // verus!
