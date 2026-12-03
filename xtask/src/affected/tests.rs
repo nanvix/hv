@@ -60,6 +60,16 @@ fn files_outside_every_package_affect_none() {
 }
 
 #[test]
+fn a_change_in_fuzz_affects_the_fuzz_targets_alone() {
+    let fuzz = affected(&["fuzz/src/lib.rs", "fuzz/corpus/hypercalls/lifecycle"]);
+    assert_eq!(fuzz, names(&["fuzz"]));
+    assert_eq!(
+        affected(&["fuzz/Cargo.toml", "crates/hv-acpi/src/lib.rs"]),
+        names(&["fuzz", "hv-acpi"])
+    );
+}
+
+#[test]
 fn a_shared_input_affects_everything() {
     for shared in [
         "Cargo.lock",
