@@ -1,0 +1,19 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# QEMU's DMAR lists its devices in the device scope of a VT-d unit without INCLUDE_PCI_ALL, so with
+# no unsafe override in hv.toml, hv refuses to start: a device that no unit lists would do DMA
+# without translation (docs/architecture/boot.md, "VT-d first").
+timeout-secs = 120
+debug-exit = 0x11
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vtd-catch-all/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    "hv: error: hv refuses to start: the DMAR's units: NoCatchAll",
+]

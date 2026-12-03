@@ -20,7 +20,9 @@ line, and hv's settings. Those are the serial port, the log level, the size of h
 its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
 of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
 shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
-values, so a typo stops the boot instead of being ignored.
+values, so a typo stops the boot instead of being ignored. One more setting is for development platforms only and
+weakens hv's protections: `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all
+([VT-d first](#vt-d-first)), as on QEMU. It's off by default, and hv logs a warning on every boot with it.
 
 ## End-to-end sequence
 
