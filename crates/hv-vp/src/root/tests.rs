@@ -129,6 +129,14 @@ const GP: Next = Next::Enter {
     }),
 };
 
+/// #GP in real mode, where exceptions push no error code.
+const REAL_GP: Next = Next::Enter {
+    raise: Some(Injection::Exception {
+        vector: 13,
+        error_code: None,
+    }),
+};
+
 const UD: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 6,
@@ -529,7 +537,11 @@ fn cr0_writes_fault_as_on_the_processor() {
         (0x11, "NE clear"),
     ] {
         let mut block = real_mode(rax);
-        assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP, "{why}");
+        assert_eq!(
+            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
+            REAL_GP,
+            "{why}"
+        );
         assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
     }
     // Activating IA-32e mode without CR4.PAE.
