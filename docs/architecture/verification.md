@@ -178,7 +178,11 @@ EPT root (EPTRTA), which tags every guest-physical and combined translation, kee
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
 write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
-maps only frames that the root's devices may reach at that point (owner decision, 2026-12-02).
+maps only frames that the root's devices may reach at that point (owner decision, 2026-12-02). The page-table
+engine supports this: its memory records, in a ghost history, what the tables held after each change, and each
+operation that runs while hardware walks the tables says what that history went through. Unmapping, remapping, and
+changing a page's rights write one entry. Splitting a page fills a new table that nothing links yet, so every
+memory meanwhile holds the old tables unchanged, and then one write links it.
 
 ## What the proofs don't cover
 
