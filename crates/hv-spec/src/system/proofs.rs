@@ -78,6 +78,7 @@ pub proof fn lemma_init_exists()
             cores: map![cpu => core],
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
+            enterable: Set::empty(),
         },
     };
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
@@ -128,6 +129,23 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
         Step::Invalidate { partition } => env::proofs::lemma_invalidate(pre, post, partition),
+    }
+}
+
+/// Every run of steps preserves the invariant.
+pub proof fn lemma_runs_inv(s: State, steps: Seq<Step>, t: State)
+    requires
+        inv(s),
+        runs(s, steps, t),
+    ensures
+        inv(t),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let mid = choose|mid: State| #[trigger]
+            next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
+        lemma_next(s, mid, steps[0]);
+        lemma_runs_inv(mid, steps.drop_first(), t);
     }
 }
 

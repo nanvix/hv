@@ -21,10 +21,11 @@ use kernel::{
 
 use crate::{
     hv_abi::{
-        hypercall::{CallCode, Status},
+        hypercall::{CallCode, CallResult, Status},
         memory::{DepositHeader, WITHDRAW_MAX_REPS, WithdrawHeader},
     },
     hypercall::{self, Pages},
+    retry,
 };
 
 /// How many pages hvdrv deposits when a call needs metadata.
@@ -58,23 +59,11 @@ impl Deposits {
     }
 
     /// Makes `call` until hv's pool holds the metadata that it needs: while it fails with
-    /// `INSUFFICIENT_MEMORY`, deposits pages, adds them to `deposited`, and makes it again. A rep
-    /// call continues from its first rep that didn't complete. Returns the call's status, or the
-    /// status of a deposit that failed.
-    pub(crate) fn call(&self, deposited: &AtomicUsize, mut call: impl FnMut() -> Status) -> Status {
-        loop {
-            let status = call();
-            if status != Status::INSUFFICIENT_MEMORY {
-                return status;
-            }
-            match self.deposit(deposited) {
-                Ok(Status::SUCCESS) => {}
-                // A deposit that hv refuses can't succeed by depositing more.
-                Ok(refused) => return refused,
-                // Without kernel memory to deposit, the call fails as it did.
-                Err(_) => return status,
-            }
-        }
+    /// `INSUFFICIENT_MEMORY`, deposits pages, adds them to `deposited`, and makes it again, as long
+    /// as the deposits let it move on ([`retry::retry`]). A rep call continues from its first rep
+    /// that didn't complete. Returns the call's status, or the status of a deposit that failed.
+    pub(crate) fn call(&self, deposited: &AtomicUsize, call: impl FnMut() -> CallResult) -> Status {
+        retry::retry(call, || self.deposit(deposited).ok())
     }
 
     /// Withdraws up to `deposited` pages, which were deposited for a partition that's gone, along
