@@ -163,8 +163,10 @@ Both of these are for the owner, with these recommendations:
     path that the fast path replaces.
 - **The fast paths' opt-in** (`hyperv-enlightenments`). This is an ABI addition.
   - Recommended: a per-partition opt-in during setup.
-    - The synthetic MSRs that hv can handle are appended to its handleable list, so the MSR policy covers them.
-    - A new hypercall policy names the TLFS hypercalls that hv handles for the child.
+    - The synthetic MSRs that hv can handle are appended to its handleable list, but stay out of a new child's
+      default MSR policy, unlike the architectural MSRs. A VMM that never opts in keeps getting their exits, so hv
+      and the emulator never split their state. A VMM that opts in adds them with `SetMsrPolicy`.
+    - A new hypercall policy names the TLFS hypercalls that hv handles for the child. It's empty by default.
     - Both are fixed at finalization.
   - The alternatives are inferring the opt-in from the VMM's hypervisor leaves, which ties hv to how the VMM encodes
     them, or a single on-or-off switch, which rules out adding fast paths one at a time.
