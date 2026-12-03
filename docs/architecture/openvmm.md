@@ -108,8 +108,9 @@ sequenceDiagram
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so v0 refuses OpenVMM's device regions, such as a
   framebuffer, ROM or VFIO BARs, and virtio shared memory, whose mappings change while they're mapped.
 - **Large pages:** OpenVMM's guest RAM is a memfd that it advises for huge pages, at addresses that agree with the
-  guest-physical ones modulo 2 MiB, and the root's tools let shared memory take huge pages. So each 2 MiB of guest RAM
-  is one huge page in the root, which `hvdrv` maps into the child as one large page rather than 512 small ones.
+  guest-physical ones modulo 2 MiB, and the root's tools let shared memory take huge pages. `hvdrv` maps each 2 MiB
+  of guest RAM that the root backs with one huge page as one large page, rather than 512 small ones. Huge pages are
+  the kernel's best effort, so a range that fragmentation leaves on small pages maps as 4 KiB pages.
 - **VP state:** registers go through hv's register calls, by the names that the Hyper-V interface gives them; a
   write of one VP's TSC sets the partition's TSC offset, which its VPs share, as in Hyper-V. The XSAVE state goes
   through hv's VP-state calls, in the compacted format, at the size that hv reports. CET reads as zero, since hv
