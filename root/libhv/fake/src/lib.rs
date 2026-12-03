@@ -5,6 +5,7 @@
 //! implements libhv's [`Device`] in memory, as hvdrv and hv behave (docs/hvdrv.md, docs/abi.md),
 //! and the tests set what it reports, which request fails, and what the VPs' runs do.
 
+mod hvcall;
 mod partition;
 mod vp;
 
@@ -37,6 +38,10 @@ struct State {
     /// The VPs' run pages, by their `mmap` offsets.
     run_pages: BTreeMap<u64, vp::RunPagePtr>,
     mapped_run_pages: usize,
+    /// hv's log: every byte logged, by position.
+    log: Vec<u8>,
+    /// The position of the oldest byte that hv's ring keeps.
+    log_oldest: u64,
 }
 
 impl FakeHv {
@@ -56,6 +61,8 @@ impl FakeHv {
             next_partition: 1,
             run_pages: BTreeMap::new(),
             mapped_run_pages: 0,
+            log: Vec::new(),
+            log_oldest: 0,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -97,6 +104,25 @@ impl FakeHv {
     /// How many run pages are mapped.
     pub fn mapped_run_pages(&self) -> usize {
         self.state().mapped_run_pages
+    }
+
+    /// Appends `text` to hv's log.
+    pub fn log(&self, text: &str) {
+        self.state().log.extend_from_slice(text.as_bytes());
+    }
+
+    /// Makes hv's ring overwrite the log's oldest `bytes`, at most all that the log holds.
+    pub fn overwrite_log(&self, bytes: u64) {
+        let mut state = self.state();
+        let end = state.log.len() as u64;
+        state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
+    }
+
+    /// A register of the VP's, as libhv last set it, or zero.
+    pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
+        let state = self.state();
+        let vp = &state.partitions[&partition].vps[&vp];
+        vp.registers.get(&name).copied().unwrap_or(0)
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
@@ -180,7 +206,7 @@ fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
 }
 
 /// `RUN_VP`: does the VP's next run, without the state's lock, so that the run may use the fake.
-fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
+fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
     let partition = state.partition(arg.partition)?;
     if !partition.finalized {
         let busy = io::ErrorKind::ResourceBusy;
@@ -195,6 +221,7 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         return Err(io::ErrorKind::Interrupted.into());
     }
     let run = vp.runs.pop_front();
+    vp.dispatches += u64::from(run.is_some());
     drop(state);
     let run = run.ok_or(io::ErrorKind::Interrupted)?;
     // SAFETY: The run page stays allocated. The claim keeps other runs off it until this one
@@ -207,6 +234,12 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         }
     };
     run(view);
+    // The run ended with an exit for the VMM.
+    let mut state = fake.state();
+    let vps = state.partitions.get_mut(&arg.partition).map(|p| &mut p.vps);
+    if let Some(vp) = vps.and_then(|vps| vps.get_mut(&arg.vp)) {
+        vp.vmm_exits += 1;
+    }
     Ok(())
 }
 
@@ -248,8 +281,16 @@ unsafe impl Device for FakeHv {
                 drop(state);
                 drop(removed);
             }
-            Ioctl::RunVp(arg) => return run_vp(state, arg),
-            _ => return Err(io::ErrorKind::Unsupported.into()),
+            Ioctl::RunVp(arg) => return run_vp(self, state, arg),
+            Ioctl::GetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.get_state(arg)?;
+            }
+            Ioctl::SetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.set_state(arg)?;
+            }
+            Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
         Ok(())
     }
