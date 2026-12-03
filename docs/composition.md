@@ -84,8 +84,8 @@ entries and at the child exits that hv handles, and those are boundaries of thei
 
 A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
 (T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
-model (#971; in review: #986, and #1010 to #1030 for the partition table). The proof takes two facts about physical
-memory as hypotheses:
+model (#971, #986, and for the partition table #1010, #1016 and #1023; in review: #1030). The proof takes two facts
+about physical memory as hypotheses:
 - an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
@@ -325,7 +325,8 @@ and #755) and the partition and memory calls' forwarders (#609, #611) are on mai
   directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
   #749 merges);
 - DispatchVp (#774) and the MTRR arm (#758);
-- the glue for Stats' exits and frames scopes, after #1108, in #679 and #749.
+- the glue for Stats' exits and frames scopes, which the dispatcher serves (#1108) from the table's census (#1123),
+  in #679 and #749.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -363,7 +364,7 @@ All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing 
 
 hv-spec states T4 over modeled caches. What the CPUs really cache is hv-hwspec's `TlbState`, which hv-paging
 models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it within hv-spec's TLB (#962, #971,
-#986, and the O1 table line from #1010):
+#986, and the O1 table line: #1010, #1016 and #1023 on main, #1030 in review):
 - `cpus_ok`: what each CPU caches is what hv-paging's model allows for its live pairs, with the quarantine as the
   tables that hv dropped and hasn't released (`dead`). `partition::o1::cpu`'s lemmas keep it through every step:
   - the CPU's fills, evictions and INVEPT;
