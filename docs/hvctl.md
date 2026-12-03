@@ -14,9 +14,9 @@ All of them need root.
 
 | Command | Effect |
 |---|---|
-| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process |
-| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start` |
-| `hvctl start <name>` | Checks the manifest, and starts the service |
+| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process, and for a failed one, the VMM's exit status or the signal that killed it |
+| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
+| `hvctl start <name>` | Checks the manifest, and starts the service. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
@@ -41,7 +41,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
-| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build |
+| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build, which `openvmm-hv` installs as `/usr/share/openvmm/MSVM.fd` |
 | `[boot] image` | Required | `flat`: the payload |
 | `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
 | `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |
@@ -78,10 +78,19 @@ image = "/usr/lib/hv/payloads/hello.bin"
 ## The VMMs' command lines
 
 `hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
-OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB --com1 stderr`,
+OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB
+--guest-shutdown-action exit --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr`,
 then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware>`, then `--disk file:<path>[,ro]`
 for each disk, `--net <backend>` for each NIC, and `args`. Disks and NICs are VMBus devices, which need OpenVMM's
 HV#1 interface: UEFI boots enable it, and `hvctl` adds `--hv` to a direct boot that has any, unless `args` does.
+
+The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
+stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.
+The service then fails, and `hvctl list` shows `failed (status 3)` or `failed (status 4)`; `hvctl start` boots the
+guest again. `args` can't repeat these flags.
+
+OpenVMM stops its VM once its standard input ends, as a service's `/dev/null` does at once. So `hvctl exec` gives
+it a pipe that never ends: the VMM also inherits the pipe's write end, which nothing writes.
 
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's

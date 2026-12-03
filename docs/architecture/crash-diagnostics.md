@@ -53,12 +53,16 @@ warm reboot.
   number, and a checksum. The ring has the log ring's semantics: it holds the last 64 KiB of the stream of record
   text, and counts every byte written.
 - **Writes that reach memory.** Every record that goes to the log ring also goes to the region, and hv writes the
-  cache lines that it touched back to memory at once. So a reset that hv doesn't see, such as a platform
-  watchdog, the reset button, or a triple fault, still leaves every record logged before it.
+  cache lines that it touched back to memory at once, with `clflush`, which every x86-64 processor has in
+  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). So a reset
+  that hv doesn't see, such as a platform watchdog, the reset button, or a triple fault, still leaves every
+  record logged before it.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
-  last lines of the previous boot's log as records marked as coming from it: they reach the serial console and
-  the log ring, so `hvctl log` shows them too. hv then starts the region over for the new boot, and copies the
-  records logged so far.
+  last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`, each at the
+  level that the previous boot logged it at, so that `log` in `hv.toml` filters them as it filters this boot's:
+  they reach the serial console and the log ring, so `hvctl log` shows them too. Lines that already carry the
+  mark, the boot before's, aren't logged again. hv then starts the region over for the new boot, numbered one
+  past the previous one, and copies the records logged so far.
 
 ```mermaid
 sequenceDiagram
@@ -80,23 +84,37 @@ sequenceDiagram
 ```
 
 hv treats the previous boot's bytes as untrusted data: it checks the header's magic, version, size, and
-checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable text.
+checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable
+ASCII: it splits the text at line breaks, and verified code turns every other byte that isn't printable ASCII
+into `?`, so no line from the region can pass for one of this boot's records.
 
 **Limits.** RAM survives a warm reset, not a power cycle. Firmware that clears memory at reset, as some memory
 tests and memory-overwrite requests do, or that reuses the region's pages before hvloader runs, loses the
 previous log. A probe on QEMU with OVMF, under WHPX and under TCG, kept every page that the next boot's firmware
-and hvloader didn't reuse.
+and hvloader didn't reuse, and with the region at 64 MiB, each boot after a fatal error logged the previous
+boot's report.
 
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
-root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking: it
-clears the screen to a panic color and draws a header, the report, and the last lines of its log.
+root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking.
+The CPU that reports the error first takes the log ring, the GOP console, and the persistent log region over
+for good, so that its report always reaches them, while other CPUs' records reach only the serial console from
+then on. A record on its own CPU that the error interrupted never goes on, so it takes them over from that
+record at once. A record on another CPU gets up to a second to end its line; after that, the take-over
+happens anyway, and that record then doesn't release them. The report is then best-effort: while hv goes
+down, the late record and the report may write the ring, the screen, and the region at once, and their lines
+may interleave there; the serial console still gets the whole report. After the report, the CPU clears the
+screen to red and draws, in white, the end of the log, as much of its last 4 KiB as fits, whose last records
+are the report, and a last line that says when the platform resets. Then it says on the serial console that
+the screen is shown, for whoever watches it, such as a test that dumps the screen.
 
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
-The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. In test runs, which run
-under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits for the delay.
-There is no mode that halts with the screen until a power cycle: the persistent log serves post-mortems.
+The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
+hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
+for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
+screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
@@ -153,8 +171,8 @@ errors to the root is to be revisited on the bare-metal test machine.
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Counters of exits by reason are to join them,
-as an addition to `Stats`.
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
+VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
 
 ## Trust
 
@@ -173,7 +191,6 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 ## Open points
 
-- The layout of the exit counters in `Stats` (`crash-diagnostics`, `hypercall-core`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
