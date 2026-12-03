@@ -112,7 +112,9 @@ the memory must be anonymous, memfd, or hugetlbfs memory that the caller may wri
 mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
-and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
+and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
+voluntarily needs, and a fatal signal stops a long `MAP_GPA` (`EINTR`). A mapping can't overlap another (`EEXIST`).
+A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
 caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
 it unmaps each mapping inside the range, its aligned 2 MiB pieces as large pages, which clears them however they're
@@ -147,9 +149,11 @@ state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
-call, and copies the start of its output page back. The calls that pass root frames, or that hvdrv must track
-(deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own ioctls, and hv's
-`QueryGpaPages` and `ProtectGpaPages` aren't available.
+call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
+CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
+with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too. The calls that pass root frames,
+or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
+ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
 **Errors.** An ioctl that makes hypercalls writes the status of the one that failed to its argument's `status`, and
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the

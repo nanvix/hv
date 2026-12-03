@@ -9,7 +9,9 @@
 //! once for all of them, before the call returns: every CPU that runs the child flushes it and
 //! acks, and the others flush when they next enter it (the acked unmap of §4.5). The table is
 //! locked for the whole execution, so no other call sees a translation that a rep changed, or a
-//! frame that a rep returned to the root, before that invalidation.
+//! frame that a rep returned to the root, before that invalidation. The tables that an unmap
+//! unlinked stay quarantined until then, and a rep that takes pool frames carries out the pending
+//! invalidation first, so no call reuses a table that a CPU may still walk (T4).
 
 use hv_mm::table::Owner;
 
@@ -64,10 +66,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 old(self).refines_reps(s) ==> final(self).refines(s),
     {
         let ghost before = *self;
-        if let Some(p) = self.pending {
-            self.cpus.wait(p);
-            self.pending = None;
-        }
+        self.finish_pending();
+        let ghost mid = *self;
         if self.root.drain {
             if self.root.iommu.drain().is_err() {
                 return Err(Timeout);
@@ -78,15 +78,56 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert forall|s: State|
                 #![trigger self.refines(s)]
                 before.refines_reps(s) implies self.refines(s) by {
-                proofs::lemma_ended(before, *self, s);
+                assert(mid.refines_reps(s));
+                super::proofs::lemma_caches_kept(mid, *self);
+                proofs::lemma_ended(mid, *self, s);
             }
         }
         Ok(())
     }
 
+    /// Carries out the pending invalidation, if any: every CPU that runs its partition flushes
+    /// it, and acks. The tables that left that partition's EPT before may then be taken again.
+    pub(super) fn finish_pending(&mut self)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).frames == old(self).frames,
+            final(self).children == old(self).children,
+            final(self).root == old(self).root,
+            final(self).vps == old(self).vps,
+            final(self).pending is None,
+            final(self).cpus.last() == old(self).cpus.last(),
+            forall|q: nat| #[trigger]
+                final(self).cpus.generation(q) == old(self).cpus.generation(q),
+            forall|q: nat| !#[trigger] final(self).cpus.pending(q),
+            final(self).quarantine@ == match old(self).pending {
+                Some(p) => released(old(self).quarantine@, p as nat),
+                None => old(self).quarantine@,
+            },
+            forall|s: State|
+                #![trigger final(self).refines_reps(s)]
+                old(self).refines_reps(s) ==> final(self).refines_reps(s),
+    {
+        let ghost before = *self;
+        if let Some(p) = self.pending {
+            self.cpus.wait(p);
+            self.pending = None;
+            self.quarantine = Ghost(released(self.quarantine@, p as nat));
+        }
+        proof {
+            assert forall|s: State|
+                #![trigger self.refines_reps(s)]
+                before.refines_reps(s) implies self.refines_reps(s) by {
+                super::proofs::lemma_finished(before, *self, s);
+            }
+        }
+    }
+
     /// Gives partition `p`, the root or a child, the next generation, after a rep removed or
     /// narrowed one of its translations, and leaves its invalidation pending, after carrying out
-    /// the one that another partition left, if any.
+    /// the one that another partition left, if any, which releases that partition's quarantined
+    /// frames.
     pub(super) fn pend(&mut self, p: u16)
         requires
             old(self).cpus.generation(p as nat) is Some,
@@ -104,9 +145,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     q,
                 ),
             forall|q: nat| #[trigger] final(self).cpus.pending(q) == (q == p),
+            final(self).quarantine@ == pended(old(self).quarantine@, old(self).pending, p),
     {
         match self.pending {
-            Some(q) if q != p => self.cpus.wait(q),
+            Some(q) if q != p => {
+                self.cpus.wait(q);
+                self.quarantine = Ghost(released(self.quarantine@, q as nat));
+            },
             _ => {},
         }
         self.cpus.bump(p);
@@ -173,7 +218,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
         if large {
-            return self.map_large_rep(i, gfn, frame, rights, pre);
+            // The large rep's proof is at its budget, so its counts move here.
+            let used = stats::used(&self.frames);
+            let r = self.map_large_rep(i, gfn, frame, rights, pre);
+            let ghost done = *self;
+            self.count(
+                i,
+                if r.0.is_ok() {
+                    LARGE_PAGE
+                } else {
+                    0
+                },
+                0,
+                used,
+            );
+            proof {
+                stats::proofs::lemma_counted(done, *self, r.1@);
+            }
+            return r;
         }
         if !rights.read || gfn >= MAX_GFN {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
@@ -202,13 +264,28 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(!pre@.in_run_page(frame as nat));
         }
+        // The rep may take pool frames, so the pending invalidation, if any, is done first: no
+        // table that a CPU may still walk is taken.
+        self.finish_pending();
         let ghost before = *self;
+        proof {
+            assert(before.refines_reps(pre@));
+            super::proofs::lemma_none_quarantined(before);
+        }
+        let used = stats::used(&self.frames);
         let mut child = self.children[i].take().unwrap();
         let mapped = child.space.map(&mut self.frames, i as u16, gfn, frame, rights);
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
+        if mapped.is_ok() {
+            child.mapped = stats::adjust(child.mapped, 1, 0);
+        }
         self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+            // A map unlinks no table, so nothing joins the quarantine.
+            assert(before.child(p as nat).space.tables() <= mid.child(p as nat).space.tables());
+            super::proofs::lemma_caches_kept(before, mid);
         }
         if mapped.is_err() {
             proof {
@@ -220,6 +297,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
         let _shared = self.frames.share(frame, i as u16);
         proof {
+            super::proofs::lemma_caches_kept(before, *self);
             proofs::lemma_mapped(
                 before,
                 mid,
@@ -365,13 +443,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(frame <= h < frame + LARGE_PAGE);
             }
         }
+        // The rep may take pool frames, so the pending invalidation, if any, is done first.
+        self.finish_pending();
         let ghost before = *self;
+        proof {
+            assert(before.refines_reps(pre@));
+            super::proofs::lemma_none_quarantined(before);
+        }
         let mut child = self.children[i].take().unwrap();
         let mapped = child.space.map_large(&mut self.frames, i as u16, gfn, frame, rights);
         self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+            // A map unlinks no table, so nothing joins the quarantine.
+            assert(before.child(p).space.tables() <= mid.child(p).space.tables());
+            super::proofs::lemma_caches_kept(before, mid);
         }
         if mapped.is_err() {
             proof {
@@ -402,6 +489,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.root == mid.root,
                 self.cpus == mid.cpus,
                 self.pending == mid.pending,
+                self.quarantine == mid.quarantine,
                 self.frames@.dom() == mid.frames@.dom(),
                 forall|h: nat|
                     frame <= h < frame + LARGE_PAGE ==> #[trigger] mid.frames@.contains_key(h)
@@ -419,6 +507,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             k += 1;
         }
         proof {
+            super::proofs::lemma_caches_kept(before, *self);
+            assert forall|h: nat|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
             proofs::lemma_mapped_large(
                 before,
                 mid,
@@ -497,6 +591,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
+        let used = stats::used(&self.frames);
         let mut child = self.children[i].take().unwrap();
         let unmapped = child.space.unmap(&mut self.frames, i as u16, gfn);
         let frame = match unmapped {
@@ -508,20 +603,54 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         i as int,
                         self.children@[i as int],
                     ));
+                    // It unlinked no table, so the quarantine stays as it was.
+                    assert(self.frames@ =~= before.frames@);
+                    super::proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_skipped(before, *self, pre@, p as nat, gfn as nat);
                 }
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
             },
         };
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
+        child.mapped = stats::adjust(child.mapped, 0, 1);
         self.children[i] = Some(child);
+        // The tables that the unmap unlinked wait for its invalidation before any call takes them.
+        self.quarantine = Ghost(
+            unlink(
+                self.quarantine@,
+                p as nat,
+                before.child(p as nat).space.tables(),
+                self.child(p as nat).space.tables(),
+            ),
+        );
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
         }
         // The frame was shared with the child alone, so it's the root's alone again.
         let _unshared = self.frames.unshare(frame, i as u16);
+        let ghost unshared = *self;
         self.pend(i as u16);
         proof {
+            let from = before.child(p as nat).space.tables();
+            let to = mid.child(p as nat).space.tables();
+            assert(pool_of(before.frames@, p as nat) == from + before.vps.metadata(p as nat));
+            assert forall|f: Frame| #[trigger]
+                before.quarantine@.contains_key(f) implies unshared.frames@.contains_key(f)
+                && unshared.frames@[f] == before.frames@[f] by {
+                if from.contains(f) {
+                    assert(pool_of(before.frames@, p as nat).contains(f));
+                }
+                assert(mid.frames@[f] == before.frames@[f]);
+            }
+            assert forall|f: Frame|
+                from.contains(f) && !to.contains(f) implies unshared.frames@.contains_key(f)
+                && #[trigger] unshared.frames@[f] == (FrameState::HvPool { user: None }) by {
+                assert(pool_of(before.frames@, p as nat).contains(f));
+                assert(mid.frames@[f] == (FrameState::HvPool { user: None }));
+            }
+            super::proofs::lemma_unlinked(before, unshared.frames@, p as nat, from, to);
+            super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
@@ -573,6 +702,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         // The frames' limit bounds the large mapping's frames, so the loop below can't overflow.
         let _limit = self.frames.table().frames();
+        let used = stats::used(&self.frames);
         let ghost before = *self;
         let ghost v0 = before.child(p).space.view();
         let ghost t0 = before.child(p).space.tables();
@@ -585,6 +715,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(large_base(g) == g);
             }
             let first = child.space.unmap_large(&mut self.frames, i as u16, gfn).unwrap();
+            child.mapped = stats::adjust(child.mapped, 0, LARGE_PAGE);
             let ghost f1 = self.frames@;
             proof {
                 proofs::lemma_large_frames(
@@ -636,6 +767,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     f0[h]
                 } by {
                     assert(f1.contains_key(h));
+                }
+                assert forall|h: Frame| #[trigger] freed.contains(h) implies f0.contains_key(h)
+                    && f0[h] == (FrameState::Shared { child: p }) by {
+                    assert(f1[h] == (FrameState::Shared { child: p }));
                 }
             }
         } else {
@@ -705,6 +840,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let unmapped = child.space.unmap(&mut self.frames, i as u16, x);
                 let ghost frames_u = self.frames@;
                 if let Some(frame) = unmapped {
+                    child.mapped = stats::adjust(child.mapped, 0, 1);
                     proof {
                         assert(v0.contains_key(x as nat) && v0[x as nat].frame == frame as nat);
                         assert(!t0.contains(frame as nat));
@@ -781,13 +917,38 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(Set::range(g, (g + LARGE_PAGE_FRAMES) as nat) =~= large_range(g));
             }
         }
+        child.tables = stats::adjust(child.tables, stats::used(&self.frames), used);
         self.children[i] = Some(child);
+        // The tables that the reps unlinked wait for their invalidation before any call takes them.
+        self.quarantine = Ghost(unlink(self.quarantine@, p, t0, self.child(p).space.tables()));
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+            let t1 = mid.child(p).space.tables();
+            assert(pool_of(f0, p) == t0 + before.vps.metadata(p));
+            assert forall|f: Frame| #[trigger]
+                before.quarantine@.contains_key(f) implies mid.frames@.contains_key(f)
+                && mid.frames@[f] == f0[f] by {
+                if t0.contains(f) {
+                    assert(pool_of(f0, p).contains(f));
+                }
+                if freed.contains(f) {
+                    assert(f0[f] == (FrameState::Shared { child: p }));
+                }
+            }
+            assert forall|f: Frame|
+                t0.contains(f) && !t1.contains(f) implies mid.frames@.contains_key(f)
+                && #[trigger] mid.frames@[f] == (FrameState::HvPool { user: None }) by {
+                assert(pool_of(f0, p).contains(f));
+                if freed.contains(f) {
+                    assert(f0[f] == (FrameState::Shared { child: p }));
+                }
+            }
+            super::proofs::lemma_unlinked(before, mid.frames@, p, t0, t1);
         }
         self.pend(i as u16);
         proof {
+            super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap_large(pre@, p, g) }))
@@ -859,6 +1020,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.pend(i as u16);
         proof {
+            super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
@@ -922,6 +1084,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.pend(i as u16);
         proof {
+            super::proofs::lemma_pended(mid.quarantine@, mid.pending, i as u16, *self);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
