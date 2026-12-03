@@ -31,6 +31,8 @@ use crate::result;
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -273,7 +275,7 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
     }
     let call = RepCall { reps, count: d.count, start: d.start };
     let ghost before = output@;
-    let (end, status, post, Ghost(outs)) = rep::run(h, clock, pre, call, input, output);
+    let (end, status, post, Ghost(outs), _) = rep::run(h, clock, pre, call, input, output);
     if reps.has_output() {
         let (at, length) = (8 * d.start as usize, 8 * (end - d.start) as usize);
         h.copy_out(post, regs.r8 / PAGE_SIZE as u64, output, at, length);
