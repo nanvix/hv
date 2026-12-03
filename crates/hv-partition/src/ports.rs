@@ -46,7 +46,9 @@ pub struct Rights {
 }
 
 /// A child's address space: the EPT that translates its guest frames to host frames, 4 KiB at a
-/// time, write-back with the child's PAT in effect.
+/// time, write-back. The child's PAT is in effect where the CPUs self-snoop; where they don't, the
+/// EPT ignores it, so that every access is write-back and the child can't make an incoherent alias
+/// of a frame that the root maps too (docs/abi.md, MapGpaPages).
 ///
 /// Its tables are pool frames that hold the child's metadata: they come from hv's pool as the
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
