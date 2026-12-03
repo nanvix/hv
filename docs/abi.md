@@ -184,9 +184,10 @@ contiguous, and 4 KiB pages elsewhere. hv maps, protects, and unmaps a large map
 2 MiB however it was mapped, and a rep without the flag on a page inside a large mapping fails with
 `INVALID_PARAMETER`, since it would split it. A misaligned large page fails the same way. Queries stay per 4 KiB
 page. On CPUs that iTLB multihit affects (CVE-2018-12207: `IA32_ARCH_CAPABILITIES` doesn't enumerate
-`PSCHANGE_MC_NO`), hv backs a child's large mapping with one table of 512 4 KiB EPT entries, each with the mapping's
-rights, instead of a 2 MiB leaf, so only TLB reach changes; such a map may take a pool frame for the table, and fails
-with `INSUFFICIENT_MEMORY` without one, like any map that needs metadata.
+`PSCHANGE_MC_NO`), and on CPUs whose EPT has no 2-MByte pages, hv backs a child's large mapping with one table of
+512 4 KiB EPT entries, each with the mapping's rights, instead of a 2 MiB leaf, so only TLB reach changes; such a
+map may take a pool frame for the table, and fails with `INSUFFICIENT_MEMORY` without one, like any map that needs
+metadata.
 
 **VPs.** `CreateVp` makes a VP of a child in setup: idle, in its reset state, with an empty CPUID table, and with
 its run page. `DispatchVp` runs the VP on the calling CPU until an exit needs the VMM (exit: the message is in the
