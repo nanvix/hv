@@ -8,6 +8,8 @@
 //! [`Hw`], the state of the unit that hv's proofs track. The wrappers reach the registers through
 //! a [`Bus`]: [`Mmio`] on hardware, and a simulated unit in host tests.
 
+use crate::descriptor::Descriptor;
+use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
 mod sealed;
@@ -35,6 +37,10 @@ pub const RTADDR: usize = 0x20;
 
 pub const FSTS: usize = 0x34;
 
+pub const IQT: usize = 0x88;
+
+pub const IQA: usize = 0x90;
+
 /// The bytes of a unit's register set that hv maps: its first 4-KByte page, which every unit has
 /// (§8.3).
 pub const WINDOW: u64 = 0x1000;
@@ -47,6 +53,13 @@ pub const TE: u32 = 1 << 31;
 
 /// GCMD_REG.SRTP and GSTS_REG.RTPS: set root table pointer.
 pub const SRTP: u32 = 1 << 30;
+
+/// GCMD_REG.QIE and GSTS_REG.QIES: queued invalidation enable.
+pub const QIE: u32 = 1 << 26;
+
+/// The number of descriptors in an invalidation queue of one 4-KByte frame (IQA_REG.QS = 0, with
+/// 128-bit descriptors).
+pub const SLOTS: u64 = 256;
 
 /// The GSTS_REG bits that report enables, which every GCMD_REG write repeats; the others report
 /// one-shot commands, which a write must leave 0 unless it issues them (§11.4.4).
@@ -84,6 +97,17 @@ pub struct Hw {
     /// GCMD_REG.TE as last written, and GSTS_REG.TES, which follows it.
     pub te: bool,
     pub tes: bool,
+    /// GCMD_REG.QIE as last written, and GSTS_REG.QIES, which follows it.
+    pub qie: bool,
+    pub qies: bool,
+    /// IQA_REG's base: the frame of the invalidation queue.
+    pub iqa: u64,
+    /// IQT_REG: the slot after the last descriptor submitted.
+    pub tail: u64,
+    /// The descriptors that hv has submitted since it enabled queued invalidation, in order, and
+    /// how many of them the unit has completed, which it does in order (§6.5.2).
+    pub submitted: Seq<Descriptor>,
+    pub completed: nat,
 }
 
 /// The registers of a unit, and the unit's state.
@@ -108,6 +132,8 @@ impl<B: Bus> Regs<B> {
     pub fn new(bus: B) -> (regs: Self)
         ensures
             spec::idle(regs.hw()),
+            regs.hw().submitted.len() == 0,
+            regs.hw().completed == 0,
     {
         let enables = bus.read32(GSTS) & ENABLES;
         Regs { bus, enables, hw: Ghost::assume_new() }
@@ -144,6 +170,7 @@ impl<B: Bus> Regs<B> {
             spec::progress(old(self).hw(), final(self).hw()),
             (gsts & TE != 0) == final(self).hw().tes,
             (gsts & SRTP != 0) == final(self).hw().rtps,
+            (gsts & QIE != 0) == final(self).hw().qies,
     {
         self.bus.read32(GSTS)
     }
@@ -225,6 +252,145 @@ impl<B: Bus> Regs<B> {
             final(self).hw() == old(self).hw(),
     {
         self.bus.write32(FSTS, PFO)
+    }
+
+    /// Writes IQA_REG, while queued invalidation is off: a queue of [`SLOTS`] 128-bit
+    /// descriptors in the frame at `frame` (QS = 0, DW = 0).
+    #[verifier::external_body]
+    pub fn set_iqa(&mut self, frame: u64)
+        requires
+            frame & 0xfff == 0,
+            !old(self).hw().qie,
+            !old(self).hw().qies,
+        ensures
+            final(self).hw() == (Hw { iqa: frame, ..old(self).hw() }),
+    {
+        self.bus.write64(IQA, frame)
+    }
+
+    /// Turns queued invalidation on: writes 0 to IQT_REG, then sets GCMD_REG.QIE. GSTS_REG.QIES
+    /// follows, and the unit starts at slot 0 (§6.5.2).
+    #[verifier::external_body]
+    pub fn set_qie(&mut self)
+        requires
+            spec::idle(old(self).hw()),
+            !old(self).hw().qie,
+            old(self).hw().submitted.len() == 0,
+        ensures
+            final(self).hw() == (Hw { qie: true, tail: 0, completed: 0, ..old(self).hw() }),
+    {
+        self.bus.write64(IQT, 0);
+        self.enables |= QIE;
+        self.bus.write32(GCMD, self.enables)
+    }
+
+    /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
+    /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
+    /// those it hasn't completed. A fence first orders hv's earlier writes to memory, queue and
+    /// tables alike, and their flushes, before the write to IQT_REG.
+    ///
+    /// # Safety
+    ///
+    /// These registers turned queued invalidation on themselves (`set_qie`), with the queue that
+    /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
+    /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
+    /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
+    /// descriptors, nothing changes their slots, and the frame stays the queue's. Every wait
+    /// among them writes a status word that `Status::new` set up for the waits submitted through
+    /// these registers alone, and hv uses the word for nothing else until the wait completes.
+    #[verifier::external_body]
+    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
+        requires
+            old(self).hw().qie,
+            old(self).hw().qies,
+            tail < SLOTS,
+            spec::holds_queue(queue, old(self).hw().iqa),
+            spec::fits(old(self).hw(), tail),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[old(self).hw().iqa],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
+        ensures
+            final(self).hw() == (Hw {
+                tail,
+                submitted: old(self).hw().submitted + spec::queued(
+                    queue.contents()[old(self).hw().iqa],
+                    old(self).hw().tail,
+                    tail,
+                ),
+                ..old(self).hw()
+            }),
+    {
+        // The unit reads the queue itself, at IQA_REG.
+        let _ = queue;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.bus.write64(IQT, tail << 4)
+    }
+
+    /// Reads the status word `status`, while the unit may complete descriptors. A value other
+    /// than 0 is the data of one of this unit's completed waits.
+    ///
+    /// # Safety
+    ///
+    /// No wait names the word but those that hv submitted through these registers since
+    /// `Status::new` zeroed it, and nothing else writes it.
+    #[verifier::external_body]
+    pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
+        ensures
+            spec::progress(old(self).hw(), final(self).hw()),
+            value == 0 || spec::waited(final(self).hw(), status.spec_addr(), value),
+    {
+        status.read()
+    }
+}
+
+/// A 4-byte status word in hv's memory, which a unit's wait descriptors write (§6.5.2.8).
+pub struct Status {
+    va: usize,
+    addr: u64,
+}
+
+impl Status {
+    pub closed spec fn spec_addr(&self) -> u64 {
+        self.addr
+    }
+
+    /// The status word at the 4-byte-aligned physical address `addr`, which `va` maps; it
+    /// starts at 0.
+    ///
+    /// # Safety
+    ///
+    /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
+    /// no device and no partition can write, and only the completions of the waits that hv
+    /// submits from now on, all through one `Regs`, write it.
+    #[verifier::external_body]
+    pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
+        requires
+            addr & 3 == 0,
+        ensures
+            status.spec_addr() == addr,
+    {
+        // SAFETY: the caller guarantees that `va` maps the word, which only hv and the unit
+        // access.
+        unsafe { core::ptr::write_volatile(va as *mut u32, 0) };
+        Status { va, addr }
+    }
+
+    pub fn addr(&self) -> (addr: u64)
+        ensures
+            addr == self.spec_addr(),
+    {
+        self.addr
+    }
+
+    #[verifier::external_body]
+    fn read(&self) -> u32 {
+        // SAFETY: `new`'s caller guarantees that `va` maps the word.
+        unsafe { core::ptr::read_volatile(self.va as *const u32) }
     }
 }
 
