@@ -117,6 +117,7 @@ impl Block {
             Reg::Dr(n) => self.dr[n as usize],
             Reg::Dr6 => self.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,

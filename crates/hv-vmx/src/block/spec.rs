@@ -79,7 +79,7 @@ pub open spec fn numbered_segment(i: int) -> Segment {
     }
 }
 
-/// A number for each well-formed register, 0 to 69: the general registers, the debug-address
+/// A number for each well-formed register, 0 to 70: the general registers, the debug-address
 /// registers, the parts of the segment registers, then the others.
 pub open spec fn reg_number(r: Reg) -> int {
     match r {
@@ -107,6 +107,7 @@ pub open spec fn reg_number(r: Reg) -> int {
         Reg::GdtrLimit => 67,
         Reg::IdtrBase => 68,
         Reg::IdtrLimit => 69,
+        Reg::PendingDebug => 70,
     }
 }
 
@@ -143,7 +144,8 @@ pub open spec fn numbered_reg(i: int) -> Reg {
             66 => Reg::GdtrBase,
             67 => Reg::GdtrLimit,
             68 => Reg::IdtrBase,
-            _ => Reg::IdtrLimit,
+            69 => Reg::IdtrLimit,
+            _ => Reg::PendingDebug,
         }
     }
 }
@@ -151,7 +153,7 @@ pub open spec fn numbered_reg(i: int) -> Reg {
 /// The registers that hv-virt's view of a block maps: every well-formed one (`lemma_regs`), as a
 /// finite set.
 pub open spec fn regs() -> Set<Reg> {
-    set_int_range(0, 70).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
+    set_int_range(0, 71).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
 }
 
 /// The view maps every well-formed register.
@@ -161,8 +163,8 @@ pub proof fn lemma_regs(r: Reg)
     ensures
         regs().contains(r),
 {
-    lemma_int_range(0, 70);
-    set_int_range(0, 70).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+    lemma_int_range(0, 71);
+    set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
@@ -209,6 +211,7 @@ impl Block {
             Reg::Dr(n) => self.dr@[n as int],
             Reg::Dr6 => self.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,

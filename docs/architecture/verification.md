@@ -84,6 +84,15 @@ Operations that later todos design, such as the register effects of exits, VP-st
 validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
 whatever they turn out to be.
 
+**hv's execution and the model.** hv-spec also states the end-to-end obligation that ties hv itself to the model:
+every state that hv starts in abstracts to an initial state, and each of hv's transitions, from a state whose
+abstraction keeps the invariant, is a run of the model's steps, possibly none, after which the CPUs' caches settle,
+since a shootdown batches its invalidations. It proves that every state that an execution meeting the obligation
+reaches keeps the invariant, so T1–T5 and T10 then hold of hv. Boot isn't a transition: the state in which it has
+handed every CPU to its root VP is a start state, and nothing before it is a transition. A transition can be coarse,
+such as one root exit that hv handles, or a whole hypercall under hv's lock, abstracted only at its return, once
+its shootdown has finished. [Composition](../composition.md) says how hv's execution divides into transitions.
+
 ## The theorems and where they're proven
 
 | # | Theorem | Main components |
@@ -98,6 +107,8 @@ whatever they turn out to be.
 | T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow, and the entry checks that the backend runs before every entry |
 | T9 | Panic and UB freedom across hv | Every verified component |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
+
+Where each theorem's proof stands is tracked in [theorem coverage](../theorem-coverage.md).
 
 **Root devices and child RAM.** In v0, child RAM stays in the root's VT-d domain, because children trust the root:
 root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this, since child RAM is
@@ -184,6 +195,11 @@ every one that hv writes after it, holds only translations of that generation or
 current memory translates as the address space does, each change goes through memories that translate every address
 as before or as after it, a map keeps its generation, and an unmap or a change of rights takes a new generation
 only once its writes are done.
+The partition table proves this of every call: it keeps each partition's address space at each of its generations,
+and the memory at which each generation began, in ghost state, and its invariant says that each partition's EPT
+memories are covered from there for every generation up to the partition's current one. For the root, a deposit
+hides a frame and takes a new generation once the EPT's writes are done, a withdrawal reveals one within the
+generation, and a retype keeps the translations through both of its generations.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
@@ -205,6 +221,9 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
   [threat model](../threat-model.md) assumes they do.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
+- That hv meets the end-to-end obligation ([above](#the-abstract-model)). Each verified crate refines its own
+  transitions against its ports, and hv's wiring, which is trusted, composes them. [Composition](../composition.md)
+  argues it path by path, and says what review and the QEMU scenarios check and what nothing checks.
 
 ## Policies
 
