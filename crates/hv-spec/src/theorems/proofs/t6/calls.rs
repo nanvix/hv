@@ -10,19 +10,29 @@ use super::*;
 verus! {
 
 /// The root VP's return from VMCALL keeps states agreeing: the root is outside every child.
-pub proof fn lemma_t6_returned(s1: State, s2: State, p: PartitionId, cpu: CpuId, outcome: Outcome)
+pub proof fn lemma_t6_returned(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    outcome: Outcome,
+    len: nat,
+)
     requires
         inv(s1),
         p != ROOT,
         agree(s1, s2, p),
         s1.cpus.contains_key(cpu),
     ensures
-        agree(returned(s1, cpu, outcome), returned(s2, cpu, outcome), p),
+        agree(returned(s1, cpu, outcome, len), returned(s2, cpu, outcome, len), p),
 {
     let r = VpRef { partition: ROOT, index: cpu };
     assert(s1.partitions[ROOT].vps.contains_key(cpu));
     lemma_agree_vp(s1, s2, p, r);
-    let (r1, r2) = (vmcall_return(s1.vp(r).regs, outcome), vmcall_return(s2.vp(r).regs, outcome));
+    let (r1, r2) = (
+        vmcall_return(s1.vp(r).regs, outcome, len),
+        vmcall_return(s2.vp(r).regs, outcome, len),
+    );
     lemma_agree_regs(s1, s2, p, r, r1, r2);
 }
 
@@ -48,6 +58,7 @@ pub proof fn lemma_t6_effect(
     cpu: CpuId,
     call: Call,
     out: Output,
+    len: nat,
 )
     requires
         p != ROOT,
@@ -55,9 +66,9 @@ pub proof fn lemma_t6_effect(
         s1.cpus.contains_key(cpu),
         valid(s1, call),
     ensures
-        agree(effect(s1, cpu, call, out), effect(s2, cpu, call, out), p),
+        agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
-    let (t1, t2) = (effect(s1, cpu, call, out), effect(s2, cpu, call, out));
+    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
         Call::CreatePartition => {
             let id = out->id;
