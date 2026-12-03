@@ -169,6 +169,29 @@ fn unmapping_skips_guest_frames_that_are_not_mapped() {
 }
 
 #[test]
+fn reps_that_take_pool_frames_carry_out_the_pending_invalidation_first() {
+    let mut t = table();
+    map(&mut t, 1, 0x1000, 0x20);
+    assert_eq!(unmap(&mut t, 1, 0x1000), Ok(()));
+    assert!(t.cpus.flushes.is_empty());
+    map(&mut t, 2, 0x1000, 0x21);
+    let first = Flush::Invalidate {
+        partition: 1,
+        generation: 3,
+    };
+    assert_eq!(t.cpus.flushes, [first]);
+    assert_eq!(unmap(&mut t, 2, 0x1000), Ok(()));
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    let second = Flush::Invalidate {
+        partition: 2,
+        generation: 4,
+    };
+    assert_eq!(t.cpus.flushes, [first, second]);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.cpus.flushes, [first, second]);
+}
+
+#[test]
 fn unmapping_and_protecting_refuse_pages_inside_a_large_mapping() {
     let mut t = table();
     let space = &mut t.children[1].as_mut().unwrap().space;
@@ -468,4 +491,24 @@ fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
     assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
     assert_eq!(t.cpus.last, 2);
+}
+
+#[test]
+fn mapping_refuses_a_vps_run_page_and_large_pages_that_hold_one() {
+    let mut t = table();
+    // A VP of child 2 whose run page is frames 0x20 and 0x401, as CreateVp registers it.
+    t.vps.run_pages.insert((2, 0), [0x20, 0x401]);
+    assert_eq!(
+        map_rw(&mut t, 1, 0x10, 0x20),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert_eq!(
+        map_large(&mut t, 1, 0x200, 0x400),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    assert!(t.child_at(1).space.translations.is_empty());
+    assert!(t.child_at(1).space.tables.is_empty());
+    assert_eq!(t.frames.table().owner(0x400), Owner::Root);
+    map(&mut t, 1, 0x10, 0x21);
+    assert_eq!(map_large(&mut t, 1, 0x200, 0x600), Ok(()));
 }
