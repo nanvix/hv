@@ -63,7 +63,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls; the MTRR retype | Root VMCS, filter, and exits; VT-d | The intercept policy's share is argued |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine | Coverage, IOTLBs, the pool side, the assembly, O1's lift, O2 | VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step | AssertInterrupt; vLAPIC | Child-loop premises; vLAPIC integration |
-| [T6](#t6-cpu-state-isolation) | The model; a child's view | T6 over the child's view; hv-vp's register split; hv's choices | The split's refinement to the model's T6; handled exits; rep stops |
+| [T6](#t6-cpu-state-isolation) | The model; a child's view | T6 over the child's view; hv-vp's register split and its refinement to the model; hv's choices | Handled exits; rep stops |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher's core; the first VP calls | VMCALL handler, VP calls, hookup; DispatchVp's inputs | DispatchVp's run and exit |
 | [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap | Review facts |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
@@ -213,10 +213,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - hv's own choices as functions of the child's view and the step's inputs, spec-model: CreatePartition's
     identifier and a refused map's reason (#979), and CreateVp's and SetVpCpuid's refusal reasons (#997). The event
     that hv injects follows from injection planning's guarantees (#222).
+  - The refinement from hv-vp's register split to the model's T6, spec-model: while a child's VP runs, every
+    register that it reaches holds the VP's value in the model (#1013), so two records with the same view load the
+    same registers, and hv plans their next entries from the same delivery to redo, blocking, and task priority
+    (#1014). IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name, hold the VP's own values.
 - **Open.**
-  - The refinement from hv-vp's register split to the model's T6: while a child's VP runs, every register that it
-    reaches holds the VP's value in the model, and hv's NMI flag, pending interrupt, and interruptibility are
-    functions of the child's view (spec-model, on #912 and #853).
   - The exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
     (world-switch). Where a rep call stops, as a function of the clock's answers, which a ghost log in the rep loop
     records once the VMCALL handler lands (#386); and the Stats counters, in progress (spec-model).
