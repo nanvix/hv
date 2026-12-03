@@ -4,13 +4,13 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
-use crate::{build, esp, gpt};
+use crate::{build, docker, esp, gpt};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -22,8 +22,25 @@ pub struct Args {
 enum Image {
     /// The USB image, target/images/usb.raw: target/images/root.raw (from `cargo xtask images`)
     /// with an ESP that boots hv, which boots the disk's kernel as its root
-    Usb(build::Args),
+    Usb(Usb),
 }
+
+#[derive(clap::Args)]
+struct Usb {
+    #[command(flatten)]
+    build: build::Args,
+    /// Also log root in on tty1, the display's console, without a password, for a test machine
+    /// without a serial port. For test labs only (docs/bare-metal.md)
+    #[arg(long)]
+    autologin_tty1: bool,
+    /// Also authorize the OpenSSH public keys in FILE (a .pub file) for root. For test labs only
+    /// (docs/bare-metal.md)
+    #[arg(long, value_name = "FILE")]
+    ssh_key: Option<PathBuf>,
+}
+
+/// The name, in target/images, under which the build container gets `--ssh-key`'s keys.
+const STAGED_KEYS: &str = "usb.authorized_keys";
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     match &args.image {
@@ -31,8 +48,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
 }
 
-/// Writes target/images/usb.raw.
-fn usb(workspace: &Workspace, args: &build::Args) -> Result<()> {
+/// Writes target/images/usb.raw, holding the checkout's lock, so that no `cargo xtask images`
+/// rewrites what the image is made from meanwhile, and no other `image usb` shares its files.
+fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
+    let _lock = docker::lock(&workspace.root)?;
     let dir = workspace.root.join("target").join("images");
     let root = dir.join("root.raw");
     ensure!(
@@ -40,18 +59,187 @@ fn usb(workspace: &Workspace, args: &build::Args) -> Result<()> {
         "{} is missing: cargo xtask images builds it",
         root.display()
     );
+    let keys = match &args.ssh_key {
+        Some(path) => {
+            let text = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Some(public_keys(&text).with_context(|| format!("{}", path.display()))?)
+        }
+        None => None,
+    };
     let boot = RootBoot::read(&dir.join("root-boot"))?;
     let toml = hv_toml(&boot.cmdline)?;
-    let images = build::build(workspace, args.release, &[])?;
+    let images = build::build(workspace, args.build.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.
     let loader = files[0].1.clone();
     files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
     files.extend(boot.files(toml));
     let path = dir.join("usb.raw");
-    write_usb(&path, &esp::build(&files)?, &root)?;
+    write_usb(&path, &esp::build(&files)?, &root, |image| {
+        test_lab(workspace, image, args.autologin_tty1, keys.as_deref())
+    })?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// Applies the test-lab options to the root partition of `image`, which is in target/images:
+/// docker/scripts/usb.sh edits it in the build container. The caller holds the checkout's lock.
+fn test_lab(
+    workspace: &Workspace,
+    image: &Path,
+    autologin: bool,
+    keys: Option<&str>,
+) -> Result<()> {
+    if !autologin && keys.is_none() {
+        return Ok(());
+    }
+    let name = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("the image's name isn't UTF-8")?;
+    let mut args = vec![name];
+    if autologin {
+        args.push("--autologin-tty1");
+    }
+    let staged = image.with_file_name(STAGED_KEYS);
+    if let Some(keys) = keys {
+        fs::write(&staged, keys)
+            .with_context(|| format!("failed to write {}", staged.display()))?;
+        args.extend(["--ssh-key", STAGED_KEYS]);
+    }
+    let edited = docker::run_locked(workspace, "usb", &args);
+    fs::remove_file(&staged).ok();
+    edited
+}
+
+/// The smallest RSA modulus that sshd takes, in bits (OpenSSH's `RequiredRSASize`).
+const RSA_BITS: usize = 1024;
+
+/// Whether `fields`, the SSH strings that follow the type's name in a key's blob, make up a public
+/// key of `kind` that the root's sshd takes (RFC 4253, RFC 5656, RFC 8709, and OpenSSH's
+/// PROTOCOL.u2f): Ed25519's 32-byte key; RSA's exponent and a modulus of at least [`RSA_BITS`];
+/// ECDSA's curve, the one that the type names, and its uncompressed point; and, for security keys,
+/// the application too. It checks the structure that ssh-keygen writes, not the keys' mathematics,
+/// such as whether an ECDSA point is on its curve: only a crafted key fails that, and sshd then
+/// refuses it at login.
+fn public_key(kind: &str, fields: &[&[u8]]) -> bool {
+    // An uncompressed point on the curve: 0x04, then both coordinates.
+    let point = |curve: &[u8], point: &[u8]| {
+        let size = match curve {
+            b"nistp256" => 32,
+            b"nistp384" => 48,
+            b"nistp521" => 66,
+            _ => return false,
+        };
+        point.len() == 1 + 2 * size && point[0] == 4
+    };
+    // A positive mpint (RFC 4251): its bits, without the sign byte and leading zeros.
+    let bits = |mpint: &[u8]| {
+        let digits = match mpint.iter().position(|&byte| byte != 0) {
+            Some(first) => &mpint[first..],
+            None => return 0,
+        };
+        if mpint[0] & 0x80 != 0 {
+            return 0;
+        }
+        digits.len() * 8 - digits[0].leading_zeros() as usize
+    };
+    match (kind, fields) {
+        ("ssh-ed25519", [key]) => key.len() == 32,
+        ("sk-ssh-ed25519@openssh.com", [key, application]) => {
+            key.len() == 32 && !application.is_empty()
+        }
+        ("ssh-rsa", [exponent, modulus]) => bits(exponent) > 1 && bits(modulus) >= RSA_BITS,
+        ("ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521", [curve, q]) => {
+            kind.strip_prefix("ecdsa-sha2-").map(str::as_bytes) == Some(*curve) && point(curve, q)
+        }
+        ("sk-ecdsa-sha2-nistp256@openssh.com", [curve, q, application]) => {
+            *curve == b"nistp256" && point(curve, q) && !application.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// The OpenSSH public keys in `text`, as `ssh-keygen` writes them to a `.pub` file: one per line,
+/// each a key type, the key's blob in base64, and an optional comment. Each blob must decode to
+/// a key of its type that sshd can use ([`public_key`]). It refuses a private key, whose file sits
+/// next to the `.pub` one.
+fn public_keys(text: &str) -> Result<String> {
+    // A PEM block's header, such as OpenSSH's "-----BEGIN OPENSSH PRIVATE KEY-----".
+    let private =
+        |line: &str| line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----");
+    ensure!(
+        !text.lines().any(|line| private(line.trim())),
+        "this is a private key: pass its .pub file"
+    );
+    let mut keys = String::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_ascii_whitespace();
+        let (kind, key) = (fields.next().unwrap_or_default(), fields.next());
+        let blob = key.and_then(base64).unwrap_or_default();
+        let valid = ssh_strings(&blob).is_some_and(|strings| match strings.split_first() {
+            Some((name, fields)) => *name == kind.as_bytes() && public_key(kind, fields),
+            None => false,
+        });
+        ensure!(
+            valid,
+            "line {} isn't an OpenSSH public key of a type that sshd takes",
+            index + 1
+        );
+        keys.push_str(line);
+        keys.push('\n');
+    }
+    ensure!(!keys.is_empty(), "there's no public key in it");
+    Ok(keys)
+}
+
+/// The bytes that `text` encodes in base64 with padding, or `None` if it isn't such a text.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if text.is_empty() || !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let (chunks, _) = text.as_chunks::<4>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let padding = chunk.iter().rev().take_while(|&&byte| byte == b'=').count();
+        if padding > 2 || (padding > 0 && index + 1 != chunks.len()) {
+            return None;
+        }
+        let mut value = 0u32;
+        for &byte in &chunk[..4 - padding] {
+            let digit = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            value = value << 6 | u32::from(digit);
+        }
+        value <<= 6 * padding;
+        bytes.extend_from_slice(&value.to_be_bytes()[1..4 - padding]);
+    }
+    Some(bytes)
+}
+
+/// The SSH strings (RFC 4251: a 32-bit big-endian length, then the bytes) that make up all of
+/// `blob`, or `None` if it isn't a sequence of them.
+fn ssh_strings(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut strings = Vec::new();
+    while let Some((length, rest)) = blob.split_first_chunk::<4>() {
+        let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+        let string = rest.get(..length)?;
+        strings.push(string);
+        blob = &rest[length..];
+    }
+    blob.is_empty().then_some(strings)
 }
 
 /// The USB image's hvloader configuration: hv's defaults, and the root disk's kernel, initramfs,
@@ -81,9 +269,14 @@ cmdline = "{cmdline}"
 /// Writes a USB image to `path`: the disk image `root`, with the ESP image `esp` in place of the
 /// disk's ESP. Every partition keeps its GUID, since the root's command line names its root
 /// partition by it and its /etc/fstab the ESP; only their positions change, with the ESP's size.
-/// The image goes to `path` only once it's complete, so that a failed run leaves no image to
-/// write to a USB stick.
-pub fn write_usb(path: &Path, esp: &[u8], root: &Path) -> Result<()> {
+/// `finish` gets the written image before it goes to `path`, which happens only once it's complete,
+/// so that a failed run leaves no image to write to a USB stick.
+pub fn write_usb(
+    path: &Path,
+    esp: &[u8],
+    root: &Path,
+    finish: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let mut source =
         File::open(root).with_context(|| format!("failed to open {}", root.display()))?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
@@ -93,7 +286,7 @@ pub fn write_usb(path: &Path, esp: &[u8], root: &Path) -> Result<()> {
         .with_context(|| format!("failed to create {}", partial.display()))?;
     let written = usb_disk(&mut disk, esp, &mut source);
     drop(disk);
-    if let Err(error) = written {
+    if let Err(error) = written.and_then(|()| finish(&partial)) {
         fs::remove_file(&partial).ok();
         let source = root.display();
         return Err(error.context(format!("failed to write {} from {source}", path.display())));
