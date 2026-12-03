@@ -12,7 +12,12 @@ mod entry;
 mod exception;
 mod frames;
 mod gdt;
-#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-dma"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-dma"
+))]
 mod hooks;
 mod idt;
 mod log;
@@ -129,6 +134,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
+    #[cfg(feature = "test-gp")]
+    hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     // SAFETY: this is the bootstrap processor.
