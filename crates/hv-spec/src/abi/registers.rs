@@ -163,7 +163,8 @@ pub open spec fn cr4_allowed(t: Table) -> u64 {
 }
 
 /// XCR0: x87, and only components that the table enables (`xsave::features`), with SSE under AVX,
-/// and AVX-512's three components together and over AVX, as XSETBV requires.
+/// and AVX-512's three components together and over AVX, as XSETBV requires. XSETBV's other pair
+/// rules, MPX's two components and AMX's, don't arise: `xsave::CHILD_XSTATE` holds none of them.
 pub open spec fn xcr0_valid(t: Table, value: int) -> bool {
     let v = value as u64;
     &&& clear(value, !xsave::features(t))
@@ -177,7 +178,8 @@ pub open spec fn xcr0_valid(t: Table, value: int) -> bool {
 /// with its reserved attribute bits (11:8) clear, a limit that its granularity can express (G set
 /// if any of the limit's bits 31:20 is, and clear if any of its bits 11:0 isn't), and a base that
 /// VM entry takes: canonical for the linear-address width if `wide` (FS, GS, LDTR, and TR), and
-/// below 2^32 otherwise (ES, CS, SS, and DS).
+/// below 2^32 otherwise (ES, CS, SS, and DS). VM entry's other segment checks, such as a present CS
+/// and the type and DPL rules, wait for `hypercall::vp::state_valid`.
 pub open spec fn segment_valid(t: Table, value: int, wide: bool) -> bool {
     let base = value % U64_RANGE as int;
     let limit = (value / U64_RANGE as int) % U32_RANGE as int;
@@ -258,11 +260,12 @@ pub open spec fn error_code_vector(vector: int) -> bool {
 }
 
 /// Pending-interruption value `value` (hv-abi's `PendingInterruption`) is one that VM entry can
-/// inject: zero if nothing is pending; otherwise with bits 15:9 clear (no nested event), a TLFS
-/// type but 1 and 7, a vector that fits its type (2 for an NMI, below 32 but not 2 for an
-/// exception, 1 for a privileged software exception, and 3 or 4 for a software exception), an
-/// error code only for an exception that pushes one, below 2^16 as VM entry requires, and an
-/// instruction length from 1 to 15 for the software types and 0 for the others.
+/// inject: zero if nothing is pending; otherwise with bits 15:9 clear (no nested event, which hv
+/// never reports), a TLFS type but 1 and 7, an 8-bit vector that fits its type (16 or above for an
+/// external interrupt, as `AssertInterrupt` and the run page's injection take, 2 for an NMI, below
+/// 32 but not 2 for an exception, 1 for a privileged software exception, and 3 or 4 for a software
+/// exception), an error code only for an exception that pushes one, below 2^16 as VM entry
+/// requires, and an instruction length from 1 to 15 for the software types and 0 for the others.
 pub open spec fn interruption_valid(value: int) -> bool {
     let kind = (value / 2) % 8;
     let deliver = (value / 0x10) % 2 == 1;
@@ -275,6 +278,8 @@ pub open spec fn interruption_valid(value: int) -> bool {
     } else {
         &&& (value / 0x200) % 0x80 == 0
         &&& kind != 1 && kind != 7
+        &&& vector < 0x100
+        &&& kind == pending::EXTERNAL_INTERRUPT as int ==> vector >= 16
         &&& kind == pending::NMI as int ==> vector == 2
         &&& kind == pending::EXCEPTION as int ==> vector < 32 && vector != 2
         &&& kind == pending::PRIVILEGED_SOFTWARE_EXCEPTION as int ==> vector == 1
