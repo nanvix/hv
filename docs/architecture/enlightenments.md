@@ -1,0 +1,164 @@
+# Hyper-V enlightenments
+
+Plan: §9.4 `hyperv-enlightenments` (M7), with `openvmm-virt-hv` and `vlapic-hv`.
+
+A child that believes it runs on Hyper-V uses the hypervisor's synthetic interface, HV#1 (the TLFS):
+- CPUID's hypervisor leaves, from 4000_0000h;
+- synthetic MSRs, from 4000_0000h;
+- hypercalls through VMCALL;
+- pages that the hypervisor fills at addresses the guest chooses: the hypercall page, the reference TSC page, the
+  SynIC's message and event-flag pages, and the VP assist page.
+
+hv implements none of it at first. It forwards all of it to the child's VMM, where OpenVMM's Hyper-V emulator
+(`hv1`) provides it, as OpenVMM does on hosts whose hypervisor offers no Hyper-V interface. Later, hv takes over the
+hot paths in verified code, and keeps forwarding the rest.
+
+## Where things stand
+
+**hv** already forwards everything the emulator needs:
+- A child's VMCALL exits to its VMM with a `HYPERCALL_INTERCEPT` message: the registers of the TLFS calling
+  convention, and XMM0 to XMM5. It does so at any CPL, and hv never interprets a child's VMCALL.
+- Synthetic MSRs can't join a child's MSR policy, since hv can't handle them, so every access exits with
+  `MSR_INTERCEPT`.
+- CPUID's hypervisor range is the VMM's. hv answers it from the VP's CPUID table without an exit, and the VMM sets
+  the hypervisor-present bit.
+
+**OpenVMM's hv backend** doesn't use it yet:
+- It answers the MSRs that Linux reads at boot, and raises #GP for every other MSR exit, synthetic MSRs included.
+- It stops the VP on a hypercall exit.
+- It gives children no hypervisor leaves and clears the hypervisor bit, so Linux children run unenlightened.
+- It has no SynIC and no reference time.
+
+**OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
+Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
+- the guest OS ID, the hypercall page, the VP index, the reference counter and TSC page, and the TSC and APIC
+  frequencies;
+- the VP assist page, with lazy EOI;
+- the SynIC (message and event-flag pages, SINTs, EOM) and synthetic timers;
+- the hypercalls that VMBus and device interrupts use.
+
+Its timers run on the VMM's clock: the VMM scans them before each dispatch, and wakes the VP when one fires. Its
+SINTs go through the VMM's APIC.
+
+## The forwarding path
+
+```mermaid
+sequenceDiagram
+    participant C as Child VP
+    participant H as hv
+    participant D as hvdrv
+    participant V as VMM (OpenVMM's hv backend)
+    participant E as hv1 (emulator and dispatcher)
+    C->>H: VMCALL, from the hypercall page that hv1 wrote
+    H->>H: a child's VMCALL: write HYPERCALL_INTERCEPT in the run page
+    H-->>D: DispatchVp returns: exit
+    D-->>V: the dispatch returns to the VP's thread
+    V->>E: the message's registers, CPL, and instruction length
+    alt CPL above 0, or the hypercall page disabled
+        E-->>V: invalid opcode
+        V->>V: pending event 0, an invalid-opcode fault, with RIP unchanged
+    else
+        E->>E: run the call, with its input and output pages in guest memory
+        E-->>V: the status, and any fast outputs
+        V->>V: register page: RAX, fast outputs in RDX, R8, and XMM0 to XMM5, RIP past the VMCALL
+    end
+    V->>D: dispatch again
+    D->>H: DispatchVp
+    H->>H: take the register page's dirty fields
+    H->>C: re-enter
+```
+
+These completion rules are in the [ABI](../abi.md#exit-messages). A rep call that the VMM stops early keeps RIP on
+the VMCALL, with its new start index in RCX, as hv's own calls do.
+
+**Synthetic MSRs** take the same path, with `MSR_INTERCEPT`. `hv1` answers them, or the VMM's APIC does for the APIC
+MSRs. The VMM returns an RDMSR's value in RAX and RDX, and moves RIP past the instruction.
+
+**Interrupts** flow the other way. When a synthetic timer fires or a VMBus message arrives, `hv1` writes the message
+into the guest's message page and requests the SINT's vector from the VMM's APIC. If the VP is running, the VMM
+kicks it out first (run cancellation). The vector is injected at the next dispatch: through the run page in stage A,
+or with `AssertInterrupt` once hv's vLAPIC takes the APIC (stage B).
+
+## Overlay pages
+
+The hypercall, reference TSC, SynIC, and VP assist pages are written **in place**. The emulator locks the guest's own
+RAM page at the address that the guest chose, and writes it through the VMM's mapping of child RAM, as devices
+write guest memory. That is how OpenVMM's emulator works on every host without the interface, and it doesn't
+preserve the page's previous contents. So this needs no new hypercall, and the frames stay child RAM: frame ownership
+and T1/T10 don't change.
+
+Two later options keep that property:
+- **Read-only pages.** A guest that expects the hypercall and TSC pages to be read-only can have them protected with
+  `ProtectGpaPages`. A write then exits with `GPA_INTERCEPT`, and the VMM drops or reflects it.
+- **True overlays.** Hyper-V hides the RAM under an overlay and restores it afterwards. The VMM could do the same,
+  with `UnmapGpaPages` for the RAM page and `MapGpaPages` for a page of its own, and the reverse later. The swap
+  isn't atomic: a VP that touches the page in between exits with `UNMAPPED_GPA`, and the VMM retries it. Each swap
+  also costs a TLB shootdown. The overlay page would be ordinary root RAM that the child maps, so T1/T10 would
+  still hold. No guest that hv targets needs this, and OpenVMM's emulator doesn't do it either.
+
+## Hypercall namespaces
+
+The caller decides what a VMCALL is. The root kernel's VMCALL is always an hv call. A child's is always a TLFS
+hypercall for its VMM. So hv's call codes may share numbers with TLFS hypercalls without confusion, and the
+[ABI](../abi.md#calling-convention) says so. The root's hypervisor leaves name "Nanvix hv", not Hyper-V, so the root
+kernel never turns on its Hyper-V support and never issues a TLFS hypercall. When hv takes over some of a child's
+hypercalls, it decodes them by TLFS code, apart from the root's calls.
+
+## What stays in hv
+
+- **Exits:** taking the exits, writing their messages, and taking their completion through the register page.
+- **CPUID:** answering the hypervisor leaves from the VMM's table, without an exit.
+- **Time:** keeping the partition's TSC offset and reporting the TSC frequency. The VMM derives reference time and
+  the TSC page from them, and publishes a new page whenever the offset changes.
+- **Interrupts:** injection, windows, and kicks in stage A; the vLAPIC and `AssertInterrupt` in stage B.
+
+**Isolation.** Forwarding gives the VMM nothing it didn't have, since it already controls the child's registers and
+RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
+
+## Verified fast paths (sketch)
+
+Each fast path is opted into per partition, during setup, and everything else keeps forwarding. Each one must
+match the forwarded behavior. The state it moves into hv joins `GetVpState` and `SetVpState` as new state types, as
+in OpenVMM's backend for the Microsoft hypervisor (`virt_mshv`).
+
+| Fast path | What hv needs | Depends on |
+|---|---|---|
+| VP index, guest OS ID, TSC and APIC frequencies | State that it already keeps | — |
+| Reference counter and reference TSC page | Reference time from the guest's TSC, and one page write per offset change | — |
+| APIC EOI, ICR, and TPR MSRs, and the VP assist page's lazy EOI | The vLAPIC | `vlapic-hv` |
+| Flush and IPI hypercalls | Invalidating the targets' translations; IPIs through the vLAPIC | `vlapic-hv` |
+| Synthetic timers and the SynIC | Its own timers, SINTs through the vLAPIC, and message-page writes | `vlapic-hv` |
+
+**Verification.** A fast path that writes guest pages writes only the child's own frames, found through its EPT and
+the frame table (T1). Its registers stay per VP (T6). Its hypercalls get a child-side model next to the root's (T7).
+
+## Design rationale
+
+- **Forward first,** as the plan says. OpenVMM's emulator already implements the interface for hosts without one,
+  and the fast paths then have a reference to match.
+- **Complete a child's hypercall through the register page.** It already holds every register that the TLFS
+  returns, so no new hypercall is needed.
+- **Write overlay pages in place.** OpenVMM's emulator works that way on every host without the interface, so hv
+  needs no new memory primitive.
+- **Choose the namespace by caller,** so codes that hv and the TLFS share can't be confused.
+
+## Open points
+
+Both of these are for the owner, with these recommendations:
+- **Remote TLB flush** (`hyperv-enlightenments`). A flush must invalidate the target VPs' cached translations on
+  their CPUs, and the ABI has no call that does that, so the VMM can't emulate one.
+  - Recommended: in the first step the VMM doesn't advertise the flush hypercalls, so guests shoot down their TLBs
+    with IPIs. The second step makes flush and IPI hv fast paths.
+  - The alternative is a new hv call that invalidates a set of VPs' translations, which would be new ABI for a slow
+    path that the fast path replaces.
+- **The fast paths' opt-in** (`hyperv-enlightenments`). This is an ABI addition.
+  - Recommended: a per-partition opt-in during setup.
+    - The synthetic MSRs that hv can handle are appended to its handleable list, so the MSR policy covers them.
+    - A new hypercall policy names the TLFS hypercalls that hv handles for the child.
+    - Both are fixed at finalization.
+  - The alternatives are inferring the opt-in from the VMM's hypervisor leaves, which ties hv to how the VMM encodes
+    them, or a single on-or-off switch, which rules out adding fast paths one at a time.
+
+Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM](openvmm.md),
+[hypercall interface](hypercall-interface.md), [vLAPIC](vlapic.md), [memory](memory.md),
+[OpenVMM integration](../openvmm-integration.md) §9, and the [ABI](../abi.md).

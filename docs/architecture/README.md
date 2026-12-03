@@ -173,6 +173,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
 | [openvmm.md](openvmm.md) | OpenVMM's `virt_hv` backend: the fork, setting up a child, guest memory, VP state, the run loop, kicks, interrupt stages | §4.6, §4.9 |
+| [enlightenments.md](enlightenments.md) | Hyper-V enlightenments: forwarding them to OpenVMM's `hv1` emulator, overlay pages, hypercall namespaces, the later verified fast paths | §9.4 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
