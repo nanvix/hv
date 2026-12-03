@@ -37,7 +37,7 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
                     &&& valid(pre, call)
                     &&& out.len() == 1
                     &&& output(pre, call, out[0])
-                    &&& post == effect(pre, 0, call, out[0])
+                    &&& post == effect(pre, 0, call, out[0], 0)
                 },
                 Some(Status::Invalid { code }) => {
                     &&& !valid(pre, call)
@@ -159,11 +159,11 @@ pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
         ) is None
 }
 
-/// The root exit loop's registers once it applies `ret`: RAX and RIP past the VMCALL for a
-/// completed call, RCX alone for a continued one.
-pub open spec fn applied(regs: Regs, ret: Return) -> Regs {
+/// The root exit loop's registers once it applies `ret` to the VMCALL of `len` bytes: RAX and RIP
+/// past the VMCALL for a completed call, RCX alone for a continued one.
+pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
     match ret {
-        Return::Complete { rax, .. } => abi::past_vmcall(regs).insert(
+        Return::Complete { rax, .. } => abi::past_vmcall(regs, len).insert(
             abi::reg(register_name::RAX),
             rax as int,
         ),
@@ -198,7 +198,7 @@ pub open spec fn simple_mid(
     out: Output,
 ) -> State {
     if hc is Simple && s.0 == hv_abi_verus::hypercall::status::SUCCESS.0 {
-        effect(pre, 0, hc->call, out)
+        effect(pre, 0, hc->call, out, 0)
     } else {
         pre
     }
