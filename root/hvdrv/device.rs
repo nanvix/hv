@@ -4,7 +4,10 @@
 //! `/dev/hv`: the misc device that hvdrv registers under hv, and the files that open it
 //! (docs/hvdrv.md, "The /dev/hv interface").
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::{
+    mem::offset_of,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 
 use kernel::{
     bindings, c_str, container_of,
@@ -144,6 +147,14 @@ impl MiscDevice for HvFile {
     }
 
     fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+        // An ioctl's status stays zero unless one of its hypercalls fails (`uapi`), even when
+        // hvdrv fails before it writes the argument back.
+        if let Some(offset) = status_offset(cmd) {
+            let status = UserPtr::from_addr(arg.wrapping_add(offset));
+            UserSlice::new(status, size_of::<u16>())
+                .writer()
+                .write(&0u16)?;
+        }
         let user = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
         match cmd {
             uapi::GET_INFO => me.info(user.writer()),
@@ -398,6 +409,21 @@ fn pages(address: u64, size: u64) -> Result<(u64, usize)> {
         return Err(EINVAL);
     }
     Ok((address / page, usize::try_from(size / page)?))
+}
+
+/// Where the argument of ioctl `cmd` holds the status of the hypercall that failed, if it does.
+fn status_offset(cmd: u32) -> Option<usize> {
+    Some(match cmd {
+        uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
+        uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
+        uapi::MAP_GPA => offset_of!(uapi::MapGpa, status),
+        uapi::UNMAP_GPA => offset_of!(uapi::UnmapGpa, status),
+        uapi::CREATE_VP => offset_of!(uapi::CreateVp, status),
+        uapi::DELETE_VP | uapi::RUN_VP => offset_of!(uapi::Vp, status),
+        uapi::GET_VP_STATE | uapi::SET_VP_STATE => offset_of!(uapi::VpState, status),
+        uapi::HVCALL => offset_of!(uapi::Hvcall, status),
+        _ => return None,
+    })
 }
 
 /// Writes an ioctl's argument back, and fails as `result` does: with the errno of the status of the
