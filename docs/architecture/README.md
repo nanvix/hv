@@ -21,15 +21,20 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 
 ## Reading order
 
-1. This page, then the [threat model](../threat-model.md).
+For a review of the architecture and its threat model, read in this order; each step builds on the ones before it.
+
+1. This page, then the [threat model](../threat-model.md): what hv protects, from whom, and what it trusts.
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
-   [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
-   how children run.
-4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
-   [root-side software](root-software.md): how the root drives hv.
-5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md).
-6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
+   [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
+   [the virtualization interface](virtualization-interface.md): how children run.
+4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
+   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv.
+5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
+   and how it fails.
+6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and
+   [composition](../composition.md): what's proven, how far the proofs reach hv's code, and what stays argued. Last,
+   [build and test](build-and-test.md).
 
 ## System overview
 
@@ -80,7 +85,9 @@ flowchart TB
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
-| Paging | hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
+| Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
 | IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
@@ -161,6 +168,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
+| [crash-diagnostics.md](crash-diagnostics.md) | The persistent log, the panic screen, the watchdog, machine checks, exit counters | §4.3, §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
 | [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
