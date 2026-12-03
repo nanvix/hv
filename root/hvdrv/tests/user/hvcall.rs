@@ -11,12 +11,18 @@ use crate::{
         diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope, VpStats},
         hypercall::CallCode,
         partition::{GetPropertyInput, PartitionId, Property, PropertyOutput, SetPropertyInput},
-        vp::VpIndex,
+        register::RegisterName,
+        vp::{VpIndex, VpRegistersHeader},
     },
     open,
     partitions::{create, delete, finalize},
     uapi,
+    vps::create_vp,
 };
+
+const EOPNOTSUPP: i32 = 95;
+/// hv's `INVALID_HYPERCALL_CODE` status, with which the fake hv answers the calls it lacks.
+const INVALID_HYPERCALL_CODE: u16 = 0x0002;
 
 /// Makes `code` through `HVCALL`, with `input` and into `output`, and returns the result and the
 /// call's status.
@@ -30,6 +36,46 @@ fn hvcall<I, O>(file: &File, code: CallCode, input: &I, output: &mut O) -> (io::
         ..Default::default()
     };
     (call(file, uapi::HVCALL, &mut arg), arg.status)
+}
+
+/// Reads VP `vp`'s RIP with `GET_VP_REGISTERS`; returns the result and the call's status.
+pub(crate) fn get_rip(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u16) {
+    // hv reads the fields.
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct Input {
+        header: VpRegistersHeader,
+        name: RegisterName,
+    }
+    let input = Input {
+        header: VpRegistersHeader {
+            partition: PartitionId(partition),
+            vp: VpIndex(vp),
+            count: 1,
+        },
+        name: RegisterName::RIP,
+    };
+    hvcall(file, CallCode::GET_VP_REGISTERS, &input, &mut 0u128)
+}
+
+/// The calls on a VP that need it idle claim it, as `RUN_VP` does; another call on a VP doesn't.
+pub(crate) fn vps(file: &File) -> Outcome {
+    let id = create(file)?;
+    create_vp(file, id, 0)
+        .0
+        .map_err(|e| format!("CREATE_VP: {e}"))?;
+    // The fake hv lacks the call, so it's made once hvdrv claims the VP.
+    let (result, status) = get_rip(file, id, 0);
+    fails(result, EOPNOTSUPP, "GET_VP_REGISTERS")?;
+    if status != INVALID_HYPERCALL_CODE {
+        return Err(format!("GET_VP_REGISTERS: status {status:#x}"));
+    }
+    fails(
+        get_rip(file, id, 1).0,
+        ENOENT,
+        "the registers of a VP that doesn't exist",
+    )?;
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
 }
 
 /// hv's counters.
