@@ -21,6 +21,7 @@ mod pio;
 mod sipi;
 mod sleep;
 mod smp;
+mod world;
 
 use crate::harness::Case;
 
@@ -49,6 +50,7 @@ pub const BSP: [&[Case]; 3] = [
         ("partitions", partitions::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
+        ("world", world::run),
         ("sleep", sleep::run),
     ],
 ];
