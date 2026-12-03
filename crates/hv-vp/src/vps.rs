@@ -1098,29 +1098,38 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Some(e) => e,
             None => unreached(),
         };
-        let Entry { slot, frames: owned, run_page, limits, claim, shut, stale, token } = e;
-        let claim = match claim {
+        let Entry {
+            slot: s,
+            frames: owned,
+            run_page: rp,
+            limits: lim,
+            claim: cl,
+            shut: sh,
+            stale: st,
+            token: tok,
+        } = e;
+        let claim = match cl {
             Some(c) => c,
-            None => if shut {
-                let Tracked(token) = token;
-                let tracked t = token.tracked_unwrap();
-                slot.hold_shut(Tracked(t))
+            None => if sh {
+                let Tracked(opt) = tok;
+                let tracked t = opt.tracked_unwrap();
+                s.hold_shut(Tracked(t))
             } else {
-                match slot.hold(me as u64) {
+                match s.hold(me as u64) {
                     Ok(c) => c,
                     Err(Observed::Running { cpu }) => {
                         self.entries.set(
                             k,
                             Some(
                                 Entry {
-                                    slot,
+                                    slot: s,
                                     frames: owned,
-                                    run_page,
-                                    limits,
+                                    run_page: rp,
+                                    limits: lim,
                                     claim: None,
-                                    shut,
-                                    stale,
-                                    token,
+                                    shut: sh,
+                                    stale: st,
+                                    token: tok,
                                 },
                             ),
                         );
@@ -1137,7 +1146,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             },
         };
-        let _ = slot.discard(claim);
+        let _ = s.discard(claim);
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));
@@ -1182,28 +1191,36 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         if e.shut {
             // The VP is parked shut: its token redeems the record that was parked, which no
             // dispatch ran since. A view that the port parked agrees with it, and stays.
-            let Entry { slot, frames: owned, run_page, limits, claim: _, shut: _, stale, token } =
-                e;
-            let Tracked(token) = token;
-            let tracked t = token.tracked_unwrap();
-            let c = slot.hold_shut(Tracked(t));
+            let Entry {
+                slot: s,
+                frames: owned,
+                run_page: rp,
+                limits: lim,
+                claim: _,
+                shut: _,
+                stale: _stale,
+                token: tok,
+            } = e;
+            let Tracked(opt) = tok;
+            let tracked t = opt.tracked_unwrap();
+            let c = s.hold_shut(Tracked(t));
             let ghost vp = before.vps_of(p as nat)[i as nat];
-            let ghost vp2 = if stale {
-                refreshed(vp, limits.features, c.record())
+            let ghost vp2 = if _stale {
+                refreshed(vp, lim.features, c.record())
             } else {
                 vp
             };
             proof {
-                lemma_refreshed(vp, limits.features, c.record());
+                lemma_refreshed(vp, lim.features, c.record());
             }
             self.entries.set(
                 k,
                 Some(
                     Entry {
-                        slot,
+                        slot: s,
                         frames: owned,
-                        run_page,
-                        limits,
+                        run_page: rp,
+                        limits: lim,
                         claim: Some(c),
                         shut: false,
                         stale: false,
@@ -1275,14 +1292,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         if let Some(c) = e.claim.take() {
             // A VP that a triple fault shut down parks shut: no dispatch takes it until a call
             // revives it, and the port keeps the token for the record.
-            let down = match c.get().block.activity() {
-                hv_virt::guest::Activity::Shutdown => true,
-                _ => false,
-            };
+            let a = c.get().block.activity();
             proof {
                 lemma_agrees(before.vps_of(p as nat)[i as nat], e.limits.features, c.record());
             }
-            if down {
+            if let hv_virt::guest::Activity::Shutdown = a {
                 let Tracked(t) = e.slot.park_shut(c);
                 e.shut = true;
                 e.stale = false;
