@@ -99,9 +99,10 @@ pub fn enter(root: u64) {
     // the entry tables, global ones included. The PAT value and EFER.NXE are what the entries'
     // memory types and no-execute bits assume, hv never writes to its read-only pages, and it has
     // no user pages, which SMEP and SMAP would guard. The entry tables map everything through PAT
-    // entry 0, and so do hv's, which this PAT makes write-back: the MTRRs decide every page's
-    // memory type, so a page that may hold dirty cache lines (write-back) stays write-back, and
-    // no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // entry 0, and so do hv's, which this PAT makes write-back, except the IOMMU's register
+    // windows: those stay uncacheable, as the MTRRs make device memory on the entry tables.
+    // Elsewhere the MTRRs decide every page's memory type, so a page that may hold dirty cache
+    // lines (write-back) stays write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
         msr::write(IA32_PAT, hv::PAT);
