@@ -31,6 +31,9 @@ that run from a rep start index, as after hv returns early from a long one. Its 
 The `dispatch` case checks what hv refuses before it reads a call's input (control words that name
 no call or don't have its form, and pages that are misaligned, the same, or not the root's RAM),
 reads hv's log with LogRead to its end, and follows hv's counters and a child's with Stats.
+The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
+some of them for its tables and give them back, and checks that every page it withdraws reads
+back as zeros, whether it held a table or hv never used it.
 
 ## Command line
 
