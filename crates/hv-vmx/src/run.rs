@@ -134,7 +134,7 @@ fn write_soft(s: &Soft, live: Option<Soft>, mask: u8) {
 /// back from a child's.
 fn load_soft(vmcs: &mut Vmcs, switch: &mut SoftSwitch, child: bool)
     ensures
-        *final(vmcs) == (Vmcs { soft: final(vmcs).soft, soft_set: 0, ..*old(vmcs) }),
+        *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
 {
     if child {
         if switch.root.is_none() {
