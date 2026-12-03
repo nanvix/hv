@@ -1186,10 +1186,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.present(p as nat, i as nat));
             assert(self.entry_wf(p as nat, i as nat));
         }
+        let features = self.features(p, i);
         let rec = self.record(p, i);
         let mem = SpaceMemory::new(space, M::ram());
-        // PKRU 0 until the walk reads the XSAVE area's (vp-regs' `xsave::pkru`).
-        let vp = VpRegs::of(rec, 0, dirty);
+        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(self.vps_of(p as nat)[i as nat]));
+        let vp = VpRegs::of(rec, pkru, dirty);
         translate_gva(self.paging.features(), &mem, &vp, gva_page, flags)
     }
 
