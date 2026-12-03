@@ -11,7 +11,7 @@
 
 use core::cell::UnsafeCell;
 use core::slice;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_intrinsics::{cpu, msr};
@@ -57,6 +57,14 @@ pub struct PerCpu {
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
+    /// The TSC when the CPU entered hv to handle a partition's exit, or 0 while it runs a
+    /// partition or doesn't run one (`watchdog`).
+    pub in_hv_since: AtomicU64,
+    /// Whether the watchdog asks the CPU to report where it is and stop hv, from the NMI that it
+    /// then sends it.
+    pub report: AtomicBool,
+    /// The TSC when the CPU last checked the others (`watchdog`). Only the CPU itself touches it.
+    pub checked: AtomicU64,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
@@ -81,6 +89,9 @@ impl PerCpu {
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
+            in_hv_since: AtomicU64::new(0),
+            report: AtomicBool::new(false),
+            checked: AtomicU64::new(0),
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),

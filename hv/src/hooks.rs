@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception or
-//! panics on purpose, so that a scenario checks hv's exception path or its crash diagnostics end to
-//! end.
+//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
+//! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
+//! diagnostics end to end.
 
 #[cfg(any(feature = "test-ud", feature = "test-pf"))]
 use core::arch::asm;
@@ -60,4 +60,26 @@ pub fn crash_on_first_boot(boot: Option<u64>) {
         crate::stop::reset_in_tests();
         panic!("test-crash: the first boot of the run panics on purpose");
     }
+}
+
+/// Makes CPU 1, once it's online, hang in hv as if it handled a partition's exit, with NMIs still
+/// enabled, so that the watchdog catches it.
+#[cfg(feature = "test-hang")]
+pub fn hang(cpu: &crate::percpu::PerCpu) {
+    if cpu.index == 1 {
+        crate::watchdog::enter();
+        loop {
+            hv_intrinsics::cpu::pause();
+        }
+    }
+}
+
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 10 s: the
+/// watchdog stops hv long before, unless it fails to catch the hang.
+#[cfg(feature = "test-hang")]
+pub fn watch() {
+    let _ = crate::tsc::wait(10_000_000, || {
+        crate::watchdog::check();
+        false
+    });
 }
