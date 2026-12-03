@@ -6,8 +6,8 @@
 use std::{fs::File, io};
 
 use crate::{
-    EBUSY, EINVAL, ENOENT, ENOMEM, INSUFFICIENT_MEMORY, INVALID_PARTITION_STATE, Outcome, call,
-    fails, open, uapi,
+    EBUSY, EINVAL, ENOENT, ENOSPC, INVALID_PARTITION_STATE, NO_RESOURCES, Outcome, call, fails,
+    open, uapi,
 };
 
 /// The most partitions that the fake hv holds.
@@ -100,9 +100,9 @@ pub(crate) fn teardown(_: &File) -> Outcome {
         }
         let mut arg = uapi::CreatePartition::default();
         let result = call(&file, uapi::CREATE_PARTITION, &mut arg);
-        fails(result, ENOMEM, "a partition beyond the fake hv's capacity")?;
-        if arg.status != INSUFFICIENT_MEMORY {
-            return Err(format!("beyond the capacity: status {:#x}", arg.status));
+        fails(result, ENOSPC, "a partition beyond the fake hv's cap")?;
+        if arg.status != NO_RESOURCES {
+            return Err(format!("beyond the cap: status {:#x}", arg.status));
         }
     }
     Ok(())

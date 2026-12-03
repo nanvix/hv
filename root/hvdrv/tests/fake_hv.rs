@@ -35,7 +35,7 @@ const MAX_VPS: u32 = 8;
 const GPA_WIDTH: u32 = 40;
 /// The TSC's frequency, in Hz: 1 GHz.
 const TSC_FREQUENCY: u32 = 1_000_000_000;
-/// The most partitions that the fake hv holds at once: one more fails with `INSUFFICIENT_MEMORY`.
+/// The most partitions that the fake hv holds at once: one more fails with `NO_RESOURCES`.
 const PARTITIONS: usize = 8;
 /// The fake hv's log.
 const LOG: &[u8] = b"fake hv\n";
@@ -79,7 +79,7 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                     unsafe { write(output, reply) };
                     Status::SUCCESS
                 }
-                (0, None) => Status::INSUFFICIENT_MEMORY,
+                (0, None) => Status::NO_RESOURCES,
                 _ => Status::INVALID_PARAMETER,
             }
         }
