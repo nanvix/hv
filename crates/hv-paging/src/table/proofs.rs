@@ -560,6 +560,21 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     {
     }
 
+    /// The frames that hold the tables are 4-KByte aligned, below `max_phys`.
+    pub proof fn lemma_frames_aligned(&self)
+        requires
+            self.wf(),
+        ensures
+            forall|t: u64| #[trigger]
+                self.contents().contains_key(t) ==> t % 0x1000 == 0 && t < self.spec_max_phys(),
+    {
+        assert forall|t: u64| #[trigger] self.contents().contains_key(t) implies t % 0x1000 == 0
+            && t < self.spec_max_phys() by {
+            assert(self.nodes@.dom().contains(t));
+            assert(self.node_ok(t));
+        }
+    }
+
     /// The invariant's facts about table `t` and its entry `i`.
     pub(super) proof fn lemma_entry(&self, t: u64, i: int)
         requires

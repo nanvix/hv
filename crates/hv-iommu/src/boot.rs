@@ -10,7 +10,6 @@ use crate::caps::Caps;
 use crate::domain::Domain;
 use crate::iommu::{self, Iommu};
 use crate::regs::{Bus, CAP, ECAP, Status, VER};
-use crate::tables::Tables;
 use crate::unit::{self, Unit};
 use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
@@ -76,8 +75,8 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// `haw_field`, the host address width minus one. hv maps, in the empty `domain`, every frame
 /// below `bound` that no range of `keep` holds, each to itself (`map_identity`); the domain
 /// should use the largest pages that every unit supports (`largest_pages`). It builds the root
-/// and context tables in `tables_mem`, with frames from `tables_alloc`. Then it takes every
-/// unit over, so that each translates with them.
+/// and context tables in `tables_mem`, with frames from the domain's allocator. Then it takes
+/// every unit over, so that each translates with them.
 ///
 /// # Safety
 ///
@@ -87,14 +86,13 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// their writes from the CPU caches, as `VtdMem` does with `flush`. Dropping a unit's `mem`
 /// frees no frame that the unit may still fetch: `VtdMem` frees none. The tables that the units
 /// walk, in `tables_mem` and in the domain's memory, keep their frames for as long as a unit may
-/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: neither allocator hands
-/// such a frame out again.
-pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
+/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: the domain's allocator
+/// doesn't hand such a frame out again.
+pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     units: Vec<Resources<B, M>>,
     haw_field: u8,
     domain: Domain<M, A>,
     tables_mem: M,
-    tables_alloc: &mut T,
     keep: &[Frames],
     bound: u64,
 ) -> (r: Result<Iommu<B, M, A>, Error>)
@@ -104,7 +102,6 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         domain.hidden() == Set::<nat>::empty(),
         tables_mem.inv(),
         tables_mem.contents().dom() == Set::<u64>::empty(),
-        old(tables_alloc).inv(),
         forall|i: int|
             #![trigger units@[i]]
             0 <= i < units@.len() ==> {
@@ -138,15 +135,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
     }
     let mut domain = domain;
     map_identity(&mut domain, keep, bound)?;
-    let slptp = domain.root();
-    proof {
-        domain.lemma_root();
-        assert(slptp & 0xfff == 0) by (bit_vector)
-            requires
-                slptp % 0x1000 == 0,
-        ;
-    }
-    let tables = match Tables::new(tables_mem, tables_alloc, slptp, limit) {
+    let tables = match domain.context_tables(tables_mem, limit) {
         Ok(tables) => tables,
         Err(_) => return Err(Error::OutOfMemory),
     };

@@ -71,4 +71,17 @@ pub proof fn lemma_aligned(f: u64)
     ;
 }
 
+/// An address whose low 12 bits are clear is 4-KByte aligned.
+pub proof fn lemma_multiple(f: u64)
+    requires
+        f & 0xfff == 0,
+    ensures
+        f % 0x1000 == 0,
+{
+    assert(f % 0x1000 == 0) by (bit_vector)
+        requires
+            f & 0xfff == 0,
+    ;
+}
+
 } // verus!

@@ -35,12 +35,14 @@ pub open spec fn frames(start: nat, pages: nat) -> Set<nat> {
 }
 
 impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
-    /// `d` is a well-formed domain with this domain's root, largest pages, and bound.
+    /// `d` is a well-formed domain with this domain's root, largest pages, and bound, whose
+    /// allocator handed out the same frames for other uses.
     pub open spec fn like(&self, d: &Self) -> bool {
         &&& d.wf()
         &&& d.spec_root() == self.spec_root()
         &&& d.spec_max_leaf() == self.spec_max_leaf()
         &&& d.spec_max_phys() == self.spec_max_phys()
+        &&& d.others() == self.others()
     }
 
     /// What the memory of the tables held before change `k` of `new`'s history, which follows

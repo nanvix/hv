@@ -106,3 +106,17 @@ fn hides_nothing_when_it_runs_out_of_tables() {
     assert_eq!(d.hide(0x123), Err(OutOfMemory));
     assert_eq!(page(&d, 0x123), rw_leaf(0, 2));
 }
+
+#[test]
+fn takes_the_context_tables_from_its_allocator() {
+    // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use.
+    let mem = || unsafe { VtdMem::new(0, true) };
+    // The domain's root, then the context and root tables.
+    let mut d = domain(3, 3);
+    let tables = d.context_tables(mem(), u64::MAX).unwrap();
+    assert_ne!(tables.root(), d.root());
+    assert_eq!(
+        domain(2, 3).context_tables(mem(), u64::MAX).err(),
+        Some(OutOfMemory)
+    );
+}
