@@ -31,6 +31,8 @@ use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_spec::hypercall::fast_path::proofs::lemma_needs_met_plain;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
@@ -614,6 +616,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
+            lemma_needs_met_plain(pre@.partitions[p as nat]);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
     }

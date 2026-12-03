@@ -58,6 +58,8 @@ pub proof fn lemma_init_exists()
         phase: Phase::Finalized,
         props: crate::hypercall::partition::default_props(),
         policy: Policy { msrs: Set::empty() },
+        hypercall_policy: Set::empty(),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
         vps: map![cpu => vp],
@@ -96,6 +98,7 @@ pub proof fn lemma_init_exists()
             partition_cap: 256,
             enterable: Set::empty(),
             root_intercepts: intercepts,
+            fast_paths: 0,
         },
     };
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
