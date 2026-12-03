@@ -106,8 +106,10 @@ stateDiagram-v2
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
   exit, and the check is exact: it fails only for a block that the entry checks would refuse, so DispatchVp refuses
   exactly the VP states that the hardware would. On a canonical block, whose state beyond the view the backend
-  derives from the view, the checks split into the block's controls with the CPU's host state, and the guest's
-  state, which they read through its registers, activity, and blocking alone, with the CPU's entry capabilities.
+  derives from the view, with no injection planned, NMI exits on with the NMI window, and the guest outside 32-bit
+  PAE paging (whose page-directory pointers the view leaves out, so hv refuses that mode in v0), the checks split
+  into the block's controls with the CPU's host state, and the guest's state, which they read through its
+  registers, activity, and blocking alone, with the CPU's entry capabilities.
   hv checks at boot that every CPU's entry capabilities are the bootstrap processor's, so the VP states that hv
   accepts are one set. hv keeps each block's controls well formed for the CPUs' shared capabilities (the nested
   tables' root aligned and addressable, a VP tag that the CPUs have, allowed intercepts with NMI exits, the guest
