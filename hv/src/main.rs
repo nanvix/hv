@@ -229,8 +229,9 @@ fn start_aps(boot: &BootInfo) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
-    // and this processor runs on hv's page tables, whose root CR3 holds.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back
+    // and which `memory::virt` reaches through hv's direct map, and this processor runs on hv's
+    // page tables, whose root CR3 holds.
     let trampoline =
         match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
             Ok(trampoline) => trampoline,
