@@ -75,6 +75,25 @@ linearization point and the end of its shootdown, a CPU that made a hypercall ot
 boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
 entries and at the child exits that hv handles, and those are boundaries of their own.
 
+## TLB fills (in review)
+
+A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
+(T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
+model (#971; in review: #986, and #1010 to #1030 for the partition table). The proof takes two facts about physical
+memory as hypotheses, which the composition gives:
+- an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
+  after each of hv's stores to them;
+- a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
+
+| Obligation | Checked by |
+|---|---|
+| hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
+| A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
+| No guest or device writes hv's frames, which hold every table: no EPT or device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | The model's invariant at each boundary |
+
+Nothing checks the induction that ties these together: what guests and devices reach depends on the caches that T4
+bounds, so the facts hold together, step by step, from the start state, in which nothing is cached.
+
 ## Boot
 
 The bootstrap processor runs `hv/src/main.rs`'s `main`, on the entry page tables that hvloader built
