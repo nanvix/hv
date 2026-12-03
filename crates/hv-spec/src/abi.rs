@@ -259,18 +259,19 @@ pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// extensions, PCID, x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug
 /// store, MONITOR and MWAIT, VMX, SMX, the power and thermal controls, the performance
 /// capabilities, direct cache access, or the TSC deadline. Leaf 7 offers the instruction-set
-/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LA57, LASS, LAM, RDPID, and the speculation
+/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LASS, LAM, RDPID, and the speculation
 /// controls of IA32_SPEC_CTRL, but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker,
 /// PKS, user interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, FRED, HRESET, the immediate
 /// and list forms of RDMSR and WRMSR, the MSRs that only the VMM could answer
 /// (IA32_TSC_ADJUST, IA32_ARCH_CAPABILITIES, IA32_CORE_CAPABILITIES, IA32_FLUSH_CMD), or the
-/// hybrid flag. The extended leaves offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages,
-/// RDTSCP, long mode, the invariant TSC, and WBNOINVD.
+/// hybrid flag, nor yet LA57, whose addresses DispatchVp checks for 48 bits. The extended leaves
+/// offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages, RDTSCP, long mode, the invariant TSC,
+/// and WBNOINVD.
 pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
         [0u32, 0, 0x76fa_3203, 0x1f8b_fbff]
     } else if leaf == 7 && subleaf == 0 {
-        [0u32, 0xfdbf_2ff9, 0x1a41_5f4f, 0x8c81_4d1c]
+        [0u32, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
     } else if leaf == 7 && subleaf == 1 {
         [0x0480_1cf0u32, 0, 0, 0x4430]
     } else if leaf == 7 && subleaf == 2 {
@@ -423,7 +424,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
         assert(0x76fa_3203u32 & !0x77ff_ffffu32 == 0 && 0x1f8b_fbffu32 & !0xffff_ffffu32 == 0)
             by (bit_vector);
     } else if leaf == 7 && subleaf == 0 {
-        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a41_5f4fu32 & !0xffff_ffefu32 == 0
+        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a40_5f4fu32 & !0xffff_ffefu32 == 0
             && 0x8c81_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 7 {
         assert(0x0480_1cf0u32 & !0xffff_ffffu32 == 0 && 0x4430u32 & !0xffff_ffffu32 == 0 && 0x3fu32
