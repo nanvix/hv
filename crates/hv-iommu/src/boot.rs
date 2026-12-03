@@ -81,7 +81,9 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 ///
 /// # Safety
 ///
-/// No wait names a unit's status word but those of the unit's own queue.
+/// No wait names a unit's status word but those of the unit's own queue. Every unit reads what
+/// the memories hold, each unit's `mem`, `tables_mem`, and the domain's: it snoops, or they
+/// flush their writes from the CPU caches, as `VtdMem` does with `flush`.
 pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
     units: Vec<Resources<B, M>>,
     haw_field: u8,
@@ -188,7 +190,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
             ;
         }
         mem.adopt(frame);
-        // SAFETY: the caller vouches that no other wait names the unit's status word.
+        // SAFETY: the caller vouches that no other wait names the unit's status word and that
+        // the unit reads what `mem` holds.
         let unit = match unsafe { Unit::start(bus, haw_field, mem, frame, status, root) } {
             Ok(unit) => unit,
             Err(e) => return Err(Error::Unit(e)),
