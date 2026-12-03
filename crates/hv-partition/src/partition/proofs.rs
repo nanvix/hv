@@ -42,6 +42,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         s.platform.partition_cap == t.children@.len(),
         t.vps.wf(),
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
+        forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
+        forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
     ensures
         t.refines(s),
 {
@@ -167,6 +169,11 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
     assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
         assert(pool_of(before.frames@, q) == before.metadata(q));
     }
@@ -224,6 +231,10 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     let post = State { frames: after.frames@, ..create(pre, id) };
     let tables = after.child(id).space.tables();
     lemma_retabled_hides(before, after, id, Set::empty(), tables);
+    assert(before.vps.vps(id).is_empty());
+    assert(after.vps.vps(id) =~= Map::empty());
+    assert(after.vps.metadata(id) =~= Set::empty());
+    assert(after.metadata(id) =~= tables);
     assert forall|q: PartitionId| #[trigger] after.live(q) == (before.live(q) || q == id) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         if q != id {
@@ -394,12 +405,15 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.children@ == before.children@.update(p as int, None),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
         rephased(before.vps, after.vps, p, None),
+        before.vps.vps(p).is_empty(),
     ensures
         valid(pre, Call::DeletePartition { partition: p }),
         after.refines(delete(pre, p)),
 {
     let post = delete(pre, p);
     let tables = child.space.tables();
+    assert(before.vps.metadata(p) =~= Set::empty());
+    assert(before.metadata(p) =~= tables);
     assert(pool_of(before.frames@, p) == tables);
     lemma_retabled_hides(before, after, p, tables, Set::empty());
     assert(pre.aspace(p) =~= Map::empty());
@@ -472,6 +486,46 @@ pub(super) proof fn lemma_retabled_hides<
             assert(pool_of(before.frames@, p).contains(f));
         }
         assert(before.frames@[f] is HvPool);
+    }
+}
+
+/// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:
+/// only children have VPs there, and v0's root VPs have no run pages.
+pub(super) proof fn lemma_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+)
+    requires
+        t.refines_reps(s),
+    ensures
+        forall|h: Frame| #[trigger]
+            s.in_run_page(h) == exists|p: nat, i: nat|
+                #![trigger t.vps.vps(p)[i].run_page.contains(h)]
+                t.vps.vps(p).contains_key(i) && t.vps.vps(p)[i].run_page.contains(h),
+{
+    assert forall|h: Frame| #[trigger]
+        s.in_run_page(h) == exists|p: nat, i: nat|
+            #![trigger t.vps.vps(p)[i].run_page.contains(h)]
+            t.vps.vps(p).contains_key(i) && t.vps.vps(p)[i].run_page.contains(h) by {
+        if s.in_run_page(h) {
+            let v = choose|v: VpRef|
+                #![trigger s.vp(v).run_page.contains(h)]
+                s.has_vp(v) && s.vp(v).run_page.contains(h);
+            if v.partition != ROOT {
+                assert(s.partitions[v.partition] == t.child_view(v.partition));
+                assert(t.vps.vps(v.partition)[v.index].run_page.contains(h));
+            }
+        }
+        if exists|p: nat, i: nat|
+            #![trigger t.vps.vps(p)[i].run_page.contains(h)]
+            t.vps.vps(p).contains_key(i) && t.vps.vps(p)[i].run_page.contains(h) {
+            let (p, i) = choose|p: nat, i: nat|
+                #![trigger t.vps.vps(p)[i].run_page.contains(h)]
+                t.vps.vps(p).contains_key(i) && t.vps.vps(p)[i].run_page.contains(h);
+            assert(t.live(p));
+            assert(s.partitions[p] == t.child_view(p));
+            assert(s.vp(VpRef { partition: p, index: i }).run_page.contains(h));
+        }
     }
 }
 
