@@ -12,3 +12,4 @@ mod hv_abi;
 mod cpu;
 #[allow(dead_code)]
 mod discovery;
+mod retry;
