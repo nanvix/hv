@@ -105,33 +105,57 @@ fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
         0,
     ];
     let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7));
+    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false));
     assert!(
-        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7),
+        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7, false),
         "XCR0 beyond the CPUID"
     );
-    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7), "CD");
-    assert!(!loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
+    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7, false), "CD");
+    assert!(
+        !loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7, false),
+        "CET"
+    );
     let mut bad = msrs;
     bad[0] = 0x0023_0010_0000_0000;
-    assert!(loadable(1, &bad, cr0, cr4, 0x3, 0x7), "STAR's selectors");
+    assert!(
+        loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
+        "STAR's selectors"
+    );
     bad[0] = 0x0023_0010_0000_0004;
     assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7),
+        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
         "STAR's reserved bits 31:0"
     );
     bad = msrs;
     bad[1] = 0x0000_8000_0000_0000;
     assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7),
+        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
         "LSTAR not canonical"
     );
     bad = msrs;
     bad[5] = 1 << 32;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7), "TSC_AUX");
+    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "TSC_AUX");
     bad = msrs;
     bad[6] = 1 << 11;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7), "XSS");
+    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "XSS");
+}
+
+#[test]
+fn hv_loads_addresses_canonical_for_the_cpus_linear_address_width() {
+    let mut msrs = [0, 0x0000_8000_0000_0000, 0, 0, 0, 0, 0];
+    let (cr0, cr4) = (PE | ET | NE | PG, 0x1020);
+    assert!(!loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false), "48 bits");
+    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true), "57 bits");
+    msrs[4] = 0xff11_0000_0000_0000;
+    assert!(
+        loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
+        "5-level paging's upper half"
+    );
+    msrs[2] = 0x0100_0000_0000_0000;
+    assert!(
+        !loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
+        "CSTAR beyond 57 bits"
+    );
 }
 
 #[test]
