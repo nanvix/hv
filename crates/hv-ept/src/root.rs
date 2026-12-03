@@ -1,0 +1,649 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's identity EPT (docs/architecture/memory.md): each frame that the root may reach, at
+//! its own address, readable, writable, and executable, with the memory type that the host's
+//! physical-type map gives it, and IPAT clear, so that the root's PAT applies (PLAN §4.3).
+
+use vstd::prelude::*;
+
+use hv_paging::ept::{Attrs, Ept};
+use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::PageTable;
+
+#[cfg(verus_only)]
+use hv_paging::format::page_size;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The end of the guest-physical addresses that 4-level EPT translates: 256 TiB.
+pub const GPA_END: u64 = 0x1_0000_0000_0000;
+
+/// Frames that the root reaches at their own addresses, with the EPT memory type of their
+/// mappings: UC (0), WC (1), WT (4), WP (5), or WB (6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// The address of the first frame, 4 KiB aligned.
+    pub start: u64,
+    /// The number of 4 KiB frames, at least 1.
+    pub pages: u64,
+    pub memtype: u8,
+}
+
+/// What the processor supports: the large pages of IA32_VMX_EPT_VPID_CAP, and MAXPHYADDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// Bit 16: an EPT PDE may map a 2 MiB page.
+    pub page_2m: bool,
+    /// Bit 17: an EPT PDPTE may map a 1 GiB page.
+    pub page_1g: bool,
+    /// MAXPHYADDR (CPUID.80000008H:EAX\[7:0\]).
+    pub maxphyaddr: u64,
+}
+
+/// The end of the frames that the root's EPT maps, and that hold its tables: 2^MAXPHYADDR, but
+/// no more than [`GPA_END`].
+fn max_phys(caps: Caps) -> (max: u64)
+    requires
+        spec::caps_ok(caps),
+    ensures
+        max == spec::max_phys(caps),
+        max <= GPA_END,
+{
+    if caps.maxphyaddr >= 48 {
+        GPA_END
+    } else {
+        let m = caps.maxphyaddr;
+        proof {
+            assert(1u64 << m <= 0x1_0000_0000_0000u64) by (bit_vector)
+                requires
+                    m < 48,
+            ;
+        }
+        1u64 << m
+    }
+}
+
+/// Whether the root's EPT can map `r`, below `max`.
+fn run_ok(r: &Run, max: u64) -> (ok: bool)
+    requires
+        max <= GPA_END,
+    ensures
+        ok == spec::run_ok(*r, max),
+{
+    proof {
+        spec::lemma_aligned(r.start);
+    }
+    if r.start & 0xfff != 0 || r.pages == 0 || r.pages > 0x10_0000_0000 {
+        return false;
+    }
+    let memtype = r.memtype == 0 || r.memtype == 1 || r.memtype == 4 || r.memtype == 5 || r.memtype
+        == 6;
+    let size = r.pages * 0x1000;
+    memtype && r.start < max && size <= max - r.start
+}
+
+/// Whether the root's EPT can map `runs` on a processor with `caps`: [`spec::valid`].
+pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
+    ensures
+        ok == spec::valid(runs@, caps),
+{
+    if caps.maxphyaddr < 13 || caps.maxphyaddr > 52 {
+        return false;
+    }
+    let max = max_phys(caps);
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            spec::caps_ok(caps),
+            max == spec::max_phys(caps),
+            max <= GPA_END,
+            k <= runs@.len(),
+            forall|c: int| 0 <= c < k ==> spec::run_ok(#[trigger] runs@[c], max),
+            forall|c: int| 0 < c < k ==> spec::sorted(runs@[c - 1], #[trigger] runs@[c]),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        if !run_ok(r, max) {
+            return false;
+        }
+        if k > 0 {
+            let p = &runs[k - 1];
+            if p.start + p.pages * 0x1000 > r.start {
+                return false;
+            }
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Why `build` failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `check` rejects the runs.
+    InvalidRuns,
+    /// The allocator ran out of frames for the tables.
+    OutOfMemory,
+}
+
+/// The root's identity EPT, as deposits and withdrawals change it: the frames of the runs that
+/// it was built from, with their memory types, but those that it hid, which the root can't
+/// reach. A hidden frame keeps the slot that it left in the tables, so it comes back without
+/// memory.
+pub struct RootEpt<M: TableMem> {
+    table: PageTable<Ept, M>,
+    #[allow(dead_code)]
+    types: Ghost<IMap<u64, u8>>,
+    #[allow(dead_code)]
+    hidden: Ghost<Set<u64>>,
+}
+
+/// The attributes of the root's mappings with memory type `memtype`.
+fn attrs(memtype: u8) -> (a: Attrs)
+    ensures
+        a == spec::attrs(memtype),
+{
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+}
+
+/// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
+/// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
+/// writable, and executable, with the run's memory type and IPAT clear, and nothing else
+/// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
+/// frames come from `alloc`, which held none of them before. If `alloc` runs out of frames, the
+/// tables built so far stay allocated: hv builds the root's EPT once, at boot, where that failure
+/// stops hv.
+pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
+    Result<PageTable<Ept, M>, Error>)
+    requires
+        mem.inv(),
+        mem.contents().dom() =~= Set::<u64>::empty(),
+        old(alloc).inv(),
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(t) => {
+                &&& spec::valid(runs@, caps)
+                &&& t.wf()
+                &&& t.spec_levels() == 4
+                &&& t.spec_max_leaf() == spec::max_leaf(caps)
+                &&& t.spec_max_phys() == spec::max_phys(caps)
+                &&& spec::identity(t@, runs@)
+                &&& t.frames() <= final(alloc).used()
+                &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
+            },
+            Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+            Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+        },
+{
+    if !check(runs, caps) {
+        return Err(Error::InvalidRuns);
+    }
+    let max = max_phys(caps);
+    let max_leaf: u64 = if caps.page_2m && caps.page_1g {
+        3
+    } else if caps.page_2m {
+        2
+    } else {
+        1
+    };
+    let mut t = match PageTable::new(mem, alloc, 4, max_leaf, max) {
+        Ok(t) => t,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    proof {
+        assert(alloc.used().difference(t.frames()) =~= old(alloc).used());
+    }
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            spec::valid(runs@, caps),
+            max == spec::max_phys(caps),
+            max_leaf == spec::max_leaf(caps),
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            k <= runs@.len(),
+            spec::mapped(t@, runs@, k as int),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_run(*r, caps);
+            proofs::lemma_run_unmapped(t@, runs@, caps, k as int);
+        }
+        match t.map_range(alloc, r.start, r.start, r.pages, attrs(r.memtype)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_run(pre@, t@, runs@, caps, k as int);
+        }
+        k += 1;
+    }
+    proof {
+        proofs::lemma_identity(t@, runs@, caps);
+    }
+    Ok(t)
+}
+
+impl<M: TableMem> RootEpt<M> {
+    /// Builds the root's identity EPT for `runs`, as [`build`] does, with no frame hidden.
+    pub fn new<A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r: Result<
+        Self,
+        Error,
+    >)
+        requires
+            mem.inv(),
+            mem.contents().dom() =~= Set::<u64>::empty(),
+            old(alloc).inv(),
+        ensures
+            final(alloc).inv(),
+            match r {
+                Ok(ept) => {
+                    &&& spec::valid(runs@, caps)
+                    &&& ept.wf()
+                    &&& ept.types() == spec::run_types(runs@)
+                    &&& ept.hidden() == Set::<u64>::empty()
+                    &&& ept.frames() <= final(alloc).used()
+                    &&& final(alloc).used().difference(ept.frames()) == old(alloc).used()
+                },
+                Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+                Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+            },
+    {
+        let table = build(runs, caps, mem, alloc)?;
+        let ept = RootEpt {
+            table,
+            types: Ghost(spec::run_types(runs@)),
+            hidden: Ghost(Set::empty()),
+        };
+        proof {
+            proofs::lemma_new(ept, runs@, caps);
+        }
+        Ok(ept)
+    }
+
+    /// The address of the root table, which the EPT pointer names.
+    pub fn root(&self) -> (root: u64)
+        ensures
+            root == self.table().spec_root(),
+    {
+        self.table.root()
+    }
+
+    /// Hides `frame`, which the root reaches, so that it doesn't anymore: its 4 KiB page leaves the
+    /// tables, after splitting the large page around it. The tables that the splits take come from
+    /// `alloc`; if it runs out, nothing that the root reaches changes.
+    pub fn hide<A: FrameAlloc>(&mut self, alloc: &mut A, frame: u64) -> (r: Result<(), Error>)
+        requires
+            old(self).wf(),
+            old(self).types().contains_key(frame),
+            !old(self).hidden().contains(frame),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+        ensures
+            final(self).wf(),
+            final(self).types() == old(self).types(),
+            final(self).table().spec_root() == old(self).table().spec_root(),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            match r {
+                Ok(()) => final(self).hidden() == old(self).hidden().insert(frame),
+                Err(e) => e == Error::OutOfMemory && final(self).hidden() == old(self).hidden(),
+            },
+    {
+        proof {
+            proofs::lemma_visible(*self, frame);
+            self.table.lemma_leaf(frame);
+        }
+        let mut level: u64 = match self.table.lookup(frame) {
+            Some(leaf) => leaf.level,
+            None => 1,
+        };
+        while level > 1
+            invariant
+                self.wf(),
+                self.types() == old(self).types(),
+                self.hidden() == old(self).hidden(),
+                self.table().same_shape(&old(self).table()),
+                self.types().contains_key(frame),
+                !self.hidden().contains(frame),
+                alloc.inv(),
+                self.frames() <= alloc.used(),
+                alloc.used().difference(self.frames()) == old(alloc).used().difference(
+                    old(self).frames(),
+                ),
+                1 <= level <= 3,
+                self.table@(frame) matches Some(leaf) && leaf.level == level,
+            decreases level,
+        {
+            let ghost pre = *self;
+            match self.table.split(alloc, frame, level) {
+                Ok(()) => {},
+                Err(_) => return Err(Error::OutOfMemory),
+            }
+            proof {
+                proofs::lemma_split(pre, *self, frame, level as nat);
+            }
+            level -= 1;
+        }
+        let ghost pre = *self;
+        self.table.unmap(frame, 1);
+        self.hidden = Ghost(self.hidden@.insert(frame));
+        proof {
+            proofs::lemma_hide(pre, *self, frame);
+        }
+        Ok(())
+    }
+
+    /// Reveals `frame`, which it hid, with the memory type `memtype`: its 4 KiB page comes back
+    /// into the slot that it left, so it needs no memory.
+    pub fn reveal(&mut self, frame: u64, memtype: u8)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame),
+            spec::memtype_ok(memtype),
+        ensures
+            final(self).wf(),
+            final(self).types() == old(self).types().insert(frame, memtype),
+            final(self).hidden() == old(self).hidden().remove(frame),
+            final(self).frames() == old(self).frames(),
+            final(self).table().spec_root() == old(self).table().spec_root(),
+    {
+        let ghost pre = *self;
+        proof {
+            proofs::lemma_hidden(*self, frame);
+        }
+        self.table.remap(frame, 1, frame, attrs(memtype));
+        self.types = Ghost(self.types@.insert(frame, memtype));
+        self.hidden = Ghost(self.hidden@.remove(frame));
+        proof {
+            proofs::lemma_reveal(pre, *self, frame, memtype);
+        }
+    }
+
+    /// Splits the pages that cross `b`, a frame's address, with tables from `alloc`, until none
+    /// does: at most two, from 1 GiB to 2 MiB to 4 KiB. Every frame keeps its translation and
+    /// memory type, and only page sizes change, so a boundary that no page crossed stays one. It
+    /// returns whether a page crossed `b`. If `alloc` runs out, it stops, with the frames that
+    /// the root reaches and their memory types unchanged. A change of memory types across `b`
+    /// must wait until no processor caches the pages that crossed it.
+    pub fn split_at<A: FrameAlloc>(&mut self, alloc: &mut A, b: u64) -> (r: Result<bool, Error>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            b < GPA_END,
+            b % 0x1000 == 0,
+        ensures
+            final(self).wf(),
+            final(self).types() == old(self).types(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).table().same_shape(&old(self).table()),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            forall|c: u64|
+                spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(
+                    final(self).table()@,
+                    c,
+                ),
+            match r {
+                Ok(crossed) => {
+                    &&& spec::clean(final(self).table()@, b)
+                    &&& crossed == !spec::clean(old(self).table()@, b)
+                },
+                Err(e) => e == Error::OutOfMemory,
+            },
+    {
+        let mut crossed = false;
+        loop
+            invariant
+                self.wf(),
+                self.types() == old(self).types(),
+                self.hidden() == old(self).hidden(),
+                self.table().same_shape(&old(self).table()),
+                alloc.inv(),
+                self.frames() <= alloc.used(),
+                alloc.used().difference(self.frames()) == old(alloc).used().difference(
+                    old(self).frames(),
+                ),
+                b < GPA_END,
+                b % 0x1000 == 0,
+                forall|c: u64|
+                    spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(self.table()@, c),
+                crossed ==> !spec::clean(old(self).table()@, b),
+                !crossed ==> *self == *old(self),
+            decreases self.table()@(b)->0.level,
+        {
+            proof {
+                self.table.lemma_leaf(b);
+                assert(spec::reaches(self.table()@(b), self.types(), self.hidden(), b));
+            }
+            let leaf = match self.table.lookup(b) {
+                Some(leaf) => leaf,
+                None => {
+                    proof {
+                        proofs::lemma_clean(*self, b);
+                    }
+                    return Ok(crossed);
+                },
+            };
+            if leaf.addr == b {
+                proof {
+                    proofs::lemma_clean(*self, b);
+                }
+                return Ok(crossed);
+            }
+            let ghost pre = *self;
+            proof {
+                assert(!spec::clean(self.table()@, b));
+            }
+            if self.table.split(alloc, b, leaf.level).is_err() {
+                proof {
+                    assert forall|c: u64|
+                        spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                        self.table()@,
+                        c,
+                    ) by {
+                        assert(spec::clean(pre.table()@, c));
+                    }
+                }
+                return Err(Error::OutOfMemory);
+            }
+            proof {
+                proofs::lemma_split(pre, *self, b, leaf.level as nat);
+                assert forall|c: u64|
+                    spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                    self.table()@,
+                    c,
+                ) by {
+                    proofs::lemma_split_clean(pre, *self, b, leaf.level as nat, c);
+                }
+            }
+            crossed = true;
+        }
+    }
+
+    /// Gives the frames of `run`, which the root's EPT maps or hid, the run's memory type: the
+    /// root's MTRR writes change the host physical-type map. It first splits the large pages
+    /// that cross the run's ends, with tables from `alloc`, so that the other pages keep their
+    /// size; if `alloc` runs out, the memory types are unchanged. A hidden frame keeps its slot,
+    /// and takes the new type when it comes back. While processors run the root, call
+    /// [`RootEpt::split_at`] and [`RootEpt::retype_within`] instead, and have them flush in
+    /// between: a processor must never hold the translation of a split page together with
+    /// translations of its parts of another memory type (the SDM's TLB rules for page-size
+    /// changes; CVE-2018-12207).
+    pub fn retype<A: FrameAlloc>(&mut self, alloc: &mut A, run: Run) -> (r: Result<(), Error>)
+        requires
+            old(self).wf(),
+            old(alloc).inv(),
+            old(self).frames() <= old(alloc).used(),
+            spec::run_ok(run, GPA_END),
+            forall|f: u64|
+                spec::in_run(run, f) && f % 0x1000 == 0 ==> #[trigger] old(
+                    self,
+                ).types().contains_key(f),
+        ensures
+            final(self).wf(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).table().spec_root() == old(self).table().spec_root(),
+            final(alloc).inv(),
+            final(self).frames() <= final(alloc).used(),
+            final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
+                old(self).frames(),
+            ),
+            match r {
+                Ok(()) => final(self).types() == spec::retyped(
+                    old(self).types(),
+                    run,
+                    (run.start + spec::size(run.pages)) as u64,
+                ),
+                Err(e) => e == Error::OutOfMemory && final(self).types() == old(self).types(),
+            },
+    {
+        let end = run.start + run.pages * 0x1000;
+        self.split_at(alloc, run.start)?;
+        if end < GPA_END {
+            self.split_at(alloc, end)?;
+        }
+        proof {
+            if end == GPA_END {
+                proofs::lemma_clean_end(*self);
+            }
+        }
+        self.retype_within(run);
+        Ok(())
+    }
+
+    /// Gives the frames of `run`, which the root's EPT maps or hid, the run's memory type, when no
+    /// page crosses the run's ends ([`RootEpt::split_at`]). It splits no page, so it needs no
+    /// memory and keeps every boundary that no page crossed. A hidden frame keeps its slot, and
+    /// takes the new type when it comes back.
+    pub fn retype_within(&mut self, run: Run)
+        requires
+            old(self).wf(),
+            spec::run_ok(run, GPA_END),
+            forall|f: u64|
+                spec::in_run(run, f) && f % 0x1000 == 0 ==> #[trigger] old(
+                    self,
+                ).types().contains_key(f),
+            spec::clean(old(self).table()@, run.start),
+            spec::clean(old(self).table()@, (run.start + spec::size(run.pages)) as u64),
+        ensures
+            final(self).wf(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).table().spec_root() == old(self).table().spec_root(),
+            final(self).frames() == old(self).frames(),
+            final(self).types() == spec::retyped(
+                old(self).types(),
+                run,
+                (run.start + spec::size(run.pages)) as u64,
+            ),
+            forall|c: u64|
+                spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(
+                    final(self).table()@,
+                    c,
+                ),
+    {
+        let end = run.start + run.pages * 0x1000;
+        proof {
+            assert(self.types() =~= spec::retyped(self.types(), run, run.start));
+        }
+        let ghost types = self.types();
+        let mut gpa = run.start;
+        while gpa < end
+            invariant
+                self.wf(),
+                self.hidden() == old(self).hidden(),
+                self.table().spec_root() == old(self).table().spec_root(),
+                self.frames() == old(self).frames(),
+                types == old(self).types(),
+                self.types() == spec::retyped(types, run, gpa),
+                forall|f: u64|
+                    spec::in_run(run, f) && f % 0x1000 == 0 ==> #[trigger] types.contains_key(f),
+                spec::memtype_ok(run.memtype),
+                end == run.start + spec::size(run.pages),
+                end <= GPA_END,
+                end % 0x1000 == 0,
+                run.start <= gpa <= end,
+                gpa % 0x1000 == 0,
+                spec::clean(self.table()@, gpa),
+                spec::clean(self.table()@, end),
+                forall|c: u64|
+                    spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(self.table()@, c),
+            decreases end - gpa,
+        {
+            let ghost pre = *self;
+            proof {
+                self.table.lemma_leaf(gpa);
+                assert(types.contains_key(gpa));
+                assert(spec::reaches(self.table()@(gpa), self.types(), self.hidden(), gpa));
+            }
+            match self.table.lookup(gpa) {
+                Some(leaf) => {
+                    let size: u64 = if leaf.level == 1 {
+                        0x1000
+                    } else if leaf.level == 2 {
+                        0x20_0000
+                    } else {
+                        0x4000_0000
+                    };
+                    proof {
+                        let s = page_size(leaf.level as nat);
+                        assert(size == s);
+                        assert(!(leaf.addr < gpa < leaf.addr + s));
+                        assert(leaf.addr == gpa);
+                        assert(!(leaf.addr < end < leaf.addr + s));
+                    }
+                    self.table.protect(gpa, leaf.level, attrs(run.memtype));
+                    self.types = Ghost(spec::retyped(types, run, (gpa + size) as u64));
+                    proof {
+                        proofs::lemma_retype_page(pre, *self, gpa, run, types);
+                        proofs::lemma_page_end(pre, gpa);
+                        let a = spec::attrs(run.memtype);
+                        proofs::lemma_protect_clean(pre, *self, gpa, a, (gpa + size) as u64);
+                        proofs::lemma_protect_clean(pre, *self, gpa, a, end);
+                        assert forall|c: u64|
+                            spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                            self.table()@,
+                            c,
+                        ) by {
+                            proofs::lemma_protect_clean(pre, *self, gpa, a, c);
+                        }
+                    }
+                    gpa += size;
+                },
+                None => {
+                    self.types = Ghost(spec::retyped(types, run, (gpa + 0x1000) as u64));
+                    proof {
+                        proofs::lemma_retype_hidden(pre, *self, gpa, run, types);
+                        proofs::lemma_hidden_end(pre, gpa);
+                    }
+                    gpa += 0x1000;
+                },
+            }
+        }
+    }
+}
+
+} // verus!
