@@ -25,7 +25,8 @@ pub(crate) const STATE_MAX: usize = VP_STATE_MAX_PAGES as usize * PAGE_SIZE;
 impl Partition {
     /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`: copies VP `index`'s `state` to the caller's
     /// `size` bytes at `buffer`, or from them. Returns the status of the call, and for a get the
-    /// state's size, which hv reports even if the buffer is too small.
+    /// state's size, which hv reports even if the buffer is too small. A get into fewer bytes than
+    /// the state fails with `INSUFFICIENT_BUFFER`, even when hv got enough pages for it.
     pub(crate) fn vp_state(
         &self,
         index: VpIndex,
@@ -66,8 +67,12 @@ impl Partition {
         if set {
             return Ok((call.simple(CallCode::SET_VP_STATE), 0));
         }
-        let status = call.simple(CallCode::GET_VP_STATE);
+        let mut status = call.simple(CallCode::GET_VP_STATE);
         let output: VpStateOutput = call.read(0)?;
+        // hv checks the buffer in whole pages, and the caller's may end inside the state's last.
+        if status == Status::SUCCESS && output.size > size as u64 {
+            status = Status::INSUFFICIENT_BUFFER;
+        }
         if status == Status::SUCCESS {
             let mut writer = UserSlice::new(buffer, size).writer();
             let mut bytes = KVec::from_elem(0u8, PAGE_SIZE, GFP_KERNEL)?;

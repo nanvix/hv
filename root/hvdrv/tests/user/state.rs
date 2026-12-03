@@ -73,6 +73,17 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
             "a get into no buffer: size {size}, status {status:#x}"
         ));
     }
+    // So does a buffer that ends inside the state's last page, though hv gets all its pages.
+    let mut short = vec![0xaa; FAKE_XSAVE_SIZE - 1];
+    let (result, size, status) = state(file, id, 0, XSAVE, &mut short, false);
+    fails(result, ENOSPC, "a get into a buffer a byte short")?;
+    if (size, status) != (FAKE_XSAVE_SIZE as u64, INSUFFICIENT_BUFFER)
+        || short.iter().any(|&b| b != 0xaa)
+    {
+        return Err(format!(
+            "a get into a buffer a byte short: size {size}, status {status:#x}, or bytes written"
+        ));
+    }
     let mut buffer = vec![0xaa; 2 * uapi::PAGE_SIZE];
     let (result, size, _) = state(file, id, 0, XSAVE, &mut buffer, false);
     result.map_err(|e| format!("GET_VP_STATE: {e}"))?;
