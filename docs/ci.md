@@ -78,7 +78,9 @@ take an hour. Its artifact then holds only the package list.
   `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
   `boot-smoke` job prints their versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
-  by digest. Pull requests start from `main`'s caches.
+  by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
+  own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
+  `kernel-hv` RPMs among them.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally
