@@ -558,7 +558,29 @@ pub(super) proof fn lemma_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I
 }
 
 /// A table whose quarantine and pending invalidation are another's, with its quarantined frames
-/// as they were, keeps what the CPUs may walk safe.
+/// as they were, keeps them quarantined.
+pub(super) proof fn lemma_quarantine_kept<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
+    requires
+        before.quarantines(),
+        after.quarantine == before.quarantine,
+        after.pending == before.pending,
+        forall|f: Frame| #[trigger]
+            before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
+                == before.frames@[f],
+    ensures
+        after.quarantines(),
+{
+}
+
+/// A table whose quarantine and pending invalidation are another's, with its quarantined frames
+/// as they were, and whose children keep their address spaces and generations, some of them
+/// going away, keeps what the CPUs may walk safe.
 pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -570,9 +592,16 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         forall|f: Frame| #[trigger]
             before.quarantine@.contains_key(f) ==> after.frames@.contains_key(f) && after.frames@[f]
                 == before.frames@[f],
+        forall|p: PartitionId| #[trigger]
+            after.live(p) ==> before.live(p) && after.child(p).space == before.child(p).space
+                && after.generation(p) == before.generation(p),
+        after.history == before.history,
+        after.from == before.from,
     ensures
         after.caches_safe(),
 {
+    lemma_quarantine_kept(before, after);
+    coverage::lemma_covers_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -625,8 +654,8 @@ pub(super) proof fn lemma_unlinked<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 
 /// Once `pend` leaves partition `p`'s invalidation pending after a rep whose quarantine `q`, with
 /// `pending` the invalidation pending then, held only free frames, each `p`'s or `pending`'s
-/// partition's, what the CPUs may walk is safe: the invalidation that `pend` carried out first,
-/// if any, released its partition's frames.
+/// partition's, they stay quarantined: the invalidation that `pend` carried out first, if any,
+/// released its partition's frames.
 pub(super) proof fn lemma_pended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     q: Map<Frame, PartitionId>,
     pending: Option<u16>,
@@ -643,7 +672,7 @@ pub(super) proof fn lemma_pended<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.pending == Some(p),
         after.quarantine@ == pended(q, pending, p),
     ensures
-        after.caches_safe(),
+        after.quarantines(),
 {
 }
 
@@ -668,6 +697,8 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             Some(p) => released(before.quarantine@, p as nat),
             None => before.quarantine@,
         },
+        after.history == before.history,
+        after.from == before.from,
     ensures
         after.refines_reps(s),
 {
@@ -690,6 +721,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             assert(pends(before.pending, before.quarantine@[f]));
         }
     }
+    coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!

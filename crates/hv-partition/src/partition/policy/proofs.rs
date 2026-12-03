@@ -67,6 +67,7 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
     ensures
         after.refines(set_msr_policy(pre, p, msrs)),
 {
+    crate::partition::coverage::lemma_covers_kept(before, after);
     let post = set_msr_policy(pre, p, msrs);
     assert(pre.partitions[p] == before.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
