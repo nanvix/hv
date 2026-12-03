@@ -6,11 +6,15 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::table::table_index;
+
 use super::spec::*;
-use super::{Caps, GPA_END, Run};
+use super::{Caps, GPA_END, RootEpt, Run};
 use hv_paging::ept::Attrs;
+use hv_paging::format::page_size;
+use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{low, translates};
+use hv_paging::table::spec::{low, same_page, translates};
 
 verus! {
 
@@ -156,6 +160,715 @@ pub proof fn lemma_identity(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq
             lemma_run(runs[c], caps);
         }
         assert(!covered(runs, runs.len() as int, gpa));
+    }
+}
+
+/// Below `GPA_END`, an address lies in the 4 KiB page at `frame` exactly when its walk selects
+/// the same entry as `frame`'s at every level.
+pub proof fn lemma_same_frame(gpa: u64, frame: u64)
+    requires
+        frame % 0x1000 == 0,
+        frame < GPA_END,
+        gpa < GPA_END,
+    ensures
+        same_page(gpa, frame, 1, 4) <==> page(gpa) == frame,
+{
+    let (i1, i2, i3, i4) = (
+        table_index(gpa, 1) == table_index(frame, 1),
+        table_index(gpa, 2) == table_index(frame, 2),
+        table_index(gpa, 3) == table_index(frame, 3),
+        table_index(gpa, 4) == table_index(frame, 4),
+    );
+    assert((i1 && i2 && i3 && i4) == (gpa / 0x1000 == frame / 0x1000)) by (bit_vector)
+        requires
+            i1 == ((gpa >> 12u64) & 0x1ff == (frame >> 12u64) & 0x1ff),
+            i2 == ((gpa >> 21u64) & 0x1ff == (frame >> 21u64) & 0x1ff),
+            i3 == ((gpa >> 30u64) & 0x1ff == (frame >> 30u64) & 0x1ff),
+            i4 == ((gpa >> 39u64) & 0x1ff == (frame >> 39u64) & 0x1ff),
+            gpa < 0x1_0000_0000_0000,
+            frame < 0x1_0000_0000_0000,
+    ;
+    if i1 && i2 && i3 && i4 {
+        assert forall|l: nat| 1 <= l <= 4 implies #[trigger] table_index(gpa, l) == table_index(
+            frame,
+            l,
+        ) by {
+            assert(l == 1 || l == 2 || l == 3 || l == 4);
+        }
+    }
+    if same_page(gpa, frame, 1, 4) {
+        assert(table_index(gpa, 1) == table_index(frame, 1));
+        assert(table_index(gpa, 2) == table_index(frame, 2));
+        assert(table_index(gpa, 3) == table_index(frame, 3));
+        assert(table_index(gpa, 4) == table_index(frame, 4));
+    }
+}
+
+/// Below `GPA_END`, an address in the page at `level` that holds `va` is at the same distance
+/// from the page's start.
+pub proof fn lemma_same_large_page(gpa: u64, va: u64, level: nat)
+    requires
+        2 <= level <= 3,
+        same_page(gpa, va, level, 4),
+        gpa < GPA_END,
+        va < GPA_END,
+    ensures
+        gpa - gpa as nat % page_size(level) == va - va as nat % page_size(level),
+{
+    assert(table_index(gpa, 3) == table_index(va, 3));
+    assert(table_index(gpa, 4) == table_index(va, 4));
+    if level == 2 {
+        assert(table_index(gpa, 2) == table_index(va, 2));
+        assert(gpa / 0x20_0000 == va / 0x20_0000) by (bit_vector)
+            requires
+                (gpa >> 21u64) & 0x1ff == (va >> 21u64) & 0x1ff,
+                (gpa >> 30u64) & 0x1ff == (va >> 30u64) & 0x1ff,
+                (gpa >> 39u64) & 0x1ff == (va >> 39u64) & 0x1ff,
+                gpa < 0x1_0000_0000_0000,
+                va < 0x1_0000_0000_0000,
+        ;
+    } else {
+        assert(gpa / 0x4000_0000 == va / 0x4000_0000) by (bit_vector)
+            requires
+                (gpa >> 30u64) & 0x1ff == (va >> 30u64) & 0x1ff,
+                (gpa >> 39u64) & 0x1ff == (va >> 39u64) & 0x1ff,
+                gpa < 0x1_0000_0000_0000,
+                va < 0x1_0000_0000_0000,
+        ;
+    }
+}
+
+/// The offset of an address in a page at `level` is its index one level down, in pages of that
+/// level, plus its offset in the page there.
+pub proof fn lemma_split_offset(v: u64, level: nat)
+    requires
+        2 <= level <= 3,
+    ensures
+        v as nat % page_size(level) == table_index(v, (level - 1) as nat) * page_size(
+            (level - 1) as nat,
+        ) + v as nat % page_size((level - 1) as nat),
+{
+    if level == 2 {
+        assert(v % 0x20_0000 == add(mul((v >> 12u64) & 0x1ff, 0x1000), v % 0x1000)) by (bit_vector);
+        assert((v >> 12u64) & 0x1ff < 512) by (bit_vector);
+    } else {
+        assert(v % 0x4000_0000 == add(mul((v >> 21u64) & 0x1ff, 0x20_0000), v % 0x20_0000))
+            by (bit_vector);
+        assert((v >> 21u64) & 0x1ff < 512) by (bit_vector);
+    }
+}
+
+/// The frames that the root reaches are in the tables, below `GPA_END`.
+pub proof fn lemma_visible<M: TableMem>(ept: RootEpt<M>, frame: u64)
+    requires
+        ept.wf(),
+        ept.types().contains_key(frame),
+        !ept.hidden().contains(frame),
+    ensures
+        frame < GPA_END,
+        ept.table()@(frame) is Some,
+{
+    assert(frame % 0x1000 == 0);
+    assert(reaches(ept.table()@(frame), ept.types(), ept.hidden(), frame));
+}
+
+/// A hidden frame can come back: it's aligned, below `max_phys`, and it has its slot.
+pub proof fn lemma_hidden<M: TableMem>(ept: RootEpt<M>, frame: u64)
+    requires
+        ept.wf(),
+        ept.hidden().contains(frame),
+    ensures
+        frame % 0x1000 == 0,
+        frame + 0x1000 <= ept.table().spec_max_phys(),
+        frame + 0x1000 <= GPA_END,
+        ept.table().slot(frame as u64, 1),
+        1 <= ept.table().spec_max_leaf(),
+{
+    assert(ept.types().contains_key(frame));
+}
+
+/// The root's EPT is well formed as `new` makes it, from `build`'s tables for `runs`.
+pub proof fn lemma_new<M: TableMem>(ept: RootEpt<M>, runs: Seq<Run>, caps: Caps)
+    requires
+        valid(runs, caps),
+        ept.table().wf(),
+        ept.table().spec_levels() == 4,
+        ept.table().spec_max_leaf() == max_leaf(caps),
+        ept.table().spec_max_phys() == max_phys(caps),
+        identity(ept.table()@, runs),
+        ept.types() == run_types(runs),
+        ept.hidden() == Set::<u64>::empty(),
+    ensures
+        ept.wf(),
+{
+    let types = run_types(runs);
+    let max = max_phys(caps);
+    let m = caps.maxphyaddr;
+    assert(m < 48 ==> 1u64 << m <= 0x1_0000_0000_0000u64) by (bit_vector);
+    assert forall|f: u64| #[trigger] types.contains_key(f) implies {
+        &&& f % 0x1000 == 0
+        &&& f + 0x1000 <= max
+        &&& memtype_ok(types[f])
+    } by {
+        let k = choose|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f);
+        assert(run_ok(runs[k], max));
+        lemma_page_in_run(runs[k], max, f);
+    }
+    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+        #[trigger] ept.table()@(gpa),
+        types,
+        Set::<u64>::empty(),
+        gpa,
+    ) by {
+        lemma_reaches_new(ept.table()@, runs, caps, gpa);
+    }
+}
+
+/// In a valid layout, a frame lies in one run at most.
+proof fn lemma_one_run(runs: Seq<Run>, max: u64, f: u64, c: int, k: int)
+    requires
+        forall|j: int| 0 <= j < runs.len() ==> run_ok(#[trigger] runs[j], max),
+        forall|j: int| 0 < j < runs.len() ==> sorted(runs[j - 1], #[trigger] runs[j]),
+        0 <= c < runs.len(),
+        0 <= k < runs.len(),
+        in_run(runs[c], f),
+        in_run(runs[k], f),
+    ensures
+        c == k,
+{
+    if c < k {
+        lemma_sorted(runs, max, c, k);
+    } else if k < c {
+        lemma_sorted(runs, max, k, c);
+    }
+}
+
+/// An address lies in a run exactly when its frame does, and the frame of an address in a run
+/// ends by the run's end.
+proof fn lemma_page_in_run(r: Run, max: u64, gpa: u64)
+    requires
+        run_ok(r, max),
+    ensures
+        page(gpa) % 0x1000 == 0,
+        page(gpa) <= gpa < page(gpa) + 0x1000,
+        in_run(r, gpa) <==> in_run(r, page(gpa)),
+        in_run(r, gpa) ==> page(gpa) + 0x1000 <= r.start + size(r.pages),
+{
+    let (s, e) = (r.start as int, r.start + size(r.pages));
+    assert(e % 0x1000 == 0) by (nonlinear_arith)
+        requires
+            s % 0x1000 == 0,
+            e == s + r.pages * 0x1000,
+    ;
+}
+
+/// What `new` makes of `build`'s tables reaches each address as the runs say.
+proof fn lemma_reaches_new(
+    view: spec_fn(u64) -> Option<Leaf<Attrs>>,
+    runs: Seq<Run>,
+    caps: Caps,
+    gpa: u64,
+)
+    requires
+        valid(runs, caps),
+        identity(view, runs),
+        gpa < GPA_END,
+    ensures
+        reaches(view(gpa), run_types(runs), Set::<u64>::empty(), gpa),
+{
+    let (f, types, max) = (page(gpa), run_types(runs), max_phys(caps));
+    if exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], gpa) {
+        let k = choose|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], gpa);
+        assert(run_ok(runs[k], max));
+        lemma_page_in_run(runs[k], max, gpa);
+        assert(types.contains_key(f));
+        let c = choose|c: int| 0 <= c < runs.len() && in_run(#[trigger] runs[c], f);
+        lemma_one_run(runs, max, f, c, k);
+        assert(types[f] == runs[k].memtype);
+    } else {
+        assert forall|k: int| 0 <= k < runs.len() implies !in_run(#[trigger] runs[k], f) by {
+            assert(run_ok(runs[k], max));
+            lemma_page_in_run(runs[k], max, gpa);
+        }
+        assert(!types.contains_key(f));
+    }
+}
+
+/// Splitting the page that maps `frame`, at `level`, keeps the root's EPT well formed, and the
+/// page that maps `frame` is one level down.
+pub proof fn lemma_split<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64, level: nat)
+    requires
+        pre.wf(),
+        2 <= level <= 3,
+        pre.types().contains_key(frame),
+        !pre.hidden().contains(frame),
+        pre.table()@(frame) matches Some(leaf) && leaf.level == level,
+        post.types() == pre.types(),
+        post.hidden() == pre.hidden(),
+        post.table().wf(),
+        post.table().same_shape(&pre.table()),
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, frame, level, 4) {
+                Some(
+                    Leaf {
+                        addr: (pre.table()@(frame)->0.addr + table_index(v, (level - 1) as nat)
+                            * page_size((level - 1) as nat)) as u64,
+                        level: (level - 1) as u64,
+                        attrs: pre.table()@(frame)->0.attrs,
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        forall|v: u64, l: nat| #[trigger] pre.table().slot(v, l) ==> post.table().slot(v, l),
+    ensures
+        post.wf(),
+        post.table()@(frame) matches Some(leaf) && leaf.level == level - 1,
+{
+    let (t, u) = (pre.table(), post.table());
+    lemma_visible(pre, frame);
+    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+        #[trigger] u@(gpa),
+        post.types(),
+        post.hidden(),
+        gpa,
+    ) by {
+        if same_page(gpa, frame, level, 4) {
+            t.lemma_same_leaf(frame, gpa);
+            assert(reaches(t@(gpa), pre.types(), pre.hidden(), gpa));
+            assert(reaches(t@(frame), pre.types(), pre.hidden(), frame));
+            lemma_split_offset(gpa, level);
+            lemma_same_large_page(gpa, frame, level);
+        }
+    }
+    assert(same_page(frame, frame, level, 4));
+}
+
+/// Unmapping the 4 KiB page of `frame` hides it.
+pub proof fn lemma_hide<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64)
+    requires
+        pre.wf(),
+        pre.types().contains_key(frame),
+        !pre.hidden().contains(frame),
+        pre.table()@(frame) matches Some(leaf) && leaf.level == 1,
+        post.types() == pre.types(),
+        post.hidden() == pre.hidden().insert(frame),
+        post.table().wf(),
+        post.table().same_shape(&pre.table()),
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, frame, 1, 4) {
+                None
+            } else {
+                pre.table()@(v)
+            },
+        post.table().slot(frame, 1),
+        forall|v: u64, l: nat| #[trigger] pre.table().slot(v, l) ==> post.table().slot(v, l),
+    ensures
+        post.wf(),
+{
+    lemma_visible(pre, frame);
+    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+        #[trigger] post.table()@(gpa),
+        post.types(),
+        post.hidden(),
+        gpa,
+    ) by {
+        lemma_same_frame(gpa, frame);
+        assert(reaches(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+    }
+}
+
+/// Mapping the 4 KiB page of a hidden `frame` back, with memory type `memtype`, reveals it.
+pub proof fn lemma_reveal<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64, memtype: u8)
+    requires
+        pre.wf(),
+        pre.hidden().contains(frame),
+        memtype_ok(memtype),
+        post.types() == pre.types().insert(frame, memtype),
+        post.hidden() == pre.hidden().remove(frame),
+        post.table().wf(),
+        post.table().same_shape(&pre.table()),
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, frame, 1, 4) {
+                Some(Leaf { addr: frame, level: 1, attrs: attrs(memtype) })
+            } else {
+                pre.table()@(v)
+            },
+        forall|v: u64, l: nat| #[trigger]
+            pre.table().slot(v, l) && !(l == 1 && same_page(v, frame, l, 4)) ==> post.table().slot(
+                v,
+                l,
+            ),
+    ensures
+        post.wf(),
+{
+    lemma_hidden(pre, frame);
+    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+        #[trigger] post.table()@(gpa),
+        post.types(),
+        post.hidden(),
+        gpa,
+    ) by {
+        lemma_same_frame(gpa, frame);
+        assert(reaches(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+    }
+    assert forall|f: u64| #[trigger] post.hidden().contains(f) implies post.table().slot(f, 1) by {
+        assert(pre.types().contains_key(f));
+        lemma_same_frame(f, frame);
+        assert(pre.table().slot(f, 1));
+    }
+}
+
+/// Below `GPA_END`, two addresses select the same entries from `level` up exactly when they lie
+/// in the same aligned block of the size that entries at `level` map.
+pub proof fn lemma_page_of(x: u64, v: u64, level: nat)
+    requires
+        1 <= level <= 3,
+        x < GPA_END,
+        v < GPA_END,
+    ensures
+        same_page(x, v, level, 4) <==> x as nat / page_size(level) == v as nat / page_size(level),
+{
+    let (i1, i2, i3, i4) = (
+        table_index(x, 1) == table_index(v, 1),
+        table_index(x, 2) == table_index(v, 2),
+        table_index(x, 3) == table_index(v, 3),
+        table_index(x, 4) == table_index(v, 4),
+    );
+    assert((i1 && i2 && i3 && i4) == (x / 0x1000 == v / 0x1000) && (i2 && i3 && i4) == (x
+        / 0x20_0000 == v / 0x20_0000) && (i3 && i4) == (x / 0x4000_0000 == v / 0x4000_0000))
+        by (bit_vector)
+        requires
+            i1 == ((x >> 12u64) & 0x1ff == (v >> 12u64) & 0x1ff),
+            i2 == ((x >> 21u64) & 0x1ff == (v >> 21u64) & 0x1ff),
+            i3 == ((x >> 30u64) & 0x1ff == (v >> 30u64) & 0x1ff),
+            i4 == ((x >> 39u64) & 0x1ff == (v >> 39u64) & 0x1ff),
+            x < 0x1_0000_0000_0000,
+            v < 0x1_0000_0000_0000,
+    ;
+    if x as nat / page_size(level) == v as nat / page_size(level) {
+        assert forall|l: nat| level <= l <= 4 implies #[trigger] table_index(x, l) == table_index(
+            v,
+            l,
+        ) by {
+            assert(l == 1 || l == 2 || l == 3 || l == 4);
+        }
+    }
+    if same_page(x, v, level, 4) {
+        assert(table_index(x, 3) == table_index(v, 3));
+        assert(table_index(x, 4) == table_index(v, 4));
+        if level <= 2 {
+            assert(table_index(x, 2) == table_index(v, 2));
+        }
+        if level == 1 {
+            assert(table_index(x, 1) == table_index(v, 1));
+        }
+    }
+}
+
+/// The addresses in the page that maps `v` map to that page.
+pub proof fn lemma_in_page<M: TableMem>(ept: RootEpt<M>, v: u64, x: u64)
+    requires
+        ept.wf(),
+        v < GPA_END,
+        ept.table()@(v) matches Some(leaf) && leaf.addr <= x < leaf.addr + page_size(
+            leaf.level as nat,
+        ),
+    ensures
+        x < GPA_END,
+        ept.table()@(x) == ept.table()@(v),
+{
+    let t = ept.table();
+    let leaf = t@(v)->0;
+    let size = page_size(leaf.level as nat);
+    t.lemma_leaf(v);
+    assert(reaches(t@(v), ept.types(), ept.hidden(), v));
+    assert(x as nat / size == v as nat / size);
+    lemma_page_of(x, v, leaf.level as nat);
+    t.lemma_same_leaf(v, x);
+}
+
+/// No page crosses `b`, a frame's address, if no page maps it or the one that does starts there.
+pub proof fn lemma_clean<M: TableMem>(ept: RootEpt<M>, b: u64)
+    requires
+        ept.wf(),
+        b < GPA_END,
+        ept.table()@(b) is Some ==> ept.table()@(b)->0.addr == b,
+    ensures
+        clean(ept.table()@, b),
+{
+    let t = ept.table();
+    assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < b < t@(
+        v,
+    )->0.addr + page_size(t@(v)->0.level as nat)) by {
+        if t@(v)->0.addr < b < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
+            lemma_in_page(ept, v, b);
+        }
+    }
+}
+
+/// No page crosses `GPA_END`, where the root's EPT ends.
+pub proof fn lemma_clean_end<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+    ensures
+        clean(ept.table()@, GPA_END),
+{
+    let t = ept.table();
+    assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < GPA_END
+        < t@(v)->0.addr + page_size(t@(v)->0.level as nat)) by {
+        t.lemma_leaf(v);
+    }
+}
+
+/// Splitting a page keeps every boundary that no page crossed.
+pub proof fn lemma_split_clean<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    frame: u64,
+    level: nat,
+    b: u64,
+)
+    requires
+        pre.wf(),
+        2 <= level <= 3,
+        frame < GPA_END,
+        pre.table()@(frame) matches Some(leaf) && leaf.level == level,
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, frame, level, 4) {
+                Some(
+                    Leaf {
+                        addr: (pre.table()@(frame)->0.addr + table_index(v, (level - 1) as nat)
+                            * page_size((level - 1) as nat)) as u64,
+                        level: (level - 1) as u64,
+                        attrs: pre.table()@(frame)->0.attrs,
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        clean(pre.table()@, b),
+    ensures
+        clean(post.table()@, b),
+{
+    let (t, u) = (pre.table(), post.table());
+    assert(page_size(level) == 512 * page_size((level - 1) as nat));
+    assert forall|v: u64| v < GPA_END && #[trigger] u@(v) is Some implies !(u@(v)->0.addr < b < u@(
+        v,
+    )->0.addr + page_size(u@(v)->0.level as nat)) by {
+        if same_page(v, frame, level, 4) {
+            let j = table_index(v, (level - 1) as nat);
+            hv_paging::table::proofs::lemma_index(v, (level - 1) as nat);
+            t.lemma_same_leaf(frame, v);
+            t.lemma_leaf(frame);
+            assert(t@(v) is Some);
+            assert(j * page_size((level - 1) as nat) + page_size((level - 1) as nat) <= page_size(
+                level,
+            )) by (nonlinear_arith)
+                requires
+                    j < 512,
+                    page_size(level) == 512 * page_size((level - 1) as nat),
+            ;
+        } else {
+            assert(t@(v) is Some);
+        }
+    }
+}
+
+/// After the page at `gpa`, which starts there, no page crosses the page's end.
+pub proof fn lemma_page_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
+    requires
+        ept.wf(),
+        gpa < GPA_END,
+        ept.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
+    ensures
+        clean(ept.table()@, (gpa + page_size(ept.table()@(gpa)->0.level as nat)) as u64),
+{
+    let t = ept.table();
+    let s = page_size(t@(gpa)->0.level as nat);
+    let e = (gpa + s) as u64;
+    t.lemma_leaf(gpa);
+    assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < e < t@(
+        v,
+    )->0.addr + page_size(t@(v)->0.level as nat)) by {
+        if t@(v)->0.addr < e < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
+            lemma_in_page(ept, v, (e - 1) as u64);
+            lemma_in_page(ept, gpa, (e - 1) as u64);
+        }
+    }
+}
+
+/// After the hidden frame at `gpa`, no page crosses the frame's end.
+pub proof fn lemma_hidden_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
+    requires
+        ept.wf(),
+        gpa < GPA_END,
+        gpa % 0x1000 == 0,
+        ept.table()@(gpa) is None,
+    ensures
+        clean(ept.table()@, (gpa + 0x1000) as u64),
+{
+    let t = ept.table();
+    let e = (gpa + 0x1000) as u64;
+    assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < e < t@(
+        v,
+    )->0.addr + page_size(t@(v)->0.level as nat)) by {
+        if t@(v)->0.addr < e < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
+            t.lemma_leaf(v);
+            assert(t@(v)->0.addr % 0x1000 == 0);
+            lemma_in_page(ept, v, gpa);
+        }
+    }
+}
+
+/// Changing the attributes of the page at `gpa` moves no page, so every boundary that no page
+/// crossed stays one.
+pub proof fn lemma_protect_clean<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    gpa: u64,
+    attrs: Attrs,
+    b: u64,
+)
+    requires
+        pre.wf(),
+        gpa < GPA_END,
+        pre.table()@(gpa) is Some,
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, gpa, pre.table()@(gpa)->0.level as nat, 4) {
+                Some(
+                    Leaf {
+                        addr: pre.table()@(gpa)->0.addr,
+                        level: pre.table()@(gpa)->0.level,
+                        attrs,
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        clean(pre.table()@, b),
+    ensures
+        clean(post.table()@, b),
+{
+    let (t, u) = (pre.table(), post.table());
+    assert forall|v: u64| v < GPA_END && #[trigger] u@(v) is Some implies !(u@(v)->0.addr < b < u@(
+        v,
+    )->0.addr + page_size(u@(v)->0.level as nat)) by {
+        if same_page(v, gpa, t@(gpa)->0.level as nat, 4) {
+            t.lemma_same_leaf(gpa, v);
+        }
+        assert(t@(v) is Some);
+    }
+}
+
+/// The frames of the page at `gpa`, which starts there and lies in `run` from `gpa` on, take the
+/// run's memory type when the page does.
+pub proof fn lemma_retype_page<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+)
+    requires
+        pre.wf(),
+        memtype_ok(run.memtype),
+        run.start <= gpa < GPA_END,
+        pre.types() == retyped(types, run, gpa),
+        pre.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
+        post.types() == retyped(
+            types,
+            run,
+            (gpa + page_size(pre.table()@(gpa)->0.level as nat)) as u64,
+        ),
+        post.hidden() == pre.hidden(),
+        post.table().wf(),
+        post.table().same_shape(&pre.table()),
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, gpa, pre.table()@(gpa)->0.level as nat, 4) {
+                Some(
+                    Leaf {
+                        addr: gpa,
+                        level: pre.table()@(gpa)->0.level,
+                        attrs: attrs(run.memtype),
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        forall|v: u64, l: nat| #[trigger] pre.table().slot(v, l) ==> post.table().slot(v, l),
+    ensures
+        post.wf(),
+{
+    let (t, u) = (pre.table(), post.table());
+    let level = t@(gpa)->0.level as nat;
+    let s = page_size(level);
+    t.lemma_leaf(gpa);
+    assert(gpa as nat % s == 0);
+    assert forall|x: u64| x < GPA_END implies reaches(
+        #[trigger] u@(x),
+        post.types(),
+        post.hidden(),
+        x,
+    ) by {
+        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+        lemma_page_of(x, gpa, level);
+        if level == 1 {
+            assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
+        } else if level == 2 {
+            assert((x as nat / 0x20_0000 == gpa as nat / 0x20_0000) == (gpa <= x < gpa
+                + 0x20_0000));
+        } else {
+            assert((x as nat / 0x4000_0000 == gpa as nat / 0x4000_0000) == (gpa <= x < gpa
+                + 0x4000_0000));
+        }
+        if same_page(x, gpa, level, 4) {
+            t.lemma_same_leaf(gpa, x);
+        }
+    }
+    assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
+        post.types()[f],
+    ) by {
+        assert(pre.types().contains_key(f));
+    }
+}
+
+/// A hidden frame of `run`, at `gpa`, takes the run's memory type with no change to the tables.
+pub proof fn lemma_retype_hidden<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+)
+    requires
+        pre.wf(),
+        memtype_ok(run.memtype),
+        run.start <= gpa < GPA_END,
+        gpa % 0x1000 == 0,
+        pre.types() == retyped(types, run, gpa),
+        pre.types().contains_key(gpa),
+        pre.table()@(gpa) is None,
+        post.table() == pre.table(),
+        post.hidden() == pre.hidden(),
+        post.types() == retyped(types, run, (gpa + 0x1000) as u64),
+    ensures
+        post.wf(),
+{
+    let t = pre.table();
+    assert(reaches(t@(gpa), pre.types(), pre.hidden(), gpa));
+    assert forall|x: u64| x < GPA_END implies reaches(
+        #[trigger] t@(x),
+        post.types(),
+        post.hidden(),
+        x,
+    ) by {
+        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+    }
+    assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
+        post.types()[f],
+    ) by {
+        assert(pre.types().contains_key(f));
     }
 }
 

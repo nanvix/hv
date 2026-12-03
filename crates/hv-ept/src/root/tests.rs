@@ -104,10 +104,16 @@ impl Arena {
     }
 
     fn build(&self, runs: &[Run], caps: Caps) -> Result<PageTable<Ept, DirectMem>, Error> {
-        let mut bump = Bump::new(BASE, self.frames).unwrap();
-        // SAFETY: `bump` hands out only frames of the buffer, which the tables alone use.
-        let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
-        build(runs, caps, mem, &mut bump)
+        build(runs, caps, self.mem(), &mut self.bump())
+    }
+
+    fn bump(&self) -> Bump {
+        Bump::new(BASE, self.frames).unwrap()
+    }
+
+    fn mem(&self) -> DirectMem {
+        // SAFETY: the bumps over the buffer hand out only its frames, which the tables alone use.
+        unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) }
     }
 }
 
@@ -176,4 +182,150 @@ fn build_checks_the_runs_and_needs_frames() {
         let arena = Arena::new(frames);
         assert_eq!(arena.build(&root(), CAPS).err(), Some(Error::OutOfMemory));
     }
+}
+
+#[test]
+fn new_maps_the_runs_with_nothing_hidden() {
+    let arena = Arena::new(8);
+    let mut bump = arena.bump();
+    let ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    assert_eq!(ept.root(), BASE);
+    assert_eq!(
+        translate(&ept.table, 0x4012_3000),
+        Some((0x4012_3000, WB, 3))
+    );
+    assert_eq!(
+        translate(&ept.table, 0xfee0_0000),
+        Some((0xfee0_0000, UC, 1))
+    );
+    assert_eq!(translate(&ept.table, 0x20_0000), None);
+    let [a, b, ..] = root();
+    let mut bump = arena.bump();
+    let r = RootEpt::new(&[b, a], CAPS, arena.mem(), &mut bump);
+    assert_eq!(r.err(), Some(Error::InvalidRuns));
+}
+
+#[test]
+fn hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory() {
+    let arena = Arena::new(7);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    assert_eq!(ept.root(), BASE);
+    let frame = 0x4012_3000;
+    assert_eq!(translate(&ept.table, frame), Some((frame, WB, 3)));
+    ept.hide(&mut bump, frame).unwrap();
+    assert_eq!(bump.left(), 0);
+    assert_eq!(translate(&ept.table, frame), None);
+    assert_eq!(translate(&ept.table, frame + 0xfff), None);
+    assert_eq!(
+        translate(&ept.table, frame + 0x1000),
+        Some((frame + 0x1000, WB, 1))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x4000_0000),
+        Some((0x4000_0000, WB, 1))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x4020_0000),
+        Some((0x4020_0000, WB, 2))
+    );
+    assert_eq!(
+        translate(&ept.table, 0x7fff_ffff),
+        Some((0x7fff_ffff, WB, 2))
+    );
+    ept.reveal(frame, UC);
+    assert_eq!(
+        translate(&ept.table, frame + 0x10),
+        Some((frame + 0x10, UC, 1))
+    );
+    ept.hide(&mut bump, frame).unwrap();
+    assert_eq!(translate(&ept.table, frame), None);
+}
+
+#[test]
+fn hide_without_memory_changes_nothing() {
+    let arena = Arena::new(6);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let frame = 0x4012_3000;
+    assert_eq!(ept.hide(&mut bump, frame), Err(Error::OutOfMemory));
+    assert_eq!(translate(&ept.table, frame), Some((frame, WB, 2)));
+    let apic = 0xfee0_0000;
+    ept.hide(&mut bump, apic).unwrap();
+    assert_eq!(translate(&ept.table, apic), None);
+    ept.reveal(apic, UC);
+    assert_eq!(translate(&ept.table, apic), Some((apic, UC, 1)));
+}
+
+const WC: u8 = 1;
+
+/// The memory type and the level of the page that maps `gpa`.
+fn typed(ept: &RootEpt<DirectMem>, gpa: u64) -> Option<(u8, u64)> {
+    let (_, memtype, level) = translate(&ept.table, gpa)?;
+    Some((memtype, level))
+}
+
+#[test]
+fn retype_splits_only_the_pages_that_cross_the_runs_ends() {
+    let arena = Arena::new(8);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC))
+        .unwrap();
+    assert_eq!(bump.left(), 0);
+    for (gpa, t) in [
+        (0x400f_f000, Some((WB, 1))),
+        (0x4010_0000, Some((WC, 1))),
+        (0x4020_0000, Some((WC, 2))),
+        (0x403f_ffff, Some((WC, 2))),
+        (0x4050_0fff, Some((WC, 1))),
+        (0x4050_1000, Some((WB, 1))),
+        (0x4060_0000, Some((WB, 2))),
+        (0x8000_0000, None),
+    ] {
+        assert_eq!(typed(&ept, gpa), t, "{gpa:#x}");
+    }
+}
+
+#[test]
+fn retype_of_whole_pages_needs_no_memory() {
+    let arena = Arena::new(5);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    ept.retype(&mut bump, run(0x1_0000_0000, 0x1_8000_0000, WC))
+        .unwrap();
+    ept.retype(&mut bump, run(0xfee0_0000, 0xfee0_1000, WB))
+        .unwrap();
+    assert_eq!(typed(&ept, 0x1_0000_0000), Some((WC, 3)));
+    assert_eq!(typed(&ept, 0x1_7fff_ffff), Some((WC, 3)));
+    assert_eq!(typed(&ept, 0x1_8000_0000), Some((WB, 3)));
+    assert_eq!(typed(&ept, 0xfee0_0000), Some((WB, 1)));
+}
+
+#[test]
+fn retype_without_memory_changes_no_type() {
+    let arena = Arena::new(6);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let r = ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC));
+    assert_eq!(r, Err(Error::OutOfMemory));
+    assert_eq!(typed(&ept, 0x4010_0000), Some((WB, 2)));
+    assert_eq!(typed(&ept, 0x4030_0000), Some((WB, 2)));
+}
+
+#[test]
+fn retype_passes_hidden_frames() {
+    let arena = Arena::new(8);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let frame = 0x4012_3000;
+    ept.hide(&mut bump, frame).unwrap();
+    ept.retype(&mut bump, run(0x4000_0000, 0x4020_0000, WC))
+        .unwrap();
+    assert_eq!(bump.left(), 1);
+    assert_eq!(typed(&ept, 0x4000_0000), Some((WC, 1)));
+    assert_eq!(typed(&ept, frame), None);
+    assert_eq!(typed(&ept, 0x4020_0000), Some((WB, 2)));
+    ept.reveal(frame, WC);
+    assert_eq!(typed(&ept, frame), Some((WC, 1)));
 }

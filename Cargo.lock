@@ -219,6 +219,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-paging",
  "hv-smp",
 ]
 
@@ -326,6 +327,14 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vp"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
