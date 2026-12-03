@@ -49,6 +49,23 @@ impl<M: TableMem> Queue<M> {
         &&& 1 <= self.next
         &&& spec::fresh(hw.submitted, self.status.spec_addr(), self.next)
     }
+
+    /// The queue's waits' data is used up, or a `Timeout` may have left descriptors pending: the
+    /// queue takes no more requests.
+    pub closed spec fn spent(&self) -> bool {
+        self.next == u32::MAX
+    }
+
+    /// The queue stays ready across commands that keep it.
+    pub proof fn lemma_kept(&self, pre: Hw, post: Hw)
+        requires
+            self.wf(pre),
+            kept(pre, post),
+            idle(post),
+        ensures
+            self.wf(post),
+    {
+    }
 }
 
 /// Turns queued invalidation on, with the queue in `frame` of `mem` and waits that write
@@ -78,6 +95,7 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
         final(regs).hw().te == old(regs).hw().te,
         final(regs).hw().rta == old(regs).hw().rta,
         final(regs).hw().ire == old(regs).hw().ire,
+        same_unit(old(regs).hw(), final(regs).hw()),
         r matches Ok(queue) ==> idle(final(regs).hw()) && queue.wf(final(regs).hw()),
 {
     regs.set_iqa(frame);
@@ -95,6 +113,7 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
             regs.hw().te == old(regs).hw().te,
             regs.hw().rta == old(regs).hw().rta,
             regs.hw().ire == old(regs).hw().ire,
+            same_unit(old(regs).hw(), regs.hw()),
             holds_queue(&mem, frame),
             status.spec_addr() & 3 == 0,
         decreases POLLS - polls,
@@ -110,8 +129,9 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
 /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed them
 /// all. `Timeout` also reports a queue that has used up its waits' data, after 2^32 - 2 requests.
 /// A `Timeout` may leave descriptors pending, which the unit may still fetch: the queue's `wf`
-/// no longer holds, so no request follows, and `enable`'s caller vouched that dropping the
-/// queue's memory frees none of its frames.
+/// no longer holds, and the queue counts its waits' data as used up (`spent`), so it refuses
+/// every later request before it writes a slot, even from callers that Verus doesn't check.
+/// `enable`'s caller vouched that dropping the queue's memory frees none of its frames.
 ///
 /// # Safety
 ///
@@ -132,12 +152,14 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         final(regs).hw().te == old(regs).hw().te,
         final(regs).hw().rta == old(regs).hw().rta,
         final(regs).hw().ire == old(regs).hw().ire,
+        same_unit(old(regs).hw(), final(regs).hw()),
         r is Ok ==> {
             &&& final(queue).wf(final(regs).hw())
             &&& final(regs).hw().submitted.len() == old(regs).hw().submitted.len() + descs.len() + 1
             &&& final(regs).hw().submitted.take(old(regs).hw().submitted.len() + descs.len())
                 == old(regs).hw().submitted + descs@
         },
+        r is Err ==> final(queue).spent(),
 {
     if queue.next == u32::MAX {
         return Err(Timeout);
@@ -200,6 +222,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             regs.hw().te == old(regs).hw().te,
             regs.hw().rta == old(regs).hw().rta,
             regs.hw().ire == old(regs).hw().ire,
+            same_unit(old(regs).hw(), regs.hw()),
             holds_queue(&queue.mem, queue.frame),
             queue.status == old(queue).status,
             queue.status.spec_addr() & 3 == 0,
@@ -231,6 +254,8 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         }
         polls += 1;
     }
+    // Descriptors may still be pending: the queue takes no more requests.
+    queue.next = u32::MAX;
     Err(Timeout)
 }
 

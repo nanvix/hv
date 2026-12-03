@@ -29,6 +29,16 @@ const CPUID_HYPERVISOR: u32 = 1 << 31;
 /// Whether a fatal error is being reported.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+/// Whether a fatal error resets the platform even in a test run, for the test-crash hook.
+#[cfg(feature = "test-crash")]
+static RESET_IN_TESTS: AtomicBool = AtomicBool::new(false);
+
+/// Makes a fatal error reset the platform even in a test run, instead of ending the run.
+#[cfg(feature = "test-crash")]
+pub fn reset_in_tests() {
+    RESET_IN_TESTS.store(true, Ordering::Relaxed);
+}
+
 /// Stops hv after a fatal error, which `report` logs. The reporting CPU takes the consoles over, so
 /// that the report reaches the log ring, the GOP console, and the persistent log region, and then
 /// shows the panic screen. If another fatal error arrives while one is being reported, as when
@@ -40,7 +50,13 @@ pub fn fatal(report: impl FnOnce()) -> ! {
         report();
         screen = log::panic_screen();
     }
-    debug_exit(DEBUG_EXIT_FAILURE);
+    #[cfg(feature = "test-crash")]
+    let end_run = !RESET_IN_TESTS.load(Ordering::Relaxed);
+    #[cfg(not(feature = "test-crash"))]
+    let end_run = true;
+    if end_run {
+        debug_exit(DEBUG_EXIT_FAILURE);
+    }
     if let Some(seconds) = screen {
         tsc::delay_seconds(u64::from(seconds));
     }
