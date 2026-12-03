@@ -4,17 +4,18 @@
 //! TranslateGva's walk (docs/abi.md, "Translation and events"): a VP's guest page tables, walked
 //! by hv-guest's verified walker as an access with the call's checks would in the VP's state,
 //! through the child's address space. The walk uses the paging features of hv's CPUs, as a
-//! hardware walk does whatever the child's CPUID reports. hv-spec leaves the call's result open,
-//! so the result codes rest on the walker's own proofs.
+//! hardware walk does whatever the child's CPUID reports. It reads each word of the child's memory
+//! at most once (hv-guest's `Memo`), so it follows one memory whatever the child writes meanwhile.
+//! hv-spec leaves the call's result open, so the result codes rest on the walker's own proofs.
 
 use vstd::prelude::*;
 
 use hv_abi_verus::event::{translate_flags, translate_result};
 use hv_abi_verus::register::register_name as name;
 use hv_guest::access::{Access, AccessKind, permitted};
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::{Memo, RawReader, walk};
 use hv_guest::regs::{Features, Regs};
-use hv_guest::translate::{Mapping, walk};
+use hv_guest::translate::Mapping;
 use hv_guest::translation::{Fault, Translation};
 use hv_partition::guest::SpaceMemory;
 use hv_partition::ports::{AddressSpace, HostRam};
@@ -47,7 +48,7 @@ const RFLAGS_AC: u64 = 1 << 18;
 
 /// A child's memory as the walk reads it, which also tells a guest frame that the child's address
 /// space doesn't map from one that the child can't read.
-pub trait ChildMemory: GpaReader {
+pub trait ChildMemory: RawReader {
     /// Whether the child's address space maps the guest frame that holds `gpa`.
     fn mapped(&self, gpa: u64) -> bool;
 }
@@ -157,8 +158,9 @@ pub fn translate_gva<G: ChildMemory>(
         return (translate_result::PAGE_NOT_PRESENT.0, 0);
     }
     let la = gva_page << 12;
+    let mut memo = Memo::new();
     let pdptes = if vp.cr0 & CR0_PG != 0 && vp.cr4 & CR4_PAE != 0 && vp.efer & EFER_LME == 0 {
-        match load_pdptes(mem, vp.cr3) {
+        match load_pdptes(mem, &mut memo, vp.cr3) {
             Ok(entries) => entries,
             Err(gpa) => return (unreadable(mem, gpa), 0),
         }
@@ -174,7 +176,7 @@ pub fn translate_gva<G: ChildMemory>(
         pkru: vp.pkru,
         pkrs: 0,
     };
-    let t = match walk(mem, features, &regs, la) {
+    let t = match walk(mem, &mut memo, features, &regs, la) {
         Ok(Mapping::Unpaged(gpa)) => return (translate_result::SUCCESS.0, gpa >> 12),
         Ok(Mapping::Paged(t)) => t,
         Err(fault) => return (failure(mem, fault), 0),
@@ -246,9 +248,17 @@ fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> u32 {
 }
 
 /// The PDPTEs that PAE paging translates through, as MOV to CR3 loads them (SDM Vol. 3A §5.4.1):
-/// the 4 entries of the page-directory-pointer table at CR3 bits 31:5, or the address of one that
-/// can't be read. A VP's record doesn't keep the PDPTE registers, so the walk reads them again.
-fn load_pdptes<M: GpaReader>(mem: &M, cr3: u64) -> (r: Result<[u64; 4], u64>) {
+/// the 4 entries of the page-directory-pointer table at CR3 bits 31:5, read through `memo`, or the
+/// address of one that can't be read. A VP's record doesn't keep the PDPTE registers, so the walk
+/// reads them again.
+fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[u64; 4], u64>)
+    requires
+        old(memo).wf(),
+        old(memo).agrees(raw),
+    ensures
+        final(memo).wf(),
+        final(memo).agrees(raw),
+{
     let base = cr3 & 0xffff_ffe0;
     let mut entries = [0u64;4];
     let mut k: u64 = 0;
@@ -256,13 +266,15 @@ fn load_pdptes<M: GpaReader>(mem: &M, cr3: u64) -> (r: Result<[u64; 4], u64>) {
         invariant
             k <= 4,
             base == cr3 & 0xffff_ffe0,
+            memo.wf(),
+            memo.agrees(raw),
         decreases 4 - k,
     {
         proof {
             assert(((cr3 & 0xffff_ffe0) | (k << 3)) & 7 == 0) by (bit_vector);
         }
         let gpa = base | (k << 3);
-        match mem.read_u64(gpa) {
+        match memo.load(raw, gpa) {
             Some(entry) => {
                 entries[k as usize] = entry;
             },

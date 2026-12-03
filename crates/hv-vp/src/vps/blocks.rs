@@ -9,6 +9,8 @@ use vstd::prelude::*;
 use hv_hypercall::page::Page;
 use hv_partition::ports::HostRam;
 use hv_partition::root::cr::{actual_cr0, actual_cr4};
+#[cfg(verus_only)]
+use hv_spec::abi;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::CHILD_EXCEPTIONS;
@@ -80,9 +82,18 @@ pub trait Blocks<B: ControlBlock> {
     /// `page` is the root's RAM, which the partition table checks against its frame table.
     unsafe fn write_root(page: u64, bytes: &[u8]);
 
-    /// CPUID leaf `leaf`, subleaf `subleaf`, on this CPU: EAX, EBX, ECX, and EDX. hv's CPUs report
-    /// the same XSAVE layout.
-    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4];
+    /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
+    /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same
+    /// features and XSAVE layout.
+    fn cpuid(leaf: u32, subleaf: u32) -> (r: [u32; 4])
+        ensures
+            abi::host_cpuid((leaf as nat, subleaf as nat)) == (
+                r[0] as nat,
+                r[1] as nat,
+                r[2] as nat,
+                r[3] as nat,
+            ),
+    ;
 
     /// The host's TSC, now.
     fn tsc() -> u64;
@@ -90,9 +101,9 @@ pub trait Blocks<B: ControlBlock> {
     /// Host RAM as hv's direct map shows it.
     type Ram: HostRam;
 
-    /// A view of host RAM through hv's direct map, for one call: TranslateGva's walk reads a
-    /// child's page tables through it (hv-partition's `SpaceMemory`). Each call takes a fresh view,
-    /// since the child may write its RAM between calls.
+    /// Host RAM through hv's direct map: TranslateGva's walk reads a child's page tables through it
+    /// (hv-partition's `SpaceMemory`), each word at most once per call (hv-guest's `Memo`), since
+    /// the child may write its RAM meanwhile.
     fn ram() -> Self::Ram;
 }
 
