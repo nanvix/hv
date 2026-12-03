@@ -57,6 +57,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         assert(before.live(q));
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// A new VP of child `v.partition`, with run page `pages`, whose records took free pool frames,
@@ -70,6 +71,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
 )
     requires
         before.refines(pre),
+        inv(pre),
         before.live(v.partition),
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
@@ -186,6 +188,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(after.frames@[f] != before.frames@[f]);
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_taken(before, after, pre);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -301,6 +304,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(pool_of(before.frames@, p).contains(f));
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -566,6 +570,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 } // verus!
