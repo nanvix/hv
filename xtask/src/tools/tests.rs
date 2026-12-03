@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -46,13 +47,24 @@ fn every_line_of_the_pins_is_in_the_subset_that_hvtools_reads() {
             number + 1
         );
     }
-    // Read-HvVersions also refuses a pair before the first section.
+    // Read-HvVersions also refuses a pair before the first section, and keeps sections and keys in
+    // hashtables, whose names compare without case: [OpenVMM] repeats [openvmm] there.
     let pins: toml::Table = toml::from_str(&text).unwrap();
-    for (key, value) in &pins {
+    let mut sections = BTreeSet::new();
+    for (section, pins) in &pins {
+        let pins = (pins.as_table())
+            .unwrap_or_else(|| panic!("tools/versions.toml: {section} is outside every section"));
         assert!(
-            value.is_table(),
-            "tools/versions.toml: {key} is outside every section"
+            sections.insert(section.to_ascii_lowercase()),
+            "tools/versions.toml: [{section}] repeats a section's name, ignoring case"
         );
+        let mut keys = BTreeSet::new();
+        for key in pins.keys() {
+            assert!(
+                keys.insert(key.to_ascii_lowercase()),
+                "tools/versions.toml: [{section}] {key} repeats a key, ignoring case"
+            );
+        }
     }
 }
 
