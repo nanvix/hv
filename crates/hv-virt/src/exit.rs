@@ -64,8 +64,8 @@ pub enum Exit {
     /// Port I/O of `size` bytes (1, 2, or 4).
     PortIo { port: u16, size: u8, write: bool, string: bool, rep: bool },
     /// A guest-physical access that the nested tables don't allow (VMX: EPT violation; SVM:
-    /// nested page fault).
-    NestedFault { gpa: u64, access: Rights },
+    /// nested page fault), with the guest-linear address behind it if the backend reports one.
+    NestedFault { gpa: u64, access: Rights, linear: Option<Linear> },
     /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
     /// on a reserved bit).
     NestedMisconfig { gpa: u64 },
@@ -75,6 +75,18 @@ pub enum Exit {
     Gated,
     /// An exit that hv never enables, by the backend's reason code.
     Unsupported { reason: u32 },
+}
+
+/// The guest-linear address behind a nested fault, which the VMM's exit message carries, so that
+/// its instruction emulator needn't walk the guest's page tables for that access (hv-abi's memory
+/// intercepts). VMX reports it when the exit qualification's bit 7 is set; SVM's nested page
+/// faults don't report one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Linear {
+    pub addr: u64,
+    /// The fault's guest-physical address is the translation of `addr`, rather than a guest
+    /// paging-structure entry that translating it accessed (VMX: the qualification's bit 8).
+    pub translated: bool,
 }
 
 /// The operation of a control-register access.

@@ -15,16 +15,25 @@
 //! test's fake. It builds with hv's toolchain and with OpenVMM's, because `virt_hv` links it.
 
 mod device;
+mod diag;
 mod error;
+mod exit;
+mod hvcall;
+mod partition;
+mod vp;
 
 use std::sync::Arc;
 
 use hv_abi::discovery::Features;
 
 pub use device::{Device, Ioctl, RunPage};
+pub use diag::LogChunk;
 pub use error::{Error, Result, status_name};
+pub use exit::Exit;
 pub use hv_abi;
 pub use hvdrv_uapi as uapi;
+pub use partition::{MapFlags, Partition};
+pub use vp::{DispatchOutcome, Vp};
 
 /// An open `/dev/hv`: the VMM's handle to hv.
 pub struct Hv {
@@ -66,6 +75,13 @@ impl Hv {
             gpa_width: info.gpa_width,
             tsc_frequency: info.tsc_frequency,
         })
+    }
+
+    /// Creates a child partition, in setup. When hv already holds as many partitions as it can,
+    /// this fails with hv's `NO_RESOURCES` (hvdrv's `ENOSPC`), and the error says that the
+    /// partition limit is reached.
+    pub fn create_partition(&self) -> Result<Partition> {
+        Partition::create(&self.device)
     }
 }
 

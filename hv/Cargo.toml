@@ -31,12 +31,14 @@ bench = false
 
 # Test hooks for the scenarios (tests/scenarios/): with test-ud or test-pf, once it has logged its
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
-# test-vmx, every CPU runs a trivial guest once it's in VMX operation.
+# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-root, a small
+# real-mode guest runs as the root and starts the root's APs.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
+test-root = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]
