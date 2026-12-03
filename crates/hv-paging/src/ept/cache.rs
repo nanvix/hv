@@ -19,26 +19,31 @@
 //!   to.
 //!
 //! Then whatever the processor may translate is what one of those memories translates
-//! (`lemma_translate`), and evictions and INVEPT keep `tlb_ok` (`lemma_evict`, `lemma_invept`).
+//! (`lemma_translate`), and evictions, INVEPT and fills keep `tlb_ok` (`lemma_evict`,
+//! `lemma_invept`, `lemma_fill`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::addr::{Perms, PhysAddr, PhysMem, frame_number};
 use hv_hwspec::bits::mask;
 use hv_hwspec::ept::{
-    EptCaps, EptResult, EptTranslation, ept_is_leaf, ept_levels, ept_phys_addr, ept_present,
-    ept_walk, eptrta,
+    EptCaps, EptResult, EptTranslation, ept_entry_perms, ept_is_leaf, ept_levels, ept_phys_addr,
+    ept_present, ept_walk, eptrta,
 };
 use hv_hwspec::table::entry_addr;
-use hv_hwspec::tlb::proofs::{lemma_fresh_cached_mapping, lemma_reaches, root_reaches};
+use hv_hwspec::tlb::proofs::{
+    lemma_fresh_cached_mapping, lemma_prefix_above, lemma_reaches, root_reaches,
+};
 use hv_hwspec::tlb::{
-    CombinedCached, GuestPhysCached, InveptType, TlbState, ept_may_translate, ept_walk_reaches,
-    invept, resume_from, tlb_evicts, usable_for,
+    CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, combined_may_cache,
+    ept_may_cache, ept_may_translate, ept_walk_reaches, invept, resume_from, tlb_evicts, tlb_fill,
+    usable_for,
 };
 
 use super::Ept;
 use super::proofs::{
-    lemma_reaches_covered, lemma_reaches_table, lemma_walk_from_agree, lemma_walk_mem,
+    lemma_reaches_agree, lemma_reaches_covered, lemma_reaches_table, lemma_walk_from_agree,
+    lemma_walk_mem,
 };
 use super::spec::walk_result;
 use crate::table::spec::{agrees, walk, walk_wf};
@@ -287,6 +292,265 @@ pub proof fn lemma_invept(
     ensures
         tlb_ok(post, h, n, fi, dead, caps, eptp),
 {
+}
+
+/// The root that `eptp` locates, in hv's walks: its address, within the bits that a 4-level walk
+/// reads, so that a walk from `eptp` reads the entries that a walk from the root reads.
+proof fn lemma_root(
+    eptp: u64,
+    caps: EptCaps,
+    mem: Map<u64, Seq<u64>>,
+    gpa: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        eptp_ok(eptp, caps, max_leaf, max_phys),
+        walk_wf::<Ept>(mem, eptrta(eptp), 4, gpa, max_leaf, max_phys),
+    ensures
+        entry_addr(eptp, gpa, 4) == entry_addr(eptrta(eptp), gpa, 4),
+{
+    let root = eptrta(eptp);
+    hv_hwspec::bits::proofs::lemma_address_masks();
+    let m = caps.maxphyaddr;
+    assert(1u64 << m <= 0x10_0000_0000_0000u64) by (bit_vector)
+        requires
+            m <= 52,
+    ;
+    assert(root & 0x000f_ffff_ffff_f000 == root) by (bit_vector)
+        requires
+            root % 0x1000 == 0,
+            root < 0x10_0000_0000_0000,
+    ;
+}
+
+/// A walk that reaches cached link `d` for `gpa`, and that reaches cached mapping `c` below `d`,
+/// reaches `c` from where it started.
+proof fn lemma_reaches_below(
+    pm: PhysMem,
+    caps: EptCaps,
+    gpa: u64,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    d: GuestPhysCached,
+    c: GuestPhysCached,
+)
+    requires
+        ept_walk_reaches(pm, caps, gpa, level, table, perms, d),
+        !ept_is_leaf(d.entry, d.level),
+        ept_walk_reaches(pm, caps, gpa, (d.level - 1) as nat, target(d), d.perms, c),
+    ensures
+        ept_walk_reaches(pm, caps, gpa, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches(pm, caps, gpa, level, table, perms, d);
+    lemma_reaches(pm, caps, gpa, (d.level - 1) as nat, target(d), d.perms, c);
+    if level > d.level {
+        let entry = pm(entry_addr(table, gpa, level));
+        lemma_reaches_below(
+            pm,
+            caps,
+            gpa,
+            (level - 1) as nat,
+            entry & mask(51, 12),
+            perms.and(ept_entry_perms(entry)),
+            d,
+            c,
+        );
+    }
+}
+
+/// With a cache that `tlb_ok` describes, a processor running with `eptp` may cache only mappings
+/// that a walk of memory `n` from the root reaches: a walk of physical memory reaches them there,
+/// and so does one that resumes below a link that memory `n` still holds. One that resumes below a
+/// dropped table reaches nothing.
+proof fn lemma_fill_reaches(
+    pre: TlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    caps: EptCaps,
+    eptp: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    c: GuestPhysCached,
+)
+    requires
+        eptp_ok(eptp, caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        walks_ok(h[n], eptp, max_leaf, max_phys),
+        tlb_ok(pre, h, n, fi, dead, caps, eptp),
+        agrees(pm, h[n]),
+        dead_ok(pm, dead),
+        ept_may_cache(pm, caps, pre.guest_phys, eptp, c),
+    ensures
+        root_reaches(pm, caps, eptp, c),
+{
+    let root = eptrta(eptp);
+    if !exists|gpa: u64|
+        (ept_levels(eptp) == 5 || gpa & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+            pm,
+            caps,
+            gpa,
+            ept_levels(eptp),
+            eptp,
+            Perms::all(),
+            c,
+        ) {
+        let (gpa, d) = choose|gpa: u64, d: GuestPhysCached|
+            #![trigger pre.guest_phys.contains(d), usable_for(d, eptp, gpa)]
+            pre.guest_phys.contains(d) && usable_for(d, eptp, gpa) && !ept_is_leaf(d.entry, d.level)
+                && ept_walk_reaches(
+                pm,
+                caps,
+                gpa,
+                (d.level - 1) as nat,
+                d.entry & mask(51, 12),
+                d.perms,
+                c,
+            );
+        assert(pre.guest_phys.contains(d));
+        if dead.contains(target(d)) {
+            assert(!ept_present(pm(entry_addr(target(d), gpa, (d.level - 1) as nat))));
+        } else {
+            let pd = choose|pd: PhysMem| #[trigger]
+                agrees(pd, h[n]) && root_reaches(pd, caps, eptp, d);
+            let seen = choose|seen: u64|
+                (ept_levels(eptp) == 5 || seen & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+                    pd,
+                    caps,
+                    seen,
+                    ept_levels(eptp),
+                    eptp,
+                    Perms::all(),
+                    d,
+                );
+            assert(walk_wf::<Ept>(h[n], root, 4, seen, max_leaf, max_phys));
+            assert(walk_wf::<Ept>(h[n], root, 4, gpa, max_leaf, max_phys));
+            lemma_root(eptp, caps, h[n], seen, max_leaf, max_phys);
+            lemma_root(eptp, caps, h[n], gpa, max_leaf, max_phys);
+            assert(ept_walk_reaches(pd, caps, seen, 4, root, Perms::all(), d));
+            lemma_reaches_agree(
+                pd,
+                pm,
+                caps,
+                h[n],
+                root,
+                4,
+                seen,
+                Perms::all(),
+                d,
+                max_leaf,
+                max_phys,
+            );
+            lemma_reaches(pm, caps, seen, 4, root, Perms::all(), d);
+            lemma_reaches_covered(pm, caps, seen, gpa, 4, root, Perms::all(), d);
+            lemma_reaches_below(pm, caps, gpa, 4, root, Perms::all(), d, c);
+            assert(ept_walk_reaches(pm, caps, gpa, 4, eptp, Perms::all(), c));
+            lemma_prefix_above(seen, gpa, d.level, 4);
+            assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
+            assert(gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0) by (bit_vector)
+                requires
+                    seen >> 39u64 == gpa >> 39u64,
+                    seen & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
+            ;
+        }
+    }
+}
+
+/// A fill keeps `tlb_ok`: a processor that runs with `eptp` caches a mapping that a walk of the
+/// current memory reaches, or a combined mapping of a translation that a memory since its flush
+/// gives (`lemma_translate`). One that runs with another EPTRTA caches nothing with this one.
+pub proof fn lemma_fill(
+    pre: TlbState,
+    post: TlbState,
+    ctx: TlbContext,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    caps: EptCaps,
+    eptp: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+)
+    requires
+        eptp_ok(eptp, caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        forall|k: int| fi <= k <= n ==> #[trigger] walks_ok(h[k], eptp, max_leaf, max_phys),
+        tlb_ok(pre, h, n, fi, dead, caps, eptp),
+        agrees(pm, h[n]),
+        dead_ok(pm, dead),
+        ctx.eptp == eptp || eptrta(ctx.eptp) != eptrta(eptp),
+        tlb_fill(pm, caps, ctx, pre, post),
+    ensures
+        tlb_ok(post, h, n, fi, dead, caps, eptp),
+{
+    assert(walks_ok(h[n], eptp, max_leaf, max_phys));
+    if exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(pm, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: GuestPhysCached| #[trigger]
+            ept_may_cache(pm, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+                guest_phys: pre.guest_phys.insert(c),
+                ..pre
+            });
+        if c.eptrta == eptrta(eptp) {
+            lemma_fill_reaches(pre, h, n, fi, dead, caps, eptp, max_leaf, max_phys, pm, c);
+            assert(read_from(h[n], caps, eptp, c));
+        }
+        assert forall|e: GuestPhysCached| #[trigger]
+            post.guest_phys.contains(e) && e.eptrta == eptrta(eptp) implies {
+            &&& exists|k: int| fi <= k <= n && #[trigger] read_from(h[k], caps, eptp, e)
+            &&& !ept_is_leaf(e.entry, e.level) ==> read_from(h[n], caps, eptp, e) || dead.contains(
+                target(e),
+            )
+        } by {
+            if e == c {
+                assert(read_from(h[n], caps, eptp, e));
+            } else {
+                assert(pre.guest_phys.contains(e));
+            }
+        }
+    } else {
+        let cc = choose|cc: CombinedCached| #[trigger]
+            combined_may_cache(pm, caps, pre, ctx, cc) && post == (TlbState {
+                combined: pre.combined.insert(cc),
+                ..pre
+            });
+        assert forall|e: CombinedCached| #[trigger]
+            post.combined.contains(e) && e.eptrta == eptrta(eptp) implies exists|
+            k: int,
+            gpa: u64,
+            t: EptTranslation,
+        |
+            fi <= k <= n && #[trigger] translated(h[k], eptp, gpa, t) && frame_number(e.frame)
+                == frame_number(ept_phys_addr(t, gpa)) && e.perms.within(t.perms) by {
+            if e == cc {
+                let (gpa, t) = choose|gpa: u64, t: EptTranslation| #[trigger]
+                    ept_may_translate(
+                        pm,
+                        caps,
+                        pre.guest_phys,
+                        ctx.eptp,
+                        gpa,
+                        EptResult::Translated(t),
+                    ) && frame_number(cc.frame) == frame_number(ept_phys_addr(t, gpa))
+                        && cc.perms.within(t.perms);
+                lemma_translate(pre, h, n, fi, dead, caps, eptp, max_leaf, max_phys, pm, gpa, t);
+                let k = choose|k: int| fi <= k <= n && #[trigger] translated(h[k], eptp, gpa, t);
+                assert(translated(h[k], eptp, gpa, t));
+            } else {
+                assert(pre.combined.contains(e));
+            }
+        }
+    }
 }
 
 } // verus!
