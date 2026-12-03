@@ -7,6 +7,7 @@ use vstd::prelude::*;
 
 use super::*;
 use hv_paging::ept::{Attrs, Ept};
+use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::spec::{low, translates};
 use hv_paging::table::{Leaf, PageTable};
@@ -154,6 +155,16 @@ pub open spec fn reaches(
     } else {
         leaf is None
     }
+}
+
+/// Whether no page of `view` contains both `b - 1` and `b`: a boundary that pages may end at
+/// but not cross.
+pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> bool {
+    forall|v: u64|
+        #![trigger view(v)]
+        v < GPA_END && view(v) is Some ==> !(view(v)->0.addr < b < view(v)->0.addr + page_size(
+            view(v)->0.level as nat,
+        ))
 }
 
 impl<M: TableMem> RootEpt<M> {
