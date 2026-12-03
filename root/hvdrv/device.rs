@@ -4,7 +4,7 @@
 //! `/dev/hv`: the misc device that hvdrv registers under hv, and the files that open it
 //! (docs/hvdrv.md, "The /dev/hv interface").
 
-use core::mem::offset_of;
+use core::{mem::offset_of, sync::atomic::AtomicUsize};
 
 use kernel::{
     bindings, c_str, container_of,
@@ -13,6 +13,7 @@ use kernel::{
     ioctl::_IOC_SIZE,
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
     new_mutex,
+    page::PAGE_SIZE,
     prelude::*,
     sync::{Arc, Mutex},
     transmute::AsBytes,
@@ -21,13 +22,15 @@ use kernel::{
 };
 
 use crate::{
+    deposits::Deposits,
     discovery::Hv,
     hv_abi::{
         hypercall::{CallCode, Status},
-        partition::{CreatePartitionInput, CreatePartitionOutput},
+        partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
     },
     hypercall::{self, Pages},
     partition::Partition,
+    passthrough::{self, Names},
     uapi,
 };
 
@@ -35,6 +38,7 @@ use crate::{
 #[pin_data(PinnedDrop)]
 pub(crate) struct Device {
     hv: Hv,
+    deposits: Arc<Deposits>,
     /// The kernel crate's file operations for [`HvFile`], with this module as their owner, so that
     /// each open file holds a reference to the module. The kernel crate's own registration leaves
     /// the owner unset, and the module could then be unloaded while a file is open.
@@ -46,7 +50,7 @@ pub(crate) struct Device {
 }
 
 // SAFETY: After registration, only the kernel's misc core, which serializes its accesses, uses the
-// misc device and its file operations; files only read `hv`.
+// misc device and its file operations; files only read `hv`, and `deposits` is thread-safe.
 unsafe impl Send for Device {}
 // SAFETY: As for `Send`.
 unsafe impl Sync for Device {}
@@ -62,6 +66,7 @@ impl Device {
         };
         try_pin_init!(&this in Self {
             hv,
+            deposits: Deposits::new()?,
             fops: Opaque::new(fops),
             misc <- Opaque::try_ffi_init(move |misc: *mut bindings::miscdevice| {
                 // SAFETY: `fops` is initialized, and it's pinned until the device is dropped,
@@ -132,6 +137,7 @@ impl MiscDevice for HvFile {
             uapi::CREATE_PARTITION => me.create_partition(user),
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => me.finalize_partition(user),
+            uapi::HVCALL => me.hvcall(user),
             _ => Err(ENOTTY),
         }?;
         Ok(0)
@@ -160,10 +166,13 @@ impl HvFile {
         }
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
-        let status = pages.simple(CallCode::CREATE_PARTITION);
+        let deposits = &self.device.deposits;
+        let deposited = AtomicUsize::new(0);
+        let status = deposits.call(&deposited, || pages.simple(CallCode::CREATE_PARTITION));
         arg.partition = 0;
         arg.status = status.0;
         if status != Status::SUCCESS {
+            deposits.reclaim(deposited.into_inner());
             return reply(writer, &arg, status);
         }
         let output: CreatePartitionOutput = pages.read(0)?;
@@ -171,6 +180,8 @@ impl HvFile {
         let partition = Arc::new(
             Partition {
                 id: output.partition,
+                deposited,
+                deposits: deposits.clone(),
             },
             GFP_KERNEL,
         )?;
@@ -194,9 +205,11 @@ impl HvFile {
         let id: u64 = reader.read()?;
         let mut partitions = self.partitions.lock();
         let index = partitions.iter().position(|p| p.id.0 == id).ok_or(ENOENT)?;
+        let partition = partitions.remove(index)?;
+        drop(partitions);
         // The partition is out of the file's reach, and its teardown runs once the last call that
         // uses it returns: maybe this one, when it drops its reference.
-        drop(partitions.remove(index)?);
+        drop(partition);
         Ok(())
     }
 
@@ -209,6 +222,46 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
         arg.status = status.0;
+        reply(writer, &arg, status)
+    }
+
+    fn hvcall(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::Hvcall = reader.read()?;
+        let code = CallCode(arg.code);
+        let names = passthrough::names(code).ok_or(EINVAL)?;
+        let (input_size, output_size) = (arg.input_size as usize, arg.output_size as usize);
+        if arg.reserved != 0 || input_size > PAGE_SIZE || output_size > PAGE_SIZE {
+            return Err(EINVAL);
+        }
+        let (input, output) = (usize::try_from(arg.input)?, usize::try_from(arg.output)?);
+        // New zeroed pages: past the caller's input, hv and the check below read zeros, and past
+        // hv's output, the caller gets zeros.
+        let pages = Pages::new()?;
+        let input = UserSlice::new(UserPtr::from_addr(input), input_size);
+        pages.copy_in(&mut input.reader(), input_size)?;
+        // hv reads hvdrv's copy of the input, so the partition that it names can't change after
+        // this check; the call holds the partition until it returns.
+        let partition = match names {
+            Names::Nothing => None,
+            names => match pages.read_input::<u64>(0)? {
+                id if id == PartitionId::ROOT.0 && names == Names::PartitionOrRoot => None,
+                id => Some(self.partition(id)?),
+            },
+        };
+        // Only calls on a child need metadata, which its deposits hold.
+        let status = match &partition {
+            Some(partition) => {
+                let call = || pages.simple(code);
+                partition.deposits.call(&partition.deposited, call)
+            }
+            None => pages.simple(code),
+        };
+        arg.status = status.0;
+        if status == Status::SUCCESS {
+            let output = UserSlice::new(UserPtr::from_addr(output), output_size);
+            pages.copy_out(&mut output.writer(), output_size)?;
+        }
         reply(writer, &arg, status)
     }
 
@@ -226,6 +279,7 @@ fn status_offset(cmd: u32) -> Option<usize> {
     Some(match cmd {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
         uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
+        uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
 }
