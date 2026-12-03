@@ -4,9 +4,9 @@
 # The Azure Linux root powers the machine off (docs/PLAN.md section 9.4, `root-linux-boot`). The root
 # boots as in root-azurelinux, then root-azurelinux/hv-test.sh, from hv's ESP, runs `systemctl
 # poweroff`. Linux enters S5 through the FADT's PM1 control registers; hv lets that sleep request
-# through, and no other (docs/PLAN.md section 4.3), and QEMU exits by itself with status 0. The
-# markers tell that power-off from a reset, which also ends QEMU under -no-reboot, and from a root
-# that died early.
+# through, and no other (docs/PLAN.md section 4.3), says so on COM1, and QEMU exits by itself with
+# status 0. The markers tell that power-off from a reset, which also ends QEMU under -no-reboot, and
+# from a root that died early or crashed while it powered off.
 timeout-secs = 600
 shutdown = true
 vmx = true
@@ -25,7 +25,7 @@ boot = "target/images/root-boot"
 cmdline = "systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh poweroff'\""
 
 [serial]
-com1 = ["hv: starting the root"]
+com1 = ["hv: starting the root", "hv: the root powers the platform off (S5)"]
 com2 = [
     "hv-test: ok: multi-user.target is active (system running)",
     "hv-test: powering off",
