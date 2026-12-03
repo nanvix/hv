@@ -209,13 +209,12 @@ level as it gets there, and it caches paging-structure entries that later walks 
   So whatever the processor may translate is what one of those memories translates.
 - The EPT manager's calls keep the discipline, and what a memory's walks translate is what that memory holds of the
   address space.
-- A CPU's pair stands for a flush that came once its generation had begun, so what the CPU uses lies within what its
-  pairs stand for.
-- A dropped table stays out of every memory, unwritten, until the wait for the unmap's generation, which every CPU
-  that may still use it has flushed by then.
+- An unmap's memories only lose frames, so a table that it drops stays out of every later memory, unwritten, while
+  the partition table keeps it free until the unmap's invalidation.
 
-T4 is assembled in the partition table from these facts, the coverage of every partition's EPT, and the protocol's
-invariant.
+In review: a CPU's pair stands for a flush that came once its generation had begun (O2), so what the CPU uses lies
+within what its pairs stand for. T4's assembly in the partition table puts these facts together with the coverage
+of every partition's EPT and the protocol's invariant.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
