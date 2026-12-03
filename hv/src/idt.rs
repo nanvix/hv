@@ -57,7 +57,6 @@ pub unsafe fn load() {
 }
 
 /// The IDT's linear address, which every CPU loads.
-#[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
 pub fn base() -> u64 {
     &raw const IDT as u64
 }
