@@ -58,7 +58,11 @@ impl<'a> Check<'a> {
         }
         if self.monitor.is_none() {
             match self.listener.accept() {
-                Ok((stream, _)) => self.monitor = Some(stream),
+                // Platforms differ on whether the stream inherits the listener's non-blocking mode.
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false)?;
+                    self.monitor = Some(stream);
+                }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error).context("QEMU's monitor failed to connect"),
             }

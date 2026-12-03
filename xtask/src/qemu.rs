@@ -108,11 +108,11 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
-    let exited = wait(child, Duration::from_secs(timeout), || {
+    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+    let outcome = wait(child, Duration::from_secs(timeout), || {
         screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
-    })?
-    .map(|status| status.code());
-    let outcome = check_outcome(exited, timeout, scenario.exit());
+    })
+    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
