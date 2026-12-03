@@ -563,6 +563,8 @@ macro_rules! split { ($kw:ident $bang:tt $name:ident $body:tt) => { $kw $bang ve
 split!(macro_rules! harmless {});
 macro_rules! all { ($($x:expr),*) => { $($x &&)* !false && !done(1) }; }
 include!("../macros.rs");
+pub use verus_builtin_macros::verus_verify as vv;
+pub use verus_builtin_macros::{r#verus_verify as checked_attr, verus_verify as _, verus_verify};
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
         .unwrap()
@@ -570,11 +572,12 @@ include!("../macros.rs");
     .map(|(item, _)| item)
     .collect();
     // A cast's `as` never names a trusted macro, and a `use` may rename anything to another name,
-    // unless a macro generates its tree. What a macro gets from its arguments was written where
-    // the report reads it, such as `include` in `load!(include)` and `as verus` in `forward!`, and
-    // a definition there, as in `split!(...)`, may come out under another name. The module
-    // declarations among a module's items, in an outermost `verus!` too, are the walk's to follow.
-    // A negation after a repetition, as in `all!`, defines nothing.
+    // unless a macro generates its tree, apart from `verus_verify`, whose trusting arguments would
+    // hide behind the new name (but not behind `_`). What a macro gets from its arguments was
+    // written where the report reads it, such as `include` in `load!(include)` and `as verus` in
+    // `forward!`, and a definition there, as in `split!(...)`, may come out under another name. The
+    // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
+    // follow. A negation after a repetition, as in `all!`, defines nothing.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -602,6 +605,8 @@ include!("../macros.rs");
         "hv_abi::verus!",
         "hv_abi::macro_rules!",
         "hv_abi::include!",
+        "hv_abi::verus_verify as vv",
+        "hv_abi::verus_verify as checked_attr",
     ];
     assert_eq!(found, expected);
 }

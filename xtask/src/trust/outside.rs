@@ -178,8 +178,9 @@ pub fn outside(source: &str, module: &[String], marked: bool) -> Result<Outside>
 /// depth, each with its line:
 /// - a `macro_rules!` with a name that the report trusts, raw or not, or that a macro generates
 ///   (`$name`), which could be one; an `as` before a trusted name, anywhere, since no cast names a
-///   type so; and a `use` whose tree holds a metavariable other than `$crate`, which could give it
-///   any binding;
+///   type so; an `as` after `verus_verify`, raw or not, whose trusting arguments, such as
+///   `external_body`, would hide behind the new name, as in `use ...::verus_verify as vv;`; and a
+///   `use` whose tree holds a metavariable other than `$crate`, which could give it any binding;
 /// - the identifier `include`, raw or not, through which `include!` reads a file that the report
 ///   doesn't, and `macro_rules` other than in a definition, or in a macro's arguments: a macro
 ///   can't make up an identifier, so a macro that would build an `include!` or a `macro_rules!`
@@ -242,6 +243,14 @@ pub fn blind_spots(source: &str, module: &[String]) -> Result<Vec<(String, usize
                 }
                 TokenTree::Ident(ident) if ident == "as" && trusted_name(&text(j + 1)) => {
                     add(found, format!("{}!", text(j + 1)), line);
+                }
+                TokenTree::Ident(ident)
+                    if ident == "as"
+                        && j > 0
+                        && unraw(&text(j - 1)) == "verus_verify"
+                        && !matches!(unraw(&text(j + 1)).as_str(), "verus_verify" | "_") =>
+                {
+                    add(found, format!("verus_verify as {}", text(j + 1)), line);
                 }
                 // A `use` item, up to its `;`, but not the `use<...>` of precise capturing.
                 TokenTree::Ident(ident) if ident == "use" && text(j + 1) != "<" => {
