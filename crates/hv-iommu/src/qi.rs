@@ -51,6 +51,12 @@ impl<M: TableMem> Queue<M> {
         &&& spec::fresh(hw.submitted, self.status.spec_addr(), self.next)
     }
 
+    /// The queue's waits' data is used up, or a `Timeout` may have left descriptors pending: the
+    /// queue takes no more requests.
+    pub closed spec fn spent(&self) -> bool {
+        self.next == u32::MAX
+    }
+
     /// The queue stays ready across commands that keep it.
     pub proof fn lemma_kept(&self, pre: Hw, post: Hw)
         requires
@@ -127,8 +133,9 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
 /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed them
 /// all. `Timeout` also reports a queue that has used up its waits' data, after 2^32 - 2 requests.
 /// A `Timeout` may leave descriptors pending, which the unit may still fetch: the queue's `wf`
-/// no longer holds, so no request follows, and `enable`'s caller vouched that dropping the
-/// queue's memory frees none of its frames.
+/// no longer holds, and the queue counts its waits' data as used up (`spent`), so it refuses
+/// every later request before it writes a slot, even from callers that Verus doesn't check.
+/// `enable`'s caller vouched that dropping the queue's memory frees none of its frames.
 ///
 /// # Safety
 ///
@@ -156,6 +163,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             &&& final(regs).hw().submitted.take(old(regs).hw().submitted.len() + descs.len())
                 == old(regs).hw().submitted + descs@
         },
+        r is Err ==> final(queue).spent(),
 {
     if queue.next == u32::MAX {
         return Err(Timeout);
@@ -252,6 +260,8 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         }
         polls += 1;
     }
+    // Descriptors may still be pending: the queue takes no more requests.
+    queue.next = u32::MAX;
     Err(Timeout)
 }
 
