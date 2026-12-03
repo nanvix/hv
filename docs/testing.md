@@ -10,7 +10,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 |---|---|---|
 | Verification | Every verified crate passes Verus within its rlimit budget, and the trusted base doesn't grow without review | CI, every PR; locally with `cargo xtask verify` |
 | Unit and property tests | The pure-logic crates, on the host | CI, every PR; locally with `cargo xtask test` |
-| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Locally; campaigns move into CI with `perf-hardening` |
+| Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
 | QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
@@ -44,9 +44,9 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
-| `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM |
-| `child-linux-smp` | `linux-child` | An SMP minimal child brings up all its vCPUs |
-| `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target` |
+| `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
+| `child-linux-smp` | `linux-child` | As `child-linux`, on two VPs: the minimal child brings both of its CPUs online |
+| `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
 | `lifecycle-churn` | `child-tests` | Repeated create/start/stop/destroy cycles leak no frames, per the ownership table |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy |
@@ -69,8 +69,18 @@ run.
 ## Fuzzing
 
 - `cargo-fuzz` targets cover ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling.
+- `fuzz/` holds the targets, as a workspace of its own outside the production crates. `cargo xtask fuzz <target>`
+  builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
+  that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
+  differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
+  the QEMU fixtures.
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
+  ([CI](ci.md)).
+- `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
+  fails until it's committed.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
-- `perf-hardening` adds fuzzing of the guest-visible surfaces and runs the campaigns in CI.
+- `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
 
 ## Windows guest images

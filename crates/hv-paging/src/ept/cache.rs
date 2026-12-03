@@ -21,8 +21,8 @@
 //! Then whatever the processor may translate is what one of those memories translates
 //! (`lemma_translate`), and evictions and INVEPT keep `tlb_ok` (`lemma_evict`, `lemma_invept`). So
 //! do fills (`lemma_fill`), and hv's changes, which keep what `step_ok` says, once `dead` takes the
-//! tables that they drop (`lemma_step`). A dropped table leaves `dead` once no memory since the
-//! processor's flush links it (`lemma_release`).
+//! tables that they drop (`lemma_step`), which read as not present (`lemma_dropped`). A dropped
+//! table leaves `dead` once no memory since the processor's flush links it (`lemma_release`).
 
 use vstd::prelude::*;
 
@@ -48,8 +48,11 @@ use super::proofs::{
     lemma_walk_from_agree, lemma_walk_mem,
 };
 use super::spec::{interp, walk_result};
-use crate::format::Entry;
-use crate::table::spec::{agrees, keeps_or_drops, step_ok, unvisited, visits, walk, walk_wf};
+use crate::format::{Entry, Format, MAX_PHYS};
+use crate::table::proofs::{lemma_index, lemma_kept_or_dropped};
+use crate::table::spec::{
+    agrees, empty_table, keeps_or_drops, step_ok, unvisited, visits, walk, walk_wf,
+};
 
 verus! {
 
@@ -812,6 +815,54 @@ pub proof fn lemma_release(
         assert(ept_walk_reaches(pk, caps, seen, 4, root, Perms::all(), c));
         lemma_reaches_table(pk, caps, h[k], root, 4, seen, Perms::all(), c, max_leaf, max_phys);
         assert(unvisited::<Ept>(h[k], root, 4, t));
+    }
+}
+
+/// A table that hv's change from memory `n` to memory `n + 1` drops reads as not present in
+/// physical memory that holds memory `n + 1`: the change leaves it as it was, empty. So `dead`
+/// may take it (`lemma_step`), until something writes it, which only a change that takes frames
+/// may do once the next change gives it up (`step_ok`).
+pub proof fn lemma_dropped(
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    root: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    gpa: u64,
+    t: u64,
+)
+    requires
+        0 <= n,
+        n + 1 < h.len(),
+        max_phys <= MAX_PHYS,
+        walk_wf::<Ept>(h[n], root, 4, gpa, max_leaf, max_phys),
+        step_ok::<Ept>(h, n, root, 4, max_leaf, max_phys),
+        visits::<Ept>(h[n], root, 4, gpa, t),
+        unvisited::<Ept>(h[n + 1], root, 4, t),
+        agrees(pm, h[n + 1]),
+    ensures
+        dead_ok(pm, set![t]),
+{
+    reveal(step_ok);
+    assert(keeps_or_drops::<Ept>(h[n], h[n + 1], root, 4, root, 4, gpa));
+    lemma_kept_or_dropped::<Ept>(h[n], h[n + 1], root, 4, root, 4, gpa, t, max_leaf, max_phys);
+    assert(!visits::<Ept>(h[n + 1], root, 4, gpa, t));
+    let l = choose|l: nat| #[trigger] empty_table::<Ept>(h[n], t, l);
+    assert(t & ((u64::MAX >> 12u64) & (u64::MAX << 12u64)) == t) by (bit_vector)
+        requires
+            t % 0x1000 == 0,
+            t < 0x10_0000_0000_0000,
+    ;
+    assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+    assert forall|x: u64, v: u64, level: nat| set![t].contains(x) implies !ept_present(
+        #[trigger] pm(entry_addr(x, v, level)),
+    ) by {
+        let i = table_index(v, level);
+        lemma_index(v, level);
+        assert(entry_addr(t, v, level) == t | (i << 3));
+        assert(pm(t | (i << 3)) == h[n + 1][t][i as int]);
+        assert(Ept::interp(h[n][t][i as int], l) is Absent);
     }
 }
 
