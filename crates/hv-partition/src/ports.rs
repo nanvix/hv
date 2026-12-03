@@ -455,7 +455,10 @@ pub trait RootEpt: Sized {
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and
-    /// the MTRR values as they were; pages that it split may stay split.
+    /// the MTRR values as they were; pages that it split may stay split. When it returns that it
+    /// split none, every page already fit the new types, so no CPU may cache a large translation
+    /// that they cut: the retype that follows needs no invalidation before it. The memory types
+    /// follow the MTRR values, which it keeps.
     fn split_mtrrs(&mut self, new: &Self::Mtrrs) -> (r: Result<bool, NoMemory>)
         requires
             old(self).wf(),
@@ -465,6 +468,7 @@ pub trait RootEpt: Sized {
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == old(self).mtrrs(),
             r is Ok ==> final(self).fits(*new),
+            r == Ok::<bool, NoMemory>(false) ==> old(self).fits(*new),
     ;
 
     /// Gives the root's frames, the hidden ones included, the memory types of MTRR values `new`,
