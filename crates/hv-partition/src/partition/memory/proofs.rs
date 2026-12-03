@@ -7,14 +7,13 @@ use hv_spec::hypercall::rep::{rep_effect, rep_ok};
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{Cpu, FrameState, State, TlbEntry};
+use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::pool_moves;
-use super::spec::others_flushed;
 use super::*;
-use crate::ports::spec::{invalidated, pool_of, retabled, running};
+use crate::ports::spec::{pool_of, retabled};
 
 verus! {
 
@@ -41,11 +40,9 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
-        mid.generation == before.generation,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
-        mid.child(p).generation == before.child(p).generation,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.view() == before.child(p).space.view().insert(
@@ -64,7 +61,6 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.root == mid.root,
         after.cpus == mid.cpus,
         after.pending == mid.pending,
-        after.generation == mid.generation,
         moved(
             mid.frames@,
             after.frames@,
@@ -130,11 +126,11 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         before.refines_reps(s),
         after.frames == before.frames,
         after.children == before.children,
-        after.generation == before.generation,
-        after.cpus_now() == before.cpus_view(),
+        after.cpus.last() == before.cpus.last(),
+        forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
+        forall|q: nat| !#[trigger] after.cpus.pending(q),
         after.pending is None,
         after.root.ept == before.root.ept,
-        after.root.generation == before.root.generation,
         after.root.iommu.wf(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
@@ -159,53 +155,6 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     }
 }
 
-/// Invalidating a partition twice is invalidating it once, with the second generation.
-proof fn lemma_invalidated_twice(m: Map<CpuId, Cpu>, p: PartitionId, g1: nat, g2: nat)
-    ensures
-        invalidated(invalidated(m, p, g1), p, g2) == invalidated(m, p, g2),
-{
-    let a = invalidated(invalidated(m, p, g1), p, g2);
-    let b = invalidated(m, p, g2);
-    assert forall|c: CpuId| #[trigger] a.contains_key(c) implies a[c] == b[c] by {
-        if running(m[c]) == p {
-            assert(m[c].flushed.insert(p, g1).insert(p, g2) =~= m[c].flushed.insert(p, g2));
-            assert(m[c].tlb.filter(|e: TlbEntry| e.partition != p).filter(
-                |e: TlbEntry| e.partition != p,
-            ) =~= m[c].tlb.filter(|e: TlbEntry| e.partition != p));
-        }
-    }
-    assert(a =~= b);
-}
-
-/// hv-spec's invalidation of partition `p` in `s` is `invalidated` with the next generation.
-pub(in crate::partition) proof fn lemma_invalidated_state(s: State, p: PartitionId)
-    ensures
-        s.invalidated(p) == invalidated(s.cpus, p, s.last_gen + 1),
-{
-    assert(s.invalidated(p) =~= invalidated(s.cpus, p, s.last_gen + 1));
-}
-
-/// Leaving an invalidation of `p` pending, after carrying out one of another partition, gives
-/// the CPUs, once it's done, that invalidating `p` in the CPUs that were pending gives.
-pub(in crate::partition) proof fn lemma_pend<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
-    p: u16,
-    generation: u64,
-)
-    requires
-        after.pending == Some((p, generation)),
-        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, p),
-    ensures
-        after.cpus_view() == invalidated(mid.cpus_view(), p as nat, generation as nat),
-{
-    if let Some((q, g)) = mid.pending {
-        if q == p {
-            lemma_invalidated_twice(mid.cpus_now(), p as nat, g as nat, generation as nat);
-        }
-    }
-}
-
 /// An unmap rep that skips guest frame `g` of child `p`, which isn't mapped, changes only which
 /// pool frames hold `p`'s tables.
 pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
@@ -223,11 +172,9 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.generation == before.generation,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
-        after.child(p).generation == before.child(p).generation,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         after.child(p).space.view() == before.child(p).space.view().remove(g),
@@ -266,11 +213,9 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
-        after.generation == before.generation,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
-        after.child(p).generation == before.child(p).generation,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         after.child(p).space.view() == before.child(p).space.view(),
@@ -314,6 +259,8 @@ proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
         before.live(p),
         after.frames.wf(),
         after.root == before.root,
+        after.cpus == before.cpus,
+        after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).space.wf(),
@@ -332,6 +279,7 @@ proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     let to = after.child(p).space.tables();
     assert(pool_of(before.frames@, p) == from);
     lemma_retabled_hides(before, after, p, from, to);
+    assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -389,11 +337,9 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
-        mid.generation == before.generation + 1,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
-        mid.child(p).generation == mid.generation,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.view() == before.child(p).space.view().remove(g),
@@ -407,9 +353,11 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.frames.wf(),
         after.children == mid.children,
         after.root == mid.root,
-        after.generation == mid.generation,
-        after.pending == Some((p as u16, mid.generation)),
-        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, p as u16),
+        after.pending == Some(p as u16),
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(p) == Some(after.cpus.last()),
+        forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
         moved(
             mid.frames@,
             after.frames@,
@@ -430,9 +378,6 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     lemma_retabled(before, mid, pre, p);
     assert(mid.frames@[f] == before.frames@[f]);
     assert(after.frames@ == mid.frames@.insert(f, FrameState::Root));
-    lemma_pend(mid, after, p as u16, mid.generation);
-    lemma_invalidated_state(pre, p);
-    assert(post.cpus == after.cpus_view());
     assert(post.partitions[p] == after.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(mid.live(q));
@@ -490,11 +435,9 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
-        mid.generation == before.generation + 1,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
-        mid.child(p).generation == mid.generation,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
         mid.child(p).space.wf(),
         mid.child(p).space.tables() == before.child(p).space.tables(),
@@ -505,18 +448,17 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.frames == mid.frames,
         after.children == mid.children,
         after.root == mid.root,
-        after.generation == mid.generation,
-        after.pending == Some((p as u16, mid.generation)),
-        after.cpus_now() == others_flushed(mid.cpus_now(), mid.pending, p as u16),
+        after.pending == Some(p as u16),
+        after.cpus.last() == mid.cpus.last() + 1,
+        after.cpus.generation(p) == Some(after.cpus.last()),
+        forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
+        forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
     ensures
         rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: false }, Output::None),
         after.refines_reps(protect(pre, p, g, perms)),
 {
     let post = protect(pre, p, g, perms);
     assert(pre.partitions[p] == before.child_view(p));
-    lemma_pend(mid, after, p as u16, mid.generation);
-    lemma_invalidated_state(pre, p);
-    assert(post.cpus == after.cpus_view());
     assert(post.partitions[p] == after.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
