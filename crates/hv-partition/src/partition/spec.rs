@@ -305,6 +305,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.quarantines()
         &&& self.covers()
         &&& self.discs()
+        &&& self.unreached()
     }
 
     /// Partition `p`'s generation: the root's, or a live child's.

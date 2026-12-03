@@ -302,6 +302,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(before.child(p as nat).space.view().submap_of(mid.child(p as nat).space.view()));
             super::coverage::lemma_covers_grow(before, mid, p as nat);
             super::o1::table::lemma_discs_child(before, mid, p as nat);
+            super::o1::release::lemma_unreached_none(mid);
         }
         if mapped.is_err() {
             proof {
@@ -489,6 +490,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(before.child(p).space.view().submap_of(mid.child(p).space.view()));
             super::coverage::lemma_covers_grow(before, mid, p);
             super::o1::table::lemma_discs_child(before, mid, p);
+            super::o1::release::lemma_unreached_none(mid);
         }
         if mapped.is_err() {
             proof {
@@ -652,6 +654,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ).space.view());
                     super::coverage::lemma_covers_grow(before, *self, p as nat);
                     super::o1::table::lemma_discs_child(before, *self, p as nat);
+                    super::o1::release::lemma_unreached_child(before, *self, p as nat);
                     proofs::lemma_skipped(before, *self, pre@, p as nat, gfn as nat);
                 }
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
@@ -716,6 +719,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_newer(before, pre@, p as nat);
             super::coverage::lemma_covers_bump(before, *self, p as nat);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
+            super::o1::release::lemma_unreached_child(before, *self, p as nat);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
@@ -870,6 +874,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         2,
                         child.space.max_phys(),
                     ),
+                    0 < k ==> hv_paging::table::spec::shrinking(
+                        child.space.history(),
+                        h0.len() - 1,
+                    ),
                     child.space.tables() <= t0,
                     t0 <= pool_of(f0, p),
                     self.frames.wf(),
@@ -942,6 +950,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             (child.space.root_table() * 4096) as u64,
                             2,
                             child.space.max_phys(),
+                        );
+                        hv_paging::table::proofs::lemma_shrinking_concat(
+                            hist_k,
+                            h0.len() - 1,
+                            child.space.history(),
                         );
                     }
                 }
@@ -1071,6 +1084,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_newer(before, pre@, p);
             super::coverage::lemma_covers_bump(before, *self, p);
             super::o1::table::lemma_discs_child(before, *self, p);
+            super::o1::release::lemma_unreached_child(before, *self, p);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap_large(pre@, p, g) }))
@@ -1162,6 +1176,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_newer(before, pre@, p as nat);
             super::coverage::lemma_covers_bump(before, *self, p as nat);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
+            super::o1::release::lemma_unreached_child(before, *self, p as nat);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
@@ -1242,6 +1257,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_newer(before, pre@, p);
             super::coverage::lemma_covers_bump(before, *self, p);
             super::o1::table::lemma_discs_child(before, *self, p);
+            super::o1::release::lemma_unreached_child(before, *self, p);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
