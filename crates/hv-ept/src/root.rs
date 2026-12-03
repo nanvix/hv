@@ -151,7 +151,7 @@ fn attrs(memtype: u8) -> (a: Attrs)
     ensures
         a == spec::attrs(memtype),
 {
-    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false, mark: false }
 }
 
 /// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
