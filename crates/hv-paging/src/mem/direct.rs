@@ -12,11 +12,13 @@ verus! {
 /// Tables in physical frames that hv reaches at their physical address plus a fixed offset: 0
 /// under hvloader's identity map, or the base of hv's direct map. Trusted (docs/TRUSTED.md): it
 /// reads and writes the frames through raw pointers, and assumes that they hold what its
-/// contents say.
+/// contents say. Its history is ghost bookkeeping: each change records the new contents.
 pub struct DirectMem {
     offset: u64,
     #[allow(dead_code)]
     contents: Ghost<Map<u64, Seq<u64>>>,
+    #[allow(dead_code)]
+    history: Ghost<Seq<Map<u64, Seq<u64>>>>,
 }
 
 /// Loads of entries through the mapping of a [`DirectMem`], from tables that other processors may
@@ -40,7 +42,7 @@ impl DirectMem {
             mem.inv(),
             mem.contents() == Map::<u64, Seq<u64>>::empty(),
     {
-        DirectMem { offset, contents: Ghost::assume_new() }
+        DirectMem { offset, contents: Ghost::assume_new(), history: Ghost::assume_new() }
     }
 
     /// Loads through the same mapping as the memory.
@@ -74,6 +76,10 @@ impl TableMem for DirectMem {
         self.contents@
     }
 
+    closed spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.history@
+    }
+
     closed spec fn inv(&self) -> bool {
         true
     }
@@ -101,6 +107,7 @@ impl TableMem for DirectMem {
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn forget(&mut self, frame: u64) {
         self.contents = Ghost(self.contents@.remove(frame));
+        self.history = Ghost(self.history@.push(self.contents@));
     }
 }
 
