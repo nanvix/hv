@@ -1,0 +1,147 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+
+const PE: u64 = 1 << 0;
+const ET: u64 = 1 << 4;
+const NE: u64 = 1 << 5;
+const NW: u64 = 1 << 29;
+const CD: u64 = 1 << 30;
+const PG: u64 = 1 << 31;
+
+fn state(cr0: u64) -> CrState {
+    CrState {
+        cr0,
+        cr3: 0,
+        cr4: 0x20,
+        efer: 0x500,
+        cs_l: true,
+        tr_16bit: false,
+    }
+}
+
+#[test]
+fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_with() {
+    let s = state(PE | ET | NE | PG);
+    assert_eq!(
+        mov_to_cr0(&s, PE | NE | CD | NW | PG),
+        Cr0Write::Set {
+            shadow: NE | CD | NW,
+            actual: PE | ET | NE | PG,
+        }
+    );
+    assert_eq!(
+        mov_to_cr0(&s, PE | PG),
+        Cr0Write::Set {
+            shadow: 0,
+            actual: PE | ET | NE | PG,
+        }
+    );
+}
+
+#[test]
+fn a_cr0_write_faults_as_the_processor_would() {
+    let s = state(PE | ET | NE | PG);
+    assert_eq!(mov_to_cr0(&s, PE | NW | PG), Cr0Write::Gp, "NW without CD");
+    assert_eq!(mov_to_cr0(&s, PE | PG | (1 << 32)), Cr0Write::Gp, "bit 32");
+    assert_eq!(
+        mov_to_cr0(&s, CD | PE),
+        Cr0Write::Gp,
+        "PG cleared in 64-bit mode"
+    );
+    let unpaged = CrState {
+        efer: 0,
+        cs_l: false,
+        ..state(ET | CD | NW)
+    };
+    assert_eq!(mov_to_cr0(&unpaged, PG), Cr0Write::Gp, "PG without PE");
+}
+
+#[test]
+fn a_cr0_write_that_changes_pg_goes_to_the_vmm() {
+    let unpaged = CrState {
+        efer: 0,
+        cs_l: false,
+        ..state(ET | CD | NW)
+    };
+    assert_eq!(mov_to_cr0(&unpaged, PE | PG), Cr0Write::Unsupported);
+    assert_eq!(
+        mov_to_cr0(&unpaged, PE | ET),
+        Cr0Write::Set {
+            shadow: 0,
+            actual: PE | ET | NE,
+        }
+    );
+}
+
+#[test]
+fn cr4_and_cr8_writes() {
+    assert!(mov_to_cr4(1 << 13) && mov_to_cr4(1 << 32) && !mov_to_cr4(0x20));
+    assert_eq!(mov_to_cr8(15), Some(15));
+    assert_eq!(mov_to_cr8(16), None);
+}
+
+#[test]
+fn a_child_enables_only_the_xsave_components_that_its_area_holds() {
+    let host = 0x6_02e7;
+    assert_eq!(xsetbv(0, 0x7, 0x7, host), Some(0x7));
+    assert_eq!(xsetbv(0, 0x7, 0x3, host), None, "AVX beyond the VP's CPUID");
+    assert_eq!(xsetbv(0, 0x6_0007, 0x6_0007, host), None, "AMX");
+    assert_eq!(xsetbv(0, 0x2e7, 0x2e7, 0x7), None, "beyond the processor");
+    assert_eq!(xsetbv(1, 0x3, 0x3, host), None, "XCR1");
+    assert_eq!(xsetbv(0, 0x2, 0x3, host), None, "x87 cleared");
+}
+
+#[test]
+fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
+    let msrs = [
+        0,
+        0xffff_8000_0000_0000,
+        0,
+        0x4_0700,
+        0x7fff_ffff_f000,
+        1,
+        0,
+    ];
+    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
+    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7));
+    assert!(
+        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7),
+        "XCR0 beyond the CPUID"
+    );
+    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7), "CD");
+    assert!(!loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
+    let mut bad = msrs;
+    bad[1] = 0x0000_8000_0000_0000;
+    assert!(
+        !loadable(1, &bad, cr0, cr4, 0x3, 0x7),
+        "LSTAR not canonical"
+    );
+    bad = msrs;
+    bad[5] = 1 << 32;
+    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7), "TSC_AUX");
+    bad = msrs;
+    bad[6] = 1 << 11;
+    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7), "XSS");
+}
+
+#[test]
+fn hv_restores_only_areas_compacted_for_what_a_child_may_enable() {
+    let compacted = 0x8000_0000_0000_0003;
+    assert!(area_loadable(0x2, compacted, true, 0x1f80, 0x7));
+    assert!(
+        !area_loadable(0x2, 0x3, true, 0x1f80, 0x7),
+        "standard format"
+    );
+    assert!(
+        !area_loadable(0x4, compacted, true, 0x1f80, 0x7),
+        "AVX beyond the format"
+    );
+    assert!(
+        !area_loadable(0x2, 0x8000_0000_0004_0003, true, 0x1f80, 0x6_0007),
+        "AMX"
+    );
+    assert!(!area_loadable(0x2, compacted, false, 0x1f80, 0x7), "header");
+    assert!(!area_loadable(0x2, compacted, true, 1 << 16, 0x7), "MXCSR");
+}
