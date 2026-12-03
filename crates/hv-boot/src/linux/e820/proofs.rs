@@ -1,12 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Why merging touching regions of one kind keeps the map's meaning.
+//! Why merging touching regions of one kind keeps the map's meaning, and why writing an entry
+//! leaves the others intact.
 
 use vstd::prelude::*;
 
-use super::spec::{canonical, code, has, same, sorted};
-use super::{Kind, Region};
+use super::spec::{canonical, code, entry, has, same, sorted};
+use super::{ENTRY_SIZE, Kind, Region};
+use crate::bytes::proofs::{lemma_unchanged_u32, lemma_unchanged_u64};
+use crate::bytes::spec::unchanged;
 
 verus! {
 
@@ -203,6 +206,37 @@ proof fn lemma_extend_same(map: Seq<Region>, regions: Seq<Region>, i: int)
         assert(joined.has(a, k) == (last.has(a, k) || r.has(a, k)));
     }
     lemma_same_next(map, next, regions, i);
+}
+
+/// Entry `k` of a run of entries ends at or before entry `j` starts, and both end within the
+/// run's `n` entries.
+pub proof fn lemma_offsets(k: int, j: int, n: int)
+    requires
+        0 <= k < j <= n,
+    ensures
+        k * ENTRY_SIZE + ENTRY_SIZE <= j * ENTRY_SIZE <= n * ENTRY_SIZE,
+{
+    assert(k * ENTRY_SIZE + ENTRY_SIZE <= j * ENTRY_SIZE <= n * ENTRY_SIZE) by (nonlinear_arith)
+        requires
+            0 <= k < j <= n,
+            ENTRY_SIZE == 20,
+    ;
+}
+
+/// An entry that a write of `n` bytes at `off` doesn't touch still describes its region.
+pub proof fn lemma_entry_unchanged(old: Seq<u8>, new: Seq<u8>, off: int, n: int, at: int, r: Region)
+    requires
+        unchanged(old, new, off, n),
+        0 <= at,
+        at + ENTRY_SIZE <= old.len(),
+        at + ENTRY_SIZE <= off || off + n <= at,
+        entry(old, at, r),
+    ensures
+        entry(new, at, r),
+{
+    lemma_unchanged_u64(old, new, off, n, at);
+    lemma_unchanged_u64(old, new, off, n, at + 8);
+    lemma_unchanged_u32(old, new, off, n, at + 16);
 }
 
 } // verus!

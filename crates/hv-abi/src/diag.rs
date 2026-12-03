@@ -104,9 +104,11 @@ pub struct VpStats {
     pub dispatches: u64,
     /// The dispatches that ended with an exit for the VMM.
     pub vmm_exits: u64,
-    /// The dispatches that a physical interrupt ended.
+    /// The dispatches that ended with nothing for the VMM: at a physical interrupt, or at one of
+    /// hv's bounds (`DispatchOutcome::INTERRUPTED`).
     pub interrupted: u64,
-    /// The exits that hv handled without ending a dispatch.
+    /// The exits that hv handled itself, including any after which one of its bounds ended the
+    /// dispatch.
     pub hv_exits: u64,
 }
 

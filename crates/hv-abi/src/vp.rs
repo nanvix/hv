@@ -22,9 +22,11 @@ use super::partition::PartitionId;
 use super::register::RegisterAssoc;
 
 impl CallCode {
-    /// [`CreateVpInput`]. Creates a VP of a child in setup: idle, in its reset state, with an
-    /// empty CPUID table, and with its run page. Fails with `INVALID_PARAMETER` (reserved bits,
-    /// or the two run-page frames are the same), `INVALID_PARTITION_ID` (not a child),
+    /// [`CreateVpInput`]. Creates a VP of a child in setup: idle, in its reset state (the
+    /// architectural state after power-up, which docs/abi.md lists), with an empty CPUID table,
+    /// which reports no features, so a VMM sets it before the VP's registers, and with its run
+    /// page. Fails with `INVALID_PARAMETER` (reserved bits, or the two run-page frames are the
+    /// same), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_PARTITION_STATE` (finalized), `INVALID_VP_INDEX` (at or above the partition's VP
     /// limit), `OBJECT_IN_USE` (the VP exists, or a frame is shared or a run page),
     /// `ACCESS_DENIED` (a frame isn't root RAM), or `INSUFFICIENT_MEMORY`.
@@ -35,7 +37,8 @@ impl CallCode {
     pub const DELETE_VP: Self = Self(0x0202);
     /// Fast: `RDX` holds the [`PartitionId`] and `R8` the [`VpIndex`]; returns a
     /// [`DispatchOutcome`] in `RDX`. Runs the VP on the calling CPU, after it takes the run page's
-    /// inputs, until an exit needs the VMM or a physical interrupt arrives. Fails with
+    /// inputs, until an exit needs the VMM or hv returns the CPU with nothing for the VMM
+    /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `INVALID_PARAMETER` (an
     /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, or
@@ -48,14 +51,17 @@ impl CallCode {
     pub const GET_VP_REGISTERS: Self = Self(0x0204);
     /// [`VpRegistersHeader`], then `count` [`RegisterAssoc`]s. Sets all of them, in order, or
     /// none. Fails as `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
-    /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own).
+    /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own: with a
+    /// reserved bit set, or a feature that the VP's CPUID table doesn't report).
     pub const SET_VP_REGISTERS: Self = Self(0x0205);
     /// [`VpStateHeader`], then `count` root page numbers, which get the state; the output is a
     /// [`VpStateOutput`]. Fails with `INVALID_PARAMETER` (reserved bits, an unknown state, or
     /// `count` above [`VP_STATE_MAX_PAGES`]), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), `FEATURE_UNAVAILABLE` (the state needs
     /// hv's APIC), `ACCESS_DENIED` (a page isn't root RAM), or `INSUFFICIENT_BUFFER` (too few
-    /// pages).
+    /// pages). Even then, the output holds the state's size, so a VMM asks for the size with no
+    /// pages (`count` 0), as with `WHvGetVirtualProcessorState`. The size follows only from the
+    /// VP's CPUID table.
     pub const GET_VP_STATE: Self = Self(0x0206);
     /// [`VpStateHeader`], then `count` root page numbers, which hold the state. Fails as
     /// `GET_VP_STATE` does, with `INVALID_PARAMETER` (the state is malformed, or enables features
@@ -86,8 +92,11 @@ pub struct CreateVpInput {
 pub struct DispatchOutcome(pub u64);
 
 impl DispatchOutcome {
-    /// A physical interrupt ended the run, and there's nothing for the VMM: hvdrv takes the
-    /// interrupt, and dispatches again unless it has reasons to return to the VMM.
+    /// The run ended with nothing for the VMM: a physical interrupt arrived, or hv reached one of
+    /// the bounds that keep a child from holding a CPU in hv. It reflected an exception whose exit
+    /// interrupted another event's delivery, which stays pending for the next dispatch, or it
+    /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
+    /// unless it has reasons to return to the VMM.
     pub const INTERRUPTED: Self = Self(0);
     /// An exit needs the VMM: its message is in the control page.
     pub const EXIT: Self = Self(1);
@@ -129,7 +138,7 @@ pub struct VpStateHeader {
     pub partition: PartitionId,
     pub vp: VpIndex,
     pub state: StateType,
-    /// The number of pages that follow.
+    /// The number of pages that follow, from 0 to [`VP_STATE_MAX_PAGES`].
     pub count: u32,
     /// Zero.
     pub reserved: u32,
@@ -142,7 +151,8 @@ pub const VP_STATE_MAX_PAGES: u32 =
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VpStateOutput {
-    /// The size of the state, in bytes, from the start of the first page.
+    /// The size of the state, in bytes, from the start of the first page. `GET_VP_STATE` writes
+    /// it when it fails with `INSUFFICIENT_BUFFER` too.
     pub size: u64,
 }
 

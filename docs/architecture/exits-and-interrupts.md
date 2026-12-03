@@ -15,11 +15,16 @@ flowchart TD
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
-    K -- "port I/O, MMIO to an unmapped GPA, unknown MSR,<br/>VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
+    K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
+    NM --> RN["return to the root"]
+    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, unknown MSR, VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
-    H --> RES["re-enter the child"]
+    H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
     UD --> RES
-    RF --> RES
+    RF --> IV{"Did its exit interrupt<br/>another event's delivery?"}
+    IV -- "yes, a double fault's:<br/>a triple fault" --> TF
+    IV -- "yes, another event's" --> RP["return to the root, with the combined event<br/>pending for the next dispatch"]
+    IV -- "no" --> RES
     W --> RES
     FW --> VMM["return to the root; the VMM handles it, then dispatches again"]
     TF --> VMM
@@ -33,20 +38,27 @@ flowchart TD
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
 - MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
   hides them there;
-- #AC and #DB, which hv always intercepts and reflects back into the child. A child can make delivering one of them
-  raise it again, and without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307,
-  CVE-2015-8104). With it, every delivery exits to hv, so the CPU stays responsive; KVM intercepts both for the same
-  reason;
+- #AC and #DB, which hv always intercepts and reflects back into the child. If the exception's exit interrupted
+  another event's delivery, hv combines the two as the processor would, so an exception during a double fault's
+  delivery is a triple fault, which goes to the VMM. A child can make delivering one of them raise it again, and
+  without the intercept that loop never exits, so the CPU hangs (CVE-2015-5307, CVE-2015-8104); KVM intercepts
+  both for the same reason. With it, every delivery exits to hv, and hv returns the CPU to the root after
+  reflecting an exception whose exit interrupted a delivery, so the loop can't keep the CPU in hv either
+  ([world switch](partitions-and-world-switch.md#ending-a-dispatch));
 - triple faults, by reporting them to the VMM. A child's triple fault stays isolated to that child.
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
 ([world switch](partitions-and-world-switch.md#state-switch-obligations)).
 
 **Forwarded to the VMM**, as an exit message in the run page. Exit messages use the TLFS layout, Hyper-V's
-intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does ([ABI](../abi.md#exit-messages)):
+intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does. The ABI lists the message types that
+hv produces, the fields that it fills, and what the VMM completes before it dispatches the VP again, such as the
+registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-messages)):
 - port I/O;
 - MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
   unmapped, so APIC accesses arrive this way;
+- an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
+  details as MMIO;
 - unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
 - HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event;
@@ -179,9 +191,10 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers need another path there.
 - **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT exits anyway, so forcing HLT exiting changes
-  nothing for children. hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a
-  child executes them anyway, as for VMX instructions. The root's side is on the
-  [root partition](root-partition.md#intercepts) page.
+  nothing for children. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
+  in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
+  hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them
+  anyway, as for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
 - **No APICv or posted interrupts,** so stage B relies on its verified fallback.
 - **INITs sent to a CPU that runs a partition are dropped.** hv doesn't need them: INIT and SIPI for the root's
   CPUs are hv's own signals on every platform ([boot](boot.md#ap-start-the-initsipi-state-machine)), and a child's
@@ -206,8 +219,6 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 
 ## Open points
 
-- Which TLFS message types hv produces and which of their fields it fills, and how the VMM hands back instruction
-  completions (`hv-abi-v0`, from `docs/openvmm-integration.md`).
 - Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 

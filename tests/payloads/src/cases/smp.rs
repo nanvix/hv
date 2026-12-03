@@ -7,7 +7,7 @@
 
 use crate::acpi::{self, Acpi, Cpus};
 use crate::harness::Harness;
-use crate::smp::{self, Trampoline};
+use crate::smp::{self, Sequence, Trampoline};
 use crate::{apic, time};
 
 /// How long an AP may take to come online, and then to run the cases, in microseconds.
@@ -39,8 +39,9 @@ pub fn run(h: &mut Harness) {
         return;
     };
     for (index, &id) in aps.by_ref().take(smp::APS).enumerate() {
-        trampoline.prepare(index);
-        let online = smp::start(id, &trampoline) && smp::reached(index, smp::ONLINE, ONLINE_US);
+        trampoline.prepare(index, id);
+        let online =
+            trampoline.signal(Sequence::Sdm) && smp::reached(index, smp::ONLINE, ONLINE_US);
         h.check(format_args!("INIT-SIPI-SIPI starts cpu {id}"), online);
         if !online {
             // The AP may still enter the trampoline, which the next one would share.
@@ -60,6 +61,10 @@ pub fn run(h: &mut Harness) {
             return;
         }
         h.absorb(smp::outcomes(index));
+        h.check(
+            format_args!("the second SIPI doesn't restart cpu {id}"),
+            trampoline.starts() == 1,
+        );
     }
     let rest = aps.count();
     if rest > 0 {

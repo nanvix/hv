@@ -28,6 +28,8 @@ pub struct Scenario {
     pub esp: Esp,
     /// A bare-metal package that QEMU boots directly, instead of firmware and an ESP.
     pub kernel: Option<Kernel>,
+    /// The root partition's disk, whose kernel hv boots from the ESP.
+    pub root: Option<Root>,
     #[serde(default)]
     pub serial: Serial,
 }
@@ -70,6 +72,20 @@ pub struct Kernel {
     pub initrd: Option<String>,
 }
 
+/// A root disk, as `cargo xtask images` builds it: QEMU attaches it, and hv boots its kernel and
+/// initramfs, which the image build copied out of it, with its command line.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    /// The disk image, relative to the repository root.
+    pub disk: String,
+    /// The directory with the disk's `vmlinuz`, `initramfs.img`, and `cmdline`, relative to the
+    /// repository root.
+    pub boot: String,
+    /// Arguments that follow the disk's command line.
+    pub cmdline: Option<String>,
+}
+
 impl Scenario {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
@@ -91,6 +107,10 @@ impl Scenario {
             scenario.kernel.is_none()
                 || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
             "a [kernel] scenario boots without an ESP"
+        );
+        ensure!(
+            scenario.kernel.is_none() || scenario.root.is_none(),
+            "a [kernel] scenario boots without a root disk"
         );
         for feature in &scenario.hv_features {
             ensure!(

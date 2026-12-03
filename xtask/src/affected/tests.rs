@@ -14,6 +14,7 @@ fn workspace() -> Vec<Package> {
         name: name.to_owned(),
         dir: Path::new("/ws").join(dir),
         target: None,
+        os: None,
         verified: false,
         rlimit: None,
         verus_sync: false,

@@ -194,7 +194,8 @@ sequenceDiagram
   IPI is a physical interrupt, so the child exits, and hvdrv sees the signal once it re-enables
   interrupts.
 - Return `-EINTR`, never `-ERESTARTSYS`, so that `SA_RESTART` doesn't restart the dispatch.
-- After an exit caused only by a physical interrupt, loop without returning to user space.
+- After an "interrupted" return, which carries nothing for the VMM (a physical interrupt, or one of
+  hv's bounds on a dispatch; `docs/abi.md`, "Calls"), loop without returning to user space.
 
 hv itself doesn't read `immediate_exit` and needs no kick hypercall. `DispatchVp` returns either
 an exit for the VMM (with the exit message in the run page) or "interrupted", for hvdrv.
@@ -589,7 +590,7 @@ What OpenVMM needs from hv:
 2. A two-page run page per VP, with `immediate_exit`, interrupt and NMI injection, and window
    requests.
 3. A dispatch in hvdrv that returns `-EINTR` on `immediate_exit` or a pending signal, and loops
-   after exits that only a physical interrupt caused.
+   when hv returns with nothing for the VMM: after a physical interrupt, or at one of hv's bounds.
 4. Per-VP CPUID, limited to `GetSupportedCpuid`, with the hypervisor leaves owned by the VMM for
    children.
 5. Unmapping that never fails for whole mappings and returns after the acked shootdown.

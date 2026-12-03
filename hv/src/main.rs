@@ -3,145 +3,273 @@
 #![no_std]
 #![no_main]
 
-mod entry;
-mod gdt;
+extern crate alloc;
 
-use core::arch::asm;
-use core::fmt::{self, Write};
+mod acpi;
+mod ap;
+mod apic;
+mod entry;
+mod exception;
+mod gdt;
+#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+mod hooks;
+mod idt;
+mod log;
+mod memory;
+mod nmi;
+mod paging;
+mod percpu;
+mod smp;
+mod stacks;
+mod stop;
+mod trampoline;
+mod tsc;
+mod validation;
+mod vmx;
+#[cfg(feature = "test-vmx")]
+mod vmx_smoke;
+
 use core::panic::PanicInfo;
+use core::sync::atomic::Ordering;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+use hv_acpi::madt::{self, MadtEntry};
+use hv_boot::info::Layout;
+use hv_intrinsics::cr;
 
-use crate::gdt::CpuTables;
+use crate::log::{error, info};
+use crate::percpu::Role;
+use crate::trampoline::Trampoline;
 
-/// QEMU's `isa-debug-exit` port: writing `value` makes QEMU exit with `(value << 1) | 1`.
-const DEBUG_EXIT_PORT: u16 = 0xf4;
-const DEBUG_EXIT_SUCCESS: u32 = 0x10;
-const DEBUG_EXIT_FAILURE: u32 = 0x11;
-
-/// The bootstrap processor's descriptor tables and IST stacks.
-static mut BSP_TABLES: CpuTables = CpuTables::new();
+/// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
+const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
-/// over the processor from the firmware, prints a summary of the BootInfo on the serial console,
-/// and then exits QEMU.
+/// over the processor from the firmware, starts the log on the serial console, validates the
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
+/// page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach
+/// every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
-    let info = unsafe { (boot_info as *const BootInfo).read() };
-    // SAFETY: only the bootstrap processor uses its tables, and only through this call.
-    unsafe { gdt::load(&raw mut BSP_TABLES) };
-    if info.magic != BOOT_INFO_MAGIC || info.version != BOOT_INFO_VERSION {
-        exit(DEBUG_EXIT_FAILURE);
+    let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
+    // SAFETY: only the bootstrap processor runs, and this comes first.
+    unsafe { percpu::install_bsp() };
+    // SAFETY: no other processor runs yet, and only this code uses the IDT. `install_bsp` loaded
+    // the TSS with the IST stacks.
+    unsafe {
+        idt::build();
+        idt::load();
     }
-    let mut serial = Serial(info.console.serial_port);
-    match summarize(&mut serial, &info) {
-        Ok(()) => exit(DEBUG_EXIT_SUCCESS),
-        Err(fmt::Error) => exit(DEBUG_EXIT_FAILURE),
+    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
+    unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
+    // Without the right magic and version, even the console settings are unknown.
+    if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
+        stop::fatal(|| {});
     }
+    log::init(&boot);
+    info!("version {}", env!("CARGO_PKG_VERSION"));
+    let cpu = percpu::current();
+    info!(
+        "bootstrap processor: CPU {}, x2APIC ID {}",
+        cpu.index, cpu.apic_id
+    );
+    let layout = validation::validate(&boot, boot_info);
+    log::start_gop(&boot);
+    memory::init(layout.pool);
+    let regions = validation::regions(&boot);
+    // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
+    // tables replace: nothing that points into the tables outlives this block.
+    {
+        let memory = acpi::Memory::new(&boot);
+        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+            Ok(tables) => tables,
+            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+        };
+        survey(&tables, boot.entry.identity_end);
+    }
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
+    info!("running on hv's page tables");
+    summarize(&boot, &layout);
+    #[cfg(feature = "test-ud")]
+    hooks::raise_undefined_opcode();
+    // The first address past the entry identity map is mapped nowhere, on the entry page tables
+    // or on hv's.
+    #[cfg(feature = "test-pf")]
+    hooks::raise_page_fault(boot.entry.identity_end);
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
+    // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
+    #[cfg(feature = "test-gp")]
+    hooks::recover_general_protection();
+    cpu.online.store(true, Ordering::Release);
+    start_aps(&boot);
+    // SAFETY: this is the bootstrap processor.
+    unsafe { vmx::summarize(percpu::cpus()) };
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    {
+        smp::send(cpu, smp::kind::PING);
+        info!(
+            "NMI kick round trip on CPU {}, x2APIC ID {}",
+            cpu.index, cpu.apic_id
+        );
+    }
+    stop::done()
 }
 
-fn summarize(out: &mut impl Write, info: &BootInfo) -> fmt::Result {
-    let map = &info.memory_map;
-    let entries = map.size / u64::from(map.descriptor_size.max(1));
-    writeln!(
-        out,
-        "hv: BootInfo v{}: {entries} memory map entries",
-        info.version
-    )?;
-    let tables = &info.firmware;
-    let (rsdp, smbios, smbios3) = (tables.acpi_rsdp, tables.smbios, tables.smbios3);
-    writeln!(
-        out,
-        "hv: RSDP {rsdp:#x}, SMBIOS {smbios:#x}, SMBIOS3 {smbios3:#x}"
-    )?;
-    let fb = &info.framebuffer;
-    let (width, height, stride) = (fb.width, fb.height, fb.stride);
-    writeln!(
-        out,
-        "hv: GOP {width}x{height}, stride {stride}, format {}",
-        fb.format.0
-    )?;
-    let ranges = [
-        ("framebuffer", fb.memory),
-        ("image", info.hv.image),
-        ("pool", info.hv.pool),
-        ("AP trampoline", info.hv.ap_trampoline),
-        ("kernel", info.root.kernel),
-        ("initrd", info.root.initrd),
-    ];
-    for (name, range) in ranges {
-        writeln!(out, "hv: {name} at {:#x}, {} bytes", range.base, range.size)?;
+/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
+    // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
+    let processors = tables
+        .madt
+        .entries()
+        .filter(|entry| match entry {
+            MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
+                flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
+            }
+            _ => false,
+        })
+        .count();
+    // 0 stands for a table that the firmware doesn't list.
+    let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
+    let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
+    let dmar = tables.dmar.map_or(0, <[u8]>::len);
+    info!(
+        "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
+         DMAR of {dmar} bytes"
+    );
+    // SAFETY: no AP runs yet.
+    let more = unsafe { percpu::list(&tables.madt) };
+    if more != 0 {
+        error!(
+            "{more} more processors than the {} that hv runs on",
+            percpu::MAX_CPUS
+        );
     }
-    let cmdline = info.root.cmdline;
+    let cpus = percpu::cpus();
+    let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
+    info!(
+        "{} CPUs, {} of them SMT siblings",
+        cpus.len(),
+        siblings.count()
+    );
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
+        stop::fatal(|| error!("no way to calibrate the TSC"));
+    };
+    info!(
+        "TSC: {}.{:03} MHz, from {source:?}",
+        tsc_hz / 1_000_000,
+        tsc_hz / 1_000 % 1_000
+    );
+}
+
+/// Starts the APs through the trampoline, and logs which ones came online.
+fn start_aps(boot: &BootInfo) {
+    let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
+        stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
+    };
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
+    // and this processor runs on hv's page tables, whose root CR3 holds.
+    let trampoline =
+        match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
+            Ok(trampoline) => trampoline,
+            Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+        };
+    // SAFETY: the CPUs are listed, this processor is set up, and the startup tables stay in place.
+    unsafe { ap::start(&trampoline) };
+    let cpus = percpu::cpus();
+    let mut online = 0;
+    for cpu in cpus {
+        if cpu.online.load(Ordering::Acquire) {
+            online += 1;
+        } else {
+            error!(
+                "CPU {} (x2APIC ID {}) didn't come online",
+                cpu.index, cpu.apic_id
+            );
+        }
+    }
+    info!("{online} of {} CPUs online", cpus.len());
+}
+
+/// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
+fn summarize(boot: &BootInfo, layout: &Layout) {
+    let map = &boot.memory_map;
+    let entries = map.size / u64::from(map.descriptor_size.max(1));
+    info!("BootInfo v{}: {entries} memory map entries", boot.version);
+    let tables = &boot.firmware;
+    info!(
+        "RSDP {:#x}, SMBIOS {:#x}, SMBIOS3 {:#x}",
+        tables.acpi_rsdp, tables.smbios, tables.smbios3
+    );
+    let fb = &boot.framebuffer;
+    info!(
+        "GOP {}x{}, stride {}, format {}",
+        fb.width, fb.height, fb.stride, fb.format.0
+    );
+    info!(
+        "framebuffer at {:#x}, {} bytes",
+        fb.memory.base, fb.memory.size
+    );
+    let ranges = [
+        ("image", layout.image),
+        ("pool", layout.pool),
+        ("AP trampoline", layout.trampoline),
+        ("entry page tables", layout.page_tables),
+        ("entry stack", layout.stack),
+        ("BootInfo", layout.boot_info),
+        ("memory map", layout.memory_map),
+        ("kernel", layout.kernel),
+        ("initrd", layout.initrd),
+    ];
+    for (name, frames) in ranges {
+        info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
+    }
+    info!("partitions: at most {}", boot.hv.partition_cap());
+    let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {
         &[]
     } else {
         // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
-        unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize) }
+        unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
-    writeln!(
-        out,
-        "hv: cmdline {:?}",
+    info!(
+        "cmdline {:?}",
         str::from_utf8(bytes).unwrap_or("<not UTF-8>")
-    )
-}
-
-/// A 16550 UART that the firmware already set up; port 0 discards the output.
-struct Serial(u16);
-
-impl Write for Serial {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.0 == 0 {
-            return Ok(());
-        }
-        for byte in text.bytes() {
-            if byte == b'\n' {
-                self.put(b'\r');
-            }
-            self.put(byte);
-        }
-        Ok(())
-    }
-}
-
-impl Serial {
-    fn put(&self, byte: u8) {
-        const LINE_STATUS: u16 = 5;
-        const TRANSMIT_EMPTY: u8 = 1 << 5;
-        loop {
-            let status: u8;
-            // SAFETY: port I/O to the UART that BootInfo names touches no memory. The read clears
-            // the line status error bits, which nothing else reads.
-            unsafe {
-                asm!("in al, dx", out("al") status, in("dx") self.0 + LINE_STATUS, options(nomem, nostack))
-            };
-            if status & TRANSMIT_EMPTY != 0 {
-                break;
-            }
-        }
-        // SAFETY: writing the transmit register only sends `byte`.
-        unsafe { asm!("out dx, al", in("dx") self.0, in("al") byte, options(nomem, nostack)) };
-    }
-}
-
-fn exit(value: u32) -> ! {
-    // SAFETY: under QEMU this ends the VM; elsewhere the port is unused, and hv halts.
-    unsafe {
-        asm!("out dx, eax", in("dx") DEBUG_EXIT_PORT, in("eax") value, options(nomem, nostack))
-    };
-    halt()
+    );
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    exit(DEBUG_EXIT_FAILURE)
-}
-
-fn halt() -> ! {
-    loop {
-        // SAFETY: `hlt` only pauses the CPU until the next interrupt; it touches no memory.
-        unsafe { asm!("hlt", options(nomem, nostack)) };
-    }
+fn panic(info: &PanicInfo) -> ! {
+    stop::fatal(|| match info.location() {
+        Some(location) => error!("panic at {location}: {}", info.message()),
+        None => error!("panic: {}", info.message()),
+    })
 }
