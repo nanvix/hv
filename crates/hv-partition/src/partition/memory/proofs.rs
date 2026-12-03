@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::{large_frames_reason, pool_moves, run_pages};
+use super::super::spec::{counted, large_frames_reason, pool_moves, run_pages};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -46,6 +46,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -279,6 +280,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -428,6 +430,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -472,6 +475,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -523,6 +527,7 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -622,6 +627,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -725,6 +731,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -802,6 +809,7 @@ pub(super) proof fn lemma_protected_large<
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -1036,6 +1044,7 @@ pub(super) proof fn lemma_unmapped_large<
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
