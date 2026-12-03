@@ -143,7 +143,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     );
     match large_leaves {
         Some(true) => info!("vmx: children's large pages: 2 MiB EPT leaves"),
-        Some(false) => info!("vmx: children's large pages: 4 KiB EPT entries (iTLB multihit)"),
+        Some(false) => info!("vmx: children's large pages: tables of 4 KiB EPT entries"),
         None => {}
     }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
@@ -171,11 +171,12 @@ pub fn shared() -> Option<Caps> {
 }
 
 /// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
-/// enumerates PSCHANGE_MC_NO (`hv_vmx::caps::LargeLeaves`). If one doesn't, a guest
-/// could cause a machine check on it by executing from a page whose size its EPT changes (iTLB
-/// multihit, CVE-2018-12207), and a child's VPs may run on any CPU, so every child's large page is
-/// a table of 512 4-KiB entries instead (owner decision, 2026-12-02). `None` before the bootstrap
-/// processor publishes it (`share`), or if no CPU is in VMX operation.
+/// allows them (`hv_vmx::caps::LargeLeaves`): its EPT supports 2-MByte pages, without which such a
+/// leaf is an EPT misconfiguration, and it enumerates PSCHANGE_MC_NO, without which a guest could
+/// cause a machine check on it by executing from a page whose size its EPT changes (iTLB
+/// multihit, CVE-2018-12207). A child's VPs may run on any CPU, so if one CPU doesn't allow them,
+/// every child's large page is a table of 512 4-KiB entries instead (owner decision, 2026-12-02).
+/// `None` before the bootstrap processor publishes it (`share`), or if no CPU is in VMX operation.
 #[allow(dead_code, reason = "paging-ept's child address spaces need it")]
 pub fn large_leaves() -> Option<bool> {
     if SHARED.published.load(Ordering::Acquire) {
