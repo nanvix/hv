@@ -7,8 +7,13 @@
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
+pub mod build;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -28,6 +33,16 @@ pub enum Owner {
     Shared { child: u16 },
     /// Firmware memory and MMIO that the root may access.
     Reserved,
+}
+
+/// Why the table refused an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A frame is outside the table, or in a state that the operation doesn't accept.
+    Invalid,
+    /// hv's pool has no free frame for the metadata that a call needs, or no room for another
+    /// deposit: hv-spec's `InsufficientMemory`.
+    InsufficientMemory,
 }
 
 /// The owner of each frame below the limit. A frame below `codes.len()` has a 2-byte code; the
@@ -75,6 +90,47 @@ impl FrameTable {
             Owner::Reserved
         }
     }
+
+    /// Whether `frame` is in the table, with owner `owner`.
+    pub fn has(&self, frame: u64, owner: Owner) -> (has: bool)
+        requires
+            self.wf(),
+            owner.wf(),
+        ensures
+            has == (self@.contains_key(frame as nat) && self@[frame as nat] == owner@),
+    {
+        let code = encode(owner);
+        proof {
+            proofs::lemma_state_of_injective(code);
+        }
+        if frame < self.codes.len() as u64 {
+            self.codes[frame as usize] == code
+        } else {
+            frame < self.limit && code == RESERVED
+        }
+    }
+
+    /// Gives `frame` the owner `owner`: a change at run time among the root's, shared, and pool
+    /// frames. hv's frames and reserved frames never change once hv has booted.
+    pub(crate) fn set(&mut self, frame: u64, owner: Owner)
+        requires
+            old(self).wf(),
+            old(self)@.contains_key(frame as nat),
+            spec::dynamic(old(self)@[frame as nat]),
+            owner.wf(),
+            spec::dynamic(owner@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            final(self)@ == old(self)@.insert(frame as nat, owner@),
+    {
+        let ghost before = *self;
+        let code = encode(owner);
+        self.codes[frame as usize] = code;
+        proof {
+            proofs::lemma_set(before, *self, frame as int, code);
+        }
+    }
 }
 
 fn decode(code: u16) -> (owner: Owner)
@@ -91,6 +147,23 @@ fn decode(code: u16) -> (owner: Owner)
         FREE => Owner::Pool { user: None },
         _ if code < USED => Owner::Shared { child: code - SHARED },
         _ => Owner::Pool { user: Some(code - USED) },
+    }
+}
+
+fn encode(owner: Owner) -> (code: u16)
+    requires
+        owner.wf(),
+    ensures
+        spec::valid_code(code),
+        spec::state_of(code) == owner@,
+{
+    match owner {
+        Owner::Reserved => RESERVED,
+        Owner::Hv => HV,
+        Owner::Root => ROOT,
+        Owner::Pool { user: None } => FREE,
+        Owner::Shared { child } => SHARED + child,
+        Owner::Pool { user: Some(user) } => USED + user,
     }
 }
 
