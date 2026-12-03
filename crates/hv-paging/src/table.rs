@@ -1210,6 +1210,27 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
         }
     }
+
+    /// Whether the table maps nothing, which a pruned table shows in its root's entries.
+    pub fn is_empty(&self) -> (r: bool)
+        requires
+            self.wf(),
+            self.pruned(),
+        ensures
+            r == forall|va: u64| #[trigger] self@(va) is None,
+    {
+        let r = self.empty_at(self.root, self.levels);
+        proof {
+            if r {
+                assert forall|va: u64| #[trigger] self@(va) is None by {
+                    proofs::lemma_index(va, self.levels as nat);
+                }
+            } else if forall|va: u64| #[trigger] self@(va) is None {
+                self.lemma_empty();
+            }
+        }
+        r
+    }
 }
 
 } // verus!

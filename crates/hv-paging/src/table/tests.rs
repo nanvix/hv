@@ -412,3 +412,20 @@ fn prune_undoes_a_failed_map() {
     t.map(&mut a, 0x20_0000, 2, 0x20_0000, 0).unwrap();
     assert_eq!(t.lookup(0x3f_ffff), leaf(0x20_0000, 2, 0));
 }
+
+#[test]
+fn is_empty_reads_the_root() {
+    let (mut t, mut a) = table(4);
+    assert!(t.is_empty());
+    t.map(&mut a, 0x7fff_ffff_f000, 1, 0x5000, 0).unwrap();
+    assert!(!t.is_empty());
+    t.unmap(0x7fff_ffff_f000, 1);
+    t.prune(&mut a, 0x7fff_ffff_f000);
+    assert!(t.is_empty());
+    let mut a = Frames::new(0x10_0000, 1);
+    let mut t = PageTable::<Toy, _>::new(MapMem::default(), &mut a, 3, 3, MAX_PHYS).unwrap();
+    t.map(&mut a, 0x40_0000_0000, 3, 0x4000_0000, 0).unwrap();
+    assert!(!t.is_empty());
+    t.unmap(0x40_0000_0000, 3);
+    assert!(t.is_empty());
+}
