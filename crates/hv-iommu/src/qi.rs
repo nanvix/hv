@@ -173,9 +173,10 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
     proof {
         proofs::lemma_queued(written, queue.mem.contents()[queue.frame], start, last, descs@, wait);
     }
-    // SAFETY: `enable`'s caller vouched that the unit reads what the queue's memory holds. The
-    // memory and its frame are the queue's own, and the queue writes only slots whose
-    // descriptors have completed (`fits`), so the new ones stay as submitted until they complete.
+    // SAFETY: `enable` turned queued invalidation on with these registers and the queue's frame,
+    // and its caller vouched that the unit reads what the queue's memory holds. The memory and
+    // its frame are the queue's own, and the queue writes only slots whose descriptors have
+    // completed (`fits`), so the new ones stay as submitted until they complete.
     unsafe { regs.submit(&queue.mem, tail) };
     queue.tail = tail;
     queue.next = data + 1;
