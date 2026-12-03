@@ -31,31 +31,24 @@ env:
   # check everything.
   AFFECTED: ${{ github.event_name == 'pull_request' && '--affected HEAD^1' || '' }}
 
-# A pull request that changes only documentation skips the work of every job but trust-report, which
+# A pull request that changes only documentation skips the work of every check but trust-report, which
 # reads docs/TRUSTED.md: the .github/actions/changes step finds out first, before any setup, and the
-# job still reports its required check.
+# jobs still report their required checks.
+#
+# hv shares the organization's 20 hosted job slots, and under contention a job waits far longer for a
+# runner than it runs (docs/ci.md), so the checks that build Rust share one job, as steps, with one
+# compile cache. Each step runs even after another fails, so a run shows every check's result, and
+# the job's summary lists them. Verus, the slowest, keeps a job of its own.
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
-  trust-report:
+  checks:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - run: cargo xtask trust-report
-
-  lint:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,56 +56,44 @@ jobs:
           fetch-depth: 2
       - uses: $/.github/actions/changes
         id: changes
-      - if: steps.changes.outputs.code == 'true'
-        uses: $/.github/actions/setup-rust
-      - if: steps.changes.outputs.code == 'true'
+      - uses: $/.github/actions/setup-rust
+
+      # Fails on any assume or admit, and when the trusted items and docs/TRUSTED.md disagree.
+      - name: trust-report
+        id: trust-report
+        run: cargo xtask trust-report
+
+      - if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         uses: $/.github/actions/setup-verus
         id: verus
-      - if: steps.changes.outputs.code == 'true'
+      - name: lint
+        id: lint
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: cargo xtask lint $AFFECTED
         env:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
 
-  build:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: $/.github/actions/changes
-        id: changes
-      - if: steps.changes.outputs.code == 'true'
-        uses: $/.github/actions/setup-rust
-      - if: steps.changes.outputs.code == 'true'
+      - name: build
+        id: build
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: cargo xtask build $AFFECTED
 
-  # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
-  # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
-  boot-smoke:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: $/.github/actions/changes
-        id: changes
-      - if: steps.changes.outputs.code == 'true'
-        uses: $/.github/actions/setup-rust
+      - name: test
+        id: test
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        run: cargo xtask test $AFFECTED
+
+      # QEMU and OVMF come from the runner's distribution. The scenario runs under TCG: hosted runners
+      # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
       - name: Install QEMU and OVMF
-        if: steps.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf
           dpkg-query --show qemu-system-x86 ovmf
       # cargo xtask qemu expects QEMU for Windows' layout: the binary, and edk2 under share/.
       - name: Lay out QEMU for xtask
-        if: steps.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         id: qemu
         run: |
           dir="$RUNNER_TEMP/qemu"
@@ -121,33 +102,39 @@ jobs:
           ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
           ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
-      - if: steps.changes.outputs.code == 'true'
+      - name: boot-smoke
+        id: boot-smoke
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: cargo xtask qemu boot-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: failure() && steps.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && steps.boot-smoke.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-smoke-logs
           path: target/qemu/boot-smoke/*.log
           retention-days: 7
 
-  test:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: $/.github/actions/changes
-        id: changes
-      - if: steps.changes.outputs.code == 'true'
-        uses: $/.github/actions/setup-rust
-      - if: steps.changes.outputs.code == 'true'
-        run: cargo xtask test $AFFECTED
+      # Each check's outcome, in the job's summary: success, failure, or skipped.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '| Check | Outcome |'
+            echo '|---|---|'
+            echo "| trust-report | $TRUST_REPORT |"
+            echo "| lint | $LINT |"
+            echo "| build | $BUILD |"
+            echo "| test | $TEST |"
+            echo "| boot-smoke | $BOOT_SMOKE |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          TRUST_REPORT: ${{ steps.trust-report.outcome }}
+          LINT: ${{ steps.lint.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          BOOT_SMOKE: ${{ steps.boot-smoke.outcome }}
 
   verify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
