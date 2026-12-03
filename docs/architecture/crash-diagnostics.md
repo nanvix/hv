@@ -166,13 +166,13 @@ How each case is handled:
   IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
   architecture. The `exception-mc` scenario checks the report: hv's `test-mce` hook runs the #MC handler through
   `int 18`, as a machine check would, though no bank holds an error.
-- **In a child** (the world-switch line): the child's exception bitmap includes #MC. hv-virt decodes an exception
-  exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check event"), as a machine-check exit,
-  which goes neither to the child nor to its VMM: the child's run stops hv through the fatal path, with the
-  partition and the VP in the report, followed by the machine-check registers.
-- **At a VM entry to the root** (the root-vmx line): exit reason 41 injects #MC into the root, whose handler sees it
-  as on bare metal. If the entry that delivers it fails the same way, hv stops through the fatal path instead of
-  retrying forever.
+- **In a child** (the virt-arch and world-switch lines): the child's exception bitmap includes #MC. hv-virt decodes
+  an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check event"), as a
+  machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv through the fatal
+  path, with the partition and the VP in the report, followed by the machine-check registers.
+- **At a VM entry to the root** (the virt-arch and root-vmx lines): exit reason 41 injects #MC into the root,
+  without an error code, so its handler sees it as on bare metal. A second machine check while that one is being
+  delivered shuts the root down, as it would a processor.
 
 ## Counters
 
