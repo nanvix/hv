@@ -90,9 +90,9 @@ fn entries_refuse_features_that_hv_cannot_virtualize() {
         set_vp_cpuid(&mut t, 1, 0, &hidden),
         Err(Error::Invalid(Reason::Cpuid))
     );
-    // AMX's tile data, an XSAVE component that hv doesn't switch.
+    // AMX's tile data (XTILEDATA), an XSAVE component that hv doesn't switch.
     assert_eq!(
-        set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, Some(0), 1 << 17)]),
+        set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, Some(0), 1 << 18)]),
         Err(Error::Invalid(Reason::CpuidXsave))
     );
     assert!(table_of(&t).is_empty());
