@@ -56,6 +56,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     ).space.tables().disjoint(after.vps.metadata(q)) by {
         assert(before.live(q));
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// A new VP of child `v.partition`, with run page `pages`, whose records took free pool frames,
@@ -184,6 +185,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     } by {
         assert(after.frames@[f] != before.frames@[f]);
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -298,6 +300,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(after.frames@[f] != before.frames@[f]);
         assert(pool_of(before.frames@, p).contains(f));
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -464,6 +467,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             assert(lin.partitions[q].vps =~= after.vps.vps(q));
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
