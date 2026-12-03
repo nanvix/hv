@@ -5,6 +5,14 @@
 
 use vstd::prelude::*;
 
+mod bump;
+mod direct;
+#[cfg(test)]
+mod tests;
+
+pub use bump::Bump;
+pub use direct::DirectMem;
+
 verus! {
 
 /// Frames that hold tables of 512 entries each, identified by their physical addresses. The
