@@ -43,7 +43,8 @@ pub trait Processor {
 
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
-    /// launch state says).
+    /// launch state says). No operation changes it for a block that it leaves alone, so a block
+    /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
 
     fn capabilities(&self) -> (caps: Caps)
@@ -75,6 +76,7 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 
     /// Makes `block` inactive, with its state in memory, so that another CPU can load it (VMX:
@@ -98,6 +100,7 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
@@ -140,6 +143,7 @@ pub trait Processor {
             !(info.exit is Gated) && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
             final(self).valid(final(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             info.wf(),
             old(block).guest().allows_exit(info.exit),
     ;
@@ -151,6 +155,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 }
 

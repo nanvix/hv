@@ -195,8 +195,8 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
 
 impl Block {
     /// Guest register `r`, for a well-formed `r`: the general registers but RSP in the shadow's
-    /// array, CR2, DR0 to DR3, and DR6 beside the VMCS, and the others in their VMCS fields. The
-    /// descriptor-table limits have 16 bits.
+    /// array, CR2, DR0 to DR3, and DR6 in its soft registers, and the others in their VMCS
+    /// fields. The descriptor-table limits have 16 bits.
     pub open(crate) spec fn reg_view(&self, r: Reg) -> u64 {
         let g = self.vmcs.checked.guest;
         let u = self.vmcs.unchecked;
@@ -209,11 +209,11 @@ impl Block {
             Reg::Rip => g.rip,
             Reg::Rflags => g.rflags,
             Reg::Cr0 => g.cr0,
-            Reg::Cr2 => self.cr2,
+            Reg::Cr2 => self.vmcs.soft.cr2,
             Reg::Cr3 => g.cr3,
             Reg::Cr4 => g.cr4,
-            Reg::Dr(n) => self.dr@[n as int],
-            Reg::Dr6 => self.dr6,
+            Reg::Dr(n) => self.vmcs.soft.dr@[n as int],
+            Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
