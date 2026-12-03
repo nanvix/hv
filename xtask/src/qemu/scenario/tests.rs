@@ -102,6 +102,12 @@ fn kernel_scenarios_boot_a_package_or_an_image() {
     assert!(error("cmdline = \"console=ttyS0\"\n").contains("needs package or image"));
     let initrds = format!("{image}initrd = \"payloads\"\n{initrd_image}");
     assert!(error(&initrds).contains("one initrd"));
+    let features = Scenario::parse(&format!(
+        "timeout-secs = 1\nshutdown = true\nhv-features = [\"test-dma\"]\n[serial]\n\
+         com1 = [\"ready\"]\n[kernel]\n{image}"
+    ));
+    let features = features.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(features.contains("builds no hv"), "{features:?}");
 }
 
 #[test]

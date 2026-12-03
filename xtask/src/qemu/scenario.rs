@@ -181,6 +181,13 @@ impl Scenario {
                 kernel.initrd.is_none() || kernel.initrd_image.is_none(),
                 "[kernel] passes one initrd: initrd (a package) or initrd-image, not both"
             );
+            // Such a scenario builds no bare-metal package, so it builds no hv either.
+            ensure!(
+                kernel.package.is_some()
+                    || kernel.initrd.is_some()
+                    || scenario.hv_features.is_empty(),
+                "hv-features: a [kernel] scenario that names no package builds no hv"
+            );
         }
         ensure!(
             scenario.kernel.is_none()
