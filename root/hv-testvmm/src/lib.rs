@@ -6,17 +6,19 @@
 //! mode with interrupts off, identity-mapped memory, and the stack at the top of memory. It
 //! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4.
 
+mod bench;
 mod setup;
 
 use std::alloc::{self, Layout};
 use std::io::Write;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 
 use anyhow::{Context, Result, bail, ensure};
 use libhv::hv_abi::message::{AccessType, IoPortIntercept};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
+pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
 pub use setup::PAYLOAD;
 
 /// The console port: the payload prints the bytes that it writes to it.
@@ -30,7 +32,7 @@ const STACK: u64 = 64 << 10;
 pub struct TestVm {
     vp: Vp,
     _partition: Partition,
-    _memory: Memory,
+    memory: Memory,
 }
 
 impl TestVm {
@@ -67,7 +69,7 @@ impl TestVm {
         Ok(Self {
             vp,
             _partition: partition,
-            _memory: memory,
+            memory,
         })
     }
 
@@ -78,26 +80,32 @@ impl TestVm {
             if self.vp.dispatch()? == DispatchOutcome::Cancelled {
                 continue;
             }
-            let io = match self.vp.exit() {
-                Exit::IoPort(io) => *io,
-                Exit::Halt(_) => bail!("the payload halted before it wrote its exit status"),
-                Exit::UnrecoverableException(_) => bail!("the payload's VP triple-faulted"),
-                exit => bail!("the payload exited unexpectedly: {exit:?}"),
-            };
-            if let Some(status) = self.complete(&io, console)? {
-                console.flush().context("failed to write the console")?;
+            if let Some(status) = self.handle_exit(console)? {
                 return Ok(status);
             }
         }
     }
 
+    /// Handles the exit in the VP's run page: completes a write to the console, or returns the
+    /// exit status that the payload wrote; fails on any other exit.
+    fn handle_exit(&mut self, console: &mut impl Write) -> Result<Option<u8>> {
+        let io = match self.vp.exit() {
+            Exit::IoPort(io) => *io,
+            Exit::Halt(_) => bail!("the payload halted before it wrote its exit status"),
+            Exit::UnrecoverableException(_) => bail!("the payload's VP triple-faulted"),
+            exit => bail!("the payload exited unexpectedly: {exit:?}"),
+        };
+        let status = self.complete(&io, console)?;
+        if status.is_some() {
+            console.flush().context("failed to write the console")?;
+        }
+        Ok(status)
+    }
+
     /// Completes a port write, and returns the exit status if the payload wrote it.
     fn complete(&mut self, io: &IoPortIntercept, console: &mut impl Write) -> Result<Option<u8>> {
-        let (size, string) = (io.access_info & 0b111, io.access_info & 0b1000 != 0);
+        let size = check_out(io)?;
         let port = io.port;
-        if io.header.access_type != AccessType::WRITE || string {
-            bail!("the payload accessed port {port:#x} other than with OUT");
-        }
         match port {
             CONSOLE_PORT => {
                 let bytes = &io.rax.to_le_bytes()[..size.into()];
@@ -108,11 +116,29 @@ impl TestVm {
             EXIT_PORT => return Ok(Some(io.rax as u8)),
             _ => bail!("the payload wrote to port {port:#x}"),
         }
-        let registers = &mut self.vp.run_page().registers;
-        registers.rip = io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf);
-        registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+        let length = io.header.instruction_length_and_cr8 & 0xf;
+        self.resume_after(io.header.rip, length.into());
         Ok(None)
     }
+
+    /// Resumes the VP past the `length` bytes of the instruction at `rip`.
+    fn resume_after(&mut self, rip: u64, length: u64) {
+        let registers = &mut self.vp.run_page().registers;
+        registers.rip = rip + length;
+        registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+    }
+}
+
+/// Checks that `io` is an `OUT` of a register, and returns its size in bytes.
+fn check_out(io: &IoPortIntercept) -> Result<u8> {
+    let (size, string) = (io.access_info & 0b111, io.access_info & 0b1000 != 0);
+    if io.header.access_type != AccessType::WRITE || string {
+        bail!(
+            "the payload accessed port {:#x} other than with OUT",
+            io.port
+        );
+    }
+    Ok(size)
 }
 
 /// A VM's memory: zeroed, anonymous, and 2 MiB aligned, so that hvdrv can map its huge pages as
@@ -136,6 +162,29 @@ impl Memory {
         // SAFETY: The memory is allocated and initialized, and `&mut self` makes this its only
         // reference.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.size()) }
+    }
+
+    fn size(&self) -> u64 {
+        self.layout.size() as u64
+    }
+
+    /// Copies the bytes at guest address `gpa` to `bytes`, if the memory holds them all. The guest
+    /// may write the memory, so this copies them out rather than lending them.
+    fn read(&self, gpa: u64, bytes: &mut [u8]) -> bool {
+        let start = usize::try_from(gpa).ok();
+        let end = start.and_then(|start| start.checked_add(bytes.len()));
+        let (Some(start), Some(end)) = (start, end) else {
+            return false;
+        };
+        if end > self.layout.size() {
+            return false;
+        }
+        // SAFETY: The range is inside the memory, which `bytes`, the caller's, doesn't overlap.
+        unsafe {
+            let from = self.ptr.as_ptr().add(start);
+            ptr::copy_nonoverlapping(from, bytes.as_mut_ptr(), bytes.len());
+        }
+        true
     }
 }
 
