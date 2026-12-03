@@ -18,6 +18,7 @@
 use hv_spec as _;
 
 mod bits;
+pub mod block;
 pub mod caps;
 pub mod checks;
 pub mod cpu;
