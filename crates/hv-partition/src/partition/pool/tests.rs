@@ -90,10 +90,10 @@ fn deposits_refuse_a_vps_run_page() {
 #[test]
 fn a_deposit_that_needs_memory_changes_nothing() {
     let mut t = table(4, 0);
-    t.root.ept.full = true;
+    t.root.ept.full.set(true);
     assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
-    t.root.ept.full = false;
-    t.root.iommu.map.full = true;
+    t.root.ept.full.set(false);
+    t.root.iommu.map.full.set(true);
     assert_eq!(deposit(&mut t, 0x10), Err(Error::InsufficientMemory));
     assert!(!hidden(&t, 0x10));
     assert_eq!(t.frames.table().owner(0x10), Owner::Root);
@@ -109,7 +109,7 @@ fn a_deposit_that_needs_memory_changes_nothing() {
 #[test]
 fn a_drain_that_times_out_fails_the_end_of_the_reps() {
     let mut t = table(4, 0);
-    t.root.iommu.stuck = true;
+    t.root.iommu.stuck.set(true);
     assert_eq!(deposit(&mut t, 0x10), Ok(()));
     assert_eq!(t.end_reps(), Err(Timeout));
 }
