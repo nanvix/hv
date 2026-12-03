@@ -6,9 +6,9 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 
 use super::*;
+use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
+use crate::doubles::vps::Directory;
 use crate::partition::TSC_OFFSET;
-use crate::ports::mock::{Cpus, Domain, RootMap, Space, ram};
-use crate::ports::vps::mock::Directory;
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
