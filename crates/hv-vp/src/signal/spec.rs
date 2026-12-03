@@ -9,9 +9,10 @@ use vstd::prelude::*;
 use hv_hwspec::init::Value;
 use hv_hwspec::regs::{self, Reg as HwReg, SegmentReg};
 use hv_partition::root::cr::spec::{actual_cr0, actual_cr4, visible_cr4};
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_virt::event::Plan;
-use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::{Activity, Fixed, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 use super::*;
@@ -166,6 +167,20 @@ pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
     } else {
         Next::Enter
     }
+}
+
+/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest,
+/// and that hv owns, so the root reads them clear: CR0.NE and CR4.VMXE (`actual_cr0`,
+/// `actual_cr4`). IA32_EFER has none.
+pub open spec fn root_fixed() -> Fixed {
+    Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
+}
+
+/// A root vCPU that INIT left waiting for its SIPI: in real mode as hv-virt's `real_mode` says,
+/// but waiting.
+pub open spec fn waiting(g: Guest) -> bool {
+    &&& g.activity is WaitForSipi
+    &&& real_mode(Guest { activity: Activity::Active, ..g }, root_fixed())
 }
 
 /// The control-block segment register for hv-hwspec's segment register `s`.
