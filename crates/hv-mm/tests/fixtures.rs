@@ -13,7 +13,7 @@ use hv_mm::table::{Error, FrameTable, Owner};
 use hv_paging::mem::DirectMem;
 
 /// The fixtures, and whether QEMU had an IOMMU.
-const FIXTURES: [(&str, &str, bool); 6] = [
+const FIXTURES: [(&str, &str, bool); 7] = [
     ("q35-512m", include_str!("fixtures/q35-512m.txt"), false),
     ("q35-2g", include_str!("fixtures/q35-2g.txt"), false),
     ("q35-4g", include_str!("fixtures/q35-4g.txt"), false),
@@ -31,6 +31,11 @@ const FIXTURES: [(&str, &str, bool); 6] = [
         "q35-4g-iommu",
         include_str!("fixtures/q35-4g-iommu.txt"),
         true,
+    ),
+    (
+        "q35-512m-tcg",
+        include_str!("fixtures/q35-512m-tcg.txt"),
+        false,
     ),
 ];
 
@@ -129,6 +134,18 @@ fn owner(kind: RegionKind) -> Owner {
     }
 }
 
+/// The frames of `start..end` that a test checks one by one: all of them, or the first and last
+/// 4 GiB of frames of a longer range, such as the gap below a reserved range near the limit.
+fn sample(start: u64, end: u64) -> impl Iterator<Item = u64> {
+    const EDGE: u64 = 0x10_0000;
+    let (head, tail) = if end - start <= 2 * EDGE {
+        (end, end)
+    } else {
+        (start + EDGE, end - EDGE)
+    };
+    (start..head).chain(tail..end)
+}
+
 /// Memory through which the pool zeroes frames `first..first + 8`, the ones that the pool tests
 /// deposit: a buffer that the tests never free.
 fn memory(first: u64) -> DirectMem {
@@ -147,21 +164,30 @@ fn the_table_gives_every_frame_its_regions_owner() {
         let regions = regions(map);
         assert!(region::check(&regions, LIMIT), "{name}");
         let table = FrameTable::new(&regions, LIMIT);
-        let end = regions.last().unwrap().start + regions.last().unwrap().pages;
         let mut next = 0;
-        for frame in 0..end {
-            while regions[next].start + regions[next].pages <= frame {
-                next += 1;
+        for region in &regions {
+            for frame in sample(next, region.start) {
+                assert_eq!(
+                    table.owner(frame),
+                    Owner::Reserved,
+                    "{name}: frame {frame:#x}"
+                );
             }
-            let expected = if regions[next].start <= frame {
-                owner(regions[next].kind)
-            } else {
-                Owner::Reserved
-            };
-            assert_eq!(table.owner(frame), expected, "{name}: frame {frame:#x}");
+            next = region.start + region.pages;
+            for frame in sample(region.start, next) {
+                assert_eq!(
+                    table.owner(frame),
+                    owner(region.kind),
+                    "{name}: frame {frame:#x}"
+                );
+            }
         }
-        for frame in [end, LIMIT - 1] {
-            assert_eq!(table.owner(frame), Owner::Reserved, "{name}");
+        for frame in sample(next, LIMIT) {
+            assert_eq!(
+                table.owner(frame),
+                Owner::Reserved,
+                "{name}: frame {frame:#x}"
+            );
         }
     }
 }
@@ -242,9 +268,13 @@ fn boot_reserves_firmware_ranges_and_keeps_the_iommu() {
             Some(Refusal::KeptRam(ram)),
             "{name}"
         );
-        // The table's codes end at 4 GiB or at the end of the map, whichever is higher.
-        let last = regions.last().unwrap();
-        let span = (last.start + last.pages).max(LOW_FRAMES);
+        // The table's codes end at 4 GiB or at the end of the RAM, whichever is higher: on the TCG
+        // map, the reserved range below 1 TiB takes none.
+        let span = regions
+            .iter()
+            .filter(|r| r.kind != RegionKind::Reserved)
+            .map(|r| r.start + r.pages)
+            .fold(LOW_FRAMES, u64::max);
         let high = Range {
             start: span,
             pages: 1,

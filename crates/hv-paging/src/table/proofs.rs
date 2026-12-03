@@ -290,6 +290,46 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         self.lemma_walk_wf_from(self.root, self.levels as nat, va);
     }
 
+    /// The walk of `va` from table `t`, at `level`, finds the same in any memory that holds the
+    /// tree's frames with their entries, since it reads only those.
+    proof fn lemma_walk_supermap_from(&self, m: Map<u64, Seq<u64>>, t: u64, level: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(t, level),
+            self.contents().submap_of(m),
+        ensures
+            walk::<F>(m, t, level, va) == walk::<F>(self.contents(), t, level, va),
+        decreases level,
+    {
+        if level > 0 {
+            let i = table_index(va, level) as int;
+            lemma_index(va, level);
+            self.lemma_entry(t, i);
+            assert(self.contents().dom().contains(t) && m.dom().contains(t));
+            assert(m[t] == self.contents()[t]);
+            if let Entry::Table { addr } = F::interp(self.contents()[t][i], level) {
+                self.lemma_walk_supermap_from(m, addr, (level - 1) as nat, va);
+            }
+        }
+    }
+
+    /// Every memory that holds the tree's frames with their entries translates each address as
+    /// the tree does, whatever else it holds: frames that the tree doesn't link, such as a table
+    /// that a change fills before it links it, or one that it unlinked.
+    pub proof fn lemma_walk_supermap(&self, m: Map<u64, Seq<u64>>)
+        requires
+            self.wf(),
+            self.contents().submap_of(m),
+        ensures
+            forall|va: u64| #[trigger]
+                walk::<F>(m, self.spec_root(), self.spec_levels() as nat, va) == self@(va),
+    {
+        assert forall|va: u64| #[trigger]
+            walk::<F>(m, self.spec_root(), self.spec_levels() as nat, va) == self@(va) by {
+            self.lemma_walk_supermap_from(m, self.root, self.levels as nat, va);
+        }
+    }
+
     /// Every page in the view is one that the table can hold.
     pub proof fn lemma_leaf(&self, va: u64)
         requires
