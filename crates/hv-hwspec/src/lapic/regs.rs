@@ -11,6 +11,10 @@
 //! 4-KByte page at the APIC base, at offsets that are multiples of 16; the model leaves out other
 //! sizes and alignments, whose behavior is model-specific (Table 13-1). Each mode's other
 //! interface isn't available (§13.12.2).
+//!
+//! The model describes a processor that supports TSC-deadline mode (CPUID.01H:ECX[24] = 1), as
+//! hv's vLAPIC is: there, the LVT timer entry's mode is bits 18:17, while without TSC-deadline
+//! mode, bit 18 is reserved (§13.5.4.1).
 
 use vstd::prelude::*;
 
@@ -169,8 +173,8 @@ pub open spec fn writable(r: Reg, x2apic: bool) -> bool {
 
 /// The bits of LVT entry `e` that software can write: the vector (bits 7:0), the delivery mode
 /// (10:8) of every entry but the timer and error entries, the polarity (13) and trigger mode
-/// (15) of the LINT0 and LINT1 entries, the mask (16), and the timer entry's mode (18:17)
-/// (Figure 13-8).
+/// (15) of the LINT0 and LINT1 entries, the mask (16), and the timer entry's mode (18:17), with
+/// TSC-deadline mode (Figure 13-8, §13.5.4.1).
 pub open spec fn lvt_writable_bits(e: Lvt) -> u64 {
     match e {
         Lvt::Timer => mask(7, 0) | mask(16, 16) | mask(18, 17),
