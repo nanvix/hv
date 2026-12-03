@@ -214,10 +214,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - hv's own choices as functions of the child's view and the step's inputs, spec-model: CreatePartition's
     identifier and a refused map's reason (#979), and CreateVp's and SetVpCpuid's refusal reasons (#997). The event
     that hv injects follows from injection planning's guarantees (#222).
-  - The refinement from hv-vp's register split to the model's T6, spec-model: while a child's VP runs, every
-    register that it reaches holds the VP's value in the model (#1013), so two records with the same view load the
-    same registers, and hv plans their next entries from the same delivery to redo, blocking, and task priority
-    (#1014). IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI doesn't name, hold the VP's own values.
+  - The refinement from hv-vp's register split to the model's T6, spec-model. While a child's VP runs, every
+    register that it reaches holds the VP's value in the model, but IA32_SPEC_CTRL and IA32_DEBUGCTL, which the ABI
+    doesn't name and which hold the VP's own values, given hv's ownership of CR0's and CR4's bits (#1013). So two
+    such records with the same view load the same values into those registers, and hv plans their next entries
+    from the same delivery to redo, blocking, and task priority (#1014).
 - **Open.**
   - The exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
     (world-switch). Where a rep call stops, as a function of the clock's answers, which a ghost log in the rep loop
