@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception on
-//! purpose, so that a scenario checks hv's exception path end to end.
+//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception or
+//! panics on purpose, so that a scenario checks hv's exception path or its crash diagnostics end to
+//! end.
 
 #[cfg(any(feature = "test-ud", feature = "test-pf"))]
 use core::arch::asm;
@@ -48,4 +49,15 @@ pub fn raise_undefined_opcode() {
 pub fn raise_page_fault(address: u64) {
     // SAFETY: the read faults, and the #PF handler reports it and stops hv.
     unsafe { asm!("mov {0}, [{0}]", inout(reg) address => _, options(readonly, nostack)) };
+}
+
+/// Panics on the first boot of a run, the persistent log region's boot 0, after making the fatal
+/// path reset the platform instead of ending the run, so that the next boot logs the report again.
+/// Later boots go on.
+#[cfg(feature = "test-crash")]
+pub fn crash_on_first_boot(boot: Option<u64>) {
+    if boot == Some(0) {
+        crate::stop::reset_in_tests();
+        panic!("test-crash: the first boot of the run panics on purpose");
+    }
 }

@@ -4,7 +4,10 @@
 //! hvdrv's user-space test (docs/hvdrv.md, "Testing"). It drives `/dev/hv`'s ioctls on a root
 //! without hv, against hvdrv's test build, whose fake hv (`tests/fake_hv.rs`) answers them. With
 //! no argument, it runs every case; with `no-open`, it checks that opening `/dev/hv` fails with
-//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`.
+//! `EPERM`, as it must for a caller without `CAP_SYS_ADMIN`; with
+//! `stress [--fake] [--no-hotplug] [--pin] [seconds]`, it runs the run-loop stress test
+//! (`stress.rs`) against hv, or the fake hv, for 60 seconds or `seconds`, without CPU hotplug or
+//! migrations if asked.
 
 use std::{
     env,
@@ -27,6 +30,7 @@ mod memory;
 mod partitions;
 mod run;
 mod state;
+mod stress;
 mod vps;
 
 unsafe extern "C" {
@@ -67,7 +71,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 24] = [
+const CASES: [Case; 25] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -92,6 +96,7 @@ const CASES: [Case; 24] = [
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
     ("hvcall-arguments", hvcall::arguments),
+    ("hvcall-vps", hvcall::vps),
 ];
 
 fn open() -> io::Result<File> {
@@ -135,7 +140,28 @@ fn unknown_ioctls(file: &File) -> Outcome {
 }
 
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("no-open") {
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("stress") {
+        let flag = |name: &str| args.iter().any(|arg| arg == name);
+        let seconds = args.iter().skip(2).find_map(|arg| arg.parse().ok());
+        let options = stress::Options {
+            fake: flag("--fake"),
+            hotplug: !flag("--no-hotplug"),
+            pin: flag("--pin"),
+            seconds: seconds.unwrap_or(60),
+        };
+        return match stress::stress(&options) {
+            Ok(()) => {
+                println!("stress: PASS");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                println!("stress: FAIL: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).map(String::as_str) == Some("no-open") {
         return match fails(open().map(drop), EPERM, "open") {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
