@@ -139,8 +139,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - O1, hardware reads: a walk may read its levels at different times, or from paging-structure caches. hv-hwspec's
     TLB model already covers that, so only proofs are missing; they need O3's guarantee that an unlinked table
     stays unused while a CPU may still cache a link to it. What each table change keeps for a walk is on main for
-    the first steps (#887) and in review for the rest (#889, #902); hv-paging's cache model and the lift to the child
-    and root EPTs follow (ept-manager).
+    the first steps (#887) and in review for the rest (#889, #902); hv-paging's cache model and the lift to the
+    child and root EPTs follow (ept-manager).
   - O2, a flush follows its generation's publication: the protocol side (ept-manager).
   - The pool side. MapGpaPages and WithdrawMemory reps carry out any pending invalidation before they take pool
     frames (#846), and between calls the table's refinement requires that no invalidation or drain be pending. That
