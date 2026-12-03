@@ -39,7 +39,9 @@ const MAX_VPS: u32 = 8;
 const GPA_WIDTH: u32 = 40;
 /// The TSC's frequency, in Hz: 1 GHz.
 const TSC_FREQUENCY: u32 = 1_000_000_000;
-/// The most partitions that the fake hv holds at once, whose metadata fills its pool. Beyond them,
+/// The most partitions that the fake hv holds at once, the root's included.
+const MAX_PARTITIONS: u32 = PARTITIONS as u32 + 1;
+/// The most children that the fake hv holds at once, whose metadata fills its pool. Beyond them,
 /// `CreatePartition` fails with `NO_RESOURCES`.
 const PARTITIONS: usize = POOL_FRAMES / PARTITION_FRAMES;
 /// The most frames that the fake hv's pool holds: a deposit beyond them fails with
@@ -63,7 +65,7 @@ pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     let (eax, ebx, ecx, edx) = match leaf {
         LEAF_VENDOR => (LEAF_MAX, ebx, ecx, edx),
         LEAF_PRIVILEGES => (Privileges::ROOT.0, 0, 0, 0),
-        LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, 0, 0),
+        LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, MAX_PARTITIONS, 0),
         LEAF_TSC_FREQUENCY => (TSC_FREQUENCY, 0, 0, 0),
         _ => (0, 0, 0, 0),
     };
