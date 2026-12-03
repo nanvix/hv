@@ -66,6 +66,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).quarantine == old(self).quarantine,
             final(self).history == old(self).history,
             final(self).from == old(self).from,
+            final(self).root_flushed == old(self).root_flushed,
             final(self).children@.len() == old(self).children@.len(),
             forall|q: int|
                 0 <= q < old(self).children@.len() ==> (#[trigger] final(self).children@[q] is Some
