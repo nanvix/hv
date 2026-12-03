@@ -40,6 +40,19 @@ pub struct Scenario {
     pub usb: Option<Usb>,
     #[serde(default)]
     pub serial: Serial,
+    /// A check of the display, once COM1 holds a marker.
+    pub screen: Option<Screen>,
+}
+
+/// A check of the display: once `hv.log` holds `after`, xtask has QEMU dump the screen, and the
+/// share `at_least` of its pixels or more must be exactly `color`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Screen {
+    pub after: String,
+    /// A 24-bit RGB value.
+    pub color: u32,
+    pub at_least: f64,
 }
 
 /// The text that each serial log must contain, in order, for the scenario to pass.
@@ -184,6 +197,17 @@ impl Scenario {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
                 "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        if let Some(screen) = &scenario.screen {
+            ensure!(!screen.after.is_empty(), "[screen] after can't be empty");
+            ensure!(
+                screen.color <= 0xff_ffff,
+                "[screen] color is a 24-bit RGB value"
+            );
+            ensure!(
+                screen.at_least > 0.0 && screen.at_least <= 1.0,
+                "[screen] at-least is a share of the pixels, above 0 and at most 1"
             );
         }
         scenario.hv_features.sort();

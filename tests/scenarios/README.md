@@ -18,7 +18,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `hv-features` | Cargo features to build hv with (default none), such as a test hook: `["test-ud"]` |
-| `qemu-args` | More QEMU arguments, appended last |
+| `qemu-args` | More QEMU arguments, appended last, so they can override xtask's: for example, `["-action", "reboot=reset"]` makes a reset reboot the guest, where xtask's `-no-reboot` would end QEMU |
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |
 | `[esp.files]` | More ESP files, each an ESP path and a source path relative to the repository root, for example `'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"` |
 | `[esp.kernels]` | Linux boot-protocol kernels on the ESP, each an ESP path and a bare-metal package, for example `'EFI/hv/vmlinuz' = "payloads"`. The package's flat image goes there as a bzImage: its ELF's loadable segments at their physical addresses, as `llvm-objcopy -O binary` lays them out |
@@ -30,6 +30,8 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[root] cmdline` | Arguments that hv.toml adds after the disk's command line |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). Needs `[root]` |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
+| `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
+| `[screen] color`, `at-least` | The check passes when at least the share `at-least` (above 0, at most 1) of the dump's pixels are exactly `color`, a 24-bit RGB value such as `0xa00000`. QEMU writes the dump in RGB, whatever the framebuffer's pixel format |
 
 A failed run prints the last lines of both serial logs.
 
