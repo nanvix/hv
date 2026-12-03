@@ -14,7 +14,7 @@ fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
     // SAFETY: each test gives a fresh `word` to one unit and builds no waits of its own. The
     // simulated unit reads the pages themselves, only while the test submits, so dropping them
-    // frees nothing it may fetch.
+    // frees nothing it may fetch, and it walks no translation tables, so 0x7000 needs none.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
@@ -130,7 +130,7 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     let start_with = |haw_field, rta| {
         let (pages, frame) = Pages::one();
         // SAFETY: the test builds no waits of its own, and every call is refused before the unit
-        // gets a queue, so no wait ever names `word`.
+        // gets a queue or a root table, so no wait ever names `word`, and no table needs to exist.
         unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
     };
     assert_eq!(
