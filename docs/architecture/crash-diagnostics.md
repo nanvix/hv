@@ -58,10 +58,11 @@ warm reboot.
   that hv doesn't see, such as a platform watchdog, the reset button, or a triple fault, still leaves every
   record logged before it.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
-  last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`: they reach
-  the serial console and the log ring, so `hvctl log` shows them too. Lines that already carry the mark, the
-  boot before's, aren't logged again. hv then starts the region over for the new boot, numbered one past the
-  previous one, and copies the records logged so far.
+  last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`, each at the
+  level that the previous boot logged it at, so that `log` in `hv.toml` filters them as it filters this boot's:
+  they reach the serial console and the log ring, so `hvctl log` shows them too. Lines that already carry the
+  mark, the boot before's, aren't logged again. hv then starts the region over for the new boot, numbered one
+  past the previous one, and copies the records logged so far.
 
 ```mermaid
 sequenceDiagram
