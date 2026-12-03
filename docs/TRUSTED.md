@@ -97,8 +97,8 @@ exception dispatch, and the boot sequence that composes the verified components.
 ### Instruction wrappers
 
 Wrappers for processor instructions, specified with `external_body`: `cpuid` and `hlt`; the VMX, MSR, port I/O,
-control-register, segmentation, and XSAVE instructions; and the loads and stores through which hv reaches its
-page tables.
+control-register, segmentation, and XSAVE instructions; the loads and stores through which hv reaches its page
+tables; and the memory-mapped registers of the devices that hv drives.
 
 Each wrapper in `hv-intrinsics` is inline assembly, which Verus can't check. Its specification assumes only that
 it doesn't unwind or open invariants: nothing about its results or effects. The `unsafe` ones state their
@@ -148,6 +148,15 @@ check.
 | `<hv_paging::mem::direct::DirectMem as TableMem>::adopt` | `crates/hv-paging/src/mem/direct.rs` | Takes a frame over without touching it: assumes only that it holds 512 entries, whatever they are (the page-table engine clears every table it adopts). Ghost bookkeeping: it records the new contents in the memory's history, which no executable code reads | Review; host test `mem::tests::direct_mem_reaches_each_frame_at_its_offset`: two adopted frames are then written and read at entries 0 and 511 |
 | `hv_paging::mem::direct::DirectMem::loads` | `crates/hv-paging/src/mem/direct.rs` | An `unsafe fn`: its caller vouches that every frame its loads reach is RAM mapped at its address plus the offset. In hv, the CPU that walks a partition's EPT withholds its shootdown refresh, so the pool can't hand out a table that the walk may reach before it ends | Review; host test `mem::tests::direct_load_reads_through_the_same_mapping`: the loader reaches the frame that its `DirectMem` wrote, at the same offset |
 | `<hv_paging::mem::direct::DirectLoad as Load>::load` | `crates/hv-paging/src/mem/direct.rs` | An atomic 8-byte load of an entry with acquire ordering, at the frame's address plus the offset, which reads the entry whole while other processors store it. It assumes nothing about the value | Review; host tests: `mem::tests::direct_load_reads_through_the_same_mapping` reads what `DirectMem::write` stored, before and after a rewrite, and hv-ept's `child::tests::allows_says_whether_the_ept_grants_an_access` and `allows_walks_both_forms_of_a_large_page` walk children's EPTs through it after map, protect, and unmap |
+| `hv_iommu::regs` | `crates/hv-iommu/src/regs.rs` | `Mmio`, the `Bus` that the wrappers below use on hardware, outside `verus!`: volatile 32- and 64-bit accesses to a VT-d unit's registers at the base where hv maps their first 4-KByte page (`WINDOW`) uncached; an access panics unless its register is aligned to its size and lies in that page. `Bus` is sealed: only `Mmio` and the simulated unit of host tests implement it | Review against VT-d §8.3 and §11.2; host tests; QEMU scenarios once hv maps the units |
+| `hv_iommu::regs::Regs::new` | `crates/hv-iommu/src/regs.rs` | Takes a unit over: assumes that firmware hands it over with no command in progress, and keeps GSTS_REG's enables for hv's commands to repeat | Review against VT-d §11.4.4 and §11.4.5; host tests with a simulated unit |
+| `hv_iommu::regs::Regs::ver` | `crates/hv-iommu/src/regs.rs` | Reads VER_REG, the model's version register | Review against VT-d §11.4.1; host tests |
+| `hv_iommu::regs::Regs::cap` | `crates/hv-iommu/src/regs.rs` | Reads CAP_REG, the model's capability register | Review against VT-d §11.4.2; host tests |
+| `hv_iommu::regs::Regs::ecap` | `crates/hv-iommu/src/regs.rs` | Reads ECAP_REG, the model's extended capability register | Review against VT-d §11.4.3; host tests |
+| `hv_iommu::regs::Regs::status` | `crates/hv-iommu/src/regs.rs` | Reads GSTS_REG: TES and RTPS report the model's state, which may progress as `regs::spec::progress` allows | Review against VT-d §11.4.5; host tests |
+| `hv_iommu::regs::Regs::set_rtaddr` | `crates/hv-iommu/src/regs.rs` | Writes RTADDR_REG with a 4-KByte-aligned root table and TTM = 00b (legacy mode), when no "set root table pointer" is in progress | Review against VT-d §11.4.6; host tests |
+| `hv_iommu::regs::Regs::set_root_table_pointer` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with SRTP and the current enables, with no command in progress: RTPS clears until the unit latches RTADDR_REG | Review against VT-d §11.4.4 and §11.4.5; host tests |
+| `hv_iommu::regs::Regs::set_te` | `crates/hv-iommu/src/regs.rs` | Writes GCMD_REG with TE set and the other enables unchanged, with no command in progress | Review against VT-d §11.4.4; host tests |
 
 ### hvloader (the UEFI phase)
 
@@ -197,6 +206,7 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 | `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
 | `hv_hwspec::init` | `crates/hv-hwspec/src/init.rs` | The processor state after INIT and after a SIPI: the value that INIT gives each register or that it keeps, with the LDTR and TR attribute types, MPX's BNDCSR state component, the shadow-stack pointer, and the CET MSRs left open, since the SDM doesn't give them; that an AP waits for a SIPI after INIT and the BSP doesn't; and the real-mode start (CS and RIP) that a SIPI gives. The local APIC's registers after INIT aren't modeled | Review against SDM Vol. 3A §12.1, Table 12-1 row by row, §11.4, §13.4.7.3, and §13.12.5.1; `init::proofs` shows that INIT is idempotent and overwrites what a SIPI sets |
 | `hv_iommu::caps::spec` | `crates/hv-iommu/src/caps/spec.rs` | Where CAP_REG and ECAP_REG hold RWBF, CM, and QI, the capabilities that hv checks besides those of the model's `vtd_caps`; `Caps::new` proves that its view is `hv_hwspec::vtd::vtd_caps`. `supported`, hv's requirements, is a definition, not an assumption | Review against VT-d §11.4.2 and §11.4.3; host tests decode the registers of QEMU's intel-iommu |
+| `hv_iommu::regs::spec` | `crates/hv-iommu/src/regs/spec.rs` | How a unit's command interface changes on its own between hv's accesses (`progress`): a command in progress may complete, a completed "set root table pointer" latches RTADDR_REG as the root table the unit translates with, and TES follows TE | Review against VT-d §11.4.4 to §11.4.6; host tests with a simulated unit |
 
 ### Linker layout
 
