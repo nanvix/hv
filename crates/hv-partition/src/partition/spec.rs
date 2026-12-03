@@ -339,6 +339,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
+    /// The pool frames that hold child `p`'s address space's tables.
+    pub open(super) spec fn table_frames(&self, p: PartitionId) -> Set<Frame> {
+        if self.live(p) {
+            self.child(p).space.tables()
+        } else {
+            Set::empty()
+        }
+    }
+
     /// The table's invariant: the root's slot is empty, every child's address space is well
     /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
     /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
@@ -347,7 +356,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// in the protocol. The VP directory holds the children's phases and TSC offsets, and only
     /// children have VPs, whose records hold metadata. Every VP is idle in the lock holder's view:
     /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the
-    /// lock holder holds no VP.
+    /// lock holder holds no VP. Every child's counts, which GetStats reports, are its address
+    /// space's (`counted`).
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -380,6 +390,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|p: PartitionId|
             #![trigger self.vps.tsc_offset(p)]
             self.live(p) ==> self.vps.tsc_offset(p) == tsc_offset_of(self.child(p).tsc_offset)
+        &&& counted(self.children@)
     }
 
     /// The phase of the child in slot `p`, if there's one.
