@@ -74,14 +74,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-acpi"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-fuzz"
 version = "0.0.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-acpi",
+ "hv-guest",
+ "hv-hypercall",
  "hv-mm",
  "hv-paging",
  "hv-partition",
  "libfuzzer-sys",
+ "vstd",
+]
+
+[[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
 ]
 
 [[package]]
@@ -125,6 +144,7 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
+ "hv-paging",
  "hv-shootdown",
  "hv-spec",
  "vstd",
