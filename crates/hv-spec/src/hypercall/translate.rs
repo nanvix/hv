@@ -1,6 +1,5 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
-
 //! TranslateGva's result (docs/abi.md, "Translation and events"): the walk of a VP's guest page
 //! tables as an access with the call's checks would make it in the VP's state, as hv-hwspec models
 //! linear-address translation, on the paging features of hv's CPUs, through the child's memory as
@@ -133,14 +132,10 @@ pub open spec fn permits(lr: LinearRegs, t: Translation, f: nat, r: Regs) -> boo
 
 /// TranslateGva's result code and guest-physical page for guest-virtual page `gva` of VP `v` in
 /// `s`, through its partition's address space (`vp_gva`). It depends on nothing else of `s`.
-pub open spec fn gva(
-    s: State,
-    v: VpRef,
-    gva: nat,
-    f: nat,
-    dirty: Regs,
-    memory: Map<nat, nat>,
-) -> (nat, nat) {
+pub open spec fn gva(s: State, v: VpRef, gva: nat, f: nat, dirty: Regs, memory: Map<nat, nat>) -> (
+    nat,
+    nat,
+) {
     vp_gva(s.partitions[v.partition].aspace, s.vp(v), gva, f, dirty, memory)
 }
 
@@ -178,8 +173,10 @@ pub open spec fn vp_gva(
         (result::PAGE_NOT_PRESENT.0 as nat, 0)
     } else if pae && !readable(aspace, pdpte_addr(cr3, 0) as nat) {
         (unreadable(aspace, pdpte_addr(cr3, 0) as nat), 0)
-    } else if exists|a: u64| #[trigger] reads(m, features(), lr, la, a) && !readable(aspace, a as nat) {
-        let a = choose|a: u64| #[trigger] reads(m, features(), lr, la, a) && !readable(aspace, a as nat);
+    } else if exists|a: u64| #[trigger]
+        reads(m, features(), lr, la, a) && !readable(aspace, a as nat) {
+        let a = choose|a: u64| #[trigger]
+            reads(m, features(), lr, la, a) && !readable(aspace, a as nat);
         (unreadable(aspace, a as nat), 0)
     } else {
         match linear::translate(m, features(), lr, la) {
