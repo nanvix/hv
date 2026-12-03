@@ -346,12 +346,16 @@ impl Case {
         );
         let first = unmap(child, SMALL_GPA, 0, (0, 300)).0 == (Status::SUCCESS, 300)
             && queried(child, SMALL_GPA, 512, |i| if i < 300 { 0 } else { all(i) });
+        // A page below rep 300, which the unmap from there must leave mapped.
+        let sentinel = map(child, SMALL_GPA, RW, (0, 1), frame) == (Status::SUCCESS, 1);
         h.check(
-            "an unmap from rep start index 300 unmaps what one call unmaps",
+            "an unmap from rep start index 300 unmaps what one call unmaps, and nothing before it",
             first
+                && sentinel
                 && unmap(child, SMALL_GPA, 0, (300, MAX_REPS)).0 == (Status::SUCCESS, MAX_REPS)
-                && queried(child, SMALL_GPA, 512, |_| 0),
+                && queried(child, SMALL_GPA, 512, |i| if i == 0 { all(0) } else { 0 }),
         );
+        unmap(child, SMALL_GPA, 0, (0, 1));
         let frames = [self.small(0), self.small(1), self.page(0)];
         h.check(
             "a map whose third rep fails keeps the first two",
