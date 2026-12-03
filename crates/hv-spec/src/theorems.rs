@@ -173,8 +173,9 @@ pub open spec fn t6_cpu_state_isolation(
 /// that they take for metadata and return while they run, and up to what the other CPUs do
 /// meanwhile. hypercall-core proves it by refinement: with `abs` mapping hv's concrete state to
 /// this model, every VMCALL that hv handles (`handles`: on `cpu`, from concrete state `c1` to
-/// `c2`, with `outcome`) is a `hypercall` transition, one execution of a simple call or of a
-/// prefix of a rep call. It goes from the state `lin` at its linearization point, followed by
+/// `c2`, with `outcome`, for a VMCALL instruction `len` bytes long, as the VM exit reports) is a
+/// `hypercall` transition, one execution of a simple call or of a prefix of a rep call. It goes
+/// from the state `lin` at its linearization point, followed by
 /// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
 /// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
 /// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
@@ -190,10 +191,10 @@ pub open spec fn t6_cpu_state_isolation(
 /// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
-    handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
+    handles: spec_fn(C, CpuId, Hypercall, Outcome, nat, C) -> bool,
 ) -> bool {
-    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> exists|
+    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat, c2: C| #[trigger]
+        handles(c1, cpu, call, outcome, len, c2) && inv(abs(c1)) ==> exists|
             lin: State,
             mid: State,
             settled: State,
@@ -201,7 +202,7 @@ pub open spec fn t7_hypercall_correctness<C>(
             #![trigger runs_settle(abs(c1), lin, cpu), pool_moves(mid, settled)]
             {
                 &&& runs_settle(abs(c1), lin, cpu)
-                &&& hypercall(lin, mid, cpu, call, outcome)
+                &&& hypercall(lin, mid, cpu, call, outcome, len)
                 &&& pool_moves(mid, settled)
                 &&& runs_settle(settled, abs(c2), cpu)
             }

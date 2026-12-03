@@ -165,6 +165,7 @@ pub proof fn lemma_t6_hypercall(
     cpu: CpuId,
     call: Hypercall,
     outcome: Outcome,
+    len: nat,
     t1: State,
     t2: State,
 )
@@ -172,22 +173,22 @@ pub proof fn lemma_t6_hypercall(
         inv(s1),
         p != ROOT,
         agree(s1, s2, p),
-        hypercall(s1, t1, cpu, call, outcome),
-        hypercall(s2, t2, cpu, call, outcome),
+        hypercall(s1, t1, cpu, call, outcome, len),
+        hypercall(s2, t2, cpu, call, outcome, len),
     ensures
         agree(t1, t2, p),
 {
     match call {
         Hypercall::Simple { call } => if outcome.status == Some(Status::Success) {
             let out = outcome.out[0];
-            lemma_t6_effect(s1, s2, p, cpu, call, out);
+            lemma_t6_effect(s1, s2, p, cpu, call, out, len);
             if !(call is DispatchVp) {
-                crate::hypercall::proofs::lemma_effect(s1, cpu, call, out);
-                let (x1, x2) = (effect(s1, cpu, call, out), effect(s2, cpu, call, out));
-                lemma_t6_returned(x1, x2, p, cpu, outcome);
+                crate::hypercall::proofs::lemma_effect(s1, cpu, call, out, len);
+                let (x1, x2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
+                lemma_t6_returned(x1, x2, p, cpu, outcome, len);
             }
         } else {
-            lemma_t6_returned(s1, s2, p, cpu, outcome);
+            lemma_t6_returned(s1, s2, p, cpu, outcome, len);
         },
         Hypercall::Rep { reps, start } => {
             let (end, outs) = (outcome.reps, outcome.out);
@@ -197,9 +198,9 @@ pub proof fn lemma_t6_hypercall(
                 rep::after_reps(s1, reps, outs, start, end),
                 rep::after_reps(s2, reps, outs, start, end),
             );
-            lemma_t6_returned(x1, x2, p, cpu, outcome);
+            lemma_t6_returned(x1, x2, p, cpu, outcome, len);
         },
-        Hypercall::Malformed { .. } => lemma_t6_returned(s1, s2, p, cpu, outcome),
+        Hypercall::Malformed { .. } => lemma_t6_returned(s1, s2, p, cpu, outcome, len),
     }
 }
 
