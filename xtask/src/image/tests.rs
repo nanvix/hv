@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use super::{base64, hv_toml, public_keys, usb_disk};
+use super::{base64, hv_toml, public_key, public_keys, usb_disk};
 use crate::gpt::{self, BLOCK, ESP, Partition};
 
 const MIB: usize = 1 << 20;
@@ -114,6 +114,8 @@ fn ssh_keys_are_public_openssh_keys_that_sshd_takes() {
         // The blob ends inside the key.
         format!("ssh-ed25519 {}", &blob[..blob.len() - 4]),
         format!("ssh-ed25519 {}$", &blob[..blob.len() - 1]),
+        // Framed, but with an empty key.
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAA==".to_owned(),
     ] {
         assert!(error(&line).contains("line 1"), "{line}: {}", error(&line));
     }
@@ -127,4 +129,32 @@ fn base64_decodes_padded_text_only() {
     for text in ["", "QUJ", "Q===", "QQ==QUJD", "QU=D", "QUJ*"] {
         assert!(base64(text).is_none(), "{text:?}");
     }
+}
+
+#[test]
+fn keys_hold_their_types_fields() {
+    let ed25519 = [7; 32];
+    let point = |size: usize| [vec![4], vec![1; 2 * size]].concat();
+    let (p256, p384) = (point(32), point(48));
+    assert!(public_key("ssh-ed25519", &[&ed25519]));
+    assert!(!public_key("ssh-ed25519", &[&ed25519[1..]]));
+    assert!(!public_key("ssh-ed25519", &[]));
+    assert!(public_key("ecdsa-sha2-nistp384", &[b"nistp384", &p384]));
+    assert!(!public_key("ecdsa-sha2-nistp384", &[b"nistp256", &p256]));
+    assert!(!public_key(
+        "ecdsa-sha2-nistp256",
+        &[b"nistp256", &p256[1..]]
+    ));
+    // 1024 bits, after the sign byte that keeps the mpint positive.
+    let modulus = [vec![0], vec![0xc5; 128]].concat();
+    let exponent = [1, 0, 1];
+    assert!(public_key("ssh-rsa", &[&exponent, &modulus]));
+    assert!(!public_key("ssh-rsa", &[&exponent, &modulus[..64]]));
+    assert!(!public_key("ssh-rsa", &[&exponent, &modulus[1..]]));
+    assert!(public_key(
+        "sk-ssh-ed25519@openssh.com",
+        &[&ed25519, b"ssh:"]
+    ));
+    assert!(!public_key("sk-ssh-ed25519@openssh.com", &[&ed25519, b""]));
+    assert!(!public_key("ssh-dss", &[&exponent, &modulus]));
 }

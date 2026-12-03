@@ -113,24 +113,56 @@ fn test_lab(
     edited
 }
 
-/// The public-key types that the root's sshd takes, and how many SSH strings follow the type's
-/// name in a key's blob: Ed25519's key; RSA's exponent and modulus; ECDSA's curve and point; and,
-/// for security keys, the application too (RFC 4253, RFC 5656, RFC 8709, and OpenSSH's
-/// PROTOCOL.u2f).
-const KEY_TYPES: [(&str, usize); 7] = [
-    ("ssh-ed25519", 1),
-    ("ssh-rsa", 2),
-    ("ecdsa-sha2-nistp256", 2),
-    ("ecdsa-sha2-nistp384", 2),
-    ("ecdsa-sha2-nistp521", 2),
-    ("sk-ssh-ed25519@openssh.com", 2),
-    ("sk-ecdsa-sha2-nistp256@openssh.com", 3),
-];
+/// The smallest RSA modulus that sshd takes, in bits (OpenSSH's `RequiredRSASize`).
+const RSA_BITS: usize = 1024;
+
+/// Whether `fields`, the SSH strings that follow the type's name in a key's blob, make up a public
+/// key of `kind` that the root's sshd takes (RFC 4253, RFC 5656, RFC 8709, and OpenSSH's
+/// PROTOCOL.u2f): Ed25519's 32-byte key; RSA's exponent and a modulus of at least [`RSA_BITS`];
+/// ECDSA's curve, the one that the type names, and its uncompressed point; and, for security keys,
+/// the application too.
+fn public_key(kind: &str, fields: &[&[u8]]) -> bool {
+    // An uncompressed point on the curve: 0x04, then both coordinates.
+    let point = |curve: &[u8], point: &[u8]| {
+        let size = match curve {
+            b"nistp256" => 32,
+            b"nistp384" => 48,
+            b"nistp521" => 66,
+            _ => return false,
+        };
+        point.len() == 1 + 2 * size && point[0] == 4
+    };
+    // A positive mpint (RFC 4251): its bits, without the sign byte and leading zeros.
+    let bits = |mpint: &[u8]| {
+        let digits = match mpint.iter().position(|&byte| byte != 0) {
+            Some(first) => &mpint[first..],
+            None => return 0,
+        };
+        if mpint[0] & 0x80 != 0 {
+            return 0;
+        }
+        digits.len() * 8 - digits[0].leading_zeros() as usize
+    };
+    match (kind, fields) {
+        ("ssh-ed25519", [key]) => key.len() == 32,
+        ("sk-ssh-ed25519@openssh.com", [key, application]) => {
+            key.len() == 32 && !application.is_empty()
+        }
+        ("ssh-rsa", [exponent, modulus]) => bits(exponent) > 1 && bits(modulus) >= RSA_BITS,
+        ("ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521", [curve, q]) => {
+            kind.ends_with(&*String::from_utf8_lossy(curve)) && point(curve, q)
+        }
+        ("sk-ecdsa-sha2-nistp256@openssh.com", [curve, q, application]) => {
+            *curve == b"nistp256" && point(curve, q) && !application.is_empty()
+        }
+        _ => false,
+    }
+}
 
 /// The OpenSSH public keys in `text`, as `ssh-keygen` writes them to a `.pub` file: one per line,
 /// each a key type, the key's blob in base64, and an optional comment. Each blob must decode to
-/// its type's fields, so that sshd can use the key. It refuses a private key, whose file sits next
-/// to the `.pub` one.
+/// a key of its type that sshd can use ([`public_key`]). It refuses a private key, whose file sits
+/// next to the `.pub` one.
 fn public_keys(text: &str) -> Result<String> {
     ensure!(
         !text.contains("PRIVATE KEY"),
@@ -144,16 +176,13 @@ fn public_keys(text: &str) -> Result<String> {
         }
         let mut fields = line.split_ascii_whitespace();
         let (kind, key) = (fields.next().unwrap_or_default(), fields.next());
-        let fields = KEY_TYPES
-            .iter()
-            .find(|&&(name, _)| name == kind)
-            .map(|&(_, fields)| fields);
         let blob = key.and_then(base64).unwrap_or_default();
-        let strings = ssh_strings(&blob);
+        let valid = ssh_strings(&blob).is_some_and(|strings| match strings.split_first() {
+            Some((name, fields)) => *name == kind.as_bytes() && public_key(kind, fields),
+            None => false,
+        });
         ensure!(
-            fields.zip(strings).is_some_and(|(fields, strings)| {
-                strings.len() == 1 + fields && strings[0] == kind.as_bytes()
-            }),
+            valid,
             "line {} isn't an OpenSSH public key of a type that sshd takes",
             index + 1
         );
