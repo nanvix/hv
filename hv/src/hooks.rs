@@ -1,11 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception or
-//! panics on purpose, so that a scenario checks hv's exception path or its crash diagnostics end to
-//! end.
+//! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
+//! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
+//! diagnostics end to end.
 
-#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
 
 #[cfg(feature = "test-gp")]
@@ -44,6 +44,14 @@ pub fn raise_undefined_opcode() {
     unsafe { asm!("ud2", options(nomem, nostack)) };
 }
 
+/// Runs hv's #MC handler through `int 18`, as a machine check would, though no bank holds an
+/// error.
+#[cfg(feature = "test-mce")]
+pub fn raise_machine_check() {
+    // SAFETY: `int 18` runs vector 18's gate, hv's #MC handler, which reports it and stops hv.
+    unsafe { asm!("int 18", options(nomem, nostack)) };
+}
+
 /// Raises #PF by reading `address`, which no page table maps.
 #[cfg(feature = "test-pf")]
 pub fn raise_page_fault(address: u64) {
@@ -60,4 +68,27 @@ pub fn crash_on_first_boot(boot: Option<u64>) {
         crate::stop::reset_in_tests();
         panic!("test-crash: the first boot of the run panics on purpose");
     }
+}
+
+/// Makes CPU 1, once it's online, hang in hv as if it handled a partition's exit, with NMIs still
+/// enabled, so that the watchdog catches it.
+#[cfg(feature = "test-hang")]
+pub fn hang(cpu: &crate::percpu::PerCpu) {
+    if cpu.index == 1 {
+        crate::watchdog::enter();
+        loop {
+            hv_intrinsics::cpu::pause();
+        }
+    }
+}
+
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s: the
+/// watchdog stops hv long before, even with the longer threshold under a hypervisor (10 s), unless
+/// it fails to catch the hang.
+#[cfg(feature = "test-hang")]
+pub fn watch() {
+    let _ = crate::tsc::wait(30_000_000, || {
+        crate::watchdog::check();
+        false
+    });
 }

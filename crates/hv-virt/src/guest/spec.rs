@@ -31,13 +31,40 @@ pub struct Guest {
     /// The bits of CR0 and CR4 that hv owns. `regs` holds the registers' actual values.
     pub cr0_owned: Owned,
     pub cr4_owned: Owned,
-    /// The guest timer's deadline, in TSC ticks, if hv armed it.
+    /// The guest timer's deadline, in the CPU's TSC ticks (not the guest's), if hv armed it.
     pub timer: Option<u64>,
+    /// What the guest's TSC adds to the CPU's, modulo 2^64 (VMX: TSC offsetting; SVM:
+    /// TSC_OFFSET): RDTSC, RDTSCP, and reads of IA32_TIME_STAMP_COUNTER that don't exit return the
+    /// CPU's TSC plus the offset. A child's offset is its partition's, and the root's is 0. Writes
+    /// aren't offset (VMX: one that doesn't exit sets the CPU's TSC), so a child's filter
+    /// intercepts them.
+    pub tsc_offset: u64,
     /// The physical address of the root of the partition's nested tables, which is also the tag
     /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
     pub nested_root: u64,
     /// The VP's tag for its guest-linear translations (VMX: its VPID; SVM: its ASID).
     pub vp_tag: u64,
+}
+
+/// A guest's state as a backend's entry checks read it, without hv's controls: its registers,
+/// activity, and blocking (`Guest::state`, `Processor::accepts`).
+pub struct GuestState {
+    pub reg: spec_fn(Reg) -> u64,
+    pub activity: Activity,
+    pub shadow: bool,
+    pub nmi_blocked: bool,
+}
+
+impl GuestState {
+    /// The guest pages in 32-bit PAE mode: CR0.PG and CR4.PAE set, outside IA-32e mode
+    /// (IA32_EFER.LMA clear). The entry checks then also read the page-directory pointers that
+    /// the processor holds beside the registers (VMX: the PDPTEs), so hv refuses such a VP state
+    /// in v0 rather than accept it by its registers alone.
+    pub open spec fn pae(self) -> bool {
+        &&& (self.reg)(Reg::Cr0) & 0x8000_0000 != 0
+        &&& (self.reg)(Reg::Cr4) & 0x20 != 0
+        &&& (self.reg)(Reg::Efer) & 0x400 == 0
+    }
 }
 
 impl Guest {
@@ -51,6 +78,16 @@ impl Guest {
 
     pub open spec fn with_reg(self, r: Reg, v: u64) -> Guest {
         Guest { regs: self.regs.insert(r, v), ..self }
+    }
+
+    /// The guest's state as the entry checks read it, without hv's controls (`GuestState`).
+    pub open spec fn state(self) -> GuestState {
+        GuestState {
+            reg: |r: Reg| self.reg(r),
+            activity: self.activity,
+            shadow: self.shadow,
+            nmi_blocked: self.nmi_blocked,
+        }
     }
 
     /// What blocks events: RFLAGS.IF (bit 9), the shadow, and NMI blocking.
@@ -85,6 +122,7 @@ impl Guest {
             Exit::Monitor => self.intercepts.monitor,
             Exit::Pause => self.intercepts.pause,
             Exit::Wbinvd => self.intercepts.wbinvd,
+            Exit::Rdpmc => self.intercepts.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
                 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
@@ -117,6 +155,7 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.reg(Reg::Cr0) & pre.cr0_owned.mask == pre.reg(Reg::Cr0) & pre.cr0_owned.mask
     &&& post.reg(Reg::Cr4) & pre.cr4_owned.mask == pre.reg(Reg::Cr4) & pre.cr4_owned.mask
     &&& post.timer == pre.timer
+    &&& post.tsc_offset == pre.tsc_offset
     &&& post.nested_root == pre.nested_root
     &&& post.vp_tag == pre.vp_tag
 }
@@ -129,7 +168,7 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 
 /// Guest `g` is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a processor (SDM Vol.
 /// 3A Table 12-1, §11.4), on a backend that keeps the bits of `fixed` set:
-/// - active, with no shadow, NMI blocking, or injection;
+/// - active, with no shadow, NMI blocking, injection, or pending debug exception;
 /// - CR0 with ET and `fixed.cr0` set, CD and NW as they may be, and no other bit; CR4 and IA32_EFER
 ///   with `fixed`'s bits alone; CR3 0, RFLAGS 2, DR7 400H, and RIP below 4 GBytes;
 /// - CS with limit FFFFH, a base below 4 GBytes, and attributes 93H, as INIT leaves them, or 9BH,
@@ -141,6 +180,7 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
+    &&& g.reg(Reg::PendingDebug) == 0
     &&& g.reg(Reg::Cr0) & !0x6000_0000 == 0x10 | fixed.cr0
     &&& g.reg(Reg::Cr4) == fixed.cr4 && g.reg(Reg::Efer) == fixed.efer
     &&& g.reg(Reg::Cr3) == 0 && g.reg(Reg::Rflags) == 2 && g.reg(Reg::Dr7) == 0x400

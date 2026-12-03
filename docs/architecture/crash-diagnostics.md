@@ -18,8 +18,8 @@ stateDiagram-v2
     [*] --> Running
     Running --> Fatal: exception, panic, watchdog, machine check
     Fatal --> Reported: the report goes to every console and both logs
-    Reported --> Shown: the panic screen
-    Shown --> [*]: the panic delay, then a platform reset
+    Reported --> Shown: the panic screen, with a GOP console
+    Shown --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
 ```
 
 ## The persistent log region
@@ -39,13 +39,11 @@ warm reboot.
   map later lists as free: OVMF decompresses its firmware volumes below 32 MiB. Under OVMF, regions near the
   top of memory and at 23.5 MiB were overwritten by the next boot's firmware, while ones at 32 and 64 MiB kept
   the previous boot's log across warm resets.
-- **The variable.** `HvPersistentLog`, under hv's vendor GUID `5e36b7e0-4cab-400b-9fdd-97002e8dd456`, holds the
-  region's physical address as 8 little-endian bytes, with the attributes `NON_VOLATILE` and
-  `BOOTSERVICE_ACCESS` only. hvloader uses the address only if the variable has exactly those attributes and
-  size, and the address names a page other than page 0 from which the region ends below the CPU's
-  physical-address limit; otherwise it ignores the variable, takes a new region, and saves its address. Without
-  variable storage, or without room in it, the boot goes on, and only the next boot's view of this boot's log is
-  lost.
+- **The variable** holds the region's physical address, under hv's vendor GUID. hvloader uses the address only if
+  the variable has exactly the attributes and size that hvloader gives it, and the address names a page other than
+  page 0 from which the region ends below the CPU's physical-address limit; otherwise it ignores the variable,
+  takes a new region, and saves its address. Without variable storage, or without room in it, the boot goes on,
+  and only the next boot's view of this boot's log is lost.
 - **hv's memory.** BootInfo hands the region to hv as one of hv's ranges, so validation and the frame table make
   it hv's ([memory](memory.md)): the root's memory map, its EPT, and its VT-d domain leave it out, and it never
   joins the deposit pool, so nothing ever zeroes it.
@@ -112,9 +110,10 @@ the screen is shown, for whoever watches it, such as a test that dumps the scree
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
 The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
 hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
-which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
-for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
-screen until a power cycle: the persistent log serves post-mortems.
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so a test doesn't wait
+for the delay, unless it exercises the reset itself: the warm-reboot test has hv skip that write, wait, and reset, so
+that the next boot finds the persistent log. Without a GOP console, there's no screen and no delay. There is no mode
+that halts with the screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
@@ -129,13 +128,31 @@ performance monitoring, and on bare metal the performance counters belong to the
 
 Instead, the watchdog counts on the CPUs themselves:
 
-- **In hv since.** Each CPU records the time when it enters hv to handle an exit or a hypercall, and clears it
-  when it returns to a partition. Parked CPUs, and CPUs waiting to start, don't count.
-- **Checks.** A CPU in hv looks at the others now and then. If one has been in hv for longer than the
-  threshold, two seconds, it sends that CPU an NMI that asks for a report.
-- **The report.** The NMI interrupts the hung CPU wherever it is. Its handler logs where the CPU was and its
-  registers, and stops hv through the fatal path. If no report comes in time, because the CPU blocks NMIs, the
-  checking CPU stops hv itself.
+- **In hv since.** Each CPU stamps the TSC in its per-CPU data when it enters hv to handle a partition's exit, and
+  clears the stamp right before it enters the partition again. The root's and the children's run loops are to do
+  both ([open points](#open-points)). Parked CPUs, and CPUs waiting to start, have no stamp.
+- **Checks.** A CPU in hv checks the others as it handles an exit, at most every 100 ms of its TSC. It times each
+  CPU's stamp on its own TSC, from when its checks first saw it, since another
+  CPU's TSC may be ahead or behind. If it has seen one's stamp for longer than the threshold, two seconds, it
+  sets that CPU's report flag and kicks it with an NMI, as the cross-CPU requests do, so the NMI never reaches
+  the root.
+- **The report.** The NMI interrupts the hung CPU wherever it is. Its handler consumes the kick flag first, so it
+  sees a report flag that came with a kick that found this NMI already in flight. It checks the flag before it
+  serves its mailbox, which the hung CPU may hold, and logs how long the CPU has been in hv and where the NMI
+  interrupted it (RIP, RSP, and RFLAGS from the processor's frame), then stops hv through the fatal path. If hv
+  isn't stopping 100 ms after the kick, because the hung CPU blocks NMIs, the checking CPU stops hv itself.
+  Once hv is stopping, checks do nothing and the handler ignores the flag: a CPU that reports a fatal error
+  keeps its stamp while it waits to reset, and a second report would cut the first one short.
+- **Under a hypervisor,** as in CI, hv's CPUs are vCPUs, which the host may deschedule, in hv as anywhere else,
+  and one that the host doesn't run for longer than the threshold looks stuck. No threshold rules that out, so
+  when CPUID reports a hypervisor, the threshold and the wait for the report are five times longer: 10 s and
+  500 ms. A false stop then takes a host stall of 10 s within the short time that a CPU spends in hv for an exit.
+- **One report.** The first CPU that stops hv reports; a fatal error on another CPU meanwhile only halts that
+  CPU, so a checking CPU whose wait ran out can't reset the machine under the hung CPU's report.
+- **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
+
+A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online, and
+the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU 1's report stops hv.
 
 ```mermaid
 sequenceDiagram
@@ -159,20 +176,43 @@ quiet machine may check rarely.
 
 ## Machine checks
 
-The policy is provisional (the orchestrator's choice, which the owner may override):
+The policy is option A, provisional: the orchestrator's choice while the owner was unavailable, which the owner may
+override:
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
-- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank,
-  and stops through the fatal path: persistent log, panic screen, reset.
+- **In a child or in hv:** children always intercept #MC. hv logs the global machine-check status and every bank
+  that holds an error, and stops through the fatal path: persistent log, panic screen, reset.
 
 So a recoverable error that hits a child, or a CPU while it runs hv, takes the machine down. Forwarding recoverable
 errors to the root is to be revisited on the bare-metal test machine.
 
+How each case is handled:
+
+- **In hv.** Each CPU sets CR4.MCE once hv's IDT handles #MC, which runs on its own IST stack. The exception handler
+  reports the frame as for any exception, then the machine-check registers: IA32_MCG_STATUS, the
+  bank count from IA32_MCG_CAP, and each bank whose IA32_MCi_STATUS holds an error, with its IA32_MCi_ADDR and
+  IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
+  architecture. A scenario checks the report: a test hook runs the #MC handler as a machine check would, though no
+  bank holds an error.
+- **In a child** (in review, in the virt-arch and world-switch lines): the child's exception bitmap includes #MC.
+  hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
+  event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
+  through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
+- **At a VM entry to the root** (in review, in the virt-arch and root-vmx lines): exit reason 41 injects #MC into
+  the root, without an error code, so its handler sees it as on bare metal. A second machine check while that one is
+  being delivered shuts the root down, as it would a processor.
+
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
-VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
+basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
+them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
+serves it comes with the hypercall line ([open points](#open-points)).
+
+Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
+reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
+call is to add the CPUs' counts up without stopping them.
 
 ## Trust
 
@@ -191,6 +231,8 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 ## Open points
 
+- Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
+  (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.

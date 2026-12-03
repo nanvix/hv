@@ -17,9 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
-`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
-to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy, `verusfmt --check`, and, when everything is in scope, actionlint on the workflows.
+`cargo xtask trust-report` lists every `external_body`, `assume_specification`, `#[verifier::external]` item, and
+external type specification, plus any `assume` or `admit`, to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
@@ -46,10 +46,11 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
 | `child-linux-smp` | `linux-child` | As `child-linux`, on two VPs: the minimal child brings both of its CPUs online |
+| `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
-| `lifecycle-churn` | `child-tests` | Repeated create/start/stop/destroy cycles leak no frames, per the ownership table |
-| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy |
+| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children, and as many pool frames that hold metadata, as before the first (`hvctl stats`). The driver runs from hv's ESP, as `child-linux`'s does |
+| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
 
 `child-tests` also covers a child triple fault that stays isolated to that child, and a root reboot while children
@@ -71,13 +72,19 @@ run.
 - `cargo-fuzz` targets cover ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling.
 - `fuzz/` holds the targets, as a workspace of its own outside the production crates. `cargo xtask fuzz <target>`
   builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
-  that failed (docker/README.md). The ACPI and walker targets still live in `crates/hv-acpi/fuzz` and
-  `crates/hv-guest/fuzz`, with their own `run.sh`, until they move into `fuzz/`.
+  that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
+  differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
+  the QEMU fixtures.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
-  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
-  fails until it's committed.
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
+  `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
+  and fail with the fix, `cargo update --workspace --manifest-path fuzz/Cargo.toml`. Since the container reads the
+  checkout without writing to it, `cargo xtask fuzz` runs that update first, or in CI asks for it.
+- hv-partition's port doubles (`src/ports/mock.rs` and `src/ports/vps/mock.rs`) are the targets' too: `fuzz/` compiles
+  them, so a port change that updates them keeps it building. Only the root's identity maps, whose failures a run turns
+  on and off, have doubles of their own, in `fuzz/src/ports.rs`.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

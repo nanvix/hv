@@ -220,8 +220,11 @@ dependencies = [
  "hv-console",
  "hv-intrinsics",
  "hv-paging",
+ "hv-partition",
  "hv-smp",
+ "hv-virt",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]
@@ -329,7 +332,9 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-abi-verus",
  "hv-hwspec",
+ "hv-hypercall",
  "hv-mm",
  "hv-paging",
  "hv-shootdown",
@@ -399,8 +404,10 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-partition",
  "hv-virt",
+ "verus_state_machines_macros",
  "vstd",
 ]
 
@@ -515,6 +522,10 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
 ]
+
+[[package]]
+name = "perf-payload"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

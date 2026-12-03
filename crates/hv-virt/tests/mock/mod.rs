@@ -88,6 +88,8 @@ pub struct Block {
     cr0_owned: Owned,
     cr4_owned: Owned,
     timer: Option<u64>,
+    /// The guest's TSC offset, which every new block starts at 0.
+    pub tsc_offset: u64,
     nested_root: u64,
     vp_tag: u64,
     /// The activity in which each entry found the block.
@@ -118,6 +120,7 @@ impl Block {
             cr0_owned: unowned,
             cr4_owned: unowned,
             timer: None,
+            tsc_offset: 0,
             nested_root: 0,
             vp_tag: 1,
             entered: Vec::new(),
@@ -154,6 +157,7 @@ impl Block {
             Exit::Monitor => x.monitor,
             Exit::Pause => x.pause,
             Exit::Wbinvd => x.wbinvd,
+            Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
@@ -225,6 +229,10 @@ impl ControlBlock for Block {
 
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+    }
+
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.tsc_offset = offset;
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -312,6 +320,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps
@@ -348,6 +357,7 @@ impl Processor for Cpu {
         assert!(block.valid(), "enter an invalid block");
         assert!(block.activity.enterable(self.caps));
         assert!(self.caps.allows(block.intercepts));
+        assert!(block.intercepts.nmi, "enter a block without NMI exits");
         assert!(
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
@@ -357,6 +367,16 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        if run.exit.exit == Exit::Gated {
+            return ExitInfo {
+                interrupted: block.injection.take(),
+                ..run.exit
+            };
+        }
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
@@ -375,10 +395,6 @@ impl Processor for Cpu {
             );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
-        if !self.cached.contains(&block.nested_root) {
-            self.cached.push(block.nested_root);
-        }
         block.launched = true;
         run.exit
     }

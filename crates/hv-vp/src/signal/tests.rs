@@ -83,6 +83,8 @@ impl ControlBlock for Block {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
 }
 
 /// A root vCPU in 64-bit mode, here with caching disabled (CR0.CD and NW), NMIs blocked, and an
@@ -171,6 +173,15 @@ fn init_resets_a_running_ap_to_the_init_state() {
     }
     assert_eq!(block.blocking, (false, false));
     assert_eq!(block.plan.inject, None);
+}
+
+#[test]
+fn init_drops_a_pending_single_step_trap() {
+    let mut block = running();
+    block.set_reg(Reg::PendingDebug, 0x10);
+    signal(&mut block, false, &[INIT, sipi(0x9a)]);
+    assert_eq!(block.activity, Activity::Active);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
 }
 
 #[test]
