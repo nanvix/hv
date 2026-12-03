@@ -40,6 +40,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
+        info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -65,6 +66,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
 fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
     ensures
         r is Some ==> info & 0x8000_0000 != 0,
+        r == Some(Injection::Nmi) ==> run::nmi_cut_short(info),
 {
     if info & 0x8000_0000 == 0 {
         return None;
