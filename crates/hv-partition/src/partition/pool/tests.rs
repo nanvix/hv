@@ -43,7 +43,7 @@ fn deposits_hide_frames_and_invalidate_the_root_once_the_reps_end() {
         }]
     );
     assert_eq!(t.root.iommu.drains, 1);
-    assert_eq!(t.root_generation(), 2);
+    assert_eq!(t.cpus.generations[&0], 2);
     assert_eq!(t.end_reps(), Ok(()));
     assert_eq!(t.root.iommu.drains, 1);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
