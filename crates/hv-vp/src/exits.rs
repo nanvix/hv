@@ -20,7 +20,7 @@ use hv_hwspec::bits::bit;
 use hv_hwspec::cr::CrState;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, xsetbv_faults};
-use hv_partition::root::cr::{CR0_NE, CR4_SMXE, CR4_VMXE};
+use hv_partition::root::cr::{CR0_NE, CR0_PG, CR4_SMXE, CR4_VMXE};
 use hv_partition::root::exits::{self, Effect};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 
@@ -32,8 +32,10 @@ mod tests;
 verus! {
 
 /// The CR0 bits that hv owns for children (the guest/host mask): the children's own, CD and NW
-/// (`CHILD_CR0`), and NE, which VMX operation fixes to 1. A child reads them from its shadow.
-pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE;
+/// (`CHILD_CR0`); NE, which VMX operation fixes to 1; and PG, so that every switch of paging, and of
+/// IA-32e mode with it, exits and hv applies it (`mov_to_cr0`), as it does the root's, rather than
+/// leave it to the processor in VMX non-root operation. A child reads them from its shadow.
+pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE | CR0_PG;
 
 /// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
 /// Their shadow is always 0, and the children's CPUID hides each one's feature.
@@ -77,8 +79,8 @@ fn cr0_faults(s: &CrState, value: u64) -> (f: bool)
 /// set in the CR0 that the child runs with, and IA32_EFER with LMA set to LME ANDed with the new PG
 /// (`efer_after_mov_to_cr0`), as the processor applies it. A write that turns on 32-bit PAE paging
 /// takes effect too, and the run's next entry refuses the VP, as DispatchVp does
-/// (`dispatch::pae_paging`). Only PG of `s.cr0` matters, which hv doesn't own, so `s.cr0` may be
-/// the CR0 that the child runs with.
+/// (`dispatch::pae_paging`). Only PG of `s.cr0` matters, which the child runs with as its shadow
+/// holds it, so `s.cr0` may be the CR0 that the child runs with.
 pub fn mov_to_cr0(s: &CrState, value: u64) -> (r: Cr0Write)
     ensures
         mov_to_cr0_faults(*s, value) ==> r is Gp,
