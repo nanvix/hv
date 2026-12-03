@@ -33,7 +33,12 @@ impl<'a> Check<'a> {
     pub fn start(screen: &'a Screen, dir: &Path) -> Result<(Self, String)> {
         let dump = dir.join(FILE);
         // An earlier run's dump would pass for this run's.
-        fs::remove_file(&dump).ok();
+        match fs::remove_file(&dump) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("failed to remove {}", dump.display()));
+            }
+            _ => {}
+        }
         let listener =
             TcpListener::bind("127.0.0.1:0").context("failed to listen for QEMU's monitor")?;
         listener.set_nonblocking(true)?;
