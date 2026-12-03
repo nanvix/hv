@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Tests hvdrv on the root disk without hv (docs/hvdrv.md, "Testing"): the
+# installed hvdrv finds no hv and creates no /dev/hv; then hvdrv's test build,
+# with its fake hv, takes its place for the user-space test, and the installed
+# one comes back. Runs as root, with tests/build.sh's outputs in the directory
+# given (default: this script's).
+set -euo pipefail
+dir=${1:-$(dirname "$(readlink -f "$0")")}
+
+restore() {
+    rmmod hvdrv 2>/dev/null || true
+    modprobe hvdrv
+}
+trap restore EXIT
+
+rmmod hvdrv 2>/dev/null || true
+dmesg --clear
+modprobe hvdrv
+if [[ -e /dev/hv ]]; then
+    echo "hvdrv test: /dev/hv exists: hv is running"
+    exit 1
+fi
+dmesg | grep -F "hvdrv: hv isn't running, so there's no /dev/hv"
+rmmod hvdrv
+
+insmod "$dir/hvdrv.ko"
+node=$(stat -c '%F, mode %a, %U:%G' /dev/hv)
+echo "/dev/hv: $node"
+if [[ $node != 'character special file, mode 600, root:root' ]]; then
+    echo "hvdrv test: /dev/hv isn't a root-only character device"
+    exit 1
+fi
+"$dir/hvdrv-test"
+# Root without CAP_SYS_ADMIN can't open it.
+setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- "$dir/hvdrv-test" no-open
+# An open file keeps the module loaded.
+exec 3<>/dev/hv
+if rmmod hvdrv 2>/dev/null; then
+    echo "hvdrv test: hvdrv unloaded while /dev/hv was open"
+    exit 1
+fi
+exec 3>&-
+rmmod hvdrv
+
+log=$(dmesg)
+echo "$log"
+if grep -Eq 'BUG|Oops|WARNING|Call Trace' <<<"$log"; then
+    echo "hvdrv test: the kernel logged a problem"
+    exit 1
+fi
+echo "hvdrv test: PASS"
