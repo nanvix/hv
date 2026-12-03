@@ -162,11 +162,13 @@ impl AddressSpace for Space {
 }
 
 /// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the MTRR values that its memory types follow. While `full` is set, hides and splits fail,
-/// as when a split finds no table. While `splits` is set, new MTRR values cut a large page.
+/// EPT, the address of its root table and the MTRR values that its memory types follow. While
+/// `full` is set, hides and splits fail, as when a split finds no table. While `splits` is set, new
+/// MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: BTreeSet<u64>,
+    pub root: u64,
     pub mtrrs: u64,
     pub full: bool,
     pub splits: bool,
@@ -202,6 +204,15 @@ impl RootEpt for RootMap {
         &self.mtrrs
     }
 
+    fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// The root table's frame: the tables of a map that never splits come from nowhere else.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1)
+    }
+
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
         if self.full {
             return Err(NoMemory);
@@ -227,6 +238,11 @@ pub struct Domain {
 
 impl Iommu for Domain {
     type Fault = u64;
+
+    /// None: the double's domain holds no tables in memory.
+    fn reserve_span(&self) -> (u64, u64) {
+        (0, 0)
+    }
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
