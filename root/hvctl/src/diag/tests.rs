@@ -3,11 +3,11 @@
 
 use std::io::{self, Write};
 
-use libhv::hv_abi::diag::LOG_READ_MAX;
+use libhv::hv_abi::diag::{ExitCounts, ExitStats, LOG_READ_MAX};
 use libhv::{Hv, uapi};
 use libhv_fake::FakeHv;
 
-use super::{log, stats};
+use super::{exit_stats, log, room, stats};
 
 #[test]
 fn log_writes_the_whole_log_across_reads() {
@@ -106,4 +106,55 @@ fn stats_writes_hvs_counters() {
     stats(&hv, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text, format!("partitions     1\n{counters}"));
+}
+
+#[test]
+fn room_refuses_a_child_beyond_hvs_limit() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    // The root and one child.
+    fake.set_info(uapi::Info {
+        max_partitions: 2,
+        ..Default::default()
+    });
+    room(&hv).unwrap();
+    let _child = hv.create_partition().unwrap();
+    let error = room(&hv).unwrap_err().to_string();
+    assert!(error.contains("as many children as it can (1,"), "{error}");
+    // Without a partition limit from hv, hvctl leaves the VMM to find out.
+    fake.set_info(uapi::Info::default());
+    room(&hv).unwrap();
+}
+
+#[test]
+fn exit_stats_writes_the_reasons_that_vps_exited_for() {
+    let fake = FakeHv::new();
+    let mut exits = ExitStats::default();
+    exits.reasons[30] = ExitCounts {
+        root: 7,
+        children: 0,
+    };
+    exits.reasons[48] = ExitCounts {
+        root: 0,
+        children: 3,
+    };
+    // A reason that the SDM doesn't name, which hv counts all the same.
+    exits.reasons[100] = ExitCounts {
+        root: 1,
+        children: 2,
+    };
+    fake.set_exit_stats(exits);
+    let mut out = Vec::new();
+    exit_stats(&Hv::with_device(fake), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let rows: Vec<Vec<&str>> = (text.lines())
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let expected = [
+        vec!["reason", "name", "root", "children"],
+        vec!["30", "IO_INSTRUCTION", "7", "0"],
+        vec!["48", "EPT_VIOLATION", "0", "3"],
+        vec!["100", "1", "2"],
+    ];
+    assert_eq!(rows, expected);
 }

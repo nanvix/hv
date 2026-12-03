@@ -3,8 +3,9 @@
 
 //! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
 //! and result, how hv decodes a call from them and its input (`decode`), what CPL the root calls
-//! hv at, and hv's discovery leaves. hv-abi defines the encoding, and the definitions here use its
-//! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
+//! hv at, hv's discovery leaves, and the CPUID bits that follow a VP's registers (`cpuid`). hv-abi
+//! defines the encoding, and the definitions here use its values through hv-abi-verus, whose
+//! constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
 //! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format. A
@@ -14,6 +15,10 @@ use vstd::prelude::*;
 
 use hv_abi_verus::discovery::{self, privileges};
 use hv_abi_verus::hypercall::{call_result, control, status};
+use hv_abi_verus::policy::{
+    LEAF_1_FEATURES, LEAF_7_0_FEATURES, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES,
+    LEAF_8000_0007_FEATURES, LEAF_8000_0008_FEATURES,
+};
 use hv_abi_verus::register::{RegisterName, register_name};
 use hv_abi_verus::vp::dispatch_outcome;
 
@@ -23,7 +28,12 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod cpuid;
 pub mod decode;
+pub mod encode;
+pub mod explain;
+pub mod registers;
+pub mod xsave;
 
 verus! {
 
@@ -90,6 +100,8 @@ pub open spec fn reset_value(id: RegId) -> int {
         segment(0, 0xFFFF, 0, 0x8B)
     } else if id == reg(register_name::GDTR) || id == reg(register_name::IDTR) {
         table(0, 0xFFFF)
+    } else if id == xsave::XSAVE_REST {
+        (0x1F80 * 0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000) as int
     } else {
         0
     }
@@ -254,21 +266,206 @@ pub proof fn lemma_max_gfn()
     vstd::arithmetic::power2::lemma2_to64_rest();
 }
 
-/// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
-/// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// hypercall-core defines it, against hv-hwspec.
+/// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
+/// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
+/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
+/// `xsave::layout`), 8000_0001h, 8000_0007h, and 8000_0008h, and that every CPU reads. It holds
+/// the fields that hv's CPUs agree on, their features and XSAVE layout: the fields that identify
+/// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
+/// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
+/// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
+/// as their VM-execution controls allow). Every other leaf is zeros.
+#[verifier::opaque]
+pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
+    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+}
+
+/// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
+/// EBX, ECX, and EDX, among `feature_bits`: an allowlist, since a feature stays hidden until hv
+/// supports its state (docs/architecture/partitions-and-world-switch.md, "The v0 feature set"),
+/// so a new CPU's features never reach a child unreviewed. Leaf 1 offers the instruction-set
+/// extensions, PCID, x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug
+/// store, MONITOR and MWAIT, VMX, SMX, the power and thermal controls, the performance
+/// capabilities, direct cache access, or the TSC deadline. Leaf 7 offers the instruction-set
+/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LASS, LAM, RDPID, and the speculation
+/// controls of IA32_SPEC_CTRL, but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker,
+/// PKS, user interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, FRED, HRESET, the immediate
+/// and list forms of RDMSR and WRMSR, the MSRs that only the VMM could answer
+/// (IA32_TSC_ADJUST, IA32_ARCH_CAPABILITIES, IA32_CORE_CAPABILITIES, IA32_FLUSH_CMD), or the
+/// hybrid flag, nor yet LA57, whose addresses DispatchVp checks for 48 bits, or IBRS and IBPB,
+/// whose IA32_PRED_CMD writes hv doesn't complete yet (hv-abi's `LEAF_7_0_OFFERED`). The
+/// extended leaves offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages, RDTSCP, long mode,
+/// the invariant TSC, and WBNOINVD.
+pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
+    if leaf == 1 {
+        [0u32, 0, 0x76fa_3203, 0x1f8b_fbff]
+    } else if leaf == 7 && subleaf == 0 {
+        [0u32, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
+    } else if leaf == 7 && subleaf == 1 {
+        [0x0480_1cf0u32, 0, 0, 0x4430]
+    } else if leaf == 7 && subleaf == 2 {
+        [0u32, 0, 0, 0x3f]
+    } else if leaf == 0x8000_0001 {
+        [0u32, 0, 0x121, 0x2c10_0800]
+    } else if leaf == 0x8000_0007 {
+        [0u32, 0, 0, 0x100]
+    } else if leaf == 0x8000_0008 {
+        [0u32, 0x200, 0, 0]
+    } else {
+        [0u32, 0, 0, 0]
+    }
+}
+
+/// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range
+/// (`hypercall::supported_cpuid`): the CPU's results (`host_cpuid`), limited to what hv offers a
+/// child. Leaf 0Dh keeps the CPU's XSAVE layout for the components that a child may enable
+/// (`xsave::CHILD_XSTATE`): subleaf 0 reports those components, and the most bytes that XSAVE
+/// needs, subleaf 1 the CPU's XSAVE instructions but XFD and no supervisor component, the
+/// subleaves of those components the CPU's layout (`xsave::layout`), and every other subleaf
+/// zeros (`xsave::leaf_0d_supported`). Leaf 8000_0008h reports its address widths
+/// (`leaf_supported`). Every other leaf reports the feature bits that hv offers
+/// (`child_features`) and zeros elsewhere: the signature, the topology, the caches, and the rest
+/// are the VMM's.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
-    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+    let (leaf, subleaf) = query;
+    let host = host_cpuid(query);
+    let (a, b, c, d) = (host.0 as u32, host.1 as u32, host.2 as u32, host.3 as u32);
+    if leaf == 0xd {
+        if subleaf == 0 {
+            ((a as u64 & xsave::CHILD_XSTATE) as nat, 0, c as nat, 0)
+        } else if subleaf == 1 {
+            ((a & 0xf) as nat, 0, 0, 0)
+        } else if subleaf <= xsave::LAST_COMPONENT && xsave::has(xsave::CHILD_XSTATE, subleaf) {
+            xsave::layout(subleaf)
+        } else {
+            (0, 0, 0, 0)
+        }
+    } else {
+        let offered = child_features(leaf, subleaf);
+        let widths: u32 = if leaf == 0x8000_0008 {
+            0xffff
+        } else {
+            0
+        };
+        (
+            (a & (offered[0] | widths)) as nat,
+            (b & offered[1]) as nat,
+            (c & offered[2]) as nat,
+            (d & offered[3]) as nat,
+        )
+    }
 }
 
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
 /// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// hypercall-core defines it, since which bits are features depends on the leaf.
+/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
-    arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
+    if key.leaf == 0xd {
+        xsave::leaf_0d_supported(key, result)
+    } else {
+        leaf_supported(key, result)
+    }
+}
+
+/// The feature bits of CPUID leaf `leaf` and subleaf `subleaf`, in EAX, EBX, ECX, and EDX: hv-abi's
+/// `policy::feature_bits`. A child's CPUID table may set one only where `cpu_support` does. Leaf
+/// 0Dh has none, since `xsave::leaf_0d_supported` covers it, and neither has any leaf that hv-abi
+/// doesn't list.
+pub open spec fn feature_bits(leaf: nat, subleaf: nat) -> [u32; 4] {
+    if leaf == 1 {
+        LEAF_1_FEATURES
+    } else if leaf == 7 && subleaf == 0 {
+        LEAF_7_0_FEATURES
+    } else if leaf == 7 {
+        LEAF_7_N_FEATURES
+    } else if leaf == 0x8000_0001 {
+        LEAF_8000_0001_FEATURES
+    } else if leaf == 0x8000_0007 {
+        LEAF_8000_0007_FEATURES
+    } else if leaf == 0x8000_0008 {
+        LEAF_8000_0008_FEATURES
+    } else {
+        [0u32, 0, 0, 0]
+    }
+}
+
+/// `features_supported` for a leaf other than 0Dh, as hv-abi's `policy::CallCode::SET_VP_CPUID`
+/// states it. An entry for leaf 7 names its subleaf. Every feature bit (`feature_bits`) that
+/// `result` sets, `cpu_support` sets for the entry's subleaf, or for subleaf 0 if the entry answers
+/// every subleaf. Leaf 8000_0008h's physical and linear address widths, EAX's bits 7:0 and 15:8,
+/// are at most `cpu_support`'s. Every other bit is free.
+#[verifier::opaque]
+pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    let subleaf = match key.subleaf {
+        Some(subleaf) => subleaf,
+        None => 0,
+    };
+    let bits = feature_bits(key.leaf, subleaf)@;
+    let cpu = cpu_support((key.leaf, subleaf));
+    &&& key.leaf == 7 ==> key.subleaf is Some
+    &&& result.0 as u32 & bits[0] & !(cpu.0 as u32) == 0
+    &&& result.1 as u32 & bits[1] & !(cpu.1 as u32) == 0
+    &&& result.2 as u32 & bits[2] & !(cpu.2 as u32) == 0
+    &&& result.3 as u32 & bits[3] & !(cpu.3 as u32) == 0
+    &&& key.leaf == 0x8000_0008 ==> {
+        &&& result.0 % 0x100 <= cpu.0 % 0x100
+        &&& result.0 / 0x100 % 0x100 <= cpu.0 / 0x100 % 0x100
+    }
+}
+
+/// A VMM may set a leaf's entry to what `GET_SUPPORTED_CPUID` reports for it
+/// (`hypercall::supported_cpuid`), outside leaf 0Dh, if it names the subleaf where leaf 7 needs
+/// one.
+pub proof fn lemma_supported_allowed(key: CpuidKey)
+    requires
+        key.leaf != 0xd,
+        key.leaf == 7 ==> key.subleaf is Some,
+    ensures
+        ({
+            let subleaf = match key.subleaf {
+                Some(subleaf) => subleaf,
+                None => 0,
+            };
+            leaf_supported(key, cpu_support((key.leaf, subleaf)))
+        }),
+{
+    reveal(leaf_supported);
+    assert(forall|x: u32, m: u32| #[trigger] (x & m & !x) == 0) by (bit_vector);
+}
+
+/// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists
+/// (`feature_bits`).
+pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
+    ensures
+        ({
+            let (offered, bits) = (child_features(leaf, subleaf), feature_bits(leaf, subleaf));
+            &&& offered[0] & !bits[0] == 0
+            &&& offered[1] & !bits[1] == 0
+            &&& offered[2] & !bits[2] == 0
+            &&& offered[3] & !bits[3] == 0
+        }),
+{
+    assert(0u32 & !0u32 == 0 && 0u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    if leaf == 1 {
+        assert(0x76fa_3203u32 & !0x77ff_ffffu32 == 0 && 0x1f8b_fbffu32 & !0xffff_ffffu32 == 0)
+            by (bit_vector);
+    } else if leaf == 7 && subleaf == 0 {
+        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a40_5f4fu32 & !0xffff_ffefu32 == 0
+            && 0x8881_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 7 {
+        assert(0x0480_1cf0u32 & !0xffff_ffffu32 == 0 && 0x4430u32 & !0xffff_ffffu32 == 0 && 0x3fu32
+            & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 0x8000_0001 {
+        assert(0x121u32 & !0xffff_ffffu32 == 0 && 0x2c10_0800u32 & !0xffff_ffffu32 == 0)
+            by (bit_vector);
+    } else if leaf == 0x8000_0007 {
+        assert(0x100u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    } else if leaf == 0x8000_0008 {
+        assert(0x200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+    }
 }
 
 /// The registers that hold only zero in v0: the internal activity state and the TSC deadline,
@@ -297,21 +494,17 @@ pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
     }
 }
 
-/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it sets
-/// no reserved bit, and only features that the table reports. The checks that tie registers
-/// together wait for DispatchVp (`hypercall::vp::state_valid`). world-switch defines it, against
-/// hv-hwspec and the platform's fixed bits.
+/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it fits
+/// the register's format, sets no reserved bit, and uses only features that the table reports
+/// (`registers::valid`). The checks that tie registers together wait for DispatchVp
+/// (`hypercall::vp::state_valid`).
 #[verifier::opaque]
 pub open spec fn register_value_valid(
     cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
     id: RegId,
     value: int,
 ) -> bool {
-    arbitrary::<spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, RegId, int) -> bool>()(
-        cpuid,
-        id,
-        value,
-    )
+    registers::valid(cpuid, id, value)
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,

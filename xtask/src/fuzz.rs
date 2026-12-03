@@ -1,0 +1,212 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! `cargo xtask fuzz`: builds a fuzz target from fuzz/ with cargo-fuzz and runs it in the build
+//! container (`docker/scripts/fuzz.sh`), on every host, or minimizes a crash that it found
+//! (docs/architecture/build-and-test.md, "Fuzzing"). fuzz/ is a workspace of its own, which
+//! `cargo xtask lint` and `test` also check, with the root's toolchain, when it or a crate that it
+//! fuzzes changes.
+
+use std::collections::BTreeSet;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args as ClapArgs;
+
+use crate::docker;
+use crate::workspace::Workspace;
+
+/// The name that `--affected` gives fuzz/ when a file in it changes: it's no workspace package.
+pub const PACKAGE: &str = "fuzz";
+
+#[derive(ClapArgs)]
+pub struct Args {
+    /// The target to run: one of `--list`'s
+    #[arg(required_unless_present = "list")]
+    target: Option<String>,
+    /// List the targets, fuzz/fuzz_targets/<target>.rs
+    #[arg(long, conflicts_with_all = ["target", "time", "tmin"])]
+    list: bool,
+    /// How long to fuzz, or to minimize with --tmin, in seconds (at least 1: libFuzzer takes 0 as no
+    /// limit)
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+    time: u64,
+    /// Minimize this crash, which a run left in target/images/fuzz/<target>/, instead of fuzzing
+    #[arg(long, value_name = "ARTIFACT")]
+    tmin: Option<PathBuf>,
+}
+
+pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
+    let manifest = manifest(&workspace.root)?;
+    let targets = targets(&manifest)?;
+    if args.list {
+        for target in targets {
+            println!("{target}");
+        }
+        return Ok(());
+    }
+    let target = args.target.as_deref().unwrap_or_default();
+    ensure!(
+        targets.iter().any(|known| known == target),
+        "fuzz/ has no target {target}: `cargo xtask fuzz --list` lists them"
+    );
+    let images = workspace.root.join("target").join("images");
+    let time = args.time.to_string();
+    if let Some(artifact) = &args.tmin {
+        let artifact = in_container(&images, artifact)?;
+        return docker::run(workspace, "fuzz", &["tmin", target, &artifact, &time]);
+    }
+    // The inputs that this run adds are the failing ones: libFuzzer names an input after its
+    // contents, and the container's clock may not match the host's.
+    let dir = images.join("fuzz").join(target);
+    let before = artifacts(&dir)?;
+    let result = docker::run(workspace, "fuzz", &["run", target, &time]);
+    if result.is_err() {
+        for artifact in artifacts(&dir)?.difference(&before) {
+            eprintln!(
+                "note: {} holds an input that fails: `cargo xtask fuzz {target} --tmin {}` \
+                 minimizes it",
+                artifact.display(),
+                artifact.display()
+            );
+        }
+    }
+    result
+}
+
+/// The commands that `cargo xtask lint` adds for fuzz/, if it's in scope: rustfmt, and clippy
+/// without libFuzzer, so that the root's toolchain checks the targets and compiles no C++.
+pub fn lint(workspace: &Workspace) -> Result<Vec<Command>> {
+    if !in_scope(workspace)? {
+        return Ok(Vec::new());
+    }
+    let mut fmt = workspace.cargo();
+    fmt.args(["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"]);
+    let mut clippy = cargo(workspace, "clippy");
+    clippy.args([
+        "--no-default-features",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]);
+    Ok(vec![fmt, clippy])
+}
+
+/// The command that `cargo xtask test` adds for fuzz/'s own tests, if it's in scope.
+pub fn test(workspace: &Workspace) -> Result<Option<Command>> {
+    if !in_scope(workspace)? {
+        return Ok(None);
+    }
+    let mut test = cargo(workspace, "test");
+    test.arg("--no-default-features");
+    Ok(Some(test))
+}
+
+/// `cargo <subcommand>` on fuzz/ with the root's toolchain, which builds in target/fuzz: under the
+/// root's target directory, which CI's cache keeps. In CI, fuzz/Cargo.lock must be up to date, as
+/// the container's read-only checkout needs it to be. Elsewhere, cargo updates it, as it does the
+/// root's lock, when a crate that fuzz/ depends on changes its dependencies.
+fn cargo(workspace: &Workspace, subcommand: &str) -> Command {
+    let mut cargo = workspace.cargo();
+    cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml"]);
+    if env::var_os("CI").is_some() {
+        cargo.arg("--locked");
+    }
+    cargo.args(["--target-dir", "target/fuzz"]);
+    cargo
+}
+
+/// Whether the commands work on fuzz/: when they work on every package, when a file in fuzz/
+/// changed, or when one of the workspace packages that it depends on is in scope.
+fn in_scope(workspace: &Workspace) -> Result<bool> {
+    if !workspace.root.join("fuzz").join("Cargo.toml").is_file() {
+        return Ok(false);
+    }
+    if workspace.in_scope_name(PACKAGE) {
+        return Ok(true);
+    }
+    let manifest = manifest(&workspace.root)?;
+    Ok(dependencies(&manifest)
+        .iter()
+        .any(|name| workspace.in_scope_name(name)))
+}
+
+/// fuzz/Cargo.toml, parsed.
+fn manifest(root: &Path) -> Result<toml::Table> {
+    let path = root.join("fuzz").join("Cargo.toml");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))
+}
+
+/// The fuzz targets: the binaries that `manifest` declares.
+fn targets(manifest: &toml::Table) -> Result<Vec<String>> {
+    let Some(bins) = manifest.get("bin") else {
+        return Ok(Vec::new());
+    };
+    let bins = bins
+        .as_array()
+        .context("fuzz/Cargo.toml's [[bin]] isn't an array")?;
+    bins.iter()
+        .map(|bin| {
+            let name = bin.get("name").and_then(toml::Value::as_str);
+            name.map(str::to_owned)
+                .context("a [[bin]] in fuzz/Cargo.toml has no name")
+        })
+        .collect()
+}
+
+/// The packages that `manifest` depends on by path: the workspace packages that its targets fuzz.
+fn dependencies(manifest: &toml::Table) -> Vec<String> {
+    let table = manifest.get("dependencies").and_then(toml::Value::as_table);
+    (table.into_iter().flatten())
+        .filter(|(_, dependency)| dependency.get("path").is_some())
+        .map(|(key, dependency)| {
+            let package = dependency.get("package").and_then(toml::Value::as_str);
+            package.unwrap_or(key).to_owned()
+        })
+        .collect()
+}
+
+/// Where the container sees `artifact`, a file under `images` (target/images), which it mounts at
+/// `/out`.
+fn in_container(images: &Path, artifact: &Path) -> Result<String> {
+    let absolute = std::path::absolute(artifact)
+        .with_context(|| format!("failed to make {} absolute", artifact.display()))?;
+    let Ok(relative) = absolute.strip_prefix(images) else {
+        bail!(
+            "{} isn't under {}, which the container sees: copy it there",
+            artifact.display(),
+            images.display()
+        );
+    };
+    let parts: Vec<_> = (relative.components())
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Ok(format!("/out/{}", parts.join("/")))
+}
+
+/// The failing inputs that libFuzzer left in `dir`: crashes, leaks, timeouts, and out-of-memory
+/// inputs. Its slow units don't fail a run.
+fn artifacts(dir: &Path) -> Result<BTreeSet<PathBuf>> {
+    const KINDS: [&str; 4] = ["crash-", "leak-", "timeout-", "oom-"];
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut found = BTreeSet::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if KINDS.iter().any(|kind| name.starts_with(kind)) {
+            found.insert(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests;

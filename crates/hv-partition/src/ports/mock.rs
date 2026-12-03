@@ -109,6 +109,12 @@ impl AddressSpace for Space {
         self.large.contains(&base).then_some(base)
     }
 
+    fn maps_any(&self, gfn: u64) -> bool {
+        assert!(gfn.is_multiple_of(LARGE_PAGE));
+        // Nothing maps a guest frame from MAX_GFN on, and the run past it may not fit in a u64.
+        gfn < MAX_GFN && Self::run(gfn).any(|g| self.translations.contains_key(&g))
+    }
+
     fn map_large(
         &mut self,
         frames: &mut Frames,
@@ -155,12 +161,15 @@ impl AddressSpace for Space {
     }
 }
 
-/// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
-/// is set, hides fail, as when a split finds no table.
+/// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
+/// EPT, the MTRR values that its memory types follow. While `full` is set, hides and splits fail,
+/// as when a split finds no table. While `splits` is set, new MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: BTreeSet<u64>,
+    pub mtrrs: u64,
     pub full: bool,
+    pub splits: bool,
 }
 
 impl RootMap {
@@ -178,6 +187,9 @@ impl RootMap {
 }
 
 impl RootEpt for RootMap {
+    /// The memory types, one value for all of them.
+    type Mtrrs = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.hide_frame(frame)
     }
@@ -185,9 +197,27 @@ impl RootEpt for RootMap {
     fn reveal(&mut self, frame: u64) {
         self.reveal_frame(frame)
     }
+
+    fn current_mtrrs(&self) -> &u64 {
+        &self.mtrrs
+    }
+
+    fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
+        if self.full {
+            return Err(NoMemory);
+        }
+        Ok(self.splits && self.mtrrs != *new)
+    }
+
+    fn retype_mtrrs(&mut self, new: &u64) -> bool {
+        let changed = self.mtrrs != *new;
+        self.mtrrs = *new;
+        changed
+    }
 }
 
-/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+/// The root's identity domain, which counts its drains and records no faults. While `stuck` is
+/// set, drains time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
@@ -196,6 +226,8 @@ pub struct Domain {
 }
 
 impl Iommu for Domain {
+    type Fault = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }
@@ -210,6 +242,10 @@ impl Iommu for Domain {
         }
         self.drains += 1;
         Ok(())
+    }
+
+    fn next_fault(&mut self) -> Option<u64> {
+        None
     }
 }
 

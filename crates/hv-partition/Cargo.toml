@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
 hv-mm = { path = "../hv-mm" }
+hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
 vstd = { workspace = true, features = ["alloc"] }
 

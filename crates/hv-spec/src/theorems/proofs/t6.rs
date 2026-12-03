@@ -16,6 +16,7 @@ use crate::state::proofs::lemma_running;
 pub mod calls;
 pub mod exits;
 pub mod reps;
+pub mod view;
 
 verus! {
 

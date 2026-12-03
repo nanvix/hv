@@ -1,5 +1,5 @@
 //! `cargo xtask lint`: rustfmt, clippy for every package on its own target (and verified crates on
-//! hv's), and verusfmt for the verified crates.
+//! hv's), verusfmt for the verified crates, and rustfmt and clippy for fuzz/.
 
 use std::env::consts::EXE_SUFFIX;
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::process::Command;
 use anyhow::Result;
 
 use crate::workspace::{self, VERIFIED_TARGET, Workspace};
-use crate::{process, tools};
+use crate::{fuzz, process, tools};
 
 pub fn run(workspace: &Workspace) -> Result<()> {
     let mut fmt = workspace.cargo();
@@ -46,5 +46,6 @@ pub fn run(workspace: &Workspace) -> Result<()> {
             checks.extend([clippy, check]);
         }
     }
+    checks.extend(fuzz::lint(workspace)?);
     process::run_all(checks)
 }
