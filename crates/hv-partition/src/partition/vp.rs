@@ -27,6 +27,7 @@ use spec::{
     written,
 };
 
+pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod regs;
