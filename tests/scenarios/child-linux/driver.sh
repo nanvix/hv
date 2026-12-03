@@ -142,6 +142,13 @@ relayed() {
     dmesg | grep -F "] $1: "
 }
 
+# oops: the root's first kernel oops, if any, and where it happened, on one line. A child's oops
+# doesn't count: the relay writes the child's lines after the partition's name.
+oops() {
+    dmesg | sed -n -E '/^\[[ 0-9.]+\] Oops: /,/^\[[ 0-9.]+\] RIP: /p' |
+        grep -E '^\[[ 0-9.]+\] (Oops|RIP): ' | head -n 2 | paste -s -d '|'
+}
+
 # Waits for every child to be up, and, if it powers off, for its VMM to exit.
 deadline=$((SECONDS + timeout))
 pending=("${children[@]}")
@@ -161,6 +168,12 @@ while :; do
             done
             ;;
         esac
+        # OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason
+        # but power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says
+        # that the child stopped.
+        halted=$(grep -E 'fatal error err=|guest halted reason=' <<<"$out" | grep -v -F 'reason=PowerOff' |
+            head -n 2 | paste -s -d '|')
+        [[ -z $halted ]] || fail "$name: OpenVMM stopped the child ($now): $halted"
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -184,7 +197,18 @@ while :; do
     done
     ((${#left[@]})) || break
     pending=("${left[@]}")
-    ((SECONDS < deadline)) || fail "not up after $timeout s: ${pending[*]}"
+    # A VMM that the root's kernel oopsed under never ends by itself.
+    oops=$(oops)
+    [[ -z $oops ]] || fail "the root's kernel oopsed while ${pending[*]} wasn't up: $oops"
+    if ((SECONDS >= deadline)); then
+        # Each child's state and its VMM's last lines.
+        why=
+        for name in "${pending[@]}"; do
+            out=$(output "$name")
+            why+="${why:+; }$name ($(status "$name")): $(last "$name")"
+        done
+        fail "not up after $timeout s: $why"
+    fi
     sleep 1
 done
 
