@@ -3,6 +3,7 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::Guest;
@@ -193,6 +194,65 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
 }
 
+/// What a reset state needs of the guest state that hv-virt's view leaves out (SDM Vol. 3C
+/// §27.4): no shadow VMCS linked, no pending debug exception, and no blocking but by STI, MOV SS,
+/// or NMI, which the view holds (`events_clear`); and no access-rights bit above the unusable bit
+/// (bit 16) and no descriptor-table limit bit above bit 15, which the view drops. Opaque, so that
+/// only the proofs that read its parts carry them.
+#[verifier::opaque]
+pub open spec fn hidden_clear(g: VmcsGuest) -> bool {
+    &&& g.link_pointer == u64::MAX
+    &&& events_clear(g)
+    &&& g.es.access_rights < 0x2_0000 && g.cs.access_rights < 0x2_0000
+    &&& g.ss.access_rights < 0x2_0000 && g.ds.access_rights < 0x2_0000
+    &&& g.fs.access_rights < 0x2_0000 && g.gs.access_rights < 0x2_0000
+    &&& g.ldtr.access_rights < 0x2_0000 && g.tr.access_rights < 0x2_0000
+    &&& g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff
+}
+
+/// No debug exception is pending in guest state `g`, and nothing blocks events but STI, MOV SS,
+/// or NMI: no SMI or enclave interruption.
+pub open spec fn events_clear(g: VmcsGuest) -> bool {
+    g.pending_debug == 0 && g.interruptibility & !0xb == 0
+}
+
+/// Guest state `g` holds a single-step trap back (`single_step`): it blocks by STI or MOV SS, or
+/// is in the HLT state, with RFLAGS.TF set and IA32_DEBUGCTL.BTF clear.
+pub open spec fn holds_trap(g: VmcsGuest) -> bool {
+    &&& g.interruptibility & 3 != 0 || g.activity == 1
+    &&& g.rflags & 0x100 != 0 && g.debugctl & 2 == 0
+}
+
+/// Block `new`, which a setter made of `old`, keeps what a reset state needs beyond hv-virt's
+/// view: hidden guest state that was clear stays clear, unless `new` holds a single-step trap
+/// back, and unrestricted guest stays on.
+pub open(crate) spec fn keeps_hidden(old: Block, new: Block) -> bool {
+    &&& old.hidden_clear() && !holds_trap(new.vmcs.checked.guest) ==> new.hidden_clear()
+    &&& old.unrestricted() ==> new.unrestricted()
+}
+
+/// Block `new`, which a setter made of `old`, holds `old`'s guest state: the setter changed only
+/// controls, or state beside the VMCS.
+pub open(crate) spec fn guest_kept(old: Block, new: Block) -> bool {
+    new.vmcs.checked.guest == old.vmcs.checked.guest
+}
+
+/// Controls `c` with "activate secondary controls" (primary bit 31) and "unrestricted guest"
+/// (secondary bit 7) run the guest under unrestricted guest.
+pub proof fn lemma_unrestricted(c: VmcsControls)
+    requires
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+    ensures
+        c.unrestricted_guest(),
+{
+    let (proc1, proc2) = (c.proc1, c.proc2);
+    assert((proc1 as u64) & (1u64 << 31u64) != 0 && (proc2 as u64) & (1u64 << 7u64) != 0)
+        by (bit_vector)
+        requires
+            proc1 & 0x8000_0000 != 0 && proc2 & 0x80 != 0,
+    ;
+}
+
 impl Block {
     /// Guest register `r`, for a well-formed `r`: the general registers but RSP in the shadow's
     /// array, CR2, DR0 to DR3, and DR6 in its soft registers, and the others in their VMCS
@@ -267,6 +327,23 @@ impl Block {
             launched: self.launched,
             child: self.child,
         }
+    }
+
+    /// The block's guest state beyond hv-virt's view is clear (`hidden_clear`).
+    pub open(crate) spec fn hidden_clear(&self) -> bool {
+        hidden_clear(self.vmcs.checked.guest)
+    }
+
+    /// The block's guest has no pending debug exception, and no blocking by SMI or by enclave
+    /// interruption (`events_clear`).
+    pub open(crate) spec fn events_clear(&self) -> bool {
+        events_clear(self.vmcs.checked.guest)
+    }
+
+    /// The block runs its guest under unrestricted guest (`lemma_unrestricted`).
+    pub open(crate) spec fn unrestricted(&self) -> bool {
+        let c = self.vmcs.checked.controls;
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0
     }
 }
 

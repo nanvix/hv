@@ -177,6 +177,17 @@ fn init_discards_pending_debug_exceptions() {
 }
 
 #[test]
+fn init_discards_blocking_by_smi_and_by_enclave_interruption() {
+    let (_, mut block) = translated();
+    // Blocking by STI, MOV SS, SMI, NMI, and enclave interruption.
+    block.vmcs.checked.guest.interruptibility = 0x1f;
+    block.set_activity(Activity::WaitForSipi);
+    // The blocking that hv-virt sees stays, for INIT's own `set_blocking`.
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 0xb);
+    assert!(block.interruptibility().shadow && block.interruptibility().nmi_blocked);
+}
+
+#[test]
 fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x302);
